@@ -191,7 +191,14 @@ run_tests() {
     echo "[$runner_kind-run] $target M4 integration tests"
     if [ "$runner_kind" = qemu-user ] || [ "$runner_kind" = wine ] || [ "$runner_kind" = android-emulator-or-device ]; then
         echo "[emulator-scope] Loom models are covered by the native Linux workspace job"
-        run cargo test --target "$target" -p allocx-lock -- --skip loom
+        if [ "$runner_kind" = qemu-user ] || [ "$runner_kind" = wine ]; then
+            # A guest re-exec need not have a binfmt handler, and Wine is not
+            # the Windows fast-fail ABI. Keep the mock status tests here.
+            echo "[emulator-scope] process termination is checked on native Linux and Windows"
+            run cargo test --target "$target" -p allocx-lock -- --skip loom --skip parking::fatal_terminates_entire_process
+        else
+            run cargo test --target "$target" -p allocx-lock -- --skip loom
+        fi
         run cargo test --target "$target" -p allocx-sync --no-default-features --features parking-mutex -- --skip loom
         run cargo test --target "$target" -p allocx-tls -- --skip loom
         run cargo test --target "$target" -p allocx-cache --no-default-features --features thread-local,remote-free -- --skip loom
