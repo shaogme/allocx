@@ -25,7 +25,7 @@ use allocx::{
     classes::{SizeClass, SizeClasses},
     core::{
         AllocError, AllocRequest, Allocate, InspectCounter, InspectNode, InspectOutput, Release,
-        Trim,
+        Trim, TryClone, TryPush,
     },
     cow::Cow,
     deque::VecDeque,
@@ -265,7 +265,7 @@ pub extern "C" fn main() -> i32 {
     };
     let scoped = arena.try_scope(|frame| {
         let mut scratch = Vec::new_in(frame);
-        scratch.try_push(7_u32).is_ok()
+        TryPush::try_push(&mut scratch, 7_u32).is_ok() && TryClone::try_clone(&scratch).is_ok()
     });
     if !matches!(scoped, Ok(ScopeOutcome::Rewound(true))) || arena.used() != 0 {
         return -101;

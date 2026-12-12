@@ -126,8 +126,8 @@ fn entry_and_bulk_build_errors_preserve_the_failed_input_and_remainder() {
     let parts: MapTryFromIterError<_, _, _, _> = error;
     let mut parts = parts.into_parts();
     assert_eq!(parts.error, error_kind());
-    assert_eq!(parts.map.len(), capacity as usize);
-    assert_eq!((parts.key, parts.value), (capacity, capacity * 2));
+    assert_eq!(parts.partial.len(), capacity as usize);
+    assert_eq!(parts.failed, (capacity, capacity * 2));
     assert_eq!(
         parts.remaining.next(),
         Some((capacity + 1, (capacity + 1) * 2))
@@ -138,8 +138,8 @@ fn entry_and_bulk_build_errors_preserve_the_failed_input_and_remainder() {
     let parts: SetTryFromIterError<_, _, _> = error;
     let mut parts = parts.into_parts();
     assert_eq!(parts.error, error_kind());
-    assert_eq!(parts.set.len(), capacity as usize);
-    assert_eq!(parts.value, capacity);
+    assert_eq!(parts.partial.len(), capacity as usize);
+    assert_eq!(parts.failed, capacity);
     assert_eq!(parts.remaining.next(), Some(capacity + 1));
 }
 

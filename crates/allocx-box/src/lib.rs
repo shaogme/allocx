@@ -9,46 +9,45 @@ use core::{
     ptr::{self, NonNull},
 };
 
-use allocx_core::{InitGuard, RawBuffer, Release, ReserveError};
-
-/// The owned values and allocation handle returned by a failed `Box` construction.
-pub struct BoxAllocParts<T, A> {
-    /// The allocation failure.
-    pub error: ReserveError,
-    /// The value that was not moved into allocated storage.
-    pub value: T,
-    /// The allocator handle whose domain could not satisfy the request.
-    pub allocator: A,
-}
-
-/// A failed `Box` allocation that preserves both the input value and allocator.
-#[derive(Debug)]
-pub struct BoxAllocError<T, A> {
-    error: ReserveError,
-    value: T,
-    allocator: A,
-}
-
-impl<T, A> BoxAllocError<T, A> {
-    /// Returns the fixed allocation failure.
-    pub const fn error(&self) -> ReserveError {
-        self.error
-    }
-
-    /// Recovers the error, input value, and allocator handle.
-    pub fn into_parts(self) -> BoxAllocParts<T, A> {
-        BoxAllocParts {
-            error: self.error,
-            value: self.value,
-            allocator: self.allocator,
-        }
-    }
-}
+use allocx_core::{
+    AllocatorAware, InitGuard, RawBuffer, Release, ReserveError, TryClone, TryCloneIn, TryNewIn,
+};
+pub use allocx_core::{BuildError as BoxAllocError, BuildParts as BoxAllocParts};
 
 /// An exclusively owned value allocated in an explicit allocator domain.
 pub struct Box<T, A: Release> {
     raw: RawBuffer<MaybeUninit<T>, A>,
     initialized: bool,
+}
+
+impl<T, A: Release> AllocatorAware for Box<T, A> {
+    type Allocator = A;
+
+    fn allocator(&self) -> &A {
+        self.allocator()
+    }
+}
+
+impl<T: Clone, A: Release> TryCloneIn for Box<T, A> {
+    type Cloned<B: Release> = Box<T, B>;
+
+    fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
+        self.clone_storage_in(allocator)
+    }
+}
+
+impl<T: Clone, A: Release + Clone> TryClone for Box<T, A> {
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        <Self as TryCloneIn>::try_clone_in(self, self.allocator().clone())
+    }
+}
+
+impl<T, A: Release> TryNewIn<T, A> for Box<T, A> {
+    fn try_new_in(value: T, allocator: A) -> Result<Self, BoxAllocError<T, A>> {
+        Self::try_new_in(value, allocator)
+    }
 }
 
 impl<T, A: Release> Box<T, A> {
@@ -59,11 +58,7 @@ impl<T, A: Release> Box<T, A> {
         ) {
             Ok(raw) => raw,
             Err((error, allocator)) => {
-                return Err(BoxAllocError {
-                    error,
-                    value,
-                    allocator,
-                });
+                return Err(BoxAllocError::new(error, value, allocator));
             }
         };
         let pointer = raw.as_mut_ptr().cast::<T>();
@@ -106,8 +101,15 @@ impl<T, A: Release> Box<T, A> {
         value
     }
 
-    /// Clones the value into a distinct allocator domain.
+    /// Clones the value into the supplied allocator domain.
     pub fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Box<T, B>, ReserveError>
+    where
+        T: Clone,
+    {
+        <Self as TryCloneIn>::try_clone_in(self, allocator)
+    }
+
+    fn clone_storage_in<B: Release>(&self, allocator: B) -> Result<Box<T, B>, ReserveError>
     where
         T: Clone,
     {
@@ -134,7 +136,7 @@ impl<T, A: Release> Box<T, A> {
         T: Clone,
         A: Clone,
     {
-        self.try_clone_in(self.allocator().clone())
+        <Self as TryClone>::try_clone(self)
     }
 }
 

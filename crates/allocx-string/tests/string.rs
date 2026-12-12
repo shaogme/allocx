@@ -153,7 +153,7 @@ fn character_iterator_construction_recovers_the_failed_character_and_remainder()
     };
     let mut initial_parts = initial_error.into_parts();
     assert!(initial_parts.partial.is_empty());
-    assert_eq!(initial_parts.failed_character, None);
+    assert_eq!(initial_parts.failed, None);
     assert_eq!(initial_parts.remaining.next(), Some('h'));
     assert_eq!(initial_parts.remaining.next(), Some('e'));
     assert_eq!(initial_parts.remaining.next(), Some('y'));
@@ -178,7 +178,7 @@ fn character_iterator_construction_recovers_the_failed_character_and_remainder()
     };
     let mut parts = error.into_parts();
     assert_eq!(parts.partial.as_str(), "abcd");
-    assert_eq!(parts.failed_character, Some('e'));
+    assert_eq!(parts.failed, Some('e'));
     assert_eq!(parts.remaining.next(), Some('f'));
     assert_eq!(parts.remaining.next(), None);
     drop(parts);

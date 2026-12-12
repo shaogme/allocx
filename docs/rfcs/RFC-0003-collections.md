@@ -109,7 +109,7 @@ RFC 0000 定义了分配器组合框架和 B-tree 算法；RFC 0002 初版定义
 
 | Facade features / 目标能力 | 依赖和 re-export | 可用 API |
 | --- | --- | --- |
-| 默认 features，任意支持的 `no_std` 目标 | 仅 facade 必需的 `allocx-core`；不启用集合依赖 | 只导出 `core` 模块 |
+| 默认 features，任意支持的 `no_std` 目标 | 仅 facade 必需的 `allocx-core`；不启用集合依赖 | 导出 `core` 和显式适配器 `ViaClone`、`PanicClone`，后者默认不实现 `Clone` |
 | `source` | 直接启用 `allocx-source` | 导出 `source` 模块 |
 | `buffer` / `arena` | 直接启用对应 package，并传递启用 `source` 与 `allocx-source` | 只导出所选模块和其显式 feature 前置模块 |
 | `vec` | 直接启用 `allocx-vec` | 导出 `vec` |
@@ -120,7 +120,7 @@ RFC 0000 定义了分配器组合框架和 B-tree 算法；RFC 0002 初版定义
 | `rc` | 直接启用 `allocx-rc` | 导出 `rc` |
 | `arc` 且 `target_has_atomic = "ptr"` | 直接启用 `allocx-arc` | 导出原子 `arc` 模块 |
 | `bootstrap` | 等价启用 `buffer`、`arena`、`vec`，并传递启用 `source` 和 `allocx-source` | 仍只代表 RFC 0002 的 M1 功能 |
-| `panic-api` 与集合 features | 对已选且提供 panic convenience 的可选依赖做弱转发；不单独启用集合依赖 | 仅增加 `Vec::{push, insert}`、`VecDeque::{push_front, push_back}`、`BinaryHeap::push`、经典树与 B+ Map 的 `Index`/`VacantEntry::insert`/`Entry::or_insert*`/`Entry::or_default` 和 Map/Set 的 `Extend`/`FromIterator`，以及 `Rc`/`Arc`/`Weak` 的 `Clone`、`downgrade`、`upgrade` 便利入口 |
+| `panic-api` 与集合 features | 对已选且提供 panic convenience 的可选依赖做弱转发；不单独启用集合依赖 | 提供 `PanicClone<T: TryClone>` 的 `Clone` 实现，并增加 `Vec::{push, insert}`、`VecDeque::{push_front, push_back}`、`BinaryHeap::push`、经典树与 B+ Map 的 `Index`/`VacantEntry::insert`/`Entry::or_insert*`/`Entry::or_default` 和 Map/Set 的 `Extend`/`FromIterator`，以及 `Rc`/`Arc`/`Weak` 的 `Clone`、`downgrade`、`upgrade` 便利入口 |
 | `serde` 与 `vec`/`string` | 对已选的 `allocx-vec` / `allocx-string` 做弱转发；serde 依赖关闭默认 features | Vec 序列与 String 字符串的 `Serialize`；通过显式 allocator seed 反序列化，不为容器提供普通 `Deserialize` |
 | `arc` 且目标不满足 `target_has_atomic = "ptr"` | Cargo 的目标依赖被排除，facade 的 cfg 导出不生效；其余所选集合照常构建 | `arc` feature 名称可用于统一 feature 配置，但不会提供 `arc` 模块或类型 |
 
@@ -144,22 +144,7 @@ RFC 0000 定义了分配器组合框架和 B-tree 算法；RFC 0002 初版定义
 
 任何会消费用户输入值并可能失败的构造或插入 API，都必须在错误值中返还所有尚未提交的输入值。allocator handle 按值传入的构造 API 可以在错误时一并返回 handle，也可以消费并 drop handle；每个 API 必须在类型签名和文档中明确选择。已有 `Vec` 的容量构造/`try_clone_in` 行为以 RFC 0002 为准。新建的 `Box`、`Rc` 和 `Arc` 明确返回未使用的 value 与 allocator。错误结构使用具名字段与 accessor，不要求调用方从错误文本解析原因。`ReserveError` 用于容量溢出与 Core 分配错误；输入位置、UTF-8 验证或引用计数溢出使用专门错误类型。
 
-示例形状：
-
-~~~rust
-pub struct ValueAllocError<T, A> {
-    error: ReserveError,
-    value: T,
-    allocator: A,
-}
-
-impl<T, A> ValueAllocError<T, A> {
-    pub const fn error(&self) -> ReserveError;
-    pub fn into_parts(self) -> ValueAllocParts<T, A>;
-}
-~~~
-
-具名 `ValueAllocParts<T,A>` 含 value 和 allocator 两个字段。错误类型不保存堆分配的消息。返回输入的操作在 `Err` 前不得更改容器内容；如果 allocator 自身记录了失败次数或保留了 cache，这不视作容器状态变更。
+跨包复用 Core 的 `BuildError<T,A>`；`error()` 返回 `ReserveError`，`into_parts()` 返回具名 `BuildParts<T,A> { error, value, allocator }`。错误类型不保存堆分配的消息。返回输入的操作在 `Err` 前不得更改容器内容；如果 allocator 自身记录了失败次数或保留了 cache，这不视作容器状态变更。
 
 通用 push 错误形状为 `PushError<T>`，包含 `ReserveError` 和未插入 value；索引插入错误形状为 `InsertError<T>`，用 `OutOfBounds { index, len }` 或 `Reserve(ReserveError)` 说明失败。`BTreeMap` 插入错误返还 key/value，`BTreeSet` 错误返还 key。`BoxAllocError` 和 `SharedAllocError` 同时携带未使用的 value 与 allocator；`CowBuildError` 携带 `ReserveError` 和未使用的 allocator handle。`StringEditError` 区分字符边界/索引错误和容量错误。具体字段保持私有并提供固定 accessor。
 
@@ -167,7 +152,7 @@ impl<T, A> ValueAllocError<T, A> {
 
 | 错误类型 | 携带内容 | 适用操作 |
 | --- | --- | --- |
-| `PushError<T>` | `ReserveError`、未插入的 `T` | 序列和堆的 `try_push*` |
+| `PushError<T>` | `ReserveError`、未插入的 `T` | 序列、字符串与堆的 `try_push*` |
 | `InsertError<T>` | `OutOfBounds { index, len }` 或 `ReserveError`、未插入的 `T` | 按索引插入 |
 | `TreeInsertError<K, V>` | `ReserveError`、未插入的 key/value | `BTreeMap::try_insert` |
 | `SetInsertError<K>` | `ReserveError`、未插入的 key | `BTreeSet::try_insert` |
@@ -177,7 +162,7 @@ impl<T, A> ValueAllocError<T, A> {
 | `StringEditError` | `Index(StringIndexError)` 或 `Reserve(ReserveError)` | String 的插入/编辑 |
 | `StringFromUtf8Error<A>` | 原始 `Vec<u8, A>`、`core::str::Utf8Error` | `String::try_from_utf8` |
 | `TryFromIterError<T, A, I>` | `ReserveError`、部分 Vec、可选失败项、剩余 iterator | `Vec::try_from_iter_in` |
-| `StringPushError` | `ReserveError`、未追加字符 | `String::try_extend` |
+| `StringPushError` | `ReserveError`、未追加字符 | `String::try_push`、`String::try_extend` |
 | `StringFromIterError<A, I>` | `ReserveError`、部分 String、可选失败字符、剩余 iterator | `String::try_from_iter_in` |
 | `RefCountError` | `StrongCountOverflow` 或 `WeakCountOverflow` | Rc/Arc/Weak 的 fallible 计数操作 |
 
@@ -187,7 +172,49 @@ impl<T, A> ValueAllocError<T, A> {
 
 所有可能调用 `Ord`、`Clone`、`Borrow`、`Drop` 或用户 trait 实现的地方都视为潜在 unwind 点。比较或克隆尽可能先于结构提交运行；需要逐步初始化时必须使用 guard。结构提交段不得再执行 allocator 请求或用户回调。用户类型的非法 `Ord` 可产生逻辑上错误的排序结果，但不得造成越界、无界遍历、重复释放或 UB。
 
-`try_clone_in` 始终由调用方显式提供目标 allocator `B`，不要求 `A: Clone`。`Vec`、`String`、`Box`、`VecDeque`、`LinkedList`、`BinaryHeap`、`BTreeMap` 和 `BTreeSet` 还提供 `try_clone`：只有在元素满足对应 `Clone` bound 且 `A: Clone` 时可用；它先克隆 allocator handle，再把新 handle 交给 `try_clone_in`。这只要求克隆所得 handle 能释放它自己分配的 block，不假定它与源 handle 同域。clone 失败时源集合保持不变，部分初始化的目标由 guard 清理；目标 allocator handle 可被消费并 drop。默认不实现可能因资源错误 panic 的深拷贝 `Clone` trait。共享指针的 `try_clone` 是浅拷贝计数操作，不受此规则影响。
+`try_clone_in` 始终由调用方显式提供目标 allocator `B`，不要求 `A: Clone`。`Vec`、`String`、`Box`、`VecDeque`、`LinkedList`、`BinaryHeap`、`BTreeMap`、`BTreeSet`、`BPlusTreeMap` 和 `BPlusTreeSet` 还提供 `try_clone`：只有在元素满足对应 `Clone` bound 且 `A: Clone` 时可用；它先克隆 allocator handle，再把新 handle 交给 `try_clone_in`。这只要求克隆所得 handle 能释放它自己分配的 block，不假定它与源 handle 同域。clone 失败时源集合保持不变，部分初始化的目标由 guard 清理；目标 allocator handle 可被消费并 drop。默认不实现可能因资源错误 panic 的深拷贝 `Clone` trait。共享指针的 `try_clone` 是浅拷贝计数操作，不受此规则影响。
+
+### 4.4 0.2 操作与恢复协议
+
+按《allocx：以 Core 为中心统一可失败操作与能力 trait》把安全契约放在 `allocx_core`（门面 `allocx::core`），实现留在各类型所属的 crate。按操作选择 bound，不因支持一种能力假定另一种。复制的固有方法和 panic 适配器经 UFCS 进入同一算法；公共 `const fn allocator` 仍可用于常量上下文。
+
+| 能力 | 实现及约束 |
+| --- | --- |
+| `AllocatorAware`、`TryCloneIn` | §4.3 的十个拥有型容器公开句柄；复制另需元素、键和值各自满足 `Clone`，不额外要求 `Ord`。目标可为短借用或 `&dyn Release` |
+| `TryClone` | 上述十个容器在 `A: Clone` 下返回 `ReserveError`；Rc/Arc 和两种 Weak 返回同一个 `RefCountError`，不克隆输入或重新分配 |
+| `NewIn`、`TryWithCapacityIn`、`TryReserve` | 九个有空态的容器可无分配构造。Vec、String、VecDeque 和 BinaryHeap 支持容量构造；前三种支持预留。String 的容量单位是字节 |
+| `TryPush<T>`、`TryPushFront<T>`、`TryPushBack<T>`、`TryInsertAt<T>` | 单项接受适用于 Vec、String（char）、BinaryHeap（`T: Ord`）；双端适用于 VecDeque、LinkedList。`try_insert_at` 仅按 Vec、VecDeque 的元素下标插入；字符边界和树键另有专用接口 |
+| `TryExtend<T>`、`TryFromIterIn` | Vec/String 借用迭代器追加；支持按值收集的还包括两树 Map/Set（`K: Ord`）。仅缺省构造方法 `try_from_iter` 需要 `A: Default` |
+| `TryNewIn<T,A>`、`TryDowngrade`、`TryUpgrade` | Box、Rc、Arc 失败返还 value 和原句柄；两种强弱句柄以关联类型互相约束，失效为 `Ok(None)`，不能与计数溢出合并。解包失败仍返还原 owner |
+| `TryFromBorrowedIn<B,A>` | str 和切片的拥有者用借用句柄构造，失败返还原句柄。自定义映射见 §11 |
+
+~~~rust
+use allocx_core::{Release, ReserveError, TryClone, TryCloneIn};
+
+fn duplicate<T: TryClone>(x: &T) -> Result<T, T::Error> {
+    <T as TryClone>::try_clone(x)
+}
+
+fn rebind<T: TryCloneIn, B: Release>(x: &T, b: B) -> Result<T::Cloned<B>, ReserveError> {
+    <T as TryCloneIn>::try_clone_in(x, b)
+}
+~~~
+
+`TryClone` 不要求 `Clone`。孤儿规则禁止为任意 `T: TryClone` 实现标准 `Clone`；反向 blanket 又会与启用 `panic-api` 的共享句柄冲突。需要显式策略时用门面 `PanicClone::new(x)`（仅该 feature 提供标准克隆），或用 `ViaClone::new(x)` 把已有 `Clone` 暴露成 `TryClone<Error = Infallible>`。适配器不实现 Deref，不替原类型实现任何 trait。用户元素或句柄的 `Clone` 仍可能 panic。
+
+嵌套可失败元素使用 `Vec::try_clone_with_in(target, copy)`，由回调显式选择内层分配域。外层预留失败返回 `CloneBuildError::Reserve`，不调用回调；回调返回错误时报告 `Element { index, cause }`，释放目标已初始化前缀。堆和树不能套用任意改变排序的回调。
+
+**从 0.1 迁移**：同形错误采用同一 Core 类型，旧路径只作重导出或类型别名。下游若曾为两个旧类型分别实现同一 trait，应合为一个实现或使用本地包装。
+
+| 旧入口或字段 | 0.2 行为 |
+| --- | --- |
+| 各包的 `PushError`、`InsertErrorKind`、`InsertError`、`RefCountError` | 统一到 Core 同名类型；`InsertErrorKind` 为非穷尽枚举 |
+| `String::try_push(char)` 的 `ReserveError` | 改为 `PushError<char>`，即 `StringPushError`。用 `into_value()` 或 `into_character()` 回收字符；明确放弃字符时才用 `.map_err(\|e\| e.error())` |
+| `BoxAllocError/Parts`、`SharedAllocError/Parts`、`CowBuildError` | 分别对应 `BuildError/BuildParts` 和 `BuildInError`；普通容量构造和显式域复制仍可消费目标句柄 |
+| Vec/String 的 `failed_value`、`failed_character` 字段与同名 accessor | `CollectParts.failed: Option<Item>`、`CollectError::failed() -> &Option<Item>`；初次预留失败为 `None`，未调用 `next` |
+| Map/Set 的 `map`、`set` 和 `key`/`value` | `partial` 和 `failed`；失败项必为 `(K,V)` 或 `K`，不包 Option。前缀保留第一个等价键，Map 用最后提交的值 |
+
+`TryFromIterIn::Error<I>` 实现 `RecoverBuild`。泛型调用方用 `into_parts()` 取出 `error`、`partial`、`failed` 和 `remaining`，可把 `failed` 转成 `Option<Item>` 并接回尾部，不能重放已提交的前缀。在 serde visitor 内仅将原因映射到反序列化器错误，不改变原生恢复协议。
 
 ## 5. `Box`
 
@@ -389,7 +416,7 @@ impl<A: Release> String<A> {
         -> Result<Self, StringFromUtf8Error<A>>;
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError>;
     pub fn try_push_str(&mut self, text: &str) -> Result<(), ReserveError>;
-    pub fn try_push(&mut self, ch: char) -> Result<(), ReserveError>;
+    pub fn try_push(&mut self, ch: char) -> Result<(), StringPushError>;
     pub fn pop(&mut self) -> Option<char>;
     pub fn remove(&mut self, byte_index: usize) -> Result<char, StringIndexError>;
     pub fn try_insert_str(&mut self, byte_index: usize, text: &str)
@@ -533,12 +560,14 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
 
 ~~~rust
 pub trait ToOwnedIn<A: Release> {
-    type Owned: Borrow<Self> + BorrowMut<Self>;
+    type Owned: TryFromBorrowedIn<Self, A>;
 
-    fn try_to_owned_in(&self, allocator: A) -> Result<Self::Owned, CowBuildError<A>>;
+    fn try_to_owned_in(&self, allocator: A) -> Result<Self::Owned, CowBuildError<A>> {
+        <Self::Owned as TryFromBorrowedIn<Self, A>>::try_from_borrowed_in(self, allocator)
+    }
 }
 
-pub enum Cow<'a, B: ?Sized, A: Release>
+pub enum Cow<'a, B: ?Sized, A: Release + ?Sized>
 where
     B: ToOwnedIn<&'a A>,
 {
@@ -547,12 +576,14 @@ where
 }
 ~~~
 
+`ToOwnedIn` 在 Cow 包内选择拥有类型；构造逻辑由拥有者实现 Core 的 `TryFromBorrowedIn`。自定义映射请把构造迁至本地拥有类型（必要时加新类型包装），并实现 `Borrow` 和 `BorrowMut`。
+
 `ToOwnedIn` 的 `str` 实现生成 `String<&A>`；`[T]` 实现要求 `T: Clone` 并生成 `Vec<T,&A>`。切片拥有化先分配目标容量，再以初始化 guard clone。若分配返回错误，`Cow` 仍是原借用态；若用户 `Clone` panic，目标 guard 清理已成功 clone 的前缀，原 `Cow` 仍然有效。
 
 ### 11.2 API
 
 ~~~rust
-impl<'a, B: ?Sized, A: Release> Cow<'a, B, A>
+impl<'a, B: ?Sized, A: Release + ?Sized> Cow<'a, B, A>
 where
     B: ToOwnedIn<&'a A>,
 {

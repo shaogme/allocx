@@ -5,9 +5,10 @@ use core::{
     ptr::{NonNull, drop_in_place, read},
 };
 
-use allocx_core::{AllocRequest, BlockGuard, Release, ReserveError};
-
-use crate::vec_deque::PushError;
+use allocx_core::{
+    AllocRequest, AllocatorAware, BlockGuard, NewIn, PushError, Release, ReserveError, TryClone,
+    TryCloneIn, TryPushBack, TryPushFront,
+};
 
 struct Node<T> {
     prev: Option<NonNull<Node<T>>>,
@@ -61,6 +62,48 @@ impl<A: Release> Drop for NodeReleaseGuard<'_, A> {
         // SAFETY: This guard owns the detached node's exact request. The payload has been moved or
         // its destructor is unwinding, so releasing this block cannot invalidate a live reference.
         unsafe { self.allocator.release(self.pointer, self.request) };
+    }
+}
+
+impl<T, A: Release> AllocatorAware for LinkedList<T, A> {
+    type Allocator = A;
+
+    fn allocator(&self) -> &A {
+        self.allocator()
+    }
+}
+
+impl<T: Clone, A: Release> TryCloneIn for LinkedList<T, A> {
+    type Cloned<B: Release> = LinkedList<T, B>;
+
+    fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
+        self.clone_storage_in(allocator)
+    }
+}
+
+impl<T: Clone, A: Release + Clone> TryClone for LinkedList<T, A> {
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        <Self as TryCloneIn>::try_clone_in(self, self.allocator().clone())
+    }
+}
+
+impl<T, A: Release> NewIn for LinkedList<T, A> {
+    fn new_in(allocator: A) -> Self {
+        Self::new_in(allocator)
+    }
+}
+
+impl<T, A: Release> TryPushBack<T> for LinkedList<T, A> {
+    fn try_push_back(&mut self, value: T) -> Result<(), PushError<T>> {
+        self.try_push_back(value)
+    }
+}
+
+impl<T, A: Release> TryPushFront<T> for LinkedList<T, A> {
+    fn try_push_front(&mut self, value: T) -> Result<(), PushError<T>> {
+        self.try_push_front(value)
     }
 }
 
@@ -218,6 +261,13 @@ impl<T, A: Release> LinkedList<T, A> {
     where
         T: Clone,
     {
+        <Self as TryCloneIn>::try_clone_in(self, allocator)
+    }
+
+    fn clone_storage_in<B: Release>(&self, allocator: B) -> Result<LinkedList<T, B>, ReserveError>
+    where
+        T: Clone,
+    {
         let mut clone = LinkedList::new_in(allocator);
         for value in self.iter() {
             if let Err(error) = clone.try_push_back(value.clone()) {
@@ -233,7 +283,7 @@ impl<T, A: Release> LinkedList<T, A> {
         T: Clone,
         A: Clone,
     {
-        self.try_clone_in(self.allocator.clone())
+        <Self as TryClone>::try_clone(self)
     }
 
     /// Drops all values while leaving the list empty and reusable.

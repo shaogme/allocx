@@ -10,31 +10,57 @@ use core::{
     slice,
 };
 
-use allocx_core::{Release, ReserveError};
+pub use allocx_core::PushError;
+use allocx_core::{
+    AllocatorAware, NewIn, Release, ReserveError, TryClone, TryCloneIn, TryPush, TryWithCapacityIn,
+};
 use allocx_vec::{IntoIter, Vec};
-
-/// A failed push that returns ownership of the input element.
-#[derive(Debug)]
-pub struct PushError<T> {
-    error: ReserveError,
-    value: T,
-}
-
-impl<T> PushError<T> {
-    /// Returns the fixed-size capacity error.
-    pub const fn error(&self) -> ReserveError {
-        self.error
-    }
-
-    /// Returns the element that was not inserted.
-    pub fn into_value(self) -> T {
-        self.value
-    }
-}
 
 /// A max binary heap backed by `allocx_vec::Vec`.
 pub struct BinaryHeap<T, A: Release> {
     values: Vec<T, A>,
+}
+
+impl<T, A: Release> AllocatorAware for BinaryHeap<T, A> {
+    type Allocator = A;
+
+    fn allocator(&self) -> &A {
+        self.allocator()
+    }
+}
+
+impl<T: Clone, A: Release> TryCloneIn for BinaryHeap<T, A> {
+    type Cloned<B: Release> = BinaryHeap<T, B>;
+
+    fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
+        self.clone_storage_in(allocator)
+    }
+}
+
+impl<T: Clone, A: Release + Clone> TryClone for BinaryHeap<T, A> {
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        <Self as TryCloneIn>::try_clone_in(self, self.allocator().clone())
+    }
+}
+
+impl<T, A: Release> NewIn for BinaryHeap<T, A> {
+    fn new_in(allocator: A) -> Self {
+        Self::new_in(allocator)
+    }
+}
+
+impl<T, A: Release> TryWithCapacityIn for BinaryHeap<T, A> {
+    fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
+        Self::try_with_capacity_in(capacity, allocator)
+    }
+}
+
+impl<T: Ord, A: Release> TryPush<T> for BinaryHeap<T, A> {
+    fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
+        self.try_push(value)
+    }
 }
 
 impl<T, A: Release> BinaryHeap<T, A> {
@@ -81,6 +107,13 @@ impl<T, A: Release> BinaryHeap<T, A> {
     where
         T: Clone,
     {
+        <Self as TryCloneIn>::try_clone_in(self, allocator)
+    }
+
+    fn clone_storage_in<B: Release>(&self, allocator: B) -> Result<BinaryHeap<T, B>, ReserveError>
+    where
+        T: Clone,
+    {
         Ok(BinaryHeap {
             values: self.values.try_clone_in(allocator)?,
         })
@@ -92,7 +125,7 @@ impl<T, A: Release> BinaryHeap<T, A> {
         T: Clone,
         A: Clone,
     {
-        self.try_clone_in(self.allocator().clone())
+        <Self as TryClone>::try_clone(self)
     }
 
     /// Drops all elements while retaining the backing allocation.
@@ -110,7 +143,7 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
     /// Inserts a value after calculating its complete sift-up path.
     pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
         if let Err(error) = self.values.try_reserve(1) {
-            return Err(PushError { error, value });
+            return Err(PushError::new(error, value));
         }
         let mut destination = self.len();
         while destination > 0 {
@@ -124,12 +157,7 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
             destination = parent;
         }
         let original_len = self.len();
-        if let Err(error) = self.values.try_push(value) {
-            return Err(PushError {
-                error: error.error(),
-                value: error.into_value(),
-            });
-        }
+        self.values.try_push(value)?;
         let values = self.values.as_mut_slice();
         let mut current = original_len;
         while current > destination {

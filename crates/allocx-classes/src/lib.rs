@@ -13,10 +13,7 @@ use allocx_core::{
     Release, ResizeRange,
 };
 
-/// A release backend that can contribute a subtree to a size-class inspection.
-pub trait InspectableRelease: Release + Inspect {}
-
-impl<A: Release + Inspect + ?Sized> InspectableRelease for A {}
+pub use allocx_core::InspectableRelease;
 
 /// An allocation backend and the requests it can serve.
 pub struct SizeClass<'a, A: Release + ?Sized = dyn Release> {

@@ -2,8 +2,16 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![doc = include_str!("../../../docs/safety/core-allocation-contracts.md")]
 
+mod capabilities;
 mod contracts;
 mod ownership;
+mod recovery;
+
+pub use capabilities::{
+    AllocatorAware, InspectableRelease, NewIn, TryClone, TryCloneIn, TryDowngrade, TryExtend,
+    TryFromBorrowedIn, TryFromIterIn, TryInsertAt, TryNewIn, TryPush, TryPushBack, TryPushFront,
+    TryReserve, TryUpgrade, TryWithCapacityIn, ViaClone,
+};
 
 pub use contracts::{
     AllocError, AllocErrorKind, AllocRequest, AllocRequestError, Allocate, BackendDomain,
@@ -14,3 +22,8 @@ pub use contracts::{
 };
 
 pub use ownership::{BlockGuard, InitGuard, RawBuffer};
+
+pub use recovery::{
+    BuildError, BuildInError, BuildParts, CloneBuildError, CollectError, CollectParts, InsertError,
+    InsertErrorKind, PushError, RecoverBuild, RefCountError,
+};

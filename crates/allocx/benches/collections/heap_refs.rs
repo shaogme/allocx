@@ -9,7 +9,10 @@ use std::{
 };
 
 use allocx::{
-    arc::Arc as AllocxArc, binary_heap::BinaryHeap as AllocxHeap, core::Release, rc::Rc as AllocxRc,
+    arc::Arc as AllocxArc,
+    binary_heap::BinaryHeap as AllocxHeap,
+    core::{Release, TryClone},
+    rc::Rc as AllocxRc,
 };
 
 use crate::{
@@ -252,7 +255,7 @@ fn allocx_rc_clone(count: usize) -> u128 {
     let owner = AllocxRc::try_new_in(17_u64, SystemAllocator::new()).expect("Rc owner");
     let start = Instant::now();
     for _ in 0..count {
-        let clone = owner.try_clone().expect("Rc strong clone");
+        let clone = TryClone::try_clone(&owner).expect("Rc strong clone");
         black_box(&clone);
         drop(clone);
     }
@@ -304,7 +307,7 @@ fn allocx_rc_weak_clone(count: usize) -> u128 {
     let weak = owner.try_downgrade().expect("Rc weak setup");
     let start = Instant::now();
     for _ in 0..count {
-        black_box(weak.try_clone().expect("Rc weak clone"));
+        black_box(TryClone::try_clone(&weak).expect("Rc weak clone"));
     }
     start.elapsed().as_nanos()
 }
@@ -360,7 +363,7 @@ fn allocx_arc_try_clone(count: usize) -> u128 {
     let owner = AllocxArc::try_new_in(17_u64, SystemAllocator::new()).expect("Arc owner");
     let start = Instant::now();
     for _ in 0..count {
-        let clone = owner.try_clone().expect("Arc strong clone");
+        let clone = TryClone::try_clone(&owner).expect("Arc strong clone");
         black_box(&clone);
         drop(clone);
     }
@@ -412,7 +415,7 @@ fn allocx_arc_weak_clone(count: usize) -> u128 {
     let weak = owner.try_downgrade().expect("Arc weak setup");
     let start = Instant::now();
     for _ in 0..count {
-        black_box(weak.try_clone().expect("Arc weak clone"));
+        black_box(TryClone::try_clone(&weak).expect("Arc weak clone"));
     }
     start.elapsed().as_nanos()
 }
@@ -474,13 +477,13 @@ fn allocx_arc_concurrent(workers: usize, iterations: usize, end_to_end: bool) ->
         let start_barrier = StdArc::new(Barrier::new(workers + 1));
         let finish_barrier = StdArc::new(Barrier::new(workers + 1));
         for _ in 0..workers {
-            let worker_owner = owner.try_clone().expect("Arc worker owner");
+            let worker_owner = TryClone::try_clone(&owner).expect("Arc worker owner");
             let worker_start = StdArc::clone(&start_barrier);
             let worker_finish = StdArc::clone(&finish_barrier);
             scope.spawn(move || {
                 worker_start.wait();
                 for _ in 0..iterations {
-                    let clone = worker_owner.try_clone().expect("Arc concurrent clone");
+                    let clone = TryClone::try_clone(&worker_owner).expect("Arc concurrent clone");
                     black_box(&clone);
                     drop(clone);
                 }

@@ -6,7 +6,7 @@ use std::{
 };
 
 use allocx::{
-    core::Release,
+    core::{Release, TryClone},
     deque::{LinkedList as AllocxLinkedList, VecDeque as AllocxDeque},
     vec::Vec as AllocxVec,
 };
@@ -332,7 +332,7 @@ fn allocx_vec_clone(data: &[u32]) -> u128 {
         source.try_push(*value).expect("Vec clone setup");
     }
     let start = Instant::now();
-    black_box(source.try_clone().expect("Vec clone"));
+    black_box(TryClone::try_clone(&source).expect("Vec clone"));
     start.elapsed().as_nanos()
 }
 

@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "allocx-btree"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-btree-panic-api-disabled-compile-fail"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocx-btree",
  "allocx-core",
@@ -19,4 +19,4 @@ dependencies = [
 
 [[package]]
 name = "allocx-core"
-version = "0.1.0"
+version = "0.2.0"
