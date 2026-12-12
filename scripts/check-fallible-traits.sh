@@ -27,7 +27,7 @@ reject() {
 
 check
 check --no-default-features --features panic-api
-for feature in vec string box binary-heap deque cow rc arc btree bplus; do
+for feature in vec string box binary-heap deque cow rc arc btree bplus hash hash-tpht hash-simd hash-diagnostics; do
     check --no-default-features --features "$feature"
     check --no-default-features --features "$feature,panic-api"
 done
@@ -38,7 +38,7 @@ check --example arc_without_atomics --features arc
 check --all-features --target "$target"
 
 panic_tree=$(cargo tree --locked --manifest-path "$manifest" --features panic-api -e normal,features)
-if printf '%s\n' "$panic_tree" | rg 'allocx-(vec|string|box|deque|binary-heap|btree|bplus|cow|rc|arc) v'; then
+if printf '%s\n' "$panic_tree" | rg 'allocx-(vec|string|box|deque|binary-heap|btree|bplus|hash|cow|rc|arc) v'; then
     echo "panic-api pulled an optional collection into the dependency graph" >&2
     exit 1
 fi

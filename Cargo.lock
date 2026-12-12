@@ -28,6 +28,7 @@ dependencies = [
  "allocx-core",
  "allocx-cow",
  "allocx-deque",
+ "allocx-hash",
  "allocx-numa",
  "allocx-quota",
  "allocx-rc",
@@ -156,6 +157,21 @@ dependencies = [
  "allocx-buffer",
  "allocx-core",
  "allocx-testkit",
+]
+
+[[package]]
+name = "allocx-hash"
+version = "0.2.0"
+dependencies = [
+ "allocx-arena",
+ "allocx-buddy",
+ "allocx-buffer",
+ "allocx-core",
+ "allocx-quota",
+ "allocx-stats",
+ "allocx-string",
+ "allocx-testkit",
+ "allocx-vec",
 ]
 
 [[package]]

@@ -7,6 +7,7 @@
 use core::{
     borrow::{Borrow, BorrowMut},
     fmt::{self, Display, Formatter},
+    hash::{Hash, Hasher},
     ops::{Deref, DerefMut},
     str::{self, Utf8Error, from_utf8_unchecked, from_utf8_unchecked_mut},
 };
@@ -399,6 +400,20 @@ impl<A: Release> String<A> {
 impl<A: Release> AsRef<str> for String<A> {
     fn as_ref(&self) -> &str {
         self.as_str()
+    }
+}
+
+impl<A: Release, B: Release> PartialEq<String<B>> for String<A> {
+    fn eq(&self, other: &String<B>) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl<A: Release> Eq for String<A> {}
+
+impl<A: Release> Hash for String<A> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
     }
 }
 

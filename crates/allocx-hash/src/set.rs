@@ -1,0 +1,431 @@
+use core::{
+    borrow::Borrow,
+    fmt,
+    hash::{BuildHasher, Hash},
+    iter::FusedIterator,
+};
+
+use allocx_core::{
+    AllocatorAware, BuildError, CollectError, PushError, Release, ReserveError, TryClone,
+    TryCloneIn, TryExtend, TryReserve,
+};
+
+use crate::{
+    backend::{Backend, Cursor, Swiss},
+    iter::{IntoIter, Keys},
+    map::{HashMap, InsertOutcome},
+};
+
+#[cfg(feature = "diagnostics")]
+use crate::backend::{Diagnostics, Probe};
+
+/// A set built on the map's zero-sized value path.
+pub struct HashSet<K, A: Release, S, B: Backend<K> = Swiss> {
+    map: HashMap<K, (), A, S, B>,
+}
+
+/// Result of a successful set insertion.
+#[derive(Debug, Eq, PartialEq)]
+pub enum SetInsertOutcome<K> {
+    /// The set now owns the input.
+    Inserted,
+    /// An equivalent key was already present. Returns the unconsumed input.
+    AlreadyPresent(K),
+}
+
+/// A lazy consuming filter. Dropping it leaves unvisited entries alone.
+pub struct SetExtractIf<'a, K, A: Release, S, F, B: Backend<K> = Swiss> {
+    map: &'a mut HashMap<K, (), A, S, B>,
+    cursor: Cursor,
+    predicate: F,
+}
+
+/// An owning set iterator, which releases unvisited keys on drop.
+pub struct SetIntoIter<K, A: Release, B: Backend<K> = Swiss>(IntoIter<K, (), A, B>);
+
+/// An insertion failure returning the rejected input.
+pub type SetInsertError<K> = PushError<K>;
+/// A shared iterator over live keys in unspecified order.
+pub type SetIter<'a, K> = Keys<'a, K, ()>;
+/// The partial set, rejected item and remaining iterator on construction failure.
+pub type SetTryFromIterError<I, K, A, S, B = Swiss> = CollectError<HashSet<K, A, S, B>, K, I>;
+
+impl<K, A: Release, S, B: Backend<K>> HashSet<K, A, S, B> {
+    /// Creates an empty set without allocating.
+    pub fn with_hasher_in(builder: S, allocator: A) -> Self
+    where
+        S: BuildHasher,
+    {
+        Self {
+            map: HashMap::with_hasher_in(builder, allocator),
+        }
+    }
+
+    /// Reserves for n distinct entries or recovers both original handles.
+    pub fn try_with_capacity_and_hasher_in(
+        n: usize,
+        builder: S,
+        allocator: A,
+    ) -> Result<Self, BuildError<S, A>>
+    where
+        S: BuildHasher,
+    {
+        HashMap::try_with_capacity_and_hasher_in(n, builder, allocator).map(|map| Self { map })
+    }
+
+    /// Borrows the actual allocator handle.
+    pub fn allocator(&self) -> &A {
+        self.map.allocator()
+    }
+
+    /// Borrows the set's hash builder.
+    pub fn hasher(&self) -> &S {
+        self.map.hasher()
+    }
+
+    /// Number of distinct keys.
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// Whether the set is empty.
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Guaranteed total size for consecutive insertions without table allocation.
+    pub fn capacity(&self) -> usize {
+        self.map.capacity()
+    }
+
+    /// Drops all keys, retaining the allocation on normal return.
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    /// Borrows the stored keys.
+    pub fn iter(&self) -> SetIter<'_, K> {
+        self.map.keys()
+    }
+
+    /// Lazily removes entries matching the given predicate.
+    pub fn extract_if<F: FnMut(&K) -> bool>(
+        &mut self,
+        predicate: F,
+    ) -> SetExtractIf<'_, K, A, S, F, B> {
+        SetExtractIf {
+            map: &mut self.map,
+            cursor: Cursor::default(),
+            predicate,
+        }
+    }
+
+    /// Keeps only matching entries without allocating.
+    pub fn retain(&mut self, mut predicate: impl FnMut(&K) -> bool) {
+        self.map.retain(|k, _| predicate(k));
+    }
+
+    /// Replays one lookup without changing the table, recording logical work.
+    #[cfg(feature = "diagnostics")]
+    pub fn probe<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Probe
+    where
+        K: Borrow<Q>,
+        S: BuildHasher,
+    {
+        self.map.probe(key)
+    }
+
+    /// Returns a structural snapshot, possibly traversing all chains.
+    #[cfg(feature = "diagnostics")]
+    pub fn diagnostics(&self) -> Diagnostics {
+        self.map.diagnostics()
+    }
+}
+
+impl<K, A: Release, S: BuildHasher, B: Backend<K>> HashSet<K, A, S, B> {
+    /// Borrows the original key matching a borrowed view.
+    pub fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&K>
+    where
+        K: Borrow<Q>,
+    {
+        self.map.get_key_value(key).map(|(k, _)| k)
+    }
+
+    /// Tests for a matching key.
+    pub fn contains<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+    {
+        self.map.contains_key(key)
+    }
+
+    /// Removes the stored key and returns it, if present.
+    pub fn take<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<K>
+    where
+        K: Borrow<Q>,
+    {
+        self.map.remove_entry(key).map(|(k, _)| k)
+    }
+
+    /// Removes and drops a matching key.
+    pub fn remove<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+    {
+        self.take(key).is_some()
+    }
+
+    /// Reserves enough space for additional fresh keys.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError>
+    where
+        K: Hash,
+    {
+        self.map.try_reserve(additional)
+    }
+
+    /// Rebuilds in the smallest supported geometry, releasing empty storage.
+    pub fn try_shrink_to_fit(&mut self) -> Result<(), ReserveError>
+    where
+        K: Hash,
+    {
+        self.map.try_shrink_to_fit()
+    }
+
+    /// Copies into the requested domain with a cloned builder.
+    pub fn try_clone_in<D: Release>(
+        &self,
+        allocator: D,
+    ) -> Result<HashSet<K, D, S, B>, ReserveError>
+    where
+        K: Hash + Clone,
+        S: Clone,
+    {
+        self.map.try_clone_in(allocator).map(|map| HashSet { map })
+    }
+
+    /// Copies into a clone of the current allocator handle.
+    pub fn try_clone(&self) -> Result<Self, ReserveError>
+    where
+        K: Hash + Clone,
+        S: Clone,
+        A: Clone,
+    {
+        self.try_clone_in(self.allocator().clone())
+    }
+}
+
+impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>> HashSet<K, A, S, B> {
+    /// Returns an equivalent input key untouched, or adopts a fresh one.
+    pub fn try_insert(&mut self, key: K) -> Result<SetInsertOutcome<K>, SetInsertError<K>> {
+        match self.map.try_insert(key, ()) {
+            Ok(InsertOutcome::Inserted) => Ok(SetInsertOutcome::Inserted),
+            Ok(InsertOutcome::Replaced { unused_key, .. }) => {
+                Ok(SetInsertOutcome::AlreadyPresent(unused_key))
+            }
+            Err(e) => Err(PushError::new(e.error(), e.into_inputs().0)),
+        }
+    }
+
+    /// Commits a prefix; the caller keeps the remaining iterator.
+    pub fn try_extend<I: Iterator<Item = K>>(&mut self, input: &mut I) -> Result<(), PushError<K>> {
+        for key in input {
+            self.try_insert(key)?;
+        }
+        Ok(())
+    }
+
+    /// On failure returns the prefix, rejected item and remaining iterator.
+    pub fn try_from_iter_with_hasher_in<I: IntoIterator<Item = K>>(
+        input: I,
+        builder: S,
+        allocator: A,
+    ) -> Result<Self, SetTryFromIterError<I::IntoIter, K, A, S, B>> {
+        let mut set = Self::with_hasher_in(builder, allocator);
+        let mut remaining = input.into_iter();
+        if let Err(e) = set.try_extend(&mut remaining) {
+            return Err(CollectError::new(e.error(), set, e.into_value(), remaining));
+        }
+        Ok(set)
+    }
+
+    /// Iterates the stored left keys present in both sets.
+    pub fn intersection<'a, D: Release, T: BuildHasher, C: Backend<K>>(
+        &'a self,
+        other: &'a HashSet<K, D, T, C>,
+    ) -> impl Iterator<Item = &'a K> + 'a {
+        self.iter().filter(move |&k| other.contains(k))
+    }
+
+    /// Iterates left keys not present in the right set.
+    pub fn difference<'a, D: Release, T: BuildHasher, C: Backend<K>>(
+        &'a self,
+        other: &'a HashSet<K, D, T, C>,
+    ) -> impl Iterator<Item = &'a K> + 'a {
+        self.iter().filter(move |&k| !other.contains(k))
+    }
+
+    /// Iterates the union, preferring left keys.
+    pub fn union<'a, D: Release, T: BuildHasher, C: Backend<K>>(
+        &'a self,
+        other: &'a HashSet<K, D, T, C>,
+    ) -> impl Iterator<Item = &'a K> + 'a {
+        self.iter().chain(other.difference(self))
+    }
+
+    /// Iterates keys in exactly one set.
+    pub fn symmetric_difference<'a, D: Release, T: BuildHasher, C: Backend<K>>(
+        &'a self,
+        other: &'a HashSet<K, D, T, C>,
+    ) -> impl Iterator<Item = &'a K> + 'a {
+        self.difference(other).chain(other.difference(self))
+    }
+
+    /// Checks if all left keys are present in the right set.
+    pub fn is_subset<D: Release, T: BuildHasher, C: Backend<K>>(
+        &self,
+        other: &HashSet<K, D, T, C>,
+    ) -> bool {
+        self.len() <= other.len() && self.iter().all(|k| other.contains(k))
+    }
+
+    /// Checks whether no key occurs in both sets.
+    pub fn is_disjoint<D: Release, T: BuildHasher, C: Backend<K>>(
+        &self,
+        other: &HashSet<K, D, T, C>,
+    ) -> bool {
+        self.intersection(other).next().is_none()
+    }
+
+    /// Panics on resource failure.
+    #[cfg(feature = "panic-api")]
+    pub fn insert(&mut self, key: K) -> SetInsertOutcome<K> {
+        self.try_insert(key)
+            .unwrap_or_else(|_| panic!("hash set insertion failed"))
+    }
+}
+
+impl<K, A: Release, S, B: Backend<K>> AllocatorAware for HashSet<K, A, S, B> {
+    type Allocator = A;
+
+    fn allocator(&self) -> &A {
+        self.allocator()
+    }
+}
+
+impl<K: Hash, A: Release, S: BuildHasher, B: Backend<K>> TryReserve for HashSet<K, A, S, B> {
+    fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
+        self.try_reserve(additional)
+    }
+}
+
+impl<K: Clone + Hash, A: Release, S: BuildHasher + Clone, B: Backend<K>> TryCloneIn
+    for HashSet<K, A, S, B>
+{
+    type Cloned<D: Release> = HashSet<K, D, S, B>;
+
+    fn try_clone_in<D: Release>(&self, allocator: D) -> Result<Self::Cloned<D>, ReserveError> {
+        self.try_clone_in(allocator)
+    }
+}
+
+impl<K: Clone + Hash, A: Release + Clone, S: BuildHasher + Clone, B: Backend<K>> TryClone
+    for HashSet<K, A, S, B>
+{
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, ReserveError> {
+        self.try_clone()
+    }
+}
+
+impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>> TryExtend<K> for HashSet<K, A, S, B> {
+    fn try_extend<I: Iterator<Item = K>>(&mut self, input: &mut I) -> Result<(), PushError<K>> {
+        self.try_extend(input)
+    }
+}
+
+impl<K, A: Release, S, B: Backend<K>> IntoIterator for HashSet<K, A, S, B> {
+    type Item = K;
+    type IntoIter = SetIntoIter<K, A, B>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        SetIntoIter(self.map.into_iter())
+    }
+}
+
+impl<'a, K, A: Release, S, B: Backend<K>> IntoIterator for &'a HashSet<K, A, S, B> {
+    type Item = &'a K;
+    type IntoIter = SetIter<'a, K>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<K, A: Release, B: Backend<K>> Iterator for SetIntoIter<K, A, B> {
+    type Item = K;
+
+    fn next(&mut self) -> Option<K> {
+        self.0.next().map(|(k, _)| k)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<K, A: Release, B: Backend<K>> ExactSizeIterator for SetIntoIter<K, A, B> {}
+
+impl<K, A: Release, B: Backend<K>> FusedIterator for SetIntoIter<K, A, B> {}
+
+impl<K, A: Release, S, F: FnMut(&K) -> bool, B: Backend<K>> Iterator
+    for SetExtractIf<'_, K, A, S, F, B>
+{
+    type Item = K;
+
+    fn next(&mut self) -> Option<K> {
+        self.map
+            .extract_next(&mut self.cursor, |k, _| (self.predicate)(k))
+            .map(|(k, _)| k)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.map.len()))
+    }
+}
+
+impl<K, A: Release, S, F: FnMut(&K) -> bool, B: Backend<K>> FusedIterator
+    for SetExtractIf<'_, K, A, S, F, B>
+{
+}
+
+impl<K: fmt::Debug, A: Release, S, B: Backend<K>> fmt::Debug for HashSet<K, A, S, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self).finish()
+    }
+}
+
+impl<
+    K: Hash + Eq,
+    A: Release,
+    S: BuildHasher,
+    B: Backend<K>,
+    D: Release,
+    T: BuildHasher,
+    C: Backend<K>,
+> PartialEq<HashSet<K, D, T, C>> for HashSet<K, A, S, B>
+{
+    fn eq(&self, other: &HashSet<K, D, T, C>) -> bool {
+        self.len() == other.len() && self.is_subset(other)
+    }
+}
+
+impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>> Eq for HashSet<K, A, S, B> {}
+
+#[cfg(feature = "panic-api")]
+impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>> Extend<K> for HashSet<K, A, S, B> {
+    fn extend<I: IntoIterator<Item = K>>(&mut self, input: I) {
+        self.try_extend(&mut input.into_iter())
+            .unwrap_or_else(|_| panic!("hash set extension failed"));
+    }
+}

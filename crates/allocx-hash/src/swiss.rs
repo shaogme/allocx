@@ -1,0 +1,193 @@
+use crate::backend::{Cursor, Hit, Query, Search};
+
+#[cfg(all(
+    feature = "simd",
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(miri)
+))]
+use core::arch::x86_64::{_mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8};
+
+const WIDTH: usize = 16;
+const EMPTY: u8 = 0xff;
+const DELETED: u8 = 0x80;
+
+pub(crate) struct Groups;
+
+struct Masks {
+    matches: u16,
+    empty: u16,
+    deleted: u16,
+}
+
+impl Masks {
+    #[cfg(any(
+        test,
+        not(all(
+            feature = "simd",
+            target_arch = "x86_64",
+            target_feature = "sse2",
+            not(miri)
+        ))
+    ))]
+    fn scalar(bytes: &[u8], tag: u8) -> Self {
+        let mut matches = 0;
+        let mut empty = 0;
+        let mut deleted = 0;
+        for (i, &byte) in bytes.iter().enumerate() {
+            matches |= u16::from(byte == tag) << i;
+            empty |= u16::from(byte == EMPTY) << i;
+            deleted |= u16::from(byte == DELETED) << i;
+        }
+        Self {
+            matches,
+            empty,
+            deleted,
+        }
+    }
+
+    #[cfg(all(
+        feature = "simd",
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        not(miri)
+    ))]
+    fn read(bytes: &[u8], tag: u8) -> Self {
+        assert_eq!(bytes.len(), WIDTH);
+        // SAFETY: Fixed, complete unaligned group, with SSE2 enabled for this target.
+        unsafe {
+            let data = _mm_loadu_si128(bytes.as_ptr().cast());
+            let mask = |byte: u8| {
+                _mm_movemask_epi8(_mm_cmpeq_epi8(data, _mm_set1_epi8(byte as i8))) as u16
+            };
+            Self {
+                matches: mask(tag),
+                empty: mask(EMPTY),
+                deleted: mask(DELETED),
+            }
+        }
+    }
+
+    #[cfg(not(all(
+        feature = "simd",
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        not(miri)
+    )))]
+    fn read(bytes: &[u8], tag: u8) -> Self {
+        Self::scalar(bytes, tag)
+    }
+}
+
+impl Groups {
+    pub(crate) fn reset(ctrl: &mut [u8]) {
+        ctrl.fill(EMPTY);
+    }
+
+    pub(crate) fn occupancy(ctrl: &[u8]) -> impl Iterator<Item = bool> + Clone {
+        ctrl.iter().map(|&byte| byte < DELETED)
+    }
+
+    pub(crate) fn live(ctrl: &[u8], slot: usize) -> bool {
+        ctrl[slot] < DELETED
+    }
+
+    pub(crate) fn reuses(ctrl: &[u8], slot: usize) -> bool {
+        ctrl[slot] == DELETED
+    }
+
+    fn tag(hash: u64) -> u8 {
+        (hash >> 57) as u8
+    }
+
+    pub(crate) fn find(
+        ctrl: &[u8],
+        hash: u64,
+        mut query: Query<'_, impl FnMut(usize) -> bool>,
+    ) -> Search {
+        let count = ctrl.len() / WIDTH;
+        let mask = count - 1;
+        let mut group = hash as usize & mask;
+        let mut free = None;
+        for step in 1..=count {
+            query.group();
+            let start = group * WIDTH;
+            let bits = Masks::read(&ctrl[start..start + WIDTH], Self::tag(hash));
+            let mut matches = bits.matches;
+            while matches != 0 {
+                let slot = start + matches.trailing_zeros() as usize;
+                if query.eq(slot) {
+                    return Search::Occupied(Hit {
+                        slot,
+                        #[cfg(feature = "tpht-chained")]
+                        edge: 0,
+                    });
+                }
+                matches &= matches - 1;
+            }
+            if free.is_none() && bits.deleted != 0 {
+                free = Some(start + bits.deleted.trailing_zeros() as usize);
+            }
+            // An empty *group* ends the search only after all tag matches were checked.
+            if bits.empty != 0 {
+                return Search::Vacant(
+                    free.unwrap_or(start + bits.empty.trailing_zeros() as usize),
+                );
+            }
+            group = (group + step) & mask;
+        }
+        // A corrupt table must not cause an unbounded probe or a write over live data.
+        panic!("Swiss occupancy invariant violated")
+    }
+
+    pub(crate) fn place(ctrl: &mut [u8], slot: usize, hash: u64, deleted: &mut usize) {
+        if ctrl[slot] == DELETED {
+            *deleted -= 1;
+        }
+        ctrl[slot] = Self::tag(hash);
+    }
+
+    pub(crate) fn erase(ctrl: &mut [u8], slot: usize, deleted: &mut usize) {
+        let start = slot & !(WIDTH - 1);
+        // Fixed group boundaries: a group containing EMPTY has never been full
+        // since the last rebuild. No lookup relies on probing beyond it.
+        if ctrl[start..start + WIDTH].contains(&EMPTY) {
+            ctrl[slot] = EMPTY;
+        } else {
+            ctrl[slot] = DELETED;
+            *deleted += 1;
+        }
+    }
+
+    pub(crate) fn scan(ctrl: &[u8], cursor: &mut Cursor) -> Option<Hit> {
+        let slot = (cursor.slot..ctrl.len()).find(|&i| Self::live(ctrl, i))?;
+        cursor.slot = slot + 1;
+        Some(Hit {
+            slot,
+            #[cfg(feature = "tpht-chained")]
+            edge: 0,
+        })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn transposed_group_masks_match_scalar() {
+    for step in 0..256 {
+        let mut bytes = [0u8; WIDTH];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = match (step + i * 7) % 5 {
+                0 => EMPTY,
+                1 => DELETED,
+                _ => ((step * i) % 128) as u8,
+            };
+        }
+        for tag in 0..128 {
+            let got = Masks::read(&bytes, tag);
+            let want = Masks::scalar(&bytes, tag);
+            assert_eq!(got.matches, want.matches);
+            assert_eq!(got.empty, want.empty);
+            assert_eq!(got.deleted, want.deleted);
+        }
+    }
+}

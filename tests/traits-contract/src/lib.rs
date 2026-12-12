@@ -16,6 +16,16 @@ use ax::vec::Vec;
 #[cfg(feature = "panic-api")]
 use ax::PanicClone;
 
+#[cfg(feature = "hash")]
+use ax::hash::{HashMap, HashSet};
+#[cfg(feature = "hash")]
+use core::hash::BuildHasher;
+#[cfg(feature = "hash")]
+use kernel::{TryExtend, TryReserve};
+
+#[cfg(feature = "hash-tpht")]
+use ax::hash::ChainedMap;
+
 pub struct Local(u8);
 
 pub struct Failure;
@@ -94,4 +104,27 @@ impl<'a, A: Release> ToOwnedIn<&'a A> for View {
 pub fn own<'a, A: Release>(view: &'a View, handle: &'a A) -> Result<&'a A, BuildInError<&'a A>> {
     let mut value = Cow::borrowed(view, handle);
     Ok(value.try_to_mut()?.handle)
+}
+
+#[cfg(feature = "hash")]
+pub fn hash_contract<'a, A: Release, S: BuildHasher + Clone>(
+    builder: S,
+    source: A,
+    target: &'a dyn Release,
+) -> Result<HashSet<u32, &'a dyn Release, S>, ReserveError> {
+    let mut map = HashMap::<u32, u32, _, _>::with_hasher_in(builder.clone(), source);
+    TryReserve::try_reserve(&mut map, 3)?;
+    TryExtend::try_extend(&mut map, &mut [(1, 1), (2, 3)].into_iter()).map_err(|e| e.error())?;
+    let _copy = rebind(&map, target)?;
+    let mut set = HashSet::<u32, _, _>::with_hasher_in(builder, target);
+    set.try_insert(2).map_err(|e| e.error())?;
+    duplicate(&set)
+}
+
+#[cfg(feature = "hash-tpht")]
+pub fn hash_chain<A: Release, S: BuildHasher>(builder: S, alloc: A) -> Result<(), ReserveError> {
+    let mut map = ChainedMap::<u64, u64, _, _>::with_hasher_in(builder, alloc);
+    map.try_insert(4, 5).map_err(|e| e.error())?;
+    let _removed = map.remove(&4);
+    Ok(())
 }

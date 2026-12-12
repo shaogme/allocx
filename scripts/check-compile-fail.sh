@@ -208,3 +208,26 @@ if ! rg -q 'no `composition` in the root' "$diagnostic_file"; then
     echo "composition unexpectedly appeared in the default facade" >&2
     exit 1
 fi
+
+if cargo check --quiet --locked --manifest-path tests/compile-fail/hash-contract/Cargo.toml 2>"$diagnostic_file"; then
+    echo "hash contracts unexpectedly compiled" >&2
+    exit 1
+fi
+for marker in 'lifetime may not live long enough' 'no method named `insert`'; do
+    if ! rg -qF "$marker" "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "missing hash contract failure: $marker" >&2
+        exit 1
+    fi
+done
+while read -r assertion; do
+    case "$assertion" in
+        assert_*::*)
+            if ! rg -qF "$assertion" "$diagnostic_file"; then
+                cat "$diagnostic_file" >&2
+                echo "hash unexpectedly accepted $assertion" >&2
+                exit 1
+            fi
+            ;;
+    esac
+done < tests/compile-fail/hash-contract/src/main.rs

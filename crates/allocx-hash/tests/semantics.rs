@@ -1,0 +1,330 @@
+use std::{
+    alloc::Layout,
+    collections::{BTreeMap, BTreeSet},
+    hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher},
+    mem::MaybeUninit,
+    num::NonZeroUsize,
+};
+
+use allocx_arena::Arena;
+use allocx_buffer::BufferSource;
+use allocx_core::{
+    AllocRequest, Release, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryReserve,
+};
+use allocx_hash::{Backend, Entry, HashMap, HashSet, InsertOutcome, SetInsertOutcome, Swiss};
+use allocx_string::String as Owned;
+use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
+use allocx_vec::Vec as Array;
+
+#[cfg(feature = "tpht-chained")]
+use allocx_hash::TphtChained;
+
+type Builder = BuildHasherDefault<DefaultHasher>;
+
+#[derive(Clone, Default)]
+struct Constant;
+
+impl Hasher for Constant {
+    fn finish(&self) -> u64 {
+        3
+    }
+
+    fn write(&mut self, _: &[u8]) {}
+}
+
+fn allocator() -> ModelAllocator {
+    ModelAllocator::new(ModelConfig {
+        region_bytes: if cfg!(miri) { 65536 } else { 1 << 20 },
+        max_alignment: 4096,
+        max_metadata_records: 24,
+    })
+    .expect("model")
+}
+
+fn compare<B: Backend<u64>>() {
+    let a = allocator();
+    let mut m = HashMap::<u64, u64, _, _, B>::with_hasher_in(Builder::default(), &a);
+    let mut s = HashSet::<u64, _, _, B>::with_hasher_in(Builder::default(), &a);
+    let mut reference = BTreeMap::new();
+    let mut x = 123u64;
+    for i in 0..if cfg!(miri) { 65 } else { 20_000 } {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let k = (x >> 32) % 911;
+        match x % 8 {
+            0..=3 => {
+                let old = reference.insert(k, i);
+                assert_eq!(
+                    m.try_insert(k, i).expect("put"),
+                    old.map_or(InsertOutcome::Inserted, |v| InsertOutcome::Replaced {
+                        unused_key: k,
+                        old_value: v
+                    })
+                );
+                assert_eq!(
+                    s.try_insert(k).expect("add"),
+                    if old.is_some() {
+                        SetInsertOutcome::AlreadyPresent(k)
+                    } else {
+                        SetInsertOutcome::Inserted
+                    }
+                );
+            }
+            4 | 5 => {
+                let old = reference.remove(&k);
+                assert_eq!(m.remove_entry(&k), old.map(|v| (k, v)));
+                assert_eq!(s.take(&k), old.map(|_| k));
+            }
+            6 => {
+                if let Some(v) = m.get_mut(&k) {
+                    *v ^= i;
+                }
+                if let Some(v) = reference.get_mut(&k) {
+                    *v ^= i;
+                }
+            }
+            _ => {
+                assert_eq!(m.get(&k), reference.get(&k));
+                assert_eq!(s.get(&k), reference.get_key_value(&k).map(|(k, _)| k));
+            }
+        }
+        assert_eq!(m.len(), reference.len());
+        assert_eq!(s.len(), reference.len());
+        assert!(m.len() <= m.capacity() && s.len() <= s.capacity());
+        if i % 511 == 510 {
+            m.try_shrink_to_fit().expect("shrink");
+            s.try_shrink_to_fit().expect("shrink");
+            m.try_reserve(257).expect("reserve");
+            for (k, v) in &reference {
+                assert_eq!(m.get(k), Some(v));
+                assert!(s.contains(k));
+            }
+        }
+    }
+    let dst = allocator();
+    let handle: &dyn Release = &dst;
+    let copy = TryCloneIn::try_clone_in(&m, handle).expect("rebind map");
+    let keys = TryCloneIn::try_clone_in(&s, handle).expect("rebind set");
+    assert_eq!(m, copy);
+    assert_eq!(s, keys);
+    assert_eq!(TryClone::try_clone(&m).expect("copy"), copy);
+    assert_eq!(TryClone::try_clone(&s).expect("copy"), keys);
+    assert_eq!(m.into_iter().collect::<BTreeMap<_, _>>(), reference);
+    assert_eq!(
+        s.into_iter().collect::<BTreeSet<_>>(),
+        reference.into_keys().collect()
+    );
+    assert_eq!(a.inspect_stats().live_blocks(), Some(0));
+}
+
+fn collision<B: Backend<u64>>() {
+    let a = allocator();
+    let count = if cfg!(miri) { 20 } else { 991 };
+    let gate = FaultInjectingAllocator::new(&a, NonZeroUsize::new(2));
+    let mut m = HashMap::<u64, u64, _, _, B>::with_hasher_in(
+        BuildHasherDefault::<Constant>::default(),
+        &gate,
+    );
+    TryReserve::try_reserve(&mut m, count).expect("reserve");
+    let first = m.capacity();
+    for i in 0..first as u64 {
+        m.try_insert(i, i + 1).expect("consecutive insert");
+    }
+    assert_eq!(gate.requests_seen(), 1);
+    for i in 0..first as u64 {
+        assert_eq!(m.get(&i), Some(&(i + 1)));
+    }
+    assert_eq!(
+        m.try_insert(3, 8).expect("replace"),
+        InsertOutcome::Replaced {
+            unused_key: 3,
+            old_value: 4
+        }
+    );
+    assert_eq!(gate.requests_seen(), 1);
+    let mut visited = BTreeSet::new();
+    let removed: Vec<_> = m
+        .extract_if(|&k, v| {
+            assert!(visited.insert(k));
+            *v = k + 7;
+            k % 3 == 0
+        })
+        .collect();
+    assert_eq!(removed.len(), first.div_ceil(3));
+    assert_eq!(visited.len(), first);
+    for i in 0..first as u64 {
+        assert_eq!(m.get(&i).copied(), (i % 3 != 0).then_some(i + 7));
+    }
+    assert_eq!(gate.requests_seen(), 1);
+    let mut retained = 0;
+    m.retain(|_, _| {
+        retained += 1;
+        false
+    });
+    assert_eq!(retained, first - removed.len());
+    assert!(m.is_empty());
+    m.clear();
+    assert_eq!(m.capacity(), first);
+}
+
+fn entries<B: Backend<u64>>() {
+    let a = allocator();
+    let mut m = HashMap::<u64, u64, _, _, B>::with_hasher_in(Builder::default(), &a);
+    for i in 0..32 {
+        match m.try_entry(i).expect("lookup") {
+            Entry::Occupied(_) => panic!("duplicate"),
+            Entry::Vacant(e) => {
+                assert_eq!(*e.key(), i);
+                *e.try_insert(i).expect("insert") += 1;
+            }
+        }
+    }
+    for i in 0..32 {
+        let e = m.try_entry(i).expect("lookup").and_modify(|v| *v += 1);
+        assert_eq!(e.key(), &i);
+        let Entry::Occupied(mut e) = e else {
+            panic!("missing")
+        };
+        assert_eq!(e.get(), &(i + 2));
+        assert_eq!(e.insert(9), i + 2);
+        if i % 2 == 0 {
+            assert_eq!(e.remove_entry(), (i, 9));
+        } else {
+            *e.into_mut() += 5;
+        }
+    }
+    assert_eq!(m.keys().len(), 16);
+    assert!(m.values().all(|&v| v == 14));
+    for v in m.values_mut() {
+        *v += 1;
+    }
+    let mut it = m.iter_mut();
+    let (k, a) = it.next().expect("first");
+    let (l, b) = it.next().expect("second");
+    for (_, v) in it {
+        *v = 1;
+    }
+    assert_ne!(k, l);
+    *a += 1;
+    *b += 1;
+    assert_eq!(m.values().filter(|&&v| v == 16).count(), 2);
+    assert_eq!(m.extract_if(|_, _| true).take(1).count(), 1);
+    assert_eq!(m.len(), 15);
+    m.clear();
+    m.try_shrink_to_fit().expect("empty shrink");
+    assert_eq!(m.capacity(), 0);
+}
+
+#[test]
+fn swiss_semantics() {
+    compare::<Swiss>();
+}
+
+#[test]
+fn swiss_colliding_keys_and_filters() {
+    collision::<Swiss>();
+}
+
+#[test]
+fn swiss_entries_mutation_and_early_stop() {
+    entries::<Swiss>();
+}
+
+#[cfg(feature = "tpht-chained")]
+#[test]
+fn chained_semantics() {
+    compare::<TphtChained>();
+}
+
+#[cfg(feature = "tpht-chained")]
+#[test]
+fn chained_colliding_keys_and_filters() {
+    collision::<TphtChained>();
+}
+
+#[cfg(feature = "tpht-chained")]
+#[test]
+fn chained_entries_mutation_and_early_stop() {
+    entries::<TphtChained>();
+}
+
+#[test]
+fn owned_and_borrowed_keys_across_domains() {
+    let a = allocator();
+    let b = allocator();
+    let hs = Builder::default();
+    let mut m = HashMap::<_, _, _, _>::with_hasher_in(hs.clone(), &a);
+    let k = Owned::try_from_str_in("索引", &a).expect("own");
+    assert!(k == Owned::try_from_str_in("索引", &b).expect("own"));
+    assert_eq!(hs.hash_one(&k), hs.hash_one("索引"));
+    m.try_insert(k, 9).ok().expect("insert string");
+    assert_eq!(m.get("索引"), Some(&9));
+    let mut s = HashSet::<_, _, _>::with_hasher_in(hs.clone(), &b);
+    let arr = Array::try_from_borrowed_in(&[2, 5, 7][..], &a)
+        .ok()
+        .expect("own");
+    assert!(
+        arr == Array::try_from_borrowed_in(&[2, 5, 7][..], &b)
+            .ok()
+            .expect("own")
+    );
+    assert_eq!(hs.hash_one(&arr), hs.hash_one(&[2, 5, 7][..]));
+    s.try_insert(arr).ok().expect("insert slice");
+    assert!(s.contains(&[2, 5, 7][..]));
+    assert!(s.remove(&[2, 5, 7][..]));
+}
+
+#[test]
+fn arena_backed_set_operations() {
+    let mut buf = [MaybeUninit::uninit(); 16384];
+    let req =
+        AllocRequest::try_new(Layout::from_size_align(8192, 8).expect("layout")).expect("request");
+    let arena = Arena::try_new_in(BufferSource::new(&mut buf), req)
+        .ok()
+        .expect("arena");
+    let b = allocator();
+    let mut left = HashSet::<u64, _, _>::with_hasher_in(Builder::default(), &arena);
+    TryExtend::try_extend(&mut left, &mut (0..20)).expect("left");
+    #[cfg(feature = "tpht-chained")]
+    type Other = TphtChained;
+    #[cfg(not(feature = "tpht-chained"))]
+    type Other = Swiss;
+    let right = HashSet::<u64, _, _, Other>::try_from_iter_with_hasher_in(
+        10..30,
+        BuildHasherDefault::<Constant>::default(),
+        &b,
+    )
+    .ok()
+    .expect("right");
+    assert_eq!(
+        left.union(&right).copied().collect::<BTreeSet<_>>(),
+        (0..30).collect()
+    );
+    assert_eq!(
+        left.intersection(&right).copied().collect::<BTreeSet<_>>(),
+        (10..20).collect()
+    );
+    assert_eq!(left.difference(&right).count(), 10);
+    assert_eq!(left.symmetric_difference(&right).count(), 20);
+    assert!(!left.is_subset(&right));
+    assert!(!left.is_disjoint(&right));
+    assert_eq!(left.extract_if(|k| *k < 10).count(), 10);
+    assert!(left.is_subset(&right));
+    left.retain(|k| *k < 10);
+    assert!(left.is_disjoint(&right));
+}
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn opt_in_conveniences_preserve_identity() {
+    let a = allocator();
+    let mut m = HashMap::<u64, u64, _, _>::with_hasher_in(Builder::default(), &a);
+    m.extend([(1, 1), (2, 2)]);
+    *m.try_entry(1)
+        .expect("lookup")
+        .or_insert_with(|| panic!("unused")) += 1;
+    assert_eq!(m[&1], 2);
+    assert_eq!(*m.try_entry(3).expect("lookup").or_default(), 0);
+    let mut s = HashSet::<u64, _, _>::with_hasher_in(Builder::default(), &a);
+    s.extend([1, 2, 3]);
+    assert_eq!(s.insert(2), SetInsertOutcome::AlreadyPresent(2));
+}

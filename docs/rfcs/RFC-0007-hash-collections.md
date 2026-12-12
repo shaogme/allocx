@@ -1,0 +1,62 @@
+# RFC 0007：共享 Map / Set 语义的显式分配哈希表
+
+**决策**：门面默认不引入哈希集合。启用 `hash` 后默认用 Swiss 分组开放寻址；`hash-tpht` 只增加可显式选用的 Chained-FullKey，不更换既有表的后端。Chained 仍是实验功能，不能从高负载的内存数据推断操作延迟。实测、复跑命令和限制见[验收记录](../benchmarks/hash-collections.md)。
+
+## 入口与能力
+
+`allocx-hash` 只以 `allocx-core` 为生产依赖，不链接 Rust `alloc`、`std`，也不替调用方选择种子或读取平台随机源。叶 crate 的默认 feature 为空；门面的 `hash-tpht`、`hash-simd`、`hash-diagnostics` 分别映射到 `tpht-chained`、`simd`、`diagnostics`。单开门面 `panic-api` 不拉入此 crate。
+
+```rust
+use allocx::{core::{Release, ReserveError}, hash::{HashMap, InsertOutcome}};
+use core::hash::BuildHasher;
+
+fn count<A: Release, S: BuildHasher>(alloc: A, builder: S) -> Result<(), ReserveError> {
+    let mut map = HashMap::<&str, usize, _, _>::with_hasher_in(builder, alloc);
+    map.try_reserve(4)?;
+    let outcome = map.try_insert("part", 1).map_err(|e| e.error())?;
+    assert!(matches!(outcome, InsertOutcome::Inserted));
+    assert_eq!(map.get("part"), Some(&1));
+    Ok(())
+}
+```
+
+`HashMap<K,V,A,S,B=Swiss>` 和 `HashSet<K,A,S,B=Swiss>` 使用同一套所有权代码。Set 把值投影为 `()`，不为其预留机器字。别名 `ChainedMap<K,V,A,S>` 和 `ChainedSet<K,A,S>` 只接受 `u32/u64` 键。封闭的 `Backend<K>` 只选择几何；不暴露原始存储、探测令牌或第三方实现入口。表中保存真实 K，借用稳定至下一次可变操作；不从压缩片段生成临时引用。
+
+| 能力 | Map | Set |
+| --- | --- | --- |
+| 构造 | `with_hasher_in`、`try_with_capacity_and_hasher_in`；后者失败返还 builder 和 A | 同左 |
+| 观察 | `allocator/hasher/len/is_empty/capacity`；可选 `diagnostics/probe` | 同左 |
+| 查询、删除 | `get/get_key_value/get_mut/contains_key/remove/remove_entry` | `get/contains/remove/take` |
+| 写入 | `try_insert`；命中保留原键并返还输入键和旧值；失败 `into_inputs()` | 重复返还 `AlreadyPresent(K)`；失败 `into_value()` |
+| Entry | `try_entry` 先验证可表示性，Occupied 丢弃多余键并能取代、借用或删除；Vacant 到 `try_insert` 才申请，失败取回 K/V | 不暴露 Map Entry |
+| 容量、复制、批量 | `try_reserve/try_shrink_to_fit/clear`、`try_clone/try_clone_in`、`try_extend/try_from_iter_with_hasher_in` | 同左 |
+| 迭代 | 借用与消费、`iter/keys/values/iter_mut/values_mut`、`retain/extract_if` | 借用与消费、`iter`、`retain/extract_if` |
+| 集合操作 | 无 | 惰性并、交、差、对称差、子集与不相交检查；可跨后端、分配域、builder，交集返回左侧键 |
+| 标准接口 | `Debug/PartialEq/Eq`；`panic-api` 加 `insert/Extend/Index<&Q>/Entry::or_insert*/or_default` | `Debug/PartialEq/Eq`；`panic-api` 加 `insert/Extend` |
+
+两者实现 Core 的 `AllocatorAware/TryReserve/TryExtend/TryCloneIn/TryClone`。不提供没有 builder 参数的隐式构造、无条件深 `Clone`、范围操作、顺序比较或依赖物理次序的容器 `Hash`。预留重排要求 `K: Hash`，无须判等；深拷贝只在克隆当前域时要求 `A: Clone`，总是用目标 builder 重新散列克隆后的键。批量失败保留已提交前缀，返还失败项，剩余迭代器从下一项继续。
+
+不可信输入需要应用提供秘密种子的抗碰撞 builder。同一 builder 的输出应稳定，等价键及借用视图的相等关系与哈希必须一致。违反这些逻辑条件可能导致漏查或重复，不是内存安全的先决条件。String 和 Vec 按 `str`、`[T]` 实现跨分配域内容比较和哈希，不比较或散列句柄。
+
+## 容量与所有权协议
+
+1. **一个主块。** 空态不申请；非空以 `Layout::array/extend/pad_to_align` 顺序排布 K、V 和元数据。每项单独按活位读写，基址与精确 request 配对归还。零大小类型不占载荷字节，但保留对齐和逻辑析构次数。全是 ZST 也要元数据。
+2. **先查重。** 在旧表完成用户 Hash、Borrow 和 Eq，命中不增长。普通空位的元数据声明与写入在排他借用下连续完成，中间无用户代码、失败出口或新分配。增长先迁移旧表，随后在新几何上按缓存的哈希重新选择空位，不使用旧令牌、不再回调用户，也不增加新申请。这与把待插项预编入迁移映射等价，但只为旧项分配索引。
+3. **先规划再移动。** 检查长度、布局和临时索引表；由同一个 A 用 `BlockGuard` 依次申请新主块与每个旧活项一个 `usize`。以不变的源活位顺序配对目标槽，使用目标元数据而不读取未初始化载荷。Hash panic 只释放暂存块。核对数量后，以同一活位迭代器的副本逐项移动，提交段无分配、索引边界断言、重哈希或用户回调；发布替换块后精确释放空壳和索引。
+4. **失败不改原表。** 表示不了的请求为 `CapacityOverflow`；分配错误保留 Core 原因，不偷偷重试。Err 保留旧块、长度、容量和内容，不回滚外部回调、峰值或 Arena 游标。同步增长最多同时持有三个表用块，峰值为旧块 + 新块 + `len × size_of::<usize>()`，不同于原地 resize 的净增量。成功 `try_reserve(k)` 后可连续插入 k 个互异新键而不向 A 再申请；这不包含用户回调自行分配。
+5. **遍历和析构。** 无序迭代按活位扫描，精确长度且融合；`IterMut` 单调推进，只投影互不重叠的值，不重新借用全部载荷。消费迭代只维护物理活位，提前退出由所有者继续清理。过滤先调用谓词后删除，panic 保留当前项、已提交前缀和已改的值。普通 clear 保留块；清理先分离整表、逐项退役再析构，析构 panic 时 guard 释放原块，不重试其余用户析构（剩余对象内部资源可能泄漏），容器可重新使用但不保容量。表随 K/V/A/S 和后端各自的 Send、Sync 条件传递线程能力；不因此支持并发写入。
+
+## Swiss
+
+固定 16 槽一组，组数 G 为二次幂；低位选起始组，高 7 位为指纹。`FF` 是 EMPTY、`80` 是 DELETED。按前 G 个三角数模 G 依次探测，逐步相加而不直接乘大整数。若两项重复，则 `(j-i)(i+j+1)` 应被 2G 整除；恰好一个因子为偶且小于 2G，不可能。每组先检查完所有指纹候选，再用任一 EMPTY 停止，途中缓存首个可重用的 DELETED。
+
+已有 EMPTY 的组删除时直接留空；否则记为 DELETED，不截断后续组的查找。令 M=16G、t 为墓碑数，维持 `len+t ≤ 7M/8`，报告容量为 `7M/8−t`。删除可能降低容量，但不会减少承诺的剩余插入次数。耗尽新增预算又不能复用墓碑时，目标不超过 3M/4 则同尺寸重建，否则扩大。显式预留直接选能覆盖目标的几何。最坏查找可扫全表，极端碰撞的重排可为二次工作量。标量为参考；仅显式开启 simd 的 x86_64 SSE2 构建采用整组比较，Miri 和其他目标保持标量。
+
+## TPHT Chained-FullKey（实验）
+
+共享池每桶 127 槽。默认正请求 R 选 `M = 127 × ceil((R+ceil(R/39))/127)`，容量 `C=M−ceil(M/40)`。H 是至少容纳 `ceil(C/4)` 个头的最小二次幂，哈希低位选头。自动增长优先增加一半容量，偏好几何越界才退至最低请求。`diagnostics` 可配 `ChainedConfig<DENSE,SHORT>`：DENSE 为假用 95%（分母 19/20），SHORT 为真取 H≥C。
+
+- 单字节入边 ID 分为 `Next(i)=i` 和 `Head(q)=M+q` 两个不相交的域；两次定盐混合派生候选桶，可重复。编码为 `127×choice+lane`，254 表示链尾，255 表示溢出槽。混合只决定布局，不是安全哈希。解码验证类别、范围和活位；查找或截尾至多沿 M 条链接。普通槽恰有一条可达入边，绝不以哈希替代全键比对。
+- 选空位较多的候选桶；两桶都满就从同一池全局取空槽，保留完整键、标记 SPILL 并置头的 `may_spill`。溢出项不在普通链上。因为 `len<C≤M`，该操作无须外部 stash。查找或查重未命中普通链时，若仍有溢出且此头置位，要扫描池中溢出活槽。删除不清头标记，允许假阳性；clear 或重建重算。最坏为全池扫描，不承诺常数时间。
+- 入边不同就不能剪贴原码。删除中间槽时只将同一链尾的 K/V 移进孔位，保留该位置原链接，截断真正的尾入边并清尾活位，包含相邻尾的情形。过滤沿各头逐链推进，每次删除后在原入边继续检查未访问的替补项，最后再遍历纯溢出槽；物理递增扫描加在线尾补位会漏项。
+- 不实现按值解码的压缩键。原键借用、溢出全键、额外头与位图均计入成本。该实现没有去摊销增长；是否值得高密度使用，需分别验证 Map 和 Set 的请求字节、峰值和长轮换尾延迟。
