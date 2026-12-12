@@ -50,7 +50,7 @@ M4 在不扩展 Core allocator trait、不启用默认 feature、不引入 Rust 
 
 本 RFC 作出以下决定：
 
-1. `allocx-lock` 是低层平台 crate，只负责构造、获取、尝试获取和释放原始阻塞 mutex。`RawMutex` 保留单字 tagged-pointer LIFO waiter 链表与 barging 行为；显式公平性需求使用 `FifoRawMutex`，它使用状态字、FIFO waiter head/tail 和竞争线程栈上的节点，并由 unlock 直接把锁授予队首。两种原语共用平台 wait/wake backend，不接收 allocator、不保存 payload，也不调用用户闭包。
+1. `allocx-lock` 是低层平台 crate，负责构造、获取、尝试获取和释放原始阻塞 mutex，并在不可恢复错误时终止进程。`RawMutex` 保留单字 tagged-pointer LIFO waiter 链表与 barging 行为；显式公平性需求使用 `FifoRawMutex`，它使用状态字、FIFO waiter head/tail 和竞争线程栈上的节点，并由 unlock 直接把锁授予队首。两种原语共用平台 wait/wake backend，不接收 allocator、不保存 payload，也不调用用户闭包。
 2. `allocx-sync` 在可选的 `parking-mutex` feature 下提供 `Mutex`、不可跨线程移动的 `MutexGuard`，以及 `Allocate`、`Release` 等 Core 能力的条件转发。它与 M3 `SpinLock` 并存，不做隐式后备切换。
 3. `allocx-tls` 为长期存活的 `LocalKey` 提供 OS TLS key、显式 allocator 支持、闭包式借用和退出清理。TLS key 不在仍可能有线程状态时删除。
 4. `allocx-cache` 保留现有固定 class、固定容量 `Cache`。`thread-local` feature 新增 `ThreadCache`；缓存、owner 状态和队列均有上界，首次初始化失败退化为同域上游分配。
@@ -154,7 +154,7 @@ Wrapper 的位置定义统计和预算口径。`Quota<ThreadCache<A>>` 看到客
 - `pub unsafe fn try_lock(&self) -> bool`
 - `pub unsafe fn unlock(&self)`
 
-两者都是独占、非递归、进程内 mutex。调用方必须保证锁对象活期、无递归获取、成功获取后恰好由持有线程解锁一次。它们不持有 payload，不提供 allocator trait，不实现 poisoning，也不调用用户 closure。waiter 使用自己的栈帧，不通过 Rust allocator 或调用方 allocator 创建节点。瞬时 wait 结果（信号中断、值已变化、虚假唤醒）在共用 backend 内重试。waiter 仍链接在锁状态中或释放方尚未完成对其事件字的最后一次访问时，不得异步取消或强制终止其线程；如平台不能排除这种终止，backend 必须提供取消清理，不能留下失效的栈指针。对有效锁状态仍无法恢复的原语错误属于平台实现缺陷；实现应走不 unwind 的 fatal path。
+两者都是独占、非递归、进程内 mutex。调用方必须保证锁对象活期、无递归获取、成功获取后恰好由持有线程解锁一次。它们不持有 payload，不提供 allocator trait，不实现 poisoning，也不调用用户 closure。waiter 使用自己的栈帧，不通过 Rust allocator 或调用方 allocator 创建节点。瞬时 wait 结果（信号中断、值已变化、虚假唤醒）回到共用事件协议，以 Acquire 重读原事件字。waiter 仍链接在锁状态中或释放方尚未完成对其事件字的最后一次访问时，不得异步取消或强制终止其线程；如平台不能排除这种终止，backend 必须提供取消清理，不能留下失效的栈指针。不可恢复的原语错误及已检测到的协议矛盾必须终止整个进程，不得只结束单个线程、unwind 或无限自旋（见 §5.4）。
 
 ### 5.2 Waiter 策略与状态
 
@@ -203,7 +203,7 @@ Linux / Android backend 对 waiter 的 32-bit `park` 字使用 process-private `
 
 本仓库冻结的 `allocx-lock` target 与共享 ABI backend 为 Linux x86_64（`futex` syscall 202）、Linux aarch64 与 Android aarch64（`futex` syscall 98），以及 Windows x86_64（Windows 8 / Server 2012 起的 `WaitOnAddress` / `WakeByAddressSingle`）。Linux / Android 使用 `FUTEX_WAIT_PRIVATE = 128` 和 `FUTEX_WAKE_PRIVATE = 129`；Linux backend 直接执行目标 syscall ABI，不依赖 libc。仅返回 `EINTR`、`EAGAIN` 或成功的 futex wait 可恢复为重新检查 `park`；wake 错误及其他 wait 错误进入不 unwind 的 fatal path。Windows wait 使用无限超时，API 失败也进入不 unwind 的 fatal path。Rust target 必须同时声明 pointer-width 与 32-bit atomics；不满足这些条件或不在上述 target matrix 的构建不会导出这两种锁。
 
-可导出这两种锁的目标必须同时支持并通过审计：pointer-width `AtomicUsize` / `AtomicPtr<Waiter>` 原子操作、waiter 通知字所需的 32-bit 原子操作，以及对应 OS wait/wake 原语。`target_has_atomic` 仅是编译门槛，还须确认这些操作不经隐藏锁或分配实现。Linux futex 的通知字使用四态 `0/1/2/3` 协议；futex 只等待每个 waiter 自己的通知字。无对应能力的 target 不导出任一种锁，不允许用 `pthread`、`SpinLock` 或 heap-allocated parking queue 隐式回退。
+可导出这两种锁的目标必须同时支持并通过审计：pointer-width `AtomicUsize` / `AtomicPtr<Waiter>` 原子操作、waiter 通知字所需的 32-bit 原子操作，以及对应 OS wait/wake 和进程终止原语。`target_has_atomic` 仅是编译门槛，还须确认这些操作不经隐藏锁或分配实现。Linux futex 的通知字使用四态 `0/1/2/3` 协议；futex 只等待每个 waiter 自己的通知字。无对应能力的 target 不导出任一种锁，不允许用 `pthread`、`SpinLock` 或 heap-allocated parking queue 隐式回退。
 
 `FifoRawMutex` 比 `RawMutex` 多占一个状态字和 head/tail 两个指针宽度字段；布局不是稳定 ABI。竞争时每个等待调用仍只使用固定大小的栈 waiter 节点，不分配。队列 gate 是短时自旋区；若持有 gate 的线程被抢占，竞争者会在元数据区等待。FIFO 顺序约束成功入队者的锁授予顺序，但不提供 OS 调度时限、优先级继承、owner-death recovery 或硬实时保证。两种 mutex 都不是 lock-free 或 wait-free。
 
@@ -219,12 +219,29 @@ Linux / Android backend 对 waiter 的 32-bit `park` 字使用 process-private `
 
 `unlock` 在 RAII `Drop` 中运行，必须不 unwind。平台 callback 不允许 panic 穿过 `FFI`。任何不可恢复 backend 错误不得被伪装成锁已成功释放。两种 raw backend 的 unsafe caller 都必须保证没有线程在锁状态仍引用其 waiter 节点或释放方尚未完成事件字最后访问时被异步取消；实现若要支持取消，必须先定义并证明安全摘除 waiter 的协议。
 
+### 5.4 不可恢复错误与进程终止
+
+**行为变更**：原来永久自旋的致命分支现在直接终止整个进程。锁可能在 guard 析构、栈展开或持有队列 gate 时发现错误。此时 waiter 可能仍在链上，或已摘链却还停在 2；不得返回错误、补写 3、补发 wake、尝试第二次交接、只退出当前线程或调用用户代码。未完成的写入、析构、清理和日志都不保证完成。正常竞争、可恢复 wait、`try_lock` 失败、OOM、配额和布局错误不适用本策略。
+
+| 平台 | wait：只允许重新检查原事件 | wake：只允许完成这次通知 | 致命错误 |
+| --- | --- | --- | --- |
+| Linux x86_64 | 私有 futex 原始返回 0、−4、−11 | 仅 0 或 1 | `exit_group` 231；若意外返回，立即 `ud2` |
+| Linux / Android aarch64 | 同上 | 同上 | `exit_group` 94；若意外返回，立即 `udf #0` |
+| Windows x86_64 | 无限期 `WaitOnAddress` 非零；FALSE 时立即取一次完整的 `GetLastError`，值为 0 也属失败 | `WakeByAddressSingle` 无返回值，不查上次错误 | `int 0x29`，ECX = 7（FAST_FAIL_FATAL_APP_EXIT） |
+
+矩阵限于小端 64 位、默认 ABI，且同时支持 pointer 与 32 位原子：Linux GNU/musl、Android 及 Windows PC MSVC/GNU。非标准 ABI（如 x32、ILP32）不得直接套用这些 syscall 号。宿主必须允许进程终止；调试器、系统报告或拦截全部终止机制的环境不在进度保证内。Linux / Android 默认退出码为 70，不发送 SIGABRT；Windows 最低版本仍为 Windows 8 / Server 2012，fast fail 不是 POSIX 退出码。
+
+最终应用可在启动时用 `try_install_fatal_policy(&'static FatalPolicy)` 注册一次；`allocx-sync/parking-mutex` 再导出同一接口。不注册等同于 `Abort`；`RecordThenAbort(&'static FatalSlot)` 尝试记录后终止；Linux / Android 另有 `ExitGroup` 支持非零 u8 退出码和可选记录。每个链接实例有独立注册表，静态策略和槽所在的映像必须一直有效。强 CAS 以 Release 发布不可变策略，失败返回 `AlreadyInstalled`；错误路径只 Acquire 读取一次，不等待安装。成功路径和锁布局不包含策略。
+
+诊断只含版本、平台、锁种类、操作或不变量编号、结果类别和原始位模式；不保存指针、payload 或栈信息。事件值只使用出错时已经读到的副本，发布 3 后通知方绝不再访问节点。槽只尝试一次强 CAS（空 → 写入中），固定次数的原子写后以 Release 发布就绪；读取方仅在 Acquire 看到就绪后读字段。未获槽的并发或重入路径立即继续终止，不等待赢家。普通静态内存不在进程退出后保留；不保证记录送达、持久化或 core dump。禁止在此路径分配、懒初始化 TLS、格式化、调用日志或任意回调、获取其他锁或 unwind。
+
 ## 6. `allocx-sync`：`Mutex`、guard 与 allocator wrapper
 
 ### 6.1 高层 API
 
 `parking-mutex` feature 导出：
 
+- §5.4 的 `try_install_fatal_policy`、`AlreadyInstalled`、`FatalPolicy`、`FatalSlot`、`FatalInfo` 和诊断标签类型。
 - `Mutex<A>`：包含 `RawMutex` 与 `UnsafeCell<A>`。
 - `FairMutex<A>`：包含 FIFO `FifoRawMutex` 与 `UnsafeCell<A>`，按成功入队顺序授予竞争 waiter。
 - `MutexGuard<'a, A>`：持锁期间访问 `A` 的借用 guard。
@@ -533,7 +550,7 @@ Allocator 上游不得回调同一 `ThreadCache` 或 `Mutex` wrapper。TLS initi
 - Rust `1.100.1` 与当前 stable；每个新 crate 单独 `no-default-features` 构建。
 - 默认 workspace 依赖图不加入 `allocx-lock`、TLS `FFI`、VM `FFI` 或额外 OS runtime。
 - M4 feature 单项与组合分别检查；不支持 target 的能力必须 compile-fail 或不导出。
-- `allocx-lock` 冻结 target 与共享 ABI backend 见 §5.2：Linux x86_64、Linux aarch64、Android aarch64 和 Windows x86_64。两种 raw mutex 都要求 pointer-width CAS、32-bit waiter event atomics 和对应 park/wake API；不满足 atomic gate 或 target matrix 的构建不导出它们。Linux x86_64 已通过真实 wait/wake 测试；其他目标仍须在对应 runner 完成真实 OS 集成验证。TLS、VM 等其他 M4 capability 的平台矩阵仍按各节审议。
+- `allocx-lock` 冻结 target 与共享 ABI backend 见 §5.2、§5.4：Linux x86_64、Linux aarch64、Android aarch64 和 Windows x86_64。两种 raw mutex 都要求 pointer-width CAS、32-bit waiter event atomics、对应 park/wake API 和可靠的进程终止原语；不满足 atomic gate 或 target matrix 的构建不导出它们。Linux x86_64 已通过真实 wait/wake 测试；其他目标仍须在对应 runner 完成真实 OS 集成验证。TLS、VM 等其他 M4 capability 的平台矩阵仍按各节审议。
 - 最小 `no-alloc` binary 验证 `core` 与单线程组件不需要 global allocator；OS features 验证 link map 中没有 Rust `alloc`/`std` shim。
 
 ### 14.2 Mutex 验证
@@ -557,7 +574,9 @@ Allocator 上游不得回调同一 `ThreadCache` 或 `Mutex` wrapper。TLS initi
 - 普通 waiter 链接、tail/head 转换和栈节点生命周期通过 Miri 覆盖；Loom 状态模型在常规测试运行；
 - `A: Send + !Sync` backend 可由 `Mutex` 安全共享；
 - `RawMutex` 与 `FifoRawMutex` 销毁都不与 `lock/wait/wake` 并发；
-- OS primitive 路径无 Rust global allocator、`std`、`alloc` 或包装 allocator 调用。
+- OS primitive 路径无 Rust global allocator、`std`、`alloc` 或包装 allocator 调用；
+- 分离的事件模型验证异常返回只分派一次、不重试、不补写 3；Windows mock 只在 FALSE 后读取一次错误码。测试替身不在真实队列上拦截终止决策；
+- 注册与诊断槽分别验证竞争、写入中重入以及已发布记录不可覆盖。生产终止入口只由隔离子进程中的工作线程以预设错误调用，父进程校验退出状态和超时；不诱发实际 OS 错误。Loom、Miri、QEMU user-mode 及 Wine 不能代替原生进程终止验证。
 
 ### 14.3 TLS 与 ThreadCache 验证
 
@@ -577,7 +596,7 @@ NUMA 测试验证 node mask、Default acquisition/report、Strict failure、Best
 
 | 范围 | 必须记录 |
 | --- | --- |
-| `RawMutex` / `FifoRawMutex` / `Mutex` | LIFO 与 FIFO 原始锁在无竞争/不同竞争度下的吞吐、CPU 时间、p50/p99/p99.9/max acquire 延迟、wait/wake 调用数、active-call demand 与实际 waiter 队列深度；FIFO handoff 按队首、队尾和 late arrival 分开报告；历史性能数据见 [raw-mutex-baseline.md](../benchmarks/raw-mutex-baseline.md) |
+| `RawMutex` / `FifoRawMutex` / `Mutex` | LIFO 与 FIFO 原始锁在无竞争/不同竞争度下的吞吐、CPU 时间、p50/p99/p99.9/max acquire 延迟、wait/wake 调用数、active-call demand 与实际 waiter 队列深度；FIFO handoff 按队首、队尾和 late arrival 分开报告；历史数据见 [原始基线](../benchmarks/raw-mutex-baseline.md)，另见[终止策略回归复测](../benchmarks/raw-mutex-fatal-policy.md) |
 | `ThreadCache` | `TLS` lookup、cache hit/miss、上游请求数、每线程 retained bytes、线程数量变化 |
 | `Remote-free` | producer 数变化下 enqueue/drain/fallback、p50/p99 release latency、队列容量与 fallback 比例 |
 | `VM` | reserve/commit/decommit 延迟、地址保留量、commit 和 decommit 部分失败 |
@@ -632,7 +651,7 @@ M4 进入可验收状态的条件：
 ### 16.2 仍需平台审议
 
 1. `RawMutex` 与 `FifoRawMutex` 的首批 target 与共享 wait/wake ABI 已按 §5.2 冻结；其他体系结构、Android 具体 API level 和无 libc target 是否加入仍需平台审议。编译时 atomic capability gate 不能代替各 target 的无隐藏锁、无分配与实际 OS 集成审计。
-2. `futex` unexpected `errno` 与 Windows waiter-event 原语失败都会进入 backend 内不 unwind 的 fatal path；当前实现以不可返回的自旋停驻处理。是否改为终止整个进程须另行审议，不能在解锁失败后继续执行。
+2. 已按 §5.4 决定不可恢复错误终止整个进程。新增目标必须另行审查终止原语、ABI 和宿主约束；不能只依据相同架构或模拟器结果开放。
 3. caller-owned `VmSource` page metadata 的具体压缩格式，以及部分 commit 留下的 `CommittedFree` 页如何体现在显式 reclaim report 和 `Inspect` 中，需在实现前固定。部分 commit 成功后保留已成功页为 `CommittedFree` 已由 §11.2 决定，不再是开放选项。
 4. OS overcommit 和 NUMA policy 的用户可见承诺须按目标文档校准；不支持严格 placement 的 target 不得以名称相近的 API 暗示支持。
 5. `MPSC` 的无序槽模型满足本 RFC 的 remote-free 需求；若未来 consumer 要求 `FIFO`，必须单独证明队列节点回收和 lock-free 性质，不能悄然替换状态机。
@@ -642,12 +661,13 @@ M4 进入可验收状态的条件：
 - [RFC 0000: allocx — Composable Memory Allocation Framework](RFC-0000-allocx.md)
 - [RFC 0001: Core — Workspace, Allocation Contracts, Safety, and Testkit](RFC-0001-core.md)
 - [`usync 0.2.1` crate documentation](https://docs.rs/usync/0.2.1/usync/) — one-word synchronization primitives and userspace waiter queues; used only as an algorithm comparison.
-- [`usync 0.2.1` mutex source](https://docs.rs/usync/0.2.1/src/usync/mutex.rs.html), [rwlock queue source](https://docs.rs/usync/0.2.1/src/usync/rwlock.rs.html), [waiter source](https://docs.rs/usync/0.2.1/src/usync/shared/waiter.rs.html), [Parker](https://docs.rs/usync/0.2.1/src/usync/shared/parker.rs.html), [Event](https://docs.rs/usync/0.2.1/src/usync/shared/event.rs.html), and [adaptive spin](https://docs.rs/usync/0.2.1/src/usync/shared/spin.rs.html) — concrete source used for the comparison in §5.4.
+- [`usync 0.2.1` mutex source](https://docs.rs/usync/0.2.1/src/usync/mutex.rs.html), [rwlock queue source](https://docs.rs/usync/0.2.1/src/usync/rwlock.rs.html), [waiter source](https://docs.rs/usync/0.2.1/src/usync/shared/waiter.rs.html), [Parker](https://docs.rs/usync/0.2.1/src/usync/shared/parker.rs.html), [Event](https://docs.rs/usync/0.2.1/src/usync/shared/event.rs.html), and [adaptive spin](https://docs.rs/usync/0.2.1/src/usync/shared/spin.rs.html) — concrete source used for the comparison in §5.2.
 - [RFC 0002: Bootstrap — Raw Ownership, Sources, Arena, Vec, and Facade](RFC-0002-bootstrap.md)
 - [RFC 0003: Collections — Owned Containers, Strings, and Shared Pointers](RFC-0003-collections.md)
 - [RFC 0004: Composition — Buddy, Slab, Size Classes, Quota, Route, and Sync](RFC-0004-composition.md)
 - [Core allocation contracts](../safety/core-allocation-contracts.md)
 - [Unsafe review checklist](../safety/unsafe-review-checklist.md)
+- 终止路径：[Linux `exit_group(2)`](https://man7.org/linux/man-pages/man2/exit_group.2.html)、[Windows `__fastfail`](https://learn.microsoft.com/en-us/cpp/intrinsics/fastfail)、[`GetLastError`](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror)、[Rust 内联汇编契约](https://doc.rust-lang.org/reference/inline-assembly.html#options)
 - Linux man-pages, [`futex(2)`](https://www.man7.org/linux/man-pages/man2/futex.2.html), [`mmap(2)`](https://www.man7.org/linux/man-pages/man2/mmap.2.html), [`mprotect(2)`](https://man7.org/linux/man-pages/man2/mprotect.2.html), [`madvise(2)`](https://man7.org/linux/man-pages/man2/madvise.2.html), [`mbind(2)`](https://man7.org/linux/man-pages/man2/mbind.2.html)
 - Microsoft Learn, [`WaitOnAddress`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitonaddress), [`WakeByAddressSingle`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-wakebyaddresssingle), [`FlsAlloc`](https://learn.microsoft.com/en-us/windows/win32/api/fibersapi/nf-fibersapi-flsalloc), [`FlsSetValue`](https://learn.microsoft.com/en-us/windows/win32/api/fibersapi/nf-fibersapi-flssetvalue), [`PFLS_CALLBACK_FUNCTION`](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nc-winnt-pfls_callback_function), [Fibers and fiber-local storage](https://learn.microsoft.com/en-gb/windows/win32/procthread/fibers?redirectedfrom=MSDN), [`VirtualAlloc`](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc), [`VirtualFree`](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualfree), [`VirtualAllocExNuma`](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualallocexnuma), [`VirtualAlloc2`](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc2)
 - The Open Group, [`pthread_key_create`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_key_create.html) and [`pthread_setspecific`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_setspecific.html)

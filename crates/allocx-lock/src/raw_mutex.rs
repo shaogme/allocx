@@ -5,16 +5,24 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
-use crate::raw_mutex_backend::{AtomicBackend, NativeBackend};
+use crate::{
+    fatal::FatalLock,
+    raw_mutex_backend::{AtomicBackend, NativeBackend},
+};
 
 #[cfg(feature = "bench-instrumentation")]
 use crate::raw_mutex_backend::BenchmarkCounters;
 
 #[cfg(test)]
+use crate::{
+    parking::{Parking, Recheck},
+    raw_mutex_backend::LoomBackend,
+};
+#[cfg(test)]
 use loom::{
     model::Builder as LoomBuilder,
     sync::{
-        Arc as LoomArc, Condvar as LoomCondvar, Mutex as LoomMutex,
+        Arc as LoomArc,
         atomic::{
             AtomicPtr as LoomAtomicPtr, AtomicU32 as LoomAtomicU32, AtomicUsize as LoomAtomicUsize,
             Ordering as LoomOrdering,
@@ -30,6 +38,7 @@ use std::{
     time::Duration,
 };
 
+const ALGORITHM: FatalLock = FatalLock::Lifo;
 const LOCKED: usize = 1;
 
 #[repr(align(2))]
@@ -110,7 +119,7 @@ impl<B: AtomicBackend> LockState<B> {
             {
                 #[cfg(feature = "bench-instrumentation")]
                 B::benchmark_queue_published();
-                Self::arm_and_wait(&waiter_ref.park);
+                B::arm_and_wait(ALGORITHM, &waiter_ref.park);
                 B::event_store(&waiter_ref.park, 0, Ordering::Relaxed);
             }
         }
@@ -167,7 +176,7 @@ impl<B: AtomicBackend> LockState<B> {
                 // SAFETY: The successful CAS removed this live waiter from the lock word; its
                 // stack frame remains pinned through park = 3.
                 let waiter = unsafe { &*head };
-                Self::notify_waiter(&waiter.park);
+                B::notify_waiter(ALGORITHM, &waiter.park);
                 return;
             }
         }
@@ -184,39 +193,6 @@ impl<B: AtomicBackend> LockState<B> {
     fn without_locked(state: *mut Waiter<B>) -> *mut Waiter<B> {
         state.map_addr(|address| address & !LOCKED)
     }
-
-    fn arm_and_wait(event: &B::Event) {
-        match B::event_compare_exchange(event, 0, 1, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) | Err(2 | 3) => Self::wait_until_released(event),
-            Err(_) => B::fatal(),
-        }
-    }
-
-    fn notify_waiter(event: &B::Event) -> u32 {
-        let previous = B::event_swap(event, 2, Ordering::AcqRel);
-        match previous {
-            0 => B::event_store(event, 3, Ordering::Release),
-            1 => {
-                B::wake(event);
-                B::event_store(event, 3, Ordering::Release);
-            }
-            _ => B::fatal(),
-        }
-        previous
-    }
-
-    fn wait_until_released(event: &B::Event) {
-        loop {
-            match B::event_load(event, Ordering::Acquire) {
-                1 => {
-                    B::wait(event);
-                }
-                2 => B::spin_loop(),
-                3 => return,
-                _ => B::fatal(),
-            }
-        }
-    }
 }
 
 /// An exclusive, non-recursive process-local mutex with a one-word lock state.
@@ -226,6 +202,8 @@ impl<B: AtomicBackend> LockState<B> {
 /// states; the waiter stays in its stack frame until it observes released. The
 /// lock uses a LIFO queue, allows barging, and provides no owner-death guarantee.
 /// It is not suitable for interrupt handlers, signal handlers, or async executors.
+/// Unrecoverable parking or protocol errors terminate the whole process
+/// without unwinding (see [`crate::FatalPolicy`]).
 pub struct RawMutex {
     state: LockState<NativeBackend>,
 }
@@ -293,151 +271,6 @@ impl Default for RawMutex {
 }
 
 #[cfg(test)]
-struct LoomBackend;
-
-#[cfg(test)]
-struct LoomEvent {
-    state: LoomAtomicU32,
-    wake_calls: LoomAtomicUsize,
-    wake_active: LoomAtomicUsize,
-    gate: LoomMutex<()>,
-    condition: LoomCondvar,
-}
-
-#[cfg(test)]
-impl AtomicBackend for LoomBackend {
-    type Event = LoomEvent;
-    type Word = LoomAtomicUsize;
-    type Pointer<T: 'static> = LoomAtomicPtr<T>;
-
-    fn word_load(word: &Self::Word, order: Ordering) -> usize {
-        word.load(order)
-    }
-
-    fn word_store(word: &Self::Word, value: usize, order: Ordering) {
-        word.store(value, order);
-    }
-
-    fn word_compare_exchange(
-        word: &Self::Word,
-        current: usize,
-        new: usize,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<usize, usize> {
-        word.compare_exchange(current, new, success, failure)
-    }
-
-    fn word_compare_exchange_weak(
-        word: &Self::Word,
-        current: usize,
-        new: usize,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<usize, usize> {
-        word.compare_exchange_weak(current, new, success, failure)
-    }
-
-    fn pointer_new<T: 'static>(value: *mut T) -> Self::Pointer<T> {
-        LoomAtomicPtr::new(value)
-    }
-
-    fn pointer_load<T: 'static>(atomic: &Self::Pointer<T>, order: Ordering) -> *mut T {
-        atomic.load(order)
-    }
-
-    fn pointer_store<T: 'static>(atomic: &Self::Pointer<T>, value: *mut T, order: Ordering) {
-        atomic.store(value, order);
-    }
-
-    fn pointer_compare_exchange<T: 'static>(
-        atomic: &Self::Pointer<T>,
-        current: *mut T,
-        new: *mut T,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<*mut T, *mut T> {
-        atomic.compare_exchange(current, new, success, failure)
-    }
-
-    fn pointer_compare_exchange_weak<T: 'static>(
-        atomic: &Self::Pointer<T>,
-        current: *mut T,
-        new: *mut T,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<*mut T, *mut T> {
-        atomic.compare_exchange_weak(current, new, success, failure)
-    }
-
-    fn event_new(value: u32) -> Self::Event {
-        LoomEvent {
-            state: LoomAtomicU32::new(value),
-            wake_calls: LoomAtomicUsize::new(0),
-            wake_active: LoomAtomicUsize::new(0),
-            gate: LoomMutex::new(()),
-            condition: LoomCondvar::new(),
-        }
-    }
-
-    fn event_load(event: &Self::Event, order: Ordering) -> u32 {
-        event.state.load(order)
-    }
-
-    fn event_store(event: &Self::Event, value: u32, order: Ordering) {
-        event.state.store(value, order);
-    }
-
-    fn event_compare_exchange(
-        event: &Self::Event,
-        current: u32,
-        new: u32,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u32, u32> {
-        event.state.compare_exchange(current, new, success, failure)
-    }
-
-    fn event_swap(event: &Self::Event, value: u32, order: Ordering) -> u32 {
-        event.state.swap(value, order)
-    }
-
-    fn wait(event: &Self::Event) {
-        let mut guard = match event.gate.lock() {
-            Ok(guard) => guard,
-            Err(_) => panic!("loom wait gate was poisoned"),
-        };
-        while event.state.load(LoomOrdering::Acquire) == 1 {
-            guard = match event.condition.wait(guard) {
-                Ok(guard) => guard,
-                Err(_) => panic!("loom wait gate was poisoned"),
-            };
-        }
-    }
-
-    fn wake(event: &Self::Event) {
-        event.wake_calls.fetch_add(1, LoomOrdering::Relaxed);
-        event.wake_active.store(1, LoomOrdering::Relaxed);
-        {
-            let _guard = match event.gate.lock() {
-                Ok(guard) => guard,
-                Err(_) => panic!("loom wait gate was poisoned"),
-            };
-            event.condition.notify_one();
-        }
-        event.wake_active.store(0, LoomOrdering::Release);
-    }
-
-    fn spin_loop() {
-        loom_thread::yield_now();
-    }
-
-    fn fatal() -> ! {
-        panic!("loom mutex observed an invalid waiter event state")
-    }
-}
-
-#[cfg(test)]
 fn new_loom_state() -> LockState<LoomBackend> {
     LockState {
         word: LoomAtomicPtr::new(null_mut()),
@@ -481,12 +314,14 @@ fn loom_models_four_state_arming_and_wake_order() {
         let notified_from = LoomArc::new(LoomAtomicU32::new(u32::MAX));
         let waiter_event = LoomArc::clone(&event);
         let waiter = loom_thread::spawn(move || {
-            LockState::<LoomBackend>::arm_and_wait(&waiter_event);
+            LoomBackend::arm_and_wait(ALGORITHM, &waiter_event);
+            assert_eq!(waiter_event.state.load(LoomOrdering::Acquire), 3);
+            assert_eq!(waiter_event.wake_active.load(LoomOrdering::Acquire), 0);
         });
         let notifier_event = LoomArc::clone(&event);
         let notifier_result = LoomArc::clone(&notified_from);
         let notifier = loom_thread::spawn(move || {
-            let previous = LockState::<LoomBackend>::notify_waiter(&notifier_event);
+            let previous = LoomBackend::notify_waiter(ALGORITHM, &notifier_event);
             notifier_result.store(previous, LoomOrdering::Relaxed);
         });
 
@@ -603,20 +438,20 @@ fn native_backend_wait_handles_notification_before_and_during_sleep() {
         );
 
         if notify_early {
-            assert_eq!(LockState::<NativeBackend>::notify_waiter(&event), 1);
+            assert_eq!(NativeBackend::notify_waiter(ALGORITHM, &event), 1);
         }
 
         let waiter_event = Arc::clone(&event);
         let (ready, started) = mpsc::channel();
         let waiter = thread::spawn(move || {
             ready.send(()).expect("waiter reports its start");
-            LockState::<NativeBackend>::wait_until_released(&waiter_event);
+            NativeBackend::wait_until_released(ALGORITHM, &waiter_event);
         });
 
         started.recv().expect("waiter reports its start");
         if !notify_early {
             thread::sleep(Duration::from_millis(10));
-            assert_eq!(LockState::<NativeBackend>::notify_waiter(&event), 1);
+            assert_eq!(NativeBackend::notify_waiter(ALGORITHM, &event), 1);
         }
         waiter.join().expect("waiter observes final notification");
         assert_eq!(NativeBackend::event_load(&event, Ordering::Acquire), 3);
@@ -628,7 +463,7 @@ fn native_backend_wait_handles_notification_before_and_during_sleep() {
 fn native_backend_wait_returns_when_event_is_no_longer_armed() {
     let event = NativeBackend::event_new(2);
 
-    NativeBackend::wait(&event);
+    assert_eq!(NativeBackend::wait(&event), Ok(Recheck));
 
     assert_eq!(NativeBackend::event_load(&event, Ordering::Acquire), 2);
 }
@@ -638,7 +473,7 @@ fn native_backend_wait_returns_when_event_is_no_longer_armed() {
 fn unarmed_waiter_notification_skips_backend_wake() {
     let event = NativeBackend::event_new(0);
 
-    assert_eq!(LockState::<NativeBackend>::notify_waiter(&event), 0);
+    assert_eq!(NativeBackend::notify_waiter(ALGORITHM, &event), 0);
     assert_eq!(NativeBackend::event_load(&event, Ordering::Acquire), 3);
 }
 
