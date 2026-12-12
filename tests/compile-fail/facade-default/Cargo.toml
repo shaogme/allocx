@@ -1,0 +1,10 @@
+[package]
+name = "allocx-facade-default-compile-fail"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx = { path = "../../../crates/allocx", default-features = false }
+
+[workspace]

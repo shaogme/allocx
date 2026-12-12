@@ -1,0 +1,84 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -gt 1 ]; then
+    echo "usage: $0 [target-triple]" >&2
+    exit 2
+fi
+
+target=${1:-}
+manifest=tests/no-alloc-link/Cargo.toml
+
+if [ -z "$target" ]; then
+    RUSTFLAGS="-C link-arg=-nostartfiles -C link-arg=-Wl,-e,_start" \
+        cargo build --manifest-path "$manifest"
+else
+    case "$target" in
+        x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|aarch64-linux-android)
+            RUSTFLAGS="-C link-arg=-nostartfiles -C link-arg=-Wl,-e,_start" \
+                cargo build --manifest-path "$manifest" --target "$target"
+            ;;
+        x86_64-pc-windows-gnu)
+            cargo build --manifest-path "$manifest" --target "$target"
+            ;;
+        x86_64-pc-windows-msvc)
+            RUSTFLAGS="-C link-arg=/ENTRY:_start \
+                -C link-arg=/SUBSYSTEM:CONSOLE \
+                -C link-arg=/DEFAULTLIB:vcruntime.lib \
+                -C link-arg=/DEFAULTLIB:ucrt.lib" \
+                cargo build --manifest-path "$manifest" --target "$target"
+            ;;
+        *)
+            echo "no-alloc link check is not defined for target $target" >&2
+            exit 2
+            ;;
+    esac
+fi
+
+if [ -n "$target" ]; then
+    target_root=$(cargo metadata --manifest-path "$manifest" --format-version 1 --no-deps \
+        | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+    case "$target" in
+        *windows*) binary_suffix=.exe ;;
+        *) binary_suffix= ;;
+    esac
+else
+    target_root=$(cargo metadata --manifest-path "$manifest" --format-version 1 --no-deps \
+        | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+    binary_suffix=
+fi
+binary="$target_root/${target:+$target/}debug/allocx-no-alloc-link$binary_suffix"
+
+if [ "$target" = x86_64-pc-windows-msvc ]; then
+    symbol_tool=${ALLOCX_NM:-llvm-nm}
+else
+    symbol_tool=${ALLOCX_NM:-nm}
+fi
+if ! command -v "$symbol_tool" >/dev/null 2>&1; then
+    sysroot=$(rustc --print sysroot)
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    if command -v cygpath >/dev/null 2>&1; then
+        case "$sysroot" in
+            [A-Za-z]:\\*) sysroot=$(cygpath -u "$sysroot") ;;
+        esac
+    fi
+    symbol_tool="$sysroot/lib/rustlib/$host/bin/llvm-nm"
+    if [ -x "$symbol_tool.exe" ]; then
+        symbol_tool="$symbol_tool.exe"
+    fi
+fi
+if ! command -v "$symbol_tool" >/dev/null 2>&1 && [ ! -x "$symbol_tool" ]; then
+    echo "no symbol inspection tool found for $binary" >&2
+    exit 1
+fi
+
+symbol_file=$(mktemp)
+trap 'rm -f "$symbol_file"' EXIT
+"$symbol_tool" --defined-only --demangle "$binary" >"$symbol_file"
+if rg -q '__rust_(alloc|dealloc|realloc|alloc_zeroed|alloc_error_handler)|(^|[[:space:]])(alloc|std)::' "$symbol_file"; then
+    echo "no-alloc link contains Rust alloc or std symbols: $binary" >&2
+    rg '__rust_(alloc|dealloc|realloc|alloc_zeroed|alloc_error_handler)|(^|[[:space:]])(alloc|std)::' "$symbol_file" >&2
+    exit 1
+fi
+
+echo "no-alloc link passed: target=${target:-host} binary=$binary symbols=$symbol_tool"

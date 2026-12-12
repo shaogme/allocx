@@ -1,0 +1,21 @@
+[package]
+name = "allocx-binary-heap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-vec.workspace = true
+
+[dev-dependencies]
+allocx-arena.workspace = true
+allocx-buffer.workspace = true
+
+[features]
+default = []
+panic-api = []

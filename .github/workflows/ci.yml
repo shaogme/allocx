@@ -1,0 +1,219 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 0"
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.100.1", stable]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: clippy, rustfmt
+          targets: thumbv6m-none-eabi
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo test --workspace --all-features
+      - run: cargo check --workspace --no-default-features
+      - run: cargo check -p allocx-vec --features panic-api
+      - run: cargo check -p allocx-btree --no-default-features
+      - run: cargo check -p allocx-rc --no-default-features
+      - run: cargo check -p allocx-rc --features panic-api
+      - run: cargo check -p allocx-arc --no-default-features
+      - run: cargo check -p allocx-arc --features panic-api
+      - run: cargo check -p allocx-arc --target thumbv6m-none-eabi --no-default-features
+      - run: cargo check -p allocx-sync --target thumbv6m-none-eabi --no-default-features
+      - run: cargo check -p allocx --no-default-features --features source
+      - run: cargo check -p allocx --no-default-features --features buffer
+      - run: cargo check -p allocx --no-default-features --features arena
+      - run: cargo check -p allocx --no-default-features --features vec
+      - run: cargo check -p allocx --no-default-features --features slab
+      - run: cargo check -p allocx --no-default-features --features composition
+      - run: cargo check -p allocx --no-default-features --features vec,panic-api
+      - run: cargo check -p allocx --no-default-features --features btree
+      - run: cargo check -p allocx --no-default-features --features btree,panic-api
+      - run: cargo check -p allocx-bplus --no-default-features
+      - run: cargo check -p allocx --no-default-features --features bplus
+      - run: cargo check -p allocx --no-default-features --features btree,bplus
+      - run: cargo check -p allocx --no-default-features --features rc
+      - run: cargo check -p allocx --no-default-features --features rc,panic-api
+      - run: cargo check -p allocx --no-default-features --features arc
+      - run: cargo check -p allocx --no-default-features --features arc,panic-api
+      - run: cargo check -p allocx --target thumbv6m-none-eabi --no-default-features --features arc
+      - run: cargo check -p allocx --no-default-features --features box
+      - run: cargo check -p allocx --no-default-features --features string
+      - run: cargo check -p allocx --no-default-features --features deque
+      - run: cargo check -p allocx --no-default-features --features binary-heap
+      - run: cargo check -p allocx --no-default-features --features cow
+      - run: cargo check -p allocx --no-default-features --features box,string,deque,binary-heap,cow
+      - run: cargo check -p allocx --no-default-features --features bootstrap,panic-api
+      - run: cargo check -p allocx-core --no-default-features
+      - run: RUSTDOCFLAGS='-D missing_docs' cargo doc --workspace --no-deps
+      - name: Install ripgrep for repository checks
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ripgrep
+      - run: sh scripts/check-dependencies.sh
+      - run: scripts/test-platform.sh linux-host
+      - run: sh scripts/check-compile-fail.sh
+
+  cross-platform-linux:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.100.1", stable]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v31
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: aarch64-unknown-linux-gnu, x86_64-pc-windows-gnu
+      - run: nix develop --no-update-lock-file --no-write-lock-file -c scripts/test-platform.sh aarch64-linux
+      - run: nix develop --no-update-lock-file --no-write-lock-file -c scripts/test-platform.sh windows-gnu
+      - run: git diff --exit-code -- flake.lock
+
+  aarch64-linux:
+    runs-on: ubuntu-24.04-arm
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.100.1", stable]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: aarch64-unknown-linux-gnu
+      - run: scripts/test-platform.sh aarch64-linux-native
+
+  android-aarch64:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+      ANDROID_API_LEVEL: 21
+      ANDROID_NDK_VERSION: 27.2.12479018
+      ANDROID_NDK_ARCHIVE_SHA1: 090e8083a715fdb1a3e402d0763c388abb03fb4e
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.100.1", stable]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: aarch64-linux-android
+      - uses: android-actions/setup-android@v4
+      - name: Install the pinned Android NDK
+        shell: bash
+        run: |
+          sdkmanager --install "ndk;$ANDROID_NDK_VERSION" "platforms;android-35"
+          android_sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          android_ndk="$android_sdk/ndk/$ANDROID_NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$android_ndk" >> "$GITHUB_ENV"
+          ndk_hash=$(find "$android_ndk" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | awk '{ print $1 }')
+          echo "ALLOCX_ANDROID_NDK_TREE_SHA256=$ndk_hash" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$android_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang" >> "$GITHUB_ENV"
+          echo "ALLOCX_NM=$android_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUNNER=$GITHUB_WORKSPACE/scripts/runners/android-adb.sh" >> "$GITHUB_ENV"
+      - name: Enable KVM for the Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          script: bash scripts/test-platform.sh android
+
+  windows-msvc:
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.100.1", stable]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: llvm-tools-preview
+          targets: x86_64-pc-windows-msvc
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Select the MSVC linker explicitly
+        shell: pwsh
+        run: |
+          $linker = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\link.exe'
+          if (!(Test-Path $linker)) {
+            throw "MSVC linker not found: $linker"
+          }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
+      - name: Run Windows platform tests
+        shell: bash
+        run: scripts/test-platform.sh windows-msvc
+
+  numa-hardware:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.100.1", stable]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v31
+      - name: Run NUMA placement benchmark in a two-node QEMU guest
+        env:
+          ALLOCX_NUMA_TOOLCHAIN: ${{ matrix.toolchain }}
+        run: nix develop .#numa-hardware --no-update-lock-file --no-write-lock-file -c scripts/run-numa-qemu.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: numa-qemu-${{ matrix.toolchain }}
+          path: |
+            artifacts/numa-report.txt
+            artifacts/numa-qemu-guest.log
+            artifacts/numa-qemu-console.log
+          if-no-files-found: error
+
+  miri:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@miri
+      - run: cargo miri setup
+      - run: cargo miri test -p allocx-core --test ownership
+      - run: cargo miri test -p allocx-testkit
+      - run: cargo miri test -p allocx-btree
+      - run: cargo miri test -p allocx-lock --lib tagged_pointer_helpers_preserve_waiter_provenance
+      - run: cargo miri test -p allocx-lock --lib miri_checks_pinned_fifo_waiter_pointer_lifetimes
+      - run: cargo miri test -p allocx-cache --no-default-features --features thread-local,remote-free --lib fixed_slots_publish_consume_and_reuse_records
+      - run: cargo miri test -p allocx-cache --no-default-features --features thread-local,remote-free --lib class_header_detects_owner_pointer_corruption_before_use

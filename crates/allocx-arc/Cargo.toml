@@ -1,0 +1,20 @@
+[package]
+name = "allocx-arc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_has_atomic = "ptr")'.dependencies]
+allocx-core.workspace = true
+
+[target.'cfg(target_has_atomic = "ptr")'.dev-dependencies]
+allocx-testkit.workspace = true
+loom = "0.7.3"
+
+[features]
+default = []
+panic-api = []

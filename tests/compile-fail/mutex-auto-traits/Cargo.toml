@@ -1,0 +1,10 @@
+[package]
+name = "allocx-mutex-auto-traits-compile-fail"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx-sync = { path = "../../../crates/allocx-sync", default-features = false, features = ["parking-mutex"] }
+
+[workspace]

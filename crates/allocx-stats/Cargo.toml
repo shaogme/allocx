@@ -1,0 +1,22 @@
+[package]
+name = "allocx-stats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+
+[dev-dependencies]
+allocx-testkit.workspace = true
+
+[features]
+default = []
+
+[[bench]]
+name = "stats"
+harness = false

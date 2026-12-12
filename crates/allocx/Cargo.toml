@@ -1,0 +1,84 @@
+[package]
+name = "allocx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-source = { workspace = true, optional = true }
+allocx-vm = { workspace = true, optional = true }
+allocx-numa = { workspace = true, optional = true }
+allocx-buffer = { workspace = true, optional = true }
+allocx-arena = { workspace = true, optional = true }
+allocx-buddy = { workspace = true, optional = true }
+allocx-slab = { workspace = true, optional = true }
+allocx-classes = { workspace = true, optional = true }
+allocx-quota = { workspace = true, optional = true }
+allocx-sync = { workspace = true, optional = true }
+allocx-tls = { workspace = true, optional = true }
+allocx-route = { workspace = true, optional = true }
+allocx-stats = { workspace = true, optional = true }
+allocx-cache = { workspace = true, optional = true }
+allocx-vec = { workspace = true, optional = true }
+allocx-string = { workspace = true, optional = true }
+allocx-deque = { workspace = true, optional = true }
+allocx-binary-heap = { workspace = true, optional = true }
+allocx-box = { workspace = true, optional = true }
+allocx-btree = { workspace = true, optional = true }
+allocx-bplus = { workspace = true, optional = true }
+allocx-cow = { workspace = true, optional = true }
+allocx-rc = { workspace = true, optional = true }
+
+[target.'cfg(target_has_atomic = "ptr")'.dependencies]
+allocx-arc = { workspace = true, optional = true }
+
+[features]
+default = []
+source = ["dep:allocx-source"]
+vm = ["source", "dep:allocx-vm"]
+numa = ["vm", "dep:allocx-numa"]
+buffer = ["source", "dep:allocx-buffer"]
+arena = ["source", "dep:allocx-arena"]
+buddy = ["source", "dep:allocx-buddy"]
+slab = ["dep:allocx-slab"]
+classes = ["dep:allocx-classes"]
+quota = ["dep:allocx-quota"]
+sync = ["dep:allocx-sync"]
+blocking-mutex = ["sync", "allocx-sync/parking-mutex"]
+tls = ["dep:allocx-tls"]
+route = ["dep:allocx-route"]
+composition = ["buddy", "slab", "classes", "quota", "route"]
+stats = ["dep:allocx-stats"]
+cache = ["dep:allocx-cache"]
+thread-cache = ["cache", "allocx-cache/thread-local"]
+remote-free = ["thread-cache", "allocx-cache/remote-free"]
+vec = ["dep:allocx-vec"]
+string = ["dep:allocx-string"]
+deque = ["dep:allocx-deque"]
+binary-heap = ["dep:allocx-binary-heap"]
+box = ["dep:allocx-box"]
+btree = ["dep:allocx-btree"]
+bplus = ["dep:allocx-bplus"]
+cow = ["dep:allocx-cow"]
+rc = ["dep:allocx-rc"]
+arc = ["dep:allocx-arc"]
+bootstrap = ["buffer", "arena", "vec"]
+panic-api = ["allocx-vec?/panic-api", "allocx-deque?/panic-api", "allocx-binary-heap?/panic-api", "allocx-bplus?/panic-api", "allocx-rc?/panic-api", "allocx-arc?/panic-api"]
+benchmark-collections = ["btree", "bplus", "string", "deque", "binary-heap", "rc", "arc", "box", "cow", "vec", "classes", "slab", "panic-api"]
+benchmark-diagnostics = ["btree", "bplus", "allocx-btree/diagnostics", "allocx-bplus/diagnostics"]
+serde = ["allocx-vec?/serde", "allocx-string?/serde"]
+
+[[bench]]
+name = "collections"
+harness = false
+required-features = ["benchmark-collections"]
+
+[[bench]]
+name = "composition"
+harness = false
+required-features = ["composition", "buffer", "sync", "stats"]

@@ -1,0 +1,14 @@
+[package]
+name = "allocx-no-alloc-link"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx = { path = "../../crates/allocx", default-features = false, features = ["bootstrap", "composition", "sync", "blocking-mutex", "tls", "stats", "cache", "remote-free", "btree", "bplus", "box", "string", "deque", "binary-heap", "cow", "rc", "arc", "numa"] }
+allocx-lock = { path = "../../crates/allocx-lock", default-features = false }
+
+[workspace]
+
+[profile.dev]
+panic = "abort"

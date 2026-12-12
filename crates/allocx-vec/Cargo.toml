@@ -1,0 +1,24 @@
+[package]
+name = "allocx-vec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+allocx-arena.workspace = true
+allocx-buffer.workspace = true
+allocx-testkit.workspace = true
+serde_test.workspace = true
+
+[features]
+default = []
+panic-api = []
+serde = ["dep:serde"]

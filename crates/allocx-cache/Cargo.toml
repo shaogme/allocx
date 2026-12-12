@@ -1,0 +1,30 @@
+[package]
+name = "allocx-cache"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+
+[target.'cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "linux", target_arch = "aarch64"), all(target_os = "android", target_arch = "aarch64"), all(target_os = "windows", target_arch = "x86_64")))'.dependencies]
+allocx-tls = { workspace = true, optional = true }
+
+[dev-dependencies]
+allocx-testkit.workspace = true
+allocx-stats.workspace = true
+loom = "0.7.3"
+
+[features]
+default = []
+thread-local = ["dep:allocx-tls"]
+remote-free = ["thread-local"]
+
+[[bench]]
+name = "thread_cache"
+harness = false
+required-features = ["remote-free"]

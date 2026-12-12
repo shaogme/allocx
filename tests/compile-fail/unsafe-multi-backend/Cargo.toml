@@ -1,0 +1,12 @@
+[package]
+name = "allocx-unsafe-multi-backend-compile-fail"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx-classes = { path = "../../../crates/allocx-classes", default-features = false }
+allocx-core = { path = "../../../crates/allocx-core", default-features = false }
+allocx-route = { path = "../../../crates/allocx-route", default-features = false }
+
+[workspace]

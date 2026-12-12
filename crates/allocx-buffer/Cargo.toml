@@ -1,0 +1,16 @@
+[package]
+name = "allocx-buffer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-source.workspace = true
+
+[features]
+default = []

@@ -1,0 +1,17 @@
+[package]
+name = "allocx-vm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-source.workspace = true
+
+[[bench]]
+name = "vm_reclaim"
+harness = false

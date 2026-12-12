@@ -1,0 +1,22 @@
+[package]
+name = "allocx-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_has_atomic = "8")'.dependencies]
+allocx-core.workspace = true
+
+[dependencies]
+allocx-lock = { workspace = true, optional = true }
+
+[dev-dependencies]
+allocx-testkit.workspace = true
+
+[features]
+default = []
+parking-mutex = ["dep:allocx-lock"]

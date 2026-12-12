@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+for package in allocx-core allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-bplus allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
+    normal_tree=$(cargo tree --all-features -e normal,features -p "$package")
+    if printf '%s\n' "$normal_tree" | rg -q '(^| )(allocx-testkit|std|alloc) v'; then
+        echo "a forbidden dependency appeared in the $package normal dependency graph" >&2
+        exit 1
+    fi
+done
+
+cargo check --manifest-path tests/core-raw-contract/Cargo.toml --no-default-features
+fixture_tree=$(cargo tree --manifest-path tests/core-raw-contract/Cargo.toml -e normal)
+if printf '%s\n' "$fixture_tree" | rg -q 'allocx-(raw|testkit)| (std|alloc) v'; then
+    echo "the Core raw contract fixture has a forbidden normal dependency" >&2
+    exit 1
+fi
+
+metadata=$(cargo metadata --no-deps --format-version 1)
+printf '%s\n' "$metadata" | python3 -c 'import json, sys; packages=json.load(sys.stdin)["packages"]; testkit=next((p for p in packages if p["name"] == "allocx-testkit"), None); sys.exit(0 if testkit is not None and testkit["publish"] == [] else 1)'

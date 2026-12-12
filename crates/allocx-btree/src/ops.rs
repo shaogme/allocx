@@ -1,0 +1,710 @@
+mod storage;
+
+pub(crate) use self::storage::TreeStorage;
+
+use core::{array::from_fn, borrow::Borrow, ptr::replace};
+
+use allocx_core::{Release, ReserveError};
+
+use crate::{
+    map::{InsertOutcome, TreeInsertError},
+    node::{MAX_KEYS, MAX_RESERVATIONS, MIN_KEYS, NodeKind, NodePtr, ReservedNode},
+    search::{SearchFrame, SearchPath, SearchResult, TreeSearch},
+};
+
+#[cfg(feature = "diagnostics")]
+use crate::map::BTreeDiagnostics;
+
+struct PendingEntry<K, V> {
+    key: K,
+    value: V,
+    right: Option<NodePtr<K, V>>,
+}
+
+struct InsertionLocation<K, V> {
+    node: Option<NodePtr<K, V>>,
+    index: usize,
+    path: SearchPath<K, V>,
+    empty: bool,
+}
+
+struct RemovedEntry<K, V> {
+    key: K,
+    value: V,
+    repair_node: NodePtr<K, V>,
+}
+
+struct SplitPlan {
+    siblings: [Option<NodeKind>; MAX_RESERVATIONS],
+    sibling_count: usize,
+    needs_root: bool,
+}
+
+impl SplitPlan {
+    fn new() -> Self {
+        Self {
+            siblings: [None; MAX_RESERVATIONS],
+            sibling_count: 0,
+            needs_root: false,
+        }
+    }
+
+    fn push_sibling(&mut self, kind: NodeKind) -> bool {
+        let Some(slot) = self.siblings.get_mut(self.sibling_count) else {
+            return false;
+        };
+        *slot = Some(kind);
+        self.sibling_count += 1;
+        true
+    }
+
+    fn sibling(&self, index: usize) -> Option<NodeKind> {
+        self.siblings.get(index).copied().flatten()
+    }
+}
+
+struct ReservationPool<'a, K, V, A: Release> {
+    nodes: [Option<ReservedNode<'a, K, V, A>>; MAX_RESERVATIONS],
+    len: usize,
+}
+
+impl<'a, K, V, A: Release> ReservationPool<'a, K, V, A> {
+    fn new() -> Self {
+        Self {
+            nodes: from_fn(|_| None),
+            len: 0,
+        }
+    }
+
+    fn reserve(&mut self, allocator: &'a A, kind: NodeKind) -> Result<(), ReserveError> {
+        if self.len >= MAX_RESERVATIONS {
+            return Err(ReserveError::CapacityOverflow);
+        }
+        let node = ReservedNode::try_new(allocator, kind)?;
+        let Some(slot) = self.nodes.get_mut(self.len) else {
+            return Err(ReserveError::CapacityOverflow);
+        };
+        *slot = Some(node);
+        self.len += 1;
+        Ok(())
+    }
+
+    fn take(&mut self, index: usize) -> Option<ReservedNode<'a, K, V, A>> {
+        self.nodes.get_mut(index).and_then(Option::take)
+    }
+}
+
+pub struct TreeEditor<'a, K, V, A: Release> {
+    allocator: &'a A,
+    root: &'a mut Option<NodePtr<K, V>>,
+    len: &'a mut usize,
+    height: &'a mut usize,
+}
+
+impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
+    pub fn new(
+        allocator: &'a A,
+        root: &'a mut Option<NodePtr<K, V>>,
+        len: &'a mut usize,
+        height: &'a mut usize,
+    ) -> Self {
+        Self {
+            allocator,
+            root,
+            len,
+            height,
+        }
+    }
+
+    pub fn try_insert(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> Result<InsertOutcome<K, V>, TreeInsertError<K, V>>
+    where
+        K: Ord,
+    {
+        let search = TreeSearch::search(*self.root, &key);
+        let location = match search {
+            SearchResult::Found { node, index, .. } => {
+                // SAFETY: Search found this initialized value slot and no structure changes occur.
+                let old_value = unsafe { replace(node.value_pointer(index), value) };
+                return Ok(InsertOutcome::Replaced {
+                    unused_key: key,
+                    old_value,
+                });
+            }
+            SearchResult::Corrupt => {
+                return Err(TreeInsertError::new(
+                    ReserveError::CapacityOverflow,
+                    key,
+                    value,
+                ));
+            }
+            SearchResult::Empty => InsertionLocation {
+                node: None,
+                index: 0,
+                path: SearchPath::new(),
+                empty: true,
+            },
+            SearchResult::Vacant { node, index, path } => InsertionLocation {
+                node: Some(node),
+                index,
+                path,
+                empty: false,
+            },
+        };
+        let node = location.node;
+        let mut index = location.index;
+        let mut path = location.path;
+        let empty = location.empty;
+
+        let Some(new_len) = self.len.checked_add(1) else {
+            return Err(TreeInsertError::new(
+                ReserveError::CapacityOverflow,
+                key,
+                value,
+            ));
+        };
+        if !empty {
+            if let Some(leaf) = node {
+                if leaf.len() < MAX_KEYS {
+                    Self::insert_at(
+                        leaf,
+                        index,
+                        PendingEntry {
+                            key,
+                            value,
+                            right: None,
+                        },
+                    );
+                    *self.len = new_len;
+                    return Ok(InsertOutcome::Inserted);
+                }
+            } else {
+                return Err(TreeInsertError::new(
+                    ReserveError::CapacityOverflow,
+                    key,
+                    value,
+                ));
+            }
+        }
+        let mut plan = SplitPlan::new();
+        if !empty {
+            let Some(mut cursor) = node else {
+                return Err(TreeInsertError::new(
+                    ReserveError::CapacityOverflow,
+                    key,
+                    value,
+                ));
+            };
+            let mut path_offset = 0;
+            while cursor.len() == MAX_KEYS {
+                if !plan.push_sibling(cursor.kind()) {
+                    return Err(TreeInsertError::new(
+                        ReserveError::CapacityOverflow,
+                        key,
+                        value,
+                    ));
+                }
+                match path.frame_from_end(path_offset) {
+                    Some(frame) => cursor = frame.node(),
+                    None => {
+                        plan.needs_root = true;
+                        break;
+                    }
+                }
+                path_offset += 1;
+            }
+        }
+
+        if plan.needs_root && !plan.push_sibling(NodeKind::Internal) {
+            return Err(TreeInsertError::new(
+                ReserveError::CapacityOverflow,
+                key,
+                value,
+            ));
+        }
+        let mut reservations = ReservationPool::new();
+        if empty {
+            if let Err(error) = reservations.reserve(self.allocator, NodeKind::Leaf) {
+                return Err(TreeInsertError::new(error, key, value));
+            }
+        } else {
+            let mut index = 0;
+            while index < plan.sibling_count {
+                let Some(kind) = plan.sibling(index) else {
+                    return Err(TreeInsertError::new(
+                        ReserveError::CapacityOverflow,
+                        key,
+                        value,
+                    ));
+                };
+                if let Err(error) = reservations.reserve(self.allocator, kind) {
+                    return Err(TreeInsertError::new(error, key, value));
+                }
+                index += 1;
+            }
+        }
+
+        if empty {
+            let Some(reserved) = reservations.take(0) else {
+                return Err(TreeInsertError::new(
+                    ReserveError::CapacityOverflow,
+                    key,
+                    value,
+                ));
+            };
+            let root = reserved.node();
+            root.write_key(0, key);
+            root.write_value(0, value);
+            root.set_len(1);
+            *self.root = Some(reserved.into_node());
+            *self.len = 1;
+            *self.height = 0;
+            return Ok(InsertOutcome::Inserted);
+        }
+
+        let mut pending = PendingEntry {
+            key,
+            value,
+            right: None,
+        };
+        let mut reservation_index = 0;
+        let Some(mut node) = node else {
+            return Err(TreeInsertError::new(
+                ReserveError::CapacityOverflow,
+                pending.key,
+                pending.value,
+            ));
+        };
+        loop {
+            if node.len() < MAX_KEYS {
+                Self::insert_at(node, index, pending);
+                break;
+            }
+            let Some(reserved) = reservations.take(reservation_index) else {
+                return Err(TreeInsertError::new(
+                    ReserveError::CapacityOverflow,
+                    pending.key,
+                    pending.value,
+                ));
+            };
+            let sibling = reserved.node();
+            let promoted = Self::split_insert(node, index, pending, sibling);
+            let _linked_sibling = reserved.into_node();
+            reservation_index += 1;
+            match path.pop() {
+                Some(frame) => {
+                    node = frame.node();
+                    index = frame.child_index();
+                    pending = promoted;
+                }
+                None => {
+                    let Some(root_guard) = reservations.take(reservation_index) else {
+                        return Err(TreeInsertError::new(
+                            ReserveError::CapacityOverflow,
+                            promoted.key,
+                            promoted.value,
+                        ));
+                    };
+                    let root = root_guard.node();
+                    root.write_key(0, promoted.key);
+                    root.write_value(0, promoted.value);
+                    if let Some(old_root) = *self.root {
+                        let _ = root.write_child(0, old_root);
+                        if let Some(right) = promoted.right {
+                            let _ = root.write_child(1, right);
+                        }
+                    }
+                    root.set_len(1);
+                    *self.root = Some(root_guard.into_node());
+                    *self.height += 1;
+                    break;
+                }
+            }
+        }
+        *self.len = new_len;
+        Ok(InsertOutcome::Inserted)
+    }
+
+    pub fn remove_entry<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<(K, V)>
+    where
+        K: Borrow<Q>,
+    {
+        let SearchResult::Found {
+            node: found_node,
+            index,
+            mut path,
+        } = TreeSearch::search(*self.root, key)
+        else {
+            return None;
+        };
+        let removed = if found_node.is_leaf() {
+            let pair = Self::remove_from_node(found_node, index);
+            RemovedEntry {
+                key: pair.0,
+                value: pair.1,
+                repair_node: found_node,
+            }
+        } else {
+            if !path.push(SearchFrame::new(found_node, index)) {
+                return None;
+            }
+            let mut predecessor = found_node.child(index)?;
+            while !predecessor.is_leaf() {
+                let child_index = predecessor.len();
+                if !path.push(SearchFrame::new(predecessor, child_index)) {
+                    return None;
+                }
+                let child = predecessor.child(child_index)?;
+                predecessor = child;
+            }
+            let predecessor_index = predecessor.len().checked_sub(1)?;
+            let removed_key = found_node.take_key(index);
+            let removed_value = found_node.take_value(index);
+            let replacement_key = predecessor.take_key(predecessor_index);
+            let replacement_value = predecessor.take_value(predecessor_index);
+            predecessor.set_len(predecessor_index);
+            found_node.write_key(index, replacement_key);
+            found_node.write_value(index, replacement_value);
+            RemovedEntry {
+                key: removed_key,
+                value: removed_value,
+                repair_node: predecessor,
+            }
+        };
+        *self.len -= 1;
+        self.repair_underflow(removed.repair_node, path);
+        Some((removed.key, removed.value))
+    }
+
+    pub fn pop_first(&mut self) -> Option<(K, V)> {
+        let mut node = (*self.root)?;
+        let mut path = SearchPath::new();
+        while !node.is_leaf() {
+            if !path.push(SearchFrame::new(node, 0)) {
+                return None;
+            }
+            node = node.child(0)?;
+        }
+        let pair = Self::remove_from_node(node, 0);
+        *self.len -= 1;
+        self.repair_underflow(node, path);
+        Some(pair)
+    }
+
+    pub fn pop_last(&mut self) -> Option<(K, V)> {
+        let mut node = (*self.root)?;
+        let mut path = SearchPath::new();
+        while !node.is_leaf() {
+            let child_index = node.len();
+            if !path.push(SearchFrame::new(node, child_index)) {
+                return None;
+            }
+            node = node.child(child_index)?;
+        }
+        let index = node.len().checked_sub(1)?;
+        let pair = Self::remove_from_node(node, index);
+        *self.len -= 1;
+        self.repair_underflow(node, path);
+        Some(pair)
+    }
+
+    pub fn clear(&mut self) {
+        let root = self.root.take();
+        *self.len = 0;
+        *self.height = 0;
+        if let Some(root) = root {
+            TreeStorage::drop_subtree(self.allocator, root);
+        }
+    }
+
+    fn insert_at(node: NodePtr<K, V>, index: usize, pending: PendingEntry<K, V>) {
+        let len = node.len();
+        node.copy_keys(index, index + 1, len - index);
+        node.copy_values(index, index + 1, len - index);
+        if !node.is_leaf() {
+            let _ = node.copy_children(index + 1, index + 2, len - index);
+            if let Some(right) = pending.right {
+                let _ = node.write_child(index + 1, right);
+            }
+        }
+        node.write_key(index, pending.key);
+        node.write_value(index, pending.value);
+        node.set_len(len + 1);
+    }
+
+    fn split_insert(
+        node: NodePtr<K, V>,
+        index: usize,
+        pending: PendingEntry<K, V>,
+        sibling: NodePtr<K, V>,
+    ) -> PendingEntry<K, V> {
+        #[cfg(feature = "diagnostics")]
+        BTreeDiagnostics::record_split();
+        if node.is_leaf() {
+            Self::split_leaf(node, index, pending, sibling)
+        } else {
+            Self::split_internal(node, index, pending, sibling)
+        }
+    }
+
+    fn split_leaf(
+        node: NodePtr<K, V>,
+        index: usize,
+        pending: PendingEntry<K, V>,
+        sibling: NodePtr<K, V>,
+    ) -> PendingEntry<K, V> {
+        let promoted = if index < MIN_KEYS {
+            sibling.move_keys_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
+            sibling.move_values_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
+            let key = node.take_key(MIN_KEYS - 1);
+            let value = node.take_value(MIN_KEYS - 1);
+            node.copy_keys(index, index + 1, MIN_KEYS - 1 - index);
+            node.copy_values(index, index + 1, MIN_KEYS - 1 - index);
+            node.write_key(index, pending.key);
+            node.write_value(index, pending.value);
+            (key, value)
+        } else if index == MIN_KEYS {
+            sibling.move_keys_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
+            sibling.move_values_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
+            (pending.key, pending.value)
+        } else {
+            sibling.move_keys_from(node, MIN_KEYS + 1, 0, MAX_KEYS - MIN_KEYS - 1);
+            sibling.move_values_from(node, MIN_KEYS + 1, 0, MAX_KEYS - MIN_KEYS - 1);
+            let key = node.take_key(MIN_KEYS);
+            let value = node.take_value(MIN_KEYS);
+            let sibling_index = index - MIN_KEYS - 1;
+            sibling.copy_keys(sibling_index, sibling_index + 1, MIN_KEYS - sibling_index);
+            sibling.copy_values(sibling_index, sibling_index + 1, MIN_KEYS - sibling_index);
+            sibling.write_key(sibling_index, pending.key);
+            sibling.write_value(sibling_index, pending.value);
+            (key, value)
+        };
+        node.set_len(MIN_KEYS);
+        sibling.set_len(MAX_KEYS - MIN_KEYS);
+        PendingEntry {
+            key: promoted.0,
+            value: promoted.1,
+            right: Some(sibling),
+        }
+    }
+
+    fn split_internal(
+        node: NodePtr<K, V>,
+        index: usize,
+        pending: PendingEntry<K, V>,
+        sibling: NodePtr<K, V>,
+    ) -> PendingEntry<K, V> {
+        let promoted = if index < MIN_KEYS {
+            sibling.move_keys_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
+            sibling.move_values_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
+            let key = node.take_key(MIN_KEYS - 1);
+            let value = node.take_value(MIN_KEYS - 1);
+            node.copy_keys(index, index + 1, MIN_KEYS - 1 - index);
+            node.copy_values(index, index + 1, MIN_KEYS - 1 - index);
+            node.write_key(index, pending.key);
+            node.write_value(index, pending.value);
+            let _ = sibling.move_children_from(node, MIN_KEYS, 0, MAX_KEYS + 1 - MIN_KEYS);
+            let _ = node.copy_children(index + 1, index + 2, MIN_KEYS - 1 - index);
+            if let Some(right) = pending.right {
+                let _ = node.write_child(index + 1, right);
+            }
+            (key, value)
+        } else if index == MIN_KEYS {
+            sibling.move_keys_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
+            sibling.move_values_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
+            let _ = sibling.move_children_from(node, MIN_KEYS + 1, 1, MAX_KEYS - MIN_KEYS);
+            if let Some(right) = pending.right {
+                let _ = sibling.write_child(0, right);
+            }
+            (pending.key, pending.value)
+        } else {
+            sibling.move_keys_from(node, MIN_KEYS + 1, 0, MAX_KEYS - MIN_KEYS - 1);
+            sibling.move_values_from(node, MIN_KEYS + 1, 0, MAX_KEYS - MIN_KEYS - 1);
+            let key = node.take_key(MIN_KEYS);
+            let value = node.take_value(MIN_KEYS);
+            let sibling_index = index - MIN_KEYS - 1;
+            sibling.copy_keys(sibling_index, sibling_index + 1, MIN_KEYS - sibling_index);
+            sibling.copy_values(sibling_index, sibling_index + 1, MIN_KEYS - sibling_index);
+            sibling.write_key(sibling_index, pending.key);
+            sibling.write_value(sibling_index, pending.value);
+            let _ = sibling.move_children_from(node, MIN_KEYS + 1, 0, MAX_KEYS - MIN_KEYS);
+            let right_index = index - MIN_KEYS;
+            let _ = sibling.copy_children(
+                right_index,
+                right_index + 1,
+                MAX_KEYS - MIN_KEYS - right_index,
+            );
+            if let Some(right) = pending.right {
+                let _ = sibling.write_child(right_index, right);
+            }
+            (key, value)
+        };
+        node.set_len(MIN_KEYS);
+        sibling.set_len(MAX_KEYS - MIN_KEYS);
+        PendingEntry {
+            key: promoted.0,
+            value: promoted.1,
+            right: Some(sibling),
+        }
+    }
+
+    fn remove_from_node(node: NodePtr<K, V>, index: usize) -> (K, V) {
+        let len = node.len();
+        let key = node.take_key(index);
+        let value = node.take_value(index);
+        node.copy_keys(index + 1, index, len - index - 1);
+        node.copy_values(index + 1, index, len - index - 1);
+        node.set_len(len - 1);
+        (key, value)
+    }
+
+    fn repair_underflow(&mut self, mut node: NodePtr<K, V>, mut path: SearchPath<K, V>) {
+        loop {
+            let Some(root) = *self.root else {
+                return;
+            };
+            if node.ptr_eq(root) {
+                if node.len() == 0 {
+                    self.collapse_root();
+                }
+                return;
+            }
+            if node.len() >= MIN_KEYS {
+                return;
+            }
+            let Some(frame) = path.pop() else {
+                return;
+            };
+            let parent = frame.node();
+            let index = frame.child_index();
+            if index > 0
+                && let Some(left) = parent.child(index - 1)
+                && left.len() > MIN_KEYS
+            {
+                #[cfg(feature = "diagnostics")]
+                BTreeDiagnostics::record_borrow();
+                Self::rotate_from_left(parent, index, left, node);
+                return;
+            }
+            if index < parent.len()
+                && let Some(right) = parent.child(index + 1)
+                && right.len() > MIN_KEYS
+            {
+                #[cfg(feature = "diagnostics")]
+                BTreeDiagnostics::record_borrow();
+                Self::rotate_from_right(parent, index, node, right);
+                return;
+            }
+            if index > 0 {
+                if let Some(left) = parent.child(index - 1) {
+                    Self::merge_at(parent, index - 1, left, node, self.allocator);
+                }
+            } else if let Some(right) = parent.child(index + 1) {
+                Self::merge_at(parent, index, node, right, self.allocator);
+            }
+            node = parent;
+        }
+    }
+
+    fn rotate_from_left(
+        parent: NodePtr<K, V>,
+        index: usize,
+        left: NodePtr<K, V>,
+        current: NodePtr<K, V>,
+    ) {
+        let left_len = left.len();
+        let current_len = current.len();
+        current.copy_keys(0, 1, current_len);
+        current.copy_values(0, 1, current_len);
+        current.write_key(0, parent.take_key(index - 1));
+        current.write_value(0, parent.take_value(index - 1));
+        parent.write_key(index - 1, left.take_key(left_len - 1));
+        parent.write_value(index - 1, left.take_value(left_len - 1));
+        if !current.is_leaf() {
+            let _ = current.copy_children(0, 1, current_len + 1);
+            if let Some(child) = left.take_child(left_len) {
+                let _ = current.write_child(0, child);
+            }
+        }
+        left.set_len(left_len - 1);
+        current.set_len(current_len + 1);
+    }
+
+    fn rotate_from_right(
+        parent: NodePtr<K, V>,
+        index: usize,
+        current: NodePtr<K, V>,
+        right: NodePtr<K, V>,
+    ) {
+        let right_len = right.len();
+        let current_len = current.len();
+        current.write_key(current_len, parent.take_key(index));
+        current.write_value(current_len, parent.take_value(index));
+        parent.write_key(index, right.take_key(0));
+        parent.write_value(index, right.take_value(0));
+        right.copy_keys(1, 0, right_len - 1);
+        right.copy_values(1, 0, right_len - 1);
+        if !current.is_leaf() {
+            if let Some(child) = right.take_child(0) {
+                let _ = current.write_child(current_len + 1, child);
+            }
+            let _ = right.copy_children(1, 0, right_len);
+        }
+        current.set_len(current_len + 1);
+        right.set_len(right_len - 1);
+    }
+
+    fn merge_at(
+        parent: NodePtr<K, V>,
+        index: usize,
+        left: NodePtr<K, V>,
+        right: NodePtr<K, V>,
+        allocator: &A,
+    ) {
+        #[cfg(feature = "diagnostics")]
+        BTreeDiagnostics::record_merge();
+        let parent_len = parent.len();
+        let left_len = left.len();
+        let right_len = right.len();
+        left.write_key(left_len, parent.take_key(index));
+        left.write_value(left_len, parent.take_value(index));
+        left.move_keys_from(right, 0, left_len + 1, right_len);
+        left.move_values_from(right, 0, left_len + 1, right_len);
+        if !left.is_leaf() {
+            let _ = left.move_children_from(right, 0, left_len + 1, right_len + 1);
+        }
+        left.set_len(left_len + right_len + 1);
+        parent.copy_keys(index + 1, index, parent_len - index - 1);
+        parent.copy_values(index + 1, index, parent_len - index - 1);
+        let _ = parent.copy_children(index + 2, index + 1, parent_len - index - 1);
+        parent.set_len(parent_len - 1);
+        // SAFETY: The right node's initialized entries and children were moved into left and its
+        // owning edge was removed from parent before this exact block is released.
+        unsafe { right.release(allocator) };
+    }
+
+    fn collapse_root(&mut self) {
+        let Some(root) = *self.root else {
+            *self.len = 0;
+            *self.height = 0;
+            return;
+        };
+        if root.len() != 0 {
+            return;
+        }
+        if root.is_leaf() {
+            *self.root = None;
+            *self.len = 0;
+            *self.height = 0;
+        } else {
+            *self.root = root.take_child(0);
+            *self.height = self.height.saturating_sub(1);
+        }
+        // SAFETY: An empty leaf or zero-key internal root has been detached and its only child,
+        // when present, has been transferred to the map root.
+        unsafe { root.release(self.allocator) };
+    }
+}

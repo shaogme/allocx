@@ -1,0 +1,11 @@
+[package]
+name = "allocx-optional-forwarding-compile-fail"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx-core = { path = "../../../crates/allocx-core", default-features = false }
+allocx-quota = { path = "../../../crates/allocx-quota", default-features = false }
+
+[workspace]

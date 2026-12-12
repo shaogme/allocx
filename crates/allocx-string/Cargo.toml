@@ -1,0 +1,23 @@
+[package]
+name = "allocx-string"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-vec.workspace = true
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+allocx-arena.workspace = true
+allocx-buffer.workspace = true
+serde_test.workspace = true
+
+[features]
+default = []
+serde = ["dep:serde"]

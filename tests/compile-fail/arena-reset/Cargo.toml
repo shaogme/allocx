@@ -1,0 +1,14 @@
+[package]
+name = "allocx-arena-reset-compile-fail"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx-core = { path = "../../../crates/allocx-core", default-features = false }
+allocx-source = { path = "../../../crates/allocx-source", default-features = false }
+allocx-buffer = { path = "../../../crates/allocx-buffer", default-features = false }
+allocx-arena = { path = "../../../crates/allocx-arena", default-features = false }
+allocx-vec = { path = "../../../crates/allocx-vec", default-features = false }
+
+[workspace]

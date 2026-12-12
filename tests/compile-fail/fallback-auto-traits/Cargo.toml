@@ -1,0 +1,12 @@
+[package]
+name = "allocx-fallback-auto-traits-compile-fail"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx-core = { path = "../../../crates/allocx-core", default-features = false }
+allocx-route = { path = "../../../crates/allocx-route", default-features = false }
+allocx-sync = { path = "../../../crates/allocx-sync", default-features = false }
+
+[workspace]

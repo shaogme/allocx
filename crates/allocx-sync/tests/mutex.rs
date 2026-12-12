@@ -1,0 +1,274 @@
+#![cfg(all(
+    feature = "parking-mutex",
+    target_has_atomic = "ptr",
+    target_has_atomic = "32",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+
+use core::{
+    alloc::Layout,
+    cell::{Cell, UnsafeCell},
+    mem::MaybeUninit,
+    ptr::{NonNull, addr_of_mut},
+};
+
+use allocx_core::{
+    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
+    MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport,
+};
+use allocx_sync::{FairMutex, Mutex, MutexGuard};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    thread,
+};
+
+#[repr(align(16))]
+struct Storage([MaybeUninit<u8>; 64]);
+
+struct FixedAllocator {
+    storage: UnsafeCell<Storage>,
+    request: Cell<Option<AllocRequest>>,
+    trim_calls: Cell<usize>,
+}
+
+impl FixedAllocator {
+    fn new() -> Self {
+        Self {
+            storage: UnsafeCell::new(Storage([const { MaybeUninit::uninit() }; 64])),
+            request: Cell::new(None),
+            trim_calls: Cell::new(0),
+        }
+    }
+
+    fn pointer(&self) -> *mut u8 {
+        // SAFETY: The field is a live part of the fixed storage and remains at a stable address.
+        unsafe { addr_of_mut!((*self.storage.get()).0).cast::<u8>() }
+    }
+
+    fn supports(&self, request: AllocRequest) -> bool {
+        request.layout().size() <= 64 && request.layout().align() <= 16
+    }
+}
+
+// SAFETY: The mutex serializes access to this single fixed allocation range.
+unsafe impl Allocate for FixedAllocator {
+    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        if !self.supports(request) {
+            return Err(AllocError::unsupported_layout());
+        }
+        if self.request.get().is_some() {
+            return Err(AllocError::exhausted());
+        }
+        let pointer = NonNull::new(self.pointer()).ok_or(AllocError::corrupt_state())?;
+        self.request.set(Some(request));
+        Ok(pointer)
+    }
+}
+
+// SAFETY: The caller supplies the exact live request returned by this allocator.
+unsafe impl Release for FixedAllocator {
+    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        if pointer.as_ptr() == self.pointer() && self.request.get() == Some(request) {
+            self.request.set(None);
+        }
+    }
+
+    unsafe fn try_resize(
+        &self,
+        pointer: NonNull<u8>,
+        old: AllocRequest,
+        new: AllocRequest,
+        ranges: &[ResizeRange],
+    ) -> Result<NonNull<u8>, AllocError> {
+        if pointer.as_ptr() != self.pointer() || self.request.get() != Some(old) {
+            return Err(AllocError::corrupt_state());
+        }
+        if !self.supports(new) {
+            return Err(AllocError::unsupported_layout());
+        }
+        if ranges
+            .iter()
+            .any(|range| range.source_offset != range.destination_offset)
+        {
+            // SAFETY: The helper leaves the single live slot unchanged when a replacement cannot fit.
+            return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
+        }
+        self.request.set(Some(new));
+        Ok(pointer)
+    }
+}
+
+// SAFETY: This allocator accepts only address-preserving changes within its fixed range.
+unsafe impl InPlaceResize for FixedAllocator {
+    unsafe fn try_resize_in_place(
+        &self,
+        pointer: NonNull<u8>,
+        old: AllocRequest,
+        new: AllocRequest,
+    ) -> Result<(), AllocError> {
+        // SAFETY: The caller supplies the unique live block and exact current request.
+        unsafe { self.try_resize(pointer, old, new, &[]) }?;
+        Ok(())
+    }
+}
+
+// SAFETY: The allocator has no separately reclaimable backing storage.
+unsafe impl Trim for FixedAllocator {
+    fn try_trim(&mut self, _target_bytes: usize) -> Result<TrimReport, TrimError> {
+        self.trim_calls.set(self.trim_calls.get().saturating_add(1));
+        Ok(TrimReport::default())
+    }
+}
+
+impl Inspect for FixedAllocator {
+    fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
+        let request = self.request.get();
+        let stats = MemoryStats::from_parts(MemoryStatsParts {
+            live_requested_bytes: request.map(|request| request.layout().size()),
+            live_blocks: Some(usize::from(request.is_some())),
+            retained_bytes: Some(64),
+            ..MemoryStatsParts::default()
+        });
+        output.push_node("sync-test::FixedAllocator", None, parent, stats);
+    }
+}
+
+fn request(size: usize) -> AllocRequest {
+    let layout = Layout::from_size_align(size, 8).unwrap_or_else(|_| panic!("valid test layout"));
+    AllocRequest::try_new(layout).unwrap_or_else(|_| panic!("nonzero test request"))
+}
+
+#[test]
+fn mutex_guard_serializes_access_and_releases_during_unwind() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Mutex<Cell<usize>>>();
+    fn assert_guard_sync<T: Sync>() {}
+    assert_guard_sync::<MutexGuard<'static, usize>>();
+
+    let mutex = Mutex::new(Cell::new(0));
+    {
+        let guard = mutex.lock();
+        assert!(mutex.try_lock().is_none());
+        guard.set(guard.get() + 1);
+    }
+
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            let mutex = &mutex;
+            scope.spawn(move || {
+                for _ in 0..100 {
+                    let guard = mutex.lock();
+                    guard.set(guard.get() + 1);
+                }
+            });
+        }
+    });
+    assert_eq!(mutex.lock().get(), 401);
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let _guard = mutex.lock();
+        panic!("release guard during unwind");
+    }));
+    assert!(result.is_err());
+    assert!(mutex.try_lock().is_some());
+}
+
+#[test]
+fn mutex_forwards_core_capabilities_and_inspection() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Mutex<FixedAllocator>>();
+
+    let mutex = Mutex::new(FixedAllocator::new());
+    let old = request(8);
+    let new = request(16);
+    let pointer = mutex
+        .try_allocate(old)
+        .unwrap_or_else(|error| panic!("allocation failed: {error}"));
+    // SAFETY: The pointer and exact old request came from this mutex's allocator domain.
+    let pointer = unsafe { mutex.try_resize(pointer, old, new, &[]) }
+        .unwrap_or_else(|error| panic!("resize failed: {error}"));
+    // SAFETY: The resize returned this unique live block with the exact new request.
+    unsafe { mutex.try_resize_in_place(pointer, new, old) }
+        .unwrap_or_else(|error| panic!("in-place resize failed: {error}"));
+    // SAFETY: The block is released once with the exact request after in-place resize.
+    unsafe { mutex.release(pointer, old) };
+
+    let mut mutex = mutex;
+    assert_eq!(mutex.try_trim(0), Ok(TrimReport::default()));
+    assert_eq!(mutex.get_mut().trim_calls.get(), 1);
+
+    let mut nodes = [None; 2];
+    let mut counters = [None; 0];
+    let mut output = InspectOutput::new(&mut nodes, &mut counters)
+        .unwrap_or_else(|_| panic!("empty inspect buffers must be accepted"));
+    let report = output.capture(&mutex);
+    assert_eq!(report.nodes_written(), 2);
+    assert_eq!(
+        output
+            .nodes()
+            .first()
+            .and_then(Option::as_ref)
+            .map(|node| node.component()),
+        Some("allocx-sync::Mutex")
+    );
+    assert_eq!(
+        output
+            .nodes()
+            .get(1)
+            .and_then(Option::as_ref)
+            .and_then(|node| node.stats().live_blocks()),
+        Some(0)
+    );
+    assert_eq!(Mutex::new(7).into_inner(), 7);
+}
+
+#[test]
+fn fair_mutex_uses_the_same_allocator_capability_contract() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<FairMutex<FixedAllocator>>();
+
+    let fair_mutex = FairMutex::new(FixedAllocator::new());
+    let original_request = request(8);
+    let pointer = fair_mutex
+        .try_allocate(original_request)
+        .unwrap_or_else(|error| panic!("allocation failed: {error}"));
+    let resized_request = request(16);
+    // SAFETY: The pointer and exact request came from the FairMutex allocator domain.
+    let pointer = unsafe { fair_mutex.try_resize(pointer, original_request, resized_request, &[]) }
+        .unwrap_or_else(|error| panic!("resize failed: {error}"));
+    // SAFETY: The resize returned this unique live block with the exact resized request.
+    unsafe { fair_mutex.try_resize_in_place(pointer, resized_request, original_request) }
+        .unwrap_or_else(|error| panic!("in-place resize failed: {error}"));
+    // SAFETY: This block is released once with its exact post-resize request.
+    unsafe { fair_mutex.release(pointer, original_request) };
+
+    let mut fair_mutex = fair_mutex;
+    assert_eq!(fair_mutex.try_trim(0), Ok(TrimReport::default()));
+    assert_eq!(fair_mutex.get_mut().trim_calls.get(), 1);
+    let guard = fair_mutex.lock();
+    assert_eq!(guard.request.get(), None);
+    drop(guard);
+    assert!(fair_mutex.try_lock().is_some());
+
+    let mut nodes = [None; 2];
+    let mut counters = [None; 0];
+    let mut output = InspectOutput::new(&mut nodes, &mut counters)
+        .unwrap_or_else(|_| panic!("empty inspect buffers must be accepted"));
+    let report = output.capture(&fair_mutex);
+    assert_eq!(report.nodes_written(), 2);
+    assert_eq!(
+        output
+            .nodes()
+            .first()
+            .and_then(Option::as_ref)
+            .map(|node| node.component()),
+        Some("allocx-sync::FairMutex")
+    );
+}

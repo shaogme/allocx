@@ -1,0 +1,20 @@
+[package]
+name = "allocx-quota"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+
+[dev-dependencies]
+allocx-cache.workspace = true
+allocx-sync.workspace = true
+allocx-testkit.workspace = true
+
+[features]
+default = []

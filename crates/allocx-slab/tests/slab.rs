@@ -1,0 +1,390 @@
+use core::{alloc::Layout, cell::Cell, mem::MaybeUninit, ptr::NonNull};
+use std::alloc::{alloc, dealloc};
+
+use allocx_buddy::{Buddy, BuddyOptions};
+use allocx_buffer::BufferSource;
+use allocx_core::{AllocError, AllocRequest, Allocate, InspectOutput, Release, Trim, TrimReport};
+use allocx_slab::{Slab, SlabOptions};
+use allocx_sync::SpinLock;
+use allocx_testkit::{AllocatorFactory, ConformanceOptions, ConformanceRunner};
+
+#[repr(align(1024))]
+struct AlignedStorage([MaybeUninit<u8>; 1024]);
+
+struct Activity {
+    last_allocation: Cell<Option<(usize, usize)>>,
+    last_release: Cell<Option<(usize, usize)>>,
+    releases: Cell<usize>,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            last_allocation: Cell::new(None),
+            last_release: Cell::new(None),
+            releases: Cell::new(0),
+        }
+    }
+}
+
+struct TrackingAllocator<'a, A> {
+    inner: A,
+    activity: &'a Activity,
+}
+
+struct SystemPages;
+
+struct SlabFactory;
+
+fn request(size: usize, align: usize) -> AllocRequest {
+    let layout = match Layout::from_size_align(size, align) {
+        Ok(layout) => layout,
+        Err(_) => panic!("test layout must be valid"),
+    };
+    match AllocRequest::try_new(layout) {
+        Ok(request) => request,
+        Err(_) => panic!("test request must be non-zero"),
+    }
+}
+
+fn create_buddy(storage: &mut AlignedStorage, root_order: u32) -> Buddy<BufferSource<'_>> {
+    match Buddy::try_new_in(
+        BufferSource::new(&mut storage.0),
+        BuddyOptions {
+            root_order,
+            min_order: 4,
+        },
+    ) {
+        Ok(buddy) => buddy,
+        Err(_) => panic!("the caller buffer must fit"),
+    }
+}
+
+fn create_slab<A: Release>(upstream: A, options: SlabOptions) -> Slab<A> {
+    match Slab::try_new_in(upstream, options) {
+        Ok(slab) => slab,
+        Err(_) => panic!("the fixed class must fit its page"),
+    }
+}
+
+fn allocate_slot<A: Allocate>(allocator: &A, request: AllocRequest) -> NonNull<u8> {
+    match allocator.try_allocate(request) {
+        Ok(pointer) => pointer,
+        Err(_) => panic!("the slot must fit"),
+    }
+}
+
+fn options() -> SlabOptions {
+    SlabOptions {
+        slot_size: 23,
+        slot_align: 16,
+        slab_size: 128,
+    }
+}
+
+// SAFETY: Each successful call returns a disjoint block for the exact validated request layout.
+unsafe impl Allocate for SystemPages {
+    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        // SAFETY: AllocRequest always contains a valid non-zero Layout.
+        let pointer = unsafe { alloc(*request.layout()) };
+        NonNull::new(pointer).ok_or(AllocError::exhausted())
+    }
+}
+
+// SAFETY: Every input pointer came from this allocation domain for its exact Layout.
+unsafe impl Release for SystemPages {
+    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        // SAFETY: The caller guarantees this exact live block belongs to SystemPages (C5–C6).
+        unsafe { dealloc(pointer.as_ptr(), *request.layout()) };
+    }
+}
+
+impl AllocatorFactory for SlabFactory {
+    type Allocator = Slab<SystemPages>;
+
+    fn create(&mut self) -> Result<Self::Allocator, AllocError> {
+        Slab::try_new_in(
+            SystemPages,
+            SlabOptions {
+                slot_size: 32,
+                slot_align: 16,
+                slab_size: 256,
+            },
+        )
+        .map_err(|error| error.alloc_error())
+    }
+
+    fn supports(&self, layout: Layout) -> bool {
+        layout.size() <= 32 && layout.align() <= 16
+    }
+}
+
+// SAFETY: This fixture only records requests and forwards allocation to the same inner domain.
+unsafe impl<A: Allocate> Allocate for TrackingAllocator<'_, A> {
+    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        self.activity
+            .last_allocation
+            .set(Some((request.layout().size(), request.layout().align())));
+        self.inner.try_allocate(request)
+    }
+}
+
+// SAFETY: The fixture forwards the exact pointer/request pair to the allocator that created it.
+unsafe impl<A: Release> Release for TrackingAllocator<'_, A> {
+    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        self.activity
+            .last_release
+            .set(Some((request.layout().size(), request.layout().align())));
+        self.activity.releases.set(self.activity.releases.get() + 1);
+        // SAFETY: The wrapper preserves the original allocation domain and request (C5–C6).
+        unsafe { self.inner.release(pointer, request) };
+    }
+}
+
+#[test]
+fn rejects_invalid_options_before_allocating_a_page() {
+    let mut storage = AlignedStorage([const { MaybeUninit::uninit() }; 1024]);
+    let activity = Activity::new();
+    let upstream = TrackingAllocator {
+        inner: create_buddy(&mut storage, 10),
+        activity: &activity,
+    };
+    let error = match Slab::try_new_in(
+        upstream,
+        SlabOptions {
+            slot_size: 16,
+            slot_align: 3,
+            slab_size: 128,
+        },
+    ) {
+        Ok(_) => panic!("a non-power-of-two alignment must be rejected"),
+        Err(error) => error,
+    };
+    assert_eq!(error.alloc_error(), AllocError::unsupported_layout());
+    let upstream = error.into_upstream();
+    assert_eq!(activity.last_allocation.get(), None);
+    drop(upstream);
+}
+
+#[test]
+fn allocates_across_pages_and_reuses_bitmap_slots_after_exhaustion() {
+    let mut storage = AlignedStorage([const { MaybeUninit::uninit() }; 1024]);
+    let activity = Activity::new();
+    let upstream = TrackingAllocator {
+        inner: create_buddy(&mut storage, 8),
+        activity: &activity,
+    };
+    let mut slab = create_slab(upstream, options());
+    assert_eq!(slab.slot_capacity_per_page(), 3);
+    let allocation = request(13, 8);
+
+    let first = allocate_slot(&slab, allocation);
+    let second = allocate_slot(&slab, allocation);
+    let third = allocate_slot(&slab, allocation);
+    let fourth = allocate_slot(&slab, allocation);
+    let fifth = allocate_slot(&slab, allocation);
+    let sixth = allocate_slot(&slab, allocation);
+
+    assert_eq!(slab.page_count(), 2);
+    assert_eq!(activity.last_allocation.get(), Some((128, 128)));
+    assert_eq!(first.as_ptr().align_offset(16), 0);
+    assert_eq!(fourth.as_ptr().align_offset(16), 0);
+    assert_eq!(second.as_ptr() as usize - first.as_ptr() as usize, 32);
+    assert_eq!(third.as_ptr() as usize - second.as_ptr() as usize, 32);
+    assert_eq!(fifth.as_ptr() as usize - fourth.as_ptr() as usize, 32);
+    assert_eq!(sixth.as_ptr() as usize - fifth.as_ptr() as usize, 32);
+    // SAFETY: All six pointers are unique live slots covering the requested byte range.
+    unsafe {
+        first.as_ptr().write_bytes(0x31, 13);
+        second.as_ptr().write_bytes(0x32, 13);
+        third.as_ptr().write_bytes(0x33, 13);
+        fourth.as_ptr().write_bytes(0x34, 13);
+        fifth.as_ptr().write_bytes(0x35, 13);
+        sixth.as_ptr().write_bytes(0x36, 13);
+    }
+    assert_eq!(slab.try_allocate(allocation), Err(AllocError::exhausted()));
+    assert_eq!(
+        slab.try_allocate(request(24, 16)),
+        Err(AllocError::unsupported_layout())
+    );
+    assert_eq!(
+        slab.try_allocate(request(8, 32)),
+        Err(AllocError::unsupported_layout())
+    );
+    // SAFETY: These initialized slots remain live after the failed page acquisition.
+    unsafe {
+        assert_eq!(first.as_ptr().read(), 0x31);
+        assert_eq!(second.as_ptr().read(), 0x32);
+        assert_eq!(third.as_ptr().read(), 0x33);
+        assert_eq!(fourth.as_ptr().read(), 0x34);
+        assert_eq!(fifth.as_ptr().read(), 0x35);
+        assert_eq!(sixth.as_ptr().read(), 0x36);
+    }
+
+    // SAFETY: `first` is the unique live slot allocated with `allocation` above.
+    unsafe { slab.release(first, allocation) };
+    let reused = match slab.try_allocate(allocation) {
+        Ok(pointer) => pointer,
+        Err(_) => panic!("a released bitmap slot must be reusable"),
+    };
+    assert_eq!(reused, first);
+
+    // SAFETY: Each pointer below is a unique live slot paired with its original request.
+    unsafe {
+        slab.release(reused, allocation);
+        slab.release(second, allocation);
+        slab.release(third, allocation);
+        slab.release(fourth, allocation);
+        slab.release(fifth, allocation);
+        slab.release(sixth, allocation);
+    }
+    let report = match slab.try_trim(1) {
+        Ok(report) => report,
+        Err(_) => panic!("empty pages must trim without failure"),
+    };
+    assert_eq!(report, TrimReport::new(128, 1));
+    assert_eq!(slab.page_count(), 1);
+    let report = match slab.try_trim(usize::MAX) {
+        Ok(report) => report,
+        Err(_) => panic!("remaining empty pages must trim"),
+    };
+    assert_eq!(report, TrimReport::new(128, 1));
+    assert_eq!(slab.page_count(), 0);
+    assert_eq!(activity.last_release.get(), Some((128, 128)));
+    assert_eq!(activity.releases.get(), 2);
+}
+
+#[test]
+fn trim_preserves_live_pages_and_zero_target_does_no_work() {
+    let mut storage = AlignedStorage([const { MaybeUninit::uninit() }; 1024]);
+    let activity = Activity::new();
+    let upstream = TrackingAllocator {
+        inner: create_buddy(&mut storage, 8),
+        activity: &activity,
+    };
+    let mut slab = create_slab(upstream, options());
+    let allocation = request(13, 8);
+    let first = allocate_slot(&slab, allocation);
+    let second = allocate_slot(&slab, allocation);
+    let third = allocate_slot(&slab, allocation);
+    let live = allocate_slot(&slab, allocation);
+    // SAFETY: `live` is a unique live slot with at least the requested 13 writable bytes.
+    unsafe { live.as_ptr().write_bytes(0xA5, 13) };
+
+    assert_eq!(slab.try_trim(0), Ok(TrimReport::default()));
+    assert_eq!(slab.page_count(), 2);
+    // SAFETY: These are the first page's unique live slots and match their allocation request.
+    unsafe {
+        slab.release(first, allocation);
+        slab.release(second, allocation);
+        slab.release(third, allocation);
+    }
+    let report = match slab.try_trim(1) {
+        Ok(report) => report,
+        Err(_) => panic!("the empty page must be trimmable"),
+    };
+    assert_eq!(report, TrimReport::new(128, 1));
+    assert_eq!(slab.page_count(), 1);
+    // SAFETY: The live page remains allocated after trimming the other page.
+    unsafe { assert_eq!(live.as_ptr().read(), 0xA5) };
+
+    // SAFETY: `live` is still the unique live slot returned by this slab.
+    unsafe { slab.release(live, allocation) };
+    let report = match slab.try_trim(256) {
+        Ok(report) => report,
+        Err(_) => panic!("the final empty page must be trimmable"),
+    };
+    assert_eq!(report, TrimReport::new(128, 1));
+    assert_eq!(slab.page_count(), 0);
+    assert_eq!(activity.releases.get(), 2);
+}
+
+#[test]
+fn drop_returns_empty_pages_but_keeps_pages_with_live_slots() {
+    let mut storage = AlignedStorage([const { MaybeUninit::uninit() }; 1024]);
+    let activity = Activity::new();
+    let upstream = TrackingAllocator {
+        inner: create_buddy(&mut storage, 10),
+        activity: &activity,
+    };
+    let slab = create_slab(upstream, options());
+    let allocation = request(13, 8);
+    let live = allocate_slot(&slab, allocation);
+    drop(slab);
+    assert_eq!(activity.releases.get(), 0);
+    let _ = live;
+
+    let mut storage = AlignedStorage([const { MaybeUninit::uninit() }; 1024]);
+    let activity = Activity::new();
+    let upstream = TrackingAllocator {
+        inner: create_buddy(&mut storage, 10),
+        activity: &activity,
+    };
+    let slab = create_slab(upstream, options());
+    let allocation = request(13, 8);
+    let empty = allocate_slot(&slab, allocation);
+    // SAFETY: `empty` is the unique live slot returned by this slab.
+    unsafe { slab.release(empty, allocation) };
+    drop(slab);
+    assert_eq!(activity.releases.get(), 1);
+    assert_eq!(activity.last_release.get(), Some((128, 128)));
+}
+
+#[test]
+fn passes_allocx_testkit_allocation_and_release_conformance() {
+    let options = ConformanceOptions {
+        seed: 0x51AB,
+        steps: 128,
+        max_live_blocks: 12,
+        max_request_size: 24,
+        max_alignment: 16,
+    };
+    let mut runner = ConformanceRunner::new(SlabFactory, options);
+    let report = runner.run();
+    assert_eq!(report.cases_run, report.cases_passed);
+    assert!(report.failures.is_empty());
+    assert!(report.skipped_cases.is_empty());
+}
+
+#[test]
+fn send_upstream_slabs_can_be_shared_through_the_outer_spinlock() {
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    assert_send_sync::<SpinLock<Slab<SystemPages>>>();
+}
+
+#[test]
+fn inspect_reports_page_retention_live_slots_and_page_counter() {
+    let mut storage = AlignedStorage([const { MaybeUninit::uninit() }; 1024]);
+    let slab = create_slab(create_buddy(&mut storage, 10), options());
+    let _slot = allocate_slot(&slab, request(13, 8));
+    let mut nodes = [None; 1];
+    let mut counters = [None; 1];
+    let mut output = InspectOutput::new(&mut nodes, &mut counters)
+        .unwrap_or_else(|_| panic!("empty inspect buffers must be accepted"));
+    output.capture(&slab);
+    let stats = output
+        .nodes()
+        .first()
+        .and_then(Option::as_ref)
+        .map(|node| node.stats());
+    assert_eq!(stats.map(|stats| stats.live_blocks()), Some(Some(1)));
+    assert_eq!(stats.map(|stats| stats.live_requested_bytes()), Some(None));
+    assert_eq!(stats.map(|stats| stats.retained_bytes()), Some(Some(128)));
+    assert_eq!(
+        output
+            .counters()
+            .first()
+            .and_then(Option::as_ref)
+            .map(|counter| counter.name()),
+        Some("allocx-slab::pages")
+    );
+    assert_eq!(
+        output
+            .counters()
+            .first()
+            .and_then(Option::as_ref)
+            .map(|counter| counter.value()),
+        Some(1)
+    );
+}

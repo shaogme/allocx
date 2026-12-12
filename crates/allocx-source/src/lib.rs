@@ -1,0 +1,136 @@
+//! Contracts and error types for sources that lend byte extents to allocators.
+//! Sources retain ownership of their backing regions and must receive each extent back exactly once.
+#![no_std]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use core::{
+    error::Error,
+    fmt::{self, Display, Formatter},
+    ptr::NonNull,
+};
+
+use allocx_core::{AllocRequest, BackendDomain};
+
+/// A fixed-size reason that an extent source could not provide a range.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum SourceError {
+    /// The source has no range available for this request.
+    Exhausted,
+    /// The source cannot provide the requested layout.
+    Unsupported,
+    /// A backend-specific finite error code.
+    Backend {
+        /// A backend-defined finite error code.
+        code: i32,
+        /// The namespace in which `code` is defined.
+        domain: BackendDomain,
+    },
+}
+
+impl Display for SourceError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exhausted => formatter.write_str("extent source exhausted"),
+            Self::Unsupported => formatter.write_str("extent layout unsupported"),
+            Self::Backend { domain, code } => write!(
+                formatter,
+                "extent backend error in domain {} with code {code}",
+                domain.value()
+            ),
+        }
+    }
+}
+
+impl Error for SourceError {}
+
+/// Why an extent's raw parts do not describe a valid representable range.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ExtentError {
+    /// The range is empty or exceeds Rust's maximum object size.
+    InvalidLength,
+    /// The alignment is not a power of two or the base is not aligned.
+    InvalidAlignment,
+}
+
+impl Display for ExtentError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidLength => formatter.write_str("extent length is invalid"),
+            Self::InvalidAlignment => formatter.write_str("extent alignment is invalid"),
+        }
+    }
+}
+
+impl Error for ExtentError {}
+
+/// A unique owner value for a stable, writable byte range supplied by an extent source.
+pub struct Extent {
+    base: NonNull<u8>,
+    len: usize,
+    align: usize,
+}
+
+impl Extent {
+    /// Constructs an extent from a range whose validity is guaranteed by the caller.
+    ///
+    /// # Safety
+    /// `len` must be non-zero and at most `isize::MAX`; `align` must be a power of two; `base`
+    /// must satisfy `align`; and `[base, base + len)` must remain writable, contiguous, stable,
+    /// and valid with its original provenance until the extent is returned or its source ends
+    /// (C1–C3, C7, C11).
+    pub unsafe fn from_raw_parts(
+        base: NonNull<u8>,
+        len: usize,
+        align: usize,
+    ) -> Result<Self, ExtentError> {
+        if len == 0 || len > isize::MAX as usize {
+            return Err(ExtentError::InvalidLength);
+        }
+        if !align.is_power_of_two() || base.as_ptr().align_offset(align) != 0 {
+            return Err(ExtentError::InvalidAlignment);
+        }
+        Ok(Self { base, len, align })
+    }
+
+    /// Returns the first byte of this extent.
+    pub const fn base(&self) -> NonNull<u8> {
+        self.base
+    }
+
+    /// Returns the number of bytes in this extent.
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Reports whether this extent is empty; valid extents are always non-empty.
+    pub const fn is_empty(&self) -> bool {
+        false
+    }
+
+    /// Returns the alignment guaranteed for the extent base.
+    pub const fn align(&self) -> usize {
+        self.align
+    }
+}
+
+/// Supplies and reclaims unique stable byte extents for an allocation engine.
+///
+/// # Safety
+/// Implementations must ensure that each successful extent is valid for its full owner lifetime,
+/// remains at the same address when the source is moved, belongs to this source, is not reused
+/// while leased, and is returned at most once. A failed acquisition must not change any existing
+/// lease or transfer an extent (C1–C4, C7, C10, C11).
+pub unsafe trait ExtentSource {
+    /// Acquires a stable extent large and aligned enough for `request`.
+    fn try_acquire(&mut self, request: AllocRequest) -> Result<Extent, SourceError>;
+
+    /// Returns an extent previously acquired from this source.
+    ///
+    /// # Safety
+    /// `extent` must be the unique, still-live extent acquired from this source, and no derived
+    /// allocation may remain live within it. The implementation must not unwind or allocate
+    /// while reclaiming it (C5–C6, C10–C11).
+    unsafe fn release_extent(&mut self, extent: Extent);
+}

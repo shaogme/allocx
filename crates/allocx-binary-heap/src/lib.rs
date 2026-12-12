@@ -1,0 +1,323 @@
+//! A fallible max-heap backed by an allocator-aware vector.
+//! All growth uses the allocator handle supplied at construction.
+#![no_std]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use core::{
+    cmp::Ordering,
+    mem::MaybeUninit,
+    ptr::{read, write},
+    slice,
+};
+
+use allocx_core::{Release, ReserveError};
+use allocx_vec::{IntoIter, Vec};
+
+/// A failed push that returns ownership of the input element.
+#[derive(Debug)]
+pub struct PushError<T> {
+    error: ReserveError,
+    value: T,
+}
+
+impl<T> PushError<T> {
+    /// Returns the fixed-size capacity error.
+    pub const fn error(&self) -> ReserveError {
+        self.error
+    }
+
+    /// Returns the element that was not inserted.
+    pub fn into_value(self) -> T {
+        self.value
+    }
+}
+
+/// A max binary heap backed by `allocx_vec::Vec`.
+pub struct BinaryHeap<T, A: Release> {
+    values: Vec<T, A>,
+}
+
+impl<T, A: Release> BinaryHeap<T, A> {
+    /// Creates an empty heap without requesting storage.
+    pub fn new_in(allocator: A) -> Self {
+        Self {
+            values: Vec::new_in(allocator),
+        }
+    }
+
+    /// Creates an empty heap with at least the requested capacity.
+    pub fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
+        let values = Vec::try_with_capacity_in(capacity, allocator)?;
+        Ok(Self { values })
+    }
+
+    /// Returns the number of elements in the heap.
+    pub const fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Reports whether the heap is empty.
+    pub const fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Returns the number of elements that fit without another allocation.
+    pub const fn capacity(&self) -> usize {
+        self.values.capacity()
+    }
+
+    /// Returns the allocator handle held by the backing vector.
+    pub const fn allocator(&self) -> &A {
+        self.values.allocator()
+    }
+
+    /// Returns an iterator in the heap's internal order.
+    pub fn iter(&self) -> slice::Iter<'_, T> {
+        self.values.iter()
+    }
+
+    /// Clones the heap into an explicitly supplied allocator domain.
+    pub fn try_clone_in<B: Release>(&self, allocator: B) -> Result<BinaryHeap<T, B>, ReserveError>
+    where
+        T: Clone,
+    {
+        Ok(BinaryHeap {
+            values: self.values.try_clone_in(allocator)?,
+        })
+    }
+
+    /// Clones this heap into a cloned allocator handle's domain.
+    pub fn try_clone(&self) -> Result<Self, ReserveError>
+    where
+        T: Clone,
+        A: Clone,
+    {
+        self.try_clone_in(self.allocator().clone())
+    }
+
+    /// Drops all elements while retaining the backing allocation.
+    pub fn clear(&mut self) {
+        self.values.clear();
+    }
+}
+
+impl<T: Ord, A: Release> BinaryHeap<T, A> {
+    /// Returns the greatest element, if present.
+    pub fn peek(&self) -> Option<&T> {
+        self.values.first()
+    }
+
+    /// Inserts a value after calculating its complete sift-up path.
+    pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
+        if let Err(error) = self.values.try_reserve(1) {
+            return Err(PushError { error, value });
+        }
+        let mut destination = self.len();
+        while destination > 0 {
+            let parent = (destination - 1) / 2;
+            let Some(parent_value) = self.values.get(parent) else {
+                break;
+            };
+            if value.cmp(parent_value) != Ordering::Greater {
+                break;
+            }
+            destination = parent;
+        }
+        let original_len = self.len();
+        if let Err(error) = self.values.try_push(value) {
+            return Err(PushError {
+                error: error.error(),
+                value: error.into_value(),
+            });
+        }
+        let values = self.values.as_mut_slice();
+        let mut current = original_len;
+        while current > destination {
+            let parent = (current - 1) / 2;
+            values.swap(current, parent);
+            current = parent;
+        }
+        Ok(())
+    }
+
+    /// Removes and returns the greatest element after calculating the full sift-down path.
+    #[inline]
+    pub fn pop(&mut self) -> Option<T> {
+        let len = self.len();
+        if len == 0 {
+            return None;
+        }
+        let last = len - 1;
+        if last == 0 {
+            return self.values.pop();
+        }
+
+        let mut path = MaybeUninit::<[usize; usize::BITS as usize]>::uninit();
+        let path_ptr = path.as_mut_ptr().cast::<usize>();
+        let values_ptr = self.values.as_slice().as_ptr();
+        let last_value = self.values.get(last)?;
+        let mut path_len = 0usize;
+        let target_depth;
+        let mut current = 0usize;
+        loop {
+            if current >= last / 2 {
+                target_depth = path_len;
+                break;
+            }
+            let left = current * 2 + 1;
+            let right = left + 1;
+            let mut child = left;
+            if right < last {
+                // SAFETY: `current < last / 2` ensures both child indexes are below `last`.
+                let (left_value, right_value) =
+                    unsafe { (&*values_ptr.add(left), &*values_ptr.add(right)) };
+                if left_value.cmp(right_value) == Ordering::Less {
+                    child = right;
+                }
+            }
+            // An early root check avoids a full descent when the replacement fits immediately.
+            if path_len == 0 {
+                // SAFETY: The selected child is below `last` and remains initialized until commit.
+                let child_value = unsafe { &*values_ptr.add(child) };
+                if last_value.cmp(child_value) != Ordering::Less {
+                    target_depth = 0;
+                    break;
+                }
+            }
+            if path_len == usize::BITS as usize {
+                target_depth = path_len;
+                break;
+            }
+            // SAFETY: `path_len` is below the fixed scratch capacity; each descent initializes
+            // the next entry before the later reads bounded by `path_len`.
+            unsafe { path_ptr.add(path_len).write(child) };
+            path_len += 1;
+            current = child;
+        }
+
+        let mut target_depth = target_depth;
+        if path_len > 1 {
+            // SAFETY: Every path index below `path_len` was initialized during the descent.
+            let deepest_child = unsafe { path_ptr.add(path_len - 1).read() };
+            // SAFETY: The last selected child index is below `last` and remains initialized.
+            let deepest_value = unsafe { &*values_ptr.add(deepest_child) };
+            if last_value.cmp(deepest_value) != Ordering::Less {
+                let mut low = 1usize;
+                let mut high = path_len - 1;
+                while low < high {
+                    let middle = low + (high - low) / 2;
+                    // SAFETY: `middle < path_len`, so this entry was initialized above.
+                    let child = unsafe { path_ptr.add(middle).read() };
+                    // SAFETY: Every path child index is below `last`.
+                    let child_value = unsafe { &*values_ptr.add(child) };
+                    if last_value.cmp(child_value) == Ordering::Less {
+                        low = middle + 1;
+                    } else {
+                        high = middle;
+                    }
+                }
+                target_depth = low;
+            } else {
+                target_depth = path_len;
+            }
+        } else if path_len == 1 {
+            target_depth = 1;
+        }
+
+        let candidate = self.values.pop()?;
+        let pointer = self.values.as_mut_slice().as_mut_ptr();
+        // SAFETY: Every comparison has completed. The exclusive slice borrow covers the full
+        // initialized prefix, and the non-panicking move sequence below closes the root hole.
+        let maximum = unsafe { read(pointer) };
+        let mut current = 0usize;
+        for index in 0..target_depth {
+            // SAFETY: `index < target_depth <= path_len`, so this entry was initialized above.
+            let child = unsafe { path_ptr.add(index).read() };
+            // SAFETY: Each recorded child is initialized and follows the current hole. Reading it
+            // advances the hole down one level; no user code or unwind point occurs in this loop.
+            unsafe {
+                let value = read(pointer.add(child));
+                write(pointer.add(current), value);
+            }
+            current = child;
+        }
+        // SAFETY: `current` is the final hole inside the shortened Vec prefix.
+        unsafe { write(pointer.add(current), candidate) };
+        Some(maximum)
+    }
+
+    /// Consumes the heap and sorts its elements in ascending order in the same allocation.
+    pub fn into_sorted_vec(self) -> Vec<T, A> {
+        let mut values = self.values;
+        heap_sort(values.as_mut_slice());
+        values
+    }
+
+    #[cfg(feature = "panic-api")]
+    /// Inserts a value and panics if storage cannot grow.
+    pub fn push(&mut self, value: T) {
+        if self.try_push(value).is_err() {
+            panic!("allocx: BinaryHeap::push failed");
+        }
+    }
+}
+
+impl<T, A: Release> IntoIterator for BinaryHeap<T, A> {
+    type Item = T;
+    type IntoIter = IntoIter<T, A>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.values.into_iter()
+    }
+}
+
+impl<'a, T, A: Release> IntoIterator for &'a BinaryHeap<T, A> {
+    type Item = &'a T;
+    type IntoIter = slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+fn sift_down<T: Ord>(values: &mut [T], root: usize, end: usize) {
+    let mut current = root;
+    loop {
+        if current >= end / 2 || end < 2 {
+            return;
+        }
+        let left = current * 2 + 1;
+        let right = left + 1;
+        let mut child = left;
+        if right < end {
+            let Some(left_value) = values.get(left) else {
+                return;
+            };
+            let Some(right_value) = values.get(right) else {
+                return;
+            };
+            if left_value.cmp(right_value) == Ordering::Less {
+                child = right;
+            }
+        }
+        let should_swap = match (values.get(current), values.get(child)) {
+            (Some(parent), Some(child_value)) => parent.cmp(child_value) == Ordering::Less,
+            _ => false,
+        };
+        if !should_swap {
+            return;
+        }
+        values.swap(current, child);
+        current = child;
+    }
+}
+
+fn heap_sort<T: Ord>(values: &mut [T]) {
+    let len = values.len();
+    if len > 1 {
+        for end in (1..len).rev() {
+            values.swap(0, end);
+            sift_down(values, 0, end);
+        }
+    }
+}
