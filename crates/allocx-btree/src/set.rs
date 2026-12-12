@@ -1,22 +1,40 @@
-use core::{borrow::Borrow, iter::FusedIterator, ops::RangeBounds};
+mod iter;
+
+pub use self::iter::{SetIntoIter, SetIter, SetOperation, SetRange};
+
+use core::{
+    borrow::Borrow,
+    cmp::Ordering,
+    fmt,
+    hash::{Hash, Hasher},
+    iter::FusedIterator,
+    ops::RangeBounds,
+};
 
 use allocx_core::{Release, ReserveError};
 
 use crate::{
-    iter::{Iter, Range},
+    filter::Filter,
     map::{BTreeMap, InsertOutcome, RangeError},
+    set::iter::SetOperationKind,
 };
 
-#[derive(Debug)]
+#[cfg(feature = "diagnostics")]
+use crate::diagnostics::BTreeStructure;
+
+#[cfg(feature = "panic-api")]
+use core::iter::{Extend, FromIterator};
+
 /// The result of inserting a value into a B-tree set.
+#[derive(Debug)]
 pub enum SetInsertOutcome<K> {
-    /// The value was not already present and was inserted.
+    /// The value was absent and was inserted.
     Inserted,
     /// An equal value was already present; this variant returns the unused input.
     AlreadyPresent(K),
 }
 
-/// A failed set insertion that retains the input value.
+/// A failed B-tree set insertion that retains the input value.
 #[derive(Debug)]
 pub struct SetInsertError<K> {
     error: ReserveError,
@@ -39,19 +57,35 @@ impl<K> SetInsertError<K> {
     }
 }
 
-/// A double-ended iterator over set values in sorted order.
-pub struct SetIter<'a, K> {
-    inner: Iter<'a, K, ()>,
-}
-
-/// A double-ended iterator over set values selected by a range.
-pub struct SetRange<'a, K> {
-    inner: Range<'a, K, ()>,
-}
-
-/// An ordered set backed by nodes in an explicitly supplied allocator domain.
+/// An ordered set that reuses B-tree map nodes for its values.
 pub struct BTreeSet<K, A: Release> {
     map: BTreeMap<K, (), A>,
+}
+
+/// A failed fallible set build that retains the partial set and all unprocessed input.
+pub struct TryFromIterError<I, K, A: Release> {
+    error: ReserveError,
+    set: BTreeSet<K, A>,
+    remaining: I,
+    value: K,
+}
+
+/// Recovered parts of a failed fallible set build.
+pub struct TryFromIterErrorParts<I, K, A: Release> {
+    /// The allocation or capacity error that stopped construction.
+    pub error: ReserveError,
+    /// The successfully inserted prefix.
+    pub set: BTreeSet<K, A>,
+    /// The iterator positioned after the failed value.
+    pub remaining: I,
+    /// The value whose insertion failed.
+    pub value: K,
+}
+
+/// A mutable iterator that removes matching values from its borrowed set.
+pub struct SetExtractIf<'a, K, A: Release, F> {
+    filter: Filter<'a, K, (), A>,
+    predicate: F,
 }
 
 impl<K, A: Release> BTreeSet<K, A> {
@@ -77,9 +111,49 @@ impl<K, A: Release> BTreeSet<K, A> {
         self.map.allocator()
     }
 
-    /// Inserts `value`, returning the unused value when an equal one is already present.
-    ///
-    /// On allocation failure the error retains `value` and the set is unchanged.
+    /// Returns live node counts, tree height, and leaf/internal occupancy in a diagnostics build.
+    #[cfg(feature = "diagnostics")]
+    pub fn diagnostic_structure(&self) -> BTreeStructure {
+        self.map.diagnostic_structure()
+    }
+
+    /// Builds a set from an iterator using a fresh default allocator handle.
+    pub fn try_from_iter<I>(items: I) -> Result<Self, TryFromIterError<I::IntoIter, K, A>>
+    where
+        I: IntoIterator<Item = K>,
+        K: Ord,
+        A: Default,
+    {
+        Self::try_from_iter_in(items, A::default())
+    }
+
+    /// Builds a set in `allocator`, retaining the partial result and pending input on failure.
+    pub fn try_from_iter_in<I>(
+        items: I,
+        allocator: A,
+    ) -> Result<Self, TryFromIterError<I::IntoIter, K, A>>
+    where
+        I: IntoIterator<Item = K>,
+        K: Ord,
+    {
+        let mut set = Self::new_in(allocator);
+        let mut remaining = items.into_iter();
+        while let Some(value) = remaining.next() {
+            if let Err(error) = set.try_insert(value) {
+                let reserve_error = error.error();
+                let value = error.into_value();
+                return Err(TryFromIterError {
+                    error: reserve_error,
+                    set,
+                    remaining,
+                    value,
+                });
+            }
+        }
+        Ok(set)
+    }
+
+    /// Inserts value, returning the unused input when it is already present.
     pub fn try_insert(&mut self, value: K) -> Result<SetInsertOutcome<K>, SetInsertError<K>>
     where
         K: Ord,
@@ -98,7 +172,7 @@ impl<K, A: Release> BTreeSet<K, A> {
         }
     }
 
-    /// Returns the stored value equal to `value`, if present.
+    /// Returns the stored value equal to value, if present.
     pub fn get<Q: Ord + ?Sized>(&self, value: &Q) -> Option<&K>
     where
         K: Borrow<Q>,
@@ -106,7 +180,7 @@ impl<K, A: Release> BTreeSet<K, A> {
         self.map.get_key_value(value).map(|pair| pair.0)
     }
 
-    /// Reports whether a value equal to `value` is present.
+    /// Reports whether value is present.
     pub fn contains<Q: Ord + ?Sized>(&self, value: &Q) -> bool
     where
         K: Borrow<Q>,
@@ -114,7 +188,7 @@ impl<K, A: Release> BTreeSet<K, A> {
         self.get(value).is_some()
     }
 
-    /// Removes and returns the stored value equal to `value`, if present.
+    /// Removes and returns the stored value equal to value, if present.
     pub fn take<Q: Ord + ?Sized>(&mut self, value: &Q) -> Option<K>
     where
         K: Borrow<Q>,
@@ -122,7 +196,7 @@ impl<K, A: Release> BTreeSet<K, A> {
         self.map.remove_entry(value).map(|pair| pair.0)
     }
 
-    /// Removes the value equal to `value`, returning whether one was present.
+    /// Removes value, returning whether one was present.
     pub fn remove<Q: Ord + ?Sized>(&mut self, value: &Q) -> bool
     where
         K: Borrow<Q>,
@@ -152,28 +226,20 @@ impl<K, A: Release> BTreeSet<K, A> {
 
     /// Returns a double-ended iterator over values in sorted order.
     pub fn iter(&self) -> SetIter<'_, K> {
-        SetIter {
-            inner: self.map.iter(),
-        }
+        SetIter::new(self.map.iter())
     }
 
-    /// Returns an iterator over values within `bounds`, in sorted order.
-    ///
-    /// Returns [`RangeError::InvalidBounds`] when the bounds are reversed or exclude the same value.
+    /// Returns an iterator over values within bounds, in sorted order.
     pub fn try_range<Q, R>(&self, bounds: R) -> Result<SetRange<'_, K>, RangeError>
     where
         K: Borrow<Q>,
         Q: Ord + ?Sized,
         R: RangeBounds<Q>,
     {
-        Ok(SetRange {
-            inner: self.map.try_range(bounds)?,
-        })
+        Ok(SetRange::new(self.map.try_range(bounds)?))
     }
 
-    /// Clones the set into a new, explicitly supplied allocator domain.
-    ///
-    /// The source is unchanged if allocation fails or a value clone unwinds.
+    /// Clones the set into a new explicitly supplied allocator domain.
     pub fn try_clone_in<B: Release>(&self, allocator: B) -> Result<BTreeSet<K, B>, ReserveError>
     where
         K: Clone,
@@ -183,7 +249,7 @@ impl<K, A: Release> BTreeSet<K, A> {
         })
     }
 
-    /// Clones this set into a cloned allocator handle's domain.
+    /// Clones the set using a cloned allocator handle for its new allocation domain.
     pub fn try_clone(&self) -> Result<Self, ReserveError>
     where
         K: Clone,
@@ -196,45 +262,267 @@ impl<K, A: Release> BTreeSet<K, A> {
     pub fn clear(&mut self) {
         self.map.clear();
     }
+
+    /// Keeps values accepted by `predicate` and removes the rest without allocating.
+    pub fn retain<F>(&mut self, mut predicate: F)
+    where
+        F: FnMut(&K) -> bool,
+        K: Ord,
+    {
+        self.map.retain(|key, _| predicate(key));
+    }
+
+    /// Lazily removes values for which `predicate` returns `true`.
+    pub fn extract_if<F>(&mut self, predicate: F) -> SetExtractIf<'_, K, A, F>
+    where
+        F: FnMut(&K) -> bool,
+        K: Ord,
+    {
+        SetExtractIf {
+            filter: self.map.filter(),
+            predicate,
+        }
+    }
+
+    /// Iterates over the distinct values in either set.
+    pub fn union<'a, B: Release>(&'a self, other: &'a BTreeSet<K, B>) -> SetOperation<'a, K>
+    where
+        K: Ord,
+    {
+        SetOperation::new(self.iter(), other.iter(), SetOperationKind::Union)
+    }
+
+    /// Iterates over values present in both sets.
+    pub fn intersection<'a, B: Release>(&'a self, other: &'a BTreeSet<K, B>) -> SetOperation<'a, K>
+    where
+        K: Ord,
+    {
+        SetOperation::new(self.iter(), other.iter(), SetOperationKind::Intersection)
+    }
+
+    /// Iterates over values present in this set and absent from `other`.
+    pub fn difference<'a, B: Release>(&'a self, other: &'a BTreeSet<K, B>) -> SetOperation<'a, K>
+    where
+        K: Ord,
+    {
+        SetOperation::new(self.iter(), other.iter(), SetOperationKind::Difference)
+    }
+
+    /// Iterates over values present in exactly one of the two sets.
+    pub fn symmetric_difference<'a, B: Release>(
+        &'a self,
+        other: &'a BTreeSet<K, B>,
+    ) -> SetOperation<'a, K>
+    where
+        K: Ord,
+    {
+        SetOperation::new(
+            self.iter(),
+            other.iter(),
+            SetOperationKind::SymmetricDifference,
+        )
+    }
+
+    /// Reports whether every value in this set is also present in `other`.
+    pub fn is_subset<B: Release>(&self, other: &BTreeSet<K, B>) -> bool
+    where
+        K: Ord,
+    {
+        let mut left = self.iter().peekable();
+        let mut right = other.iter().peekable();
+        loop {
+            match (left.peek(), right.peek()) {
+                (None, _) => return true,
+                (Some(_), None) => return false,
+                (Some(left_value), Some(right_value)) => match left_value.cmp(right_value) {
+                    Ordering::Less => return false,
+                    Ordering::Equal => {
+                        left.next();
+                        right.next();
+                    }
+                    Ordering::Greater => {
+                        right.next();
+                    }
+                },
+            }
+        }
+    }
+
+    /// Reports whether the two sets have no values in common.
+    pub fn is_disjoint<B: Release>(&self, other: &BTreeSet<K, B>) -> bool
+    where
+        K: Ord,
+    {
+        let mut left = self.iter().peekable();
+        let mut right = other.iter().peekable();
+        loop {
+            match (left.peek(), right.peek()) {
+                (None, _) | (_, None) => return true,
+                (Some(left_value), Some(right_value)) => match left_value.cmp(right_value) {
+                    Ordering::Less => {
+                        left.next();
+                    }
+                    Ordering::Equal => return false,
+                    Ordering::Greater => {
+                        right.next();
+                    }
+                },
+            }
+        }
+    }
 }
 
-impl<'a, K> Iterator for SetIter<'a, K> {
+impl<K, A: Release> IntoIterator for BTreeSet<K, A> {
+    type Item = K;
+    type IntoIter = SetIntoIter<K, A>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        SetIntoIter::new(self.map.into_iter())
+    }
+}
+
+impl<'a, K, A: Release> IntoIterator for &'a BTreeSet<K, A> {
     type Item = &'a K;
+    type IntoIter = SetIter<'a, K>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<K, A: Release> Default for BTreeSet<K, A>
+where
+    A: Default,
+{
+    fn default() -> Self {
+        Self::new_in(A::default())
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<K, A: Release> Extend<K> for BTreeSet<K, A>
+where
+    K: Ord,
+    A: Default,
+{
+    fn extend<I: IntoIterator<Item = K>>(&mut self, iter: I) {
+        for value in iter {
+            if let Err(error) = self.try_insert(value) {
+                drop(error);
+                panic!("B-tree set extension failed to allocate a node");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<K, A: Release> FromIterator<K> for BTreeSet<K, A>
+where
+    K: Ord,
+    A: Default,
+{
+    fn from_iter<I: IntoIterator<Item = K>>(iter: I) -> Self {
+        match Self::try_from_iter(iter) {
+            Ok(set) => set,
+            Err(error) => {
+                drop(error);
+                panic!("B-tree set construction failed to allocate a node");
+            }
+        }
+    }
+}
+
+impl<K, A: Release> fmt::Debug for BTreeSet<K, A>
+where
+    K: fmt::Debug,
+{
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_set().entries(self.iter()).finish()
+    }
+}
+
+impl<K, A: Release, B: Release> PartialEq<BTreeSet<K, B>> for BTreeSet<K, A>
+where
+    K: PartialEq,
+{
+    fn eq(&self, other: &BTreeSet<K, B>) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl<K, A: Release> Eq for BTreeSet<K, A> where K: Eq {}
+
+impl<K, A: Release, B: Release> PartialOrd<BTreeSet<K, B>> for BTreeSet<K, A>
+where
+    K: PartialOrd,
+{
+    fn partial_cmp(&self, other: &BTreeSet<K, B>) -> Option<Ordering> {
+        self.iter().partial_cmp(other.iter())
+    }
+}
+
+impl<K, A: Release> Ord for BTreeSet<K, A>
+where
+    K: Ord,
+{
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.iter().cmp(other.iter())
+    }
+}
+
+impl<K, A: Release> Hash for BTreeSet<K, A>
+where
+    K: Hash,
+{
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.len().hash(state);
+        for value in self {
+            value.hash(state);
+        }
+    }
+}
+
+impl<I, K, A: Release> TryFromIterError<I, K, A> {
+    /// Returns the allocation or capacity error that stopped construction.
+    pub const fn error(&self) -> ReserveError {
+        self.error
+    }
+
+    /// Recovers the partial set, failed value, and remaining iterator.
+    pub fn into_parts(self) -> TryFromIterErrorParts<I, K, A> {
+        TryFromIterErrorParts {
+            error: self.error,
+            set: self.set,
+            remaining: self.remaining,
+            value: self.value,
+        }
+    }
+}
+
+impl<'a, K, A: Release, F> Iterator for SetExtractIf<'a, K, A, F>
+where
+    K: Ord,
+    F: FnMut(&K) -> bool,
+{
+    type Item = K;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|pair| pair.0)
+        self.filter
+            .next_match(|key, _| (self.predicate)(key))
+            .map(|pair| pair.0)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.inner.size_hint()
+        self.filter.size_hint()
     }
 }
 
-impl<K> DoubleEndedIterator for SetIter<'_, K> {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        self.inner.next_back().map(|pair| pair.0)
-    }
+impl<K, A: Release, F> FusedIterator for SetExtractIf<'_, K, A, F>
+where
+    K: Ord,
+    F: FnMut(&K) -> bool,
+{
 }
-
-impl<K> ExactSizeIterator for SetIter<'_, K> {}
-
-impl<K> FusedIterator for SetIter<'_, K> {}
-
-impl<'a, K> Iterator for SetRange<'a, K> {
-    type Item = &'a K;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|pair| pair.0)
-    }
-}
-
-impl<K> DoubleEndedIterator for SetRange<'_, K> {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        self.inner.next_back().map(|pair| pair.0)
-    }
-}
-
-impl<K> FusedIterator for SetRange<'_, K> {}
 
 #[cfg(test)]
 mod tests {

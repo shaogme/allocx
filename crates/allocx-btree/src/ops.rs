@@ -2,30 +2,24 @@ mod storage;
 
 pub(crate) use self::storage::TreeStorage;
 
-use core::{array::from_fn, borrow::Borrow, ptr::replace};
+use core::{array::from_fn, borrow::Borrow};
 
 use allocx_core::{Release, ReserveError};
 
 use crate::{
-    map::{InsertOutcome, TreeInsertError},
-    node::{MAX_KEYS, MAX_RESERVATIONS, MIN_KEYS, NodeKind, NodePtr, ReservedNode},
+    filter::Resume,
+    map::TreeInsertError,
+    node::{MAX_HEIGHT, MAX_KEYS, MAX_RESERVATIONS, MIN_KEYS, NodeKind, NodePtr, ReservedNode},
     search::{SearchFrame, SearchPath, SearchResult, TreeSearch},
 };
 
 #[cfg(feature = "diagnostics")]
-use crate::map::BTreeDiagnostics;
+use crate::diagnostics::BTreeDiagnostics;
 
 struct PendingEntry<K, V> {
     key: K,
     value: V,
     right: Option<NodePtr<K, V>>,
-}
-
-struct InsertionLocation<K, V> {
-    node: Option<NodePtr<K, V>>,
-    index: usize,
-    path: SearchPath<K, V>,
-    empty: bool,
 }
 
 struct RemovedEntry<K, V> {
@@ -37,7 +31,14 @@ struct RemovedEntry<K, V> {
 struct SplitPlan {
     siblings: [Option<NodeKind>; MAX_RESERVATIONS],
     sibling_count: usize,
-    needs_root: bool,
+}
+
+pub(crate) struct InsertionLocation<K, V> {
+    node: Option<NodePtr<K, V>>,
+    index: usize,
+    path: SearchPath<K, V>,
+    new_len: usize,
+    plan: SplitPlan,
 }
 
 impl SplitPlan {
@@ -45,7 +46,6 @@ impl SplitPlan {
         Self {
             siblings: [None; MAX_RESERVATIONS],
             sibling_count: 0,
-            needs_root: false,
         }
     }
 
@@ -116,115 +116,86 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         }
     }
 
-    pub fn try_insert(
-        &mut self,
-        key: K,
-        value: V,
-    ) -> Result<InsertOutcome<K, V>, TreeInsertError<K, V>>
-    where
-        K: Ord,
-    {
-        let search = TreeSearch::search(*self.root, &key);
-        let location = match search {
-            SearchResult::Found { node, index, .. } => {
-                // SAFETY: Search found this initialized value slot and no structure changes occur.
-                let old_value = unsafe { replace(node.value_pointer(index), value) };
-                return Ok(InsertOutcome::Replaced {
-                    unused_key: key,
-                    old_value,
-                });
-            }
-            SearchResult::Corrupt => {
-                return Err(TreeInsertError::new(
-                    ReserveError::CapacityOverflow,
-                    key,
-                    value,
-                ));
-            }
-            SearchResult::Empty => InsertionLocation {
-                node: None,
-                index: 0,
-                path: SearchPath::new(),
-                empty: true,
-            },
-            SearchResult::Vacant { node, index, path } => InsertionLocation {
-                node: Some(node),
-                index,
-                path,
-                empty: false,
-            },
-        };
-        let node = location.node;
-        let mut index = location.index;
-        let mut path = location.path;
-        let empty = location.empty;
+    pub(crate) fn root(&self) -> Option<NodePtr<K, V>> {
+        *self.root
+    }
 
-        let Some(new_len) = self.len.checked_add(1) else {
-            return Err(TreeInsertError::new(
-                ReserveError::CapacityOverflow,
-                key,
-                value,
-            ));
-        };
-        if !empty {
-            if let Some(leaf) = node {
-                if leaf.len() < MAX_KEYS {
-                    Self::insert_at(
-                        leaf,
-                        index,
-                        PendingEntry {
-                            key,
-                            value,
-                            right: None,
-                        },
-                    );
-                    *self.len = new_len;
-                    return Ok(InsertOutcome::Inserted);
-                }
-            } else {
-                return Err(TreeInsertError::new(
-                    ReserveError::CapacityOverflow,
-                    key,
-                    value,
-                ));
-            }
-        }
+    pub(crate) fn len(&self) -> usize {
+        *self.len
+    }
+
+    pub(crate) fn height(&self) -> usize {
+        *self.height
+    }
+
+    pub(crate) fn prepare_vacant(
+        &self,
+        node: Option<NodePtr<K, V>>,
+        index: usize,
+        path: SearchPath<K, V>,
+    ) -> Result<InsertionLocation<K, V>, ReserveError> {
+        let new_len = self
+            .len
+            .checked_add(1)
+            .ok_or(ReserveError::CapacityOverflow)?;
         let mut plan = SplitPlan::new();
-        if !empty {
-            let Some(mut cursor) = node else {
-                return Err(TreeInsertError::new(
-                    ReserveError::CapacityOverflow,
-                    key,
-                    value,
-                ));
-            };
+        if let Some(mut cursor) = node {
             let mut path_offset = 0;
             while cursor.len() == MAX_KEYS {
                 if !plan.push_sibling(cursor.kind()) {
-                    return Err(TreeInsertError::new(
-                        ReserveError::CapacityOverflow,
-                        key,
-                        value,
-                    ));
+                    return Err(ReserveError::CapacityOverflow);
                 }
-                match path.frame_from_end(path_offset) {
-                    Some(frame) => cursor = frame.node(),
-                    None => {
-                        plan.needs_root = true;
-                        break;
+                let Some(frame) = path.frame_from_end(path_offset) else {
+                    if *self.height >= MAX_HEIGHT || !plan.push_sibling(NodeKind::Internal) {
+                        return Err(ReserveError::CapacityOverflow);
                     }
-                }
+                    break;
+                };
+                cursor = frame.node();
                 path_offset += 1;
             }
         }
+        Ok(InsertionLocation {
+            node,
+            index,
+            path,
+            new_len,
+            plan,
+        })
+    }
 
-        if plan.needs_root && !plan.push_sibling(NodeKind::Internal) {
-            return Err(TreeInsertError::new(
-                ReserveError::CapacityOverflow,
-                key,
-                value,
-            ));
+    // The cached location belongs to this editor and no mutation intervenes between the
+    // search and this call. All reservations precede the first write to a live node.
+    pub(crate) fn insert_vacant(
+        self,
+        location: InsertionLocation<K, V>,
+        key: K,
+        value: V,
+    ) -> Result<&'a mut V, TreeInsertError<K, V>> {
+        let InsertionLocation {
+            node,
+            mut index,
+            mut path,
+            new_len,
+            plan,
+        } = location;
+        if let Some(leaf) = node
+            && leaf.len() < MAX_KEYS
+        {
+            Self::insert_at(
+                leaf,
+                index,
+                PendingEntry {
+                    key,
+                    value,
+                    right: None,
+                },
+            );
+            *self.len = new_len;
+            // SAFETY: This is the new initialized slot under the consumed exclusive editor.
+            return Ok(unsafe { &mut *leaf.value_pointer(index) });
         }
+        let empty = node.is_none();
         let mut reservations = ReservationPool::new();
         if empty {
             if let Err(error) = reservations.reserve(self.allocator, NodeKind::Leaf) {
@@ -262,7 +233,8 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             *self.root = Some(reserved.into_node());
             *self.len = 1;
             *self.height = 0;
-            return Ok(InsertOutcome::Inserted);
+            // SAFETY: The published leaf is now owned by the exclusively borrowed map.
+            return Ok(unsafe { &mut *root.value_pointer(0) });
         }
 
         let mut pending = PendingEntry {
@@ -270,6 +242,9 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             value,
             right: None,
         };
+        // The incoming pair can itself be promoted, even through several ancestors.
+        // Once it lands below the promoted median, later splits only move child edges.
+        let mut destination = None;
         let mut reservation_index = 0;
         let Some(mut node) = node else {
             return Err(TreeInsertError::new(
@@ -278,10 +253,10 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 pending.value,
             ));
         };
-        loop {
+        let slot = loop {
             if node.len() < MAX_KEYS {
                 Self::insert_at(node, index, pending);
-                break;
+                break destination.unwrap_or_else(|| node.value_pointer(index));
             }
             let Some(reserved) = reservations.take(reservation_index) else {
                 return Err(TreeInsertError::new(
@@ -291,6 +266,13 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 ));
             };
             let sibling = reserved.node();
+            if destination.is_none() {
+                if index < MIN_KEYS {
+                    destination = Some(node.value_pointer(index));
+                } else if index > MIN_KEYS {
+                    destination = Some(sibling.value_pointer(index - MIN_KEYS - 1));
+                }
+            }
             let promoted = Self::split_insert(node, index, pending, sibling);
             let _linked_sibling = reserved.into_node();
             reservation_index += 1;
@@ -320,12 +302,14 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                     root.set_len(1);
                     *self.root = Some(root_guard.into_node());
                     *self.height += 1;
-                    break;
+                    break destination.unwrap_or_else(|| root.value_pointer(0));
                 }
             }
-        }
+        };
         *self.len = new_len;
-        Ok(InsertOutcome::Inserted)
+        // SAFETY: The input reached exactly one initialized slot, tracked through all
+        // promotions. The editor owns the sole map borrow for the returned lifetime.
+        Ok(unsafe { &mut *slot })
     }
 
     pub fn remove_entry<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<(K, V)>
@@ -335,12 +319,25 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         let SearchResult::Found {
             node: found_node,
             index,
-            mut path,
+            path,
         } = TreeSearch::search(*self.root, key)
         else {
             return None;
         };
+        self.remove_at(found_node, index, path, None)
+    }
+
+    pub(crate) fn remove_at(
+        &mut self,
+        found_node: NodePtr<K, V>,
+        index: usize,
+        mut path: SearchPath<K, V>,
+        mut resume: Option<&mut Resume>,
+    ) -> Option<(K, V)> {
         let removed = if found_node.is_leaf() {
+            if let Some(gap) = resume.as_deref_mut() {
+                gap.record(&path, index);
+            }
             let pair = Self::remove_from_node(found_node, index);
             RemovedEntry {
                 key: pair.0,
@@ -361,6 +358,9 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 predecessor = child;
             }
             let predecessor_index = predecessor.len().checked_sub(1)?;
+            if let Some(gap) = resume.as_deref_mut() {
+                gap.record(&path, predecessor_index);
+            }
             let removed_key = found_node.take_key(index);
             let removed_value = found_node.take_value(index);
             let replacement_key = predecessor.take_key(predecessor_index);
@@ -375,7 +375,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             }
         };
         *self.len -= 1;
-        self.repair_underflow(removed.repair_node, path);
+        self.repair_underflow(removed.repair_node, path, resume);
         Some((removed.key, removed.value))
     }
 
@@ -390,7 +390,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         }
         let pair = Self::remove_from_node(node, 0);
         *self.len -= 1;
-        self.repair_underflow(node, path);
+        self.repair_underflow(node, path, None);
         Some(pair)
     }
 
@@ -407,7 +407,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         let index = node.len().checked_sub(1)?;
         let pair = Self::remove_from_node(node, index);
         *self.len -= 1;
-        self.repair_underflow(node, path);
+        self.repair_underflow(node, path, None);
         Some(pair)
     }
 
@@ -561,7 +561,13 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         (key, value)
     }
 
-    fn repair_underflow(&mut self, mut node: NodePtr<K, V>, mut path: SearchPath<K, V>) {
+    fn repair_underflow(
+        &mut self,
+        mut node: NodePtr<K, V>,
+        mut path: SearchPath<K, V>,
+        mut resume: Option<&mut Resume>,
+    ) {
+        let mut level = 0;
         loop {
             let Some(root) = *self.root else {
                 return;
@@ -586,6 +592,9 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             {
                 #[cfg(feature = "diagnostics")]
                 BTreeDiagnostics::record_borrow();
+                if let Some(gap) = resume.as_deref_mut() {
+                    gap.prepend(level, 1, false);
+                }
                 Self::rotate_from_left(parent, index, left, node);
                 return;
             }
@@ -600,12 +609,16 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             }
             if index > 0 {
                 if let Some(left) = parent.child(index - 1) {
+                    if let Some(gap) = resume.as_deref_mut() {
+                        gap.prepend(level, left.len() + 1, true);
+                    }
                     Self::merge_at(parent, index - 1, left, node, self.allocator);
                 }
             } else if let Some(right) = parent.child(index + 1) {
                 Self::merge_at(parent, index, node, right, self.allocator);
             }
             node = parent;
+            level += 1;
         }
     }
 

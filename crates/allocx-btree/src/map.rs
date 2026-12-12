@@ -1,69 +1,30 @@
-use core::{borrow::Borrow, ops::RangeBounds};
+use core::{
+    borrow::Borrow,
+    cmp::Ordering,
+    fmt,
+    hash::{Hash, Hasher},
+    ops::RangeBounds,
+};
 
 use allocx_core::{Release, ReserveError};
 
 use crate::{
-    iter::{Iter, IterMut, Range},
+    entry::{Entry, PreparedEntry, TryEntryError},
+    filter::{ExtractIf, Filter},
+    iter::{IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
     node::NodePtr,
     ops::{TreeEditor, TreeStorage},
     search::TreeSearch,
 };
 
 #[cfg(feature = "diagnostics")]
-use core::sync::atomic::{AtomicUsize, Ordering};
+use crate::diagnostics::{BTreeDiagnostics, BTreeStructure};
 
-#[cfg(feature = "diagnostics")]
-static SPLITS: AtomicUsize = AtomicUsize::new(0);
-#[cfg(feature = "diagnostics")]
-static BORROWS: AtomicUsize = AtomicUsize::new(0);
-#[cfg(feature = "diagnostics")]
-static MERGES: AtomicUsize = AtomicUsize::new(0);
-
-/// A snapshot of structural changes made by allocator-aware B-tree mutations.
-#[cfg(feature = "diagnostics")]
-pub struct BTreeMutationCounts {
-    /// Number of node split operations.
-    pub splits: usize,
-    /// Number of sibling rotations that repaired underflow.
-    pub borrows: usize,
-    /// Number of sibling merge operations that repaired underflow.
-    pub merges: usize,
-}
-
-/// Resets and reads process-wide B-tree mutation counters for diagnostic runs.
-#[cfg(feature = "diagnostics")]
-pub struct BTreeDiagnostics;
-
-#[cfg(feature = "diagnostics")]
-impl BTreeDiagnostics {
-    /// Resets counters before one isolated diagnostic workload.
-    pub fn reset() {
-        SPLITS.store(0, Ordering::Relaxed);
-        BORROWS.store(0, Ordering::Relaxed);
-        MERGES.store(0, Ordering::Relaxed);
-    }
-
-    /// Returns the structural mutation counts since the last reset.
-    pub fn snapshot() -> BTreeMutationCounts {
-        BTreeMutationCounts {
-            splits: SPLITS.load(Ordering::Relaxed),
-            borrows: BORROWS.load(Ordering::Relaxed),
-            merges: MERGES.load(Ordering::Relaxed),
-        }
-    }
-
-    pub(crate) fn record_split() {
-        SPLITS.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn record_borrow() {
-        BORROWS.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn record_merge() {
-        MERGES.fetch_add(1, Ordering::Relaxed);
-    }
-}
+#[cfg(feature = "panic-api")]
+use core::{
+    iter::{Extend, FromIterator},
+    ops::Index,
+};
 
 #[derive(Debug)]
 /// The result of inserting a key/value pair into a B-tree map.
@@ -119,6 +80,47 @@ pub struct BTreeMap<K, V, A: Release> {
     allocator: A,
 }
 
+/// A failed fallible map build that retains the partial map and all unprocessed input.
+pub struct TryFromIterError<I, K, V, A: Release> {
+    error: ReserveError,
+    map: BTreeMap<K, V, A>,
+    remaining: I,
+    key: K,
+    value: V,
+}
+
+/// Recovered parts of a failed fallible map build.
+pub struct TryFromIterErrorParts<I, K, V, A: Release> {
+    /// The allocation or capacity error that stopped construction.
+    pub error: ReserveError,
+    /// The successfully inserted prefix.
+    pub map: BTreeMap<K, V, A>,
+    /// The iterator positioned after the failed item.
+    pub remaining: I,
+    /// The key whose insertion failed.
+    pub key: K,
+    /// The value whose insertion failed.
+    pub value: V,
+}
+
+impl<I, K, V, A: Release> TryFromIterError<I, K, V, A> {
+    /// Returns the allocation or capacity error that stopped construction.
+    pub const fn error(&self) -> ReserveError {
+        self.error
+    }
+
+    /// Recovers the partial map, failed item, and remaining iterator.
+    pub fn into_parts(self) -> TryFromIterErrorParts<I, K, V, A> {
+        TryFromIterErrorParts {
+            error: self.error,
+            map: self.map,
+            remaining: self.remaining,
+            key: self.key,
+            value: self.value,
+        }
+    }
+}
+
 impl<K, V, A: Release> BTreeMap<K, V, A> {
     /// Creates an empty map without requesting node storage.
     pub fn new_in(allocator: A) -> Self {
@@ -143,6 +145,49 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     /// Returns the allocator handle used for future node allocations and releases.
     pub const fn allocator(&self) -> &A {
         &self.allocator
+    }
+
+    /// Returns live node counts, tree height, and leaf/internal occupancy in a diagnostics build.
+    #[cfg(feature = "diagnostics")]
+    pub fn diagnostic_structure(&self) -> BTreeStructure {
+        BTreeDiagnostics::measure_tree(self.root, self.height)
+    }
+
+    /// Builds a map from an iterator using a fresh default allocator handle.
+    pub fn try_from_iter<I>(items: I) -> Result<Self, TryFromIterError<I::IntoIter, K, V, A>>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Ord,
+        A: Default,
+    {
+        Self::try_from_iter_in(items, A::default())
+    }
+
+    /// Builds a map in `allocator`, retaining the partial result and pending input on failure.
+    pub fn try_from_iter_in<I>(
+        items: I,
+        allocator: A,
+    ) -> Result<Self, TryFromIterError<I::IntoIter, K, V, A>>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Ord,
+    {
+        let mut map = Self::new_in(allocator);
+        let mut remaining = items.into_iter();
+        while let Some((key, value)) = remaining.next() {
+            if let Err(error) = map.try_insert(key, value) {
+                let reserve_error = error.error();
+                let (key, value) = error.into_inputs();
+                return Err(TryFromIterError {
+                    error: reserve_error,
+                    map,
+                    remaining,
+                    key,
+                    value,
+                });
+            }
+        }
+        Ok(map)
     }
 
     /// Returns the value associated with `key`, if present.
@@ -177,6 +222,33 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
         Some(unsafe { &mut *node.value_pointer(index) })
     }
 
+    /// Reports whether an entry matching `key` exists.
+    pub fn contains_key<Q: Ord + ?Sized>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+    {
+        TreeSearch::find(self.root, key).is_some()
+    }
+
+    /// Looks up `key` once and caches the path for a possible insertion.
+    pub fn try_entry(&mut self, key: K) -> Result<Entry<'_, K, V, A>, TryEntryError<K>>
+    where
+        K: Ord,
+    {
+        let prepared = PreparedEntry::new(self.editor(), key)
+            .map_err(|(error, key)| TryEntryError::new(error, key))?;
+        match prepared {
+            PreparedEntry::Occupied {
+                unused_key,
+                location,
+            } => {
+                drop(unused_key);
+                Ok(Entry::Occupied(location))
+            }
+            PreparedEntry::Vacant(insertion) => Ok(Entry::Vacant(insertion)),
+        }
+    }
+
     /// Inserts a pair, replacing the value for an equal key when one exists.
     ///
     /// On allocation failure the error retains the input key and value, and the map is unchanged.
@@ -188,13 +260,19 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     where
         K: Ord,
     {
-        TreeEditor::new(
-            &self.allocator,
-            &mut self.root,
-            &mut self.len,
-            &mut self.height,
-        )
-        .try_insert(key, value)
+        match PreparedEntry::new(self.editor(), key) {
+            Ok(PreparedEntry::Occupied {
+                unused_key,
+                mut location,
+            }) => Ok(InsertOutcome::Replaced {
+                unused_key,
+                old_value: location.insert(value),
+            }),
+            Ok(PreparedEntry::Vacant(entry)) => {
+                entry.try_insert(value).map(|_| InsertOutcome::Inserted)
+            }
+            Err((error, key)) => Err(TreeInsertError::new(error, key, value)),
+        }
     }
 
     /// Removes and returns the stored key and value for `key`, if present.
@@ -202,13 +280,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     where
         K: Borrow<Q>,
     {
-        TreeEditor::new(
-            &self.allocator,
-            &mut self.root,
-            &mut self.len,
-            &mut self.height,
-        )
-        .remove_entry(key)
+        self.editor().remove_entry(key)
     }
 
     /// Removes the pair for `key` and returns its value, if present.
@@ -247,24 +319,12 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
 
     /// Removes and returns the pair with the smallest key.
     pub fn pop_first(&mut self) -> Option<(K, V)> {
-        TreeEditor::new(
-            &self.allocator,
-            &mut self.root,
-            &mut self.len,
-            &mut self.height,
-        )
-        .pop_first()
+        self.editor().pop_first()
     }
 
     /// Removes and returns the pair with the largest key.
     pub fn pop_last(&mut self) -> Option<(K, V)> {
-        TreeEditor::new(
-            &self.allocator,
-            &mut self.root,
-            &mut self.len,
-            &mut self.height,
-        )
-        .pop_last()
+        self.editor().pop_last()
     }
 
     /// Returns a double-ended iterator over pairs in key order.
@@ -277,6 +337,21 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
         IterMut::new(self.root, self.len)
     }
 
+    /// Returns an iterator over keys in key order.
+    pub fn keys(&self) -> Keys<'_, K, V> {
+        self.iter().into()
+    }
+
+    /// Returns an iterator over values in key order.
+    pub fn values(&self) -> Values<'_, K, V> {
+        self.iter().into()
+    }
+
+    /// Returns a mutable iterator over values in key order.
+    pub fn values_mut(&mut self) -> ValuesMut<'_, K, V> {
+        self.iter_mut().into()
+    }
+
     /// Returns an iterator over pairs within `bounds`, in key order.
     ///
     /// Returns [`RangeError::InvalidBounds`] when the bounds are reversed or exclude the same key.
@@ -287,6 +362,16 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
         R: RangeBounds<Q>,
     {
         Range::new(self.root, self.len, bounds)
+    }
+
+    /// Returns a double-ended iterator with mutable access to values selected by bounds.
+    pub fn try_range_mut<Q, R>(&mut self, bounds: R) -> Result<RangeMut<'_, K, V>, RangeError>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+        R: RangeBounds<Q>,
+    {
+        RangeMut::new(self.root, self.len, bounds)
     }
 
     /// Clones the map into a new, explicitly supplied allocator domain.
@@ -321,19 +406,189 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
 
     /// Removes all pairs while retaining the allocator handle.
     pub fn clear(&mut self) {
+        self.editor().clear();
+    }
+
+    /// Keeps entries accepted by `predicate` and removes the rest without allocating.
+    pub fn retain<F>(&mut self, mut predicate: F)
+    where
+        K: Ord,
+        F: FnMut(&K, &mut V) -> bool,
+    {
+        let extracted = self.extract_if(|key, value| !predicate(key, value));
+        for (key, value) in extracted {
+            drop(key);
+            drop(value);
+        }
+    }
+
+    /// Lazily removes entries for which `predicate` returns `true`.
+    pub fn extract_if<F>(&mut self, predicate: F) -> ExtractIf<'_, K, V, A, F>
+    where
+        F: FnMut(&K, &mut V) -> bool,
+    {
+        ExtractIf::new(self.filter(), predicate)
+    }
+
+    pub(crate) fn filter(&mut self) -> Filter<'_, K, V, A> {
+        Filter::new(self.editor())
+    }
+
+    fn editor(&mut self) -> TreeEditor<'_, K, V, A> {
         TreeEditor::new(
             &self.allocator,
             &mut self.root,
             &mut self.len,
             &mut self.height,
         )
-        .clear();
     }
 }
 
 impl<K, V, A: Release> Drop for BTreeMap<K, V, A> {
     fn drop(&mut self) {
         self.clear();
+    }
+}
+
+impl<K, V, A: Release> IntoIterator for BTreeMap<K, V, A> {
+    type Item = (K, V);
+    type IntoIter = IntoIter<K, V, A>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.into()
+    }
+}
+
+impl<'a, K, V, A: Release> IntoIterator for &'a BTreeMap<K, V, A> {
+    type Item = (&'a K, &'a V);
+    type IntoIter = Iter<'a, K, V>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a, K, V, A: Release> IntoIterator for &'a mut BTreeMap<K, V, A> {
+    type Item = (&'a K, &'a mut V);
+    type IntoIter = IterMut<'a, K, V>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl<K, V, A: Release> Default for BTreeMap<K, V, A>
+where
+    A: Default,
+{
+    fn default() -> Self {
+        Self::new_in(A::default())
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<K, V, A: Release> Extend<(K, V)> for BTreeMap<K, V, A>
+where
+    K: Ord,
+    A: Default,
+{
+    fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+        for (key, value) in iter {
+            if let Err(error) = self.try_insert(key, value) {
+                drop(error);
+                panic!("B-tree map extension failed to allocate a node");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<K, V, A: Release> FromIterator<(K, V)> for BTreeMap<K, V, A>
+where
+    K: Ord,
+    A: Default,
+{
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
+        match Self::try_from_iter(iter) {
+            Ok(map) => map,
+            Err(error) => {
+                drop(error);
+                panic!("B-tree map construction failed to allocate a node");
+            }
+        }
+    }
+}
+
+impl<K, V, A: Release> fmt::Debug for BTreeMap<K, V, A>
+where
+    K: fmt::Debug,
+    V: fmt::Debug,
+{
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl<K, V, A: Release, B: Release> PartialEq<BTreeMap<K, V, B>> for BTreeMap<K, V, A>
+where
+    K: PartialEq,
+    V: PartialEq,
+{
+    fn eq(&self, other: &BTreeMap<K, V, B>) -> bool {
+        self.len == other.len && self.iter().eq(other.iter())
+    }
+}
+
+impl<K, V, A: Release> Eq for BTreeMap<K, V, A>
+where
+    K: Eq,
+    V: Eq,
+{
+}
+
+impl<K, V, A: Release, B: Release> PartialOrd<BTreeMap<K, V, B>> for BTreeMap<K, V, A>
+where
+    K: PartialOrd,
+    V: PartialOrd,
+{
+    fn partial_cmp(&self, other: &BTreeMap<K, V, B>) -> Option<Ordering> {
+        self.iter().partial_cmp(other.iter())
+    }
+}
+
+impl<K, V, A: Release> Ord for BTreeMap<K, V, A>
+where
+    K: Ord,
+    V: Ord,
+{
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.iter().cmp(other.iter())
+    }
+}
+
+impl<K, V, A: Release> Hash for BTreeMap<K, V, A>
+where
+    K: Hash,
+    V: Hash,
+{
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.len.hash(state);
+        for (key, value) in self {
+            key.hash(state);
+            value.hash(state);
+        }
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<K, V, A: Release, Q: Ord + ?Sized> Index<&Q> for BTreeMap<K, V, A>
+where
+    K: Borrow<Q> + Ord,
+{
+    type Output = V;
+
+    fn index(&self, key: &Q) -> &Self::Output {
+        self.get(key).expect("no entry found for key")
     }
 }
 
@@ -366,7 +621,7 @@ mod tests {
     use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
 
     use crate::{
-        BTreeMap, InsertOutcome,
+        BTreeMap, Entry, InsertOutcome,
         node::{MAX_KEYS, MIN_KEYS, NodePtr},
         search::{SearchResult, TreeSearch},
     };
@@ -1233,5 +1488,124 @@ mod tests {
         }
         let repairs = BTreeDiagnostics::snapshot();
         assert!(repairs.borrows + repairs.merges > 0);
+    }
+
+    #[test]
+    fn entry_allocation_failure_returns_inputs_and_restores_every_reservation() {
+        // 135 ascending entries fill the rightmost leaf and all 15 root slots.
+        let count = if cfg!(miri) { 15 } else { 135 };
+        let mut probe = BTreeMap::new_in(FaultInjectingAllocator::new(allocator(), None));
+        for key in 0..count {
+            assert!(probe.try_insert(key, key).is_ok());
+        }
+        let request = probe.allocator().requests_seen();
+        probe.try_insert(count, count).expect("trigger cascade");
+        let reserved = probe.allocator().requests_seen() - request;
+        assert_eq!(reserved, if cfg!(miri) { 2 } else { 3 });
+        for offset in 1..=reserved {
+            let mut map = BTreeMap::new_in(FaultInjectingAllocator::new(
+                allocator(),
+                NonZeroUsize::new(request + offset),
+            ));
+            for key in 0..count {
+                assert!(map.try_insert(key, key).is_ok());
+            }
+            let before = inner_stats(map.allocator()).live_blocks();
+            let root = map.root.expect("full root");
+            let Entry::Vacant(entry) = map.try_entry(count).expect("vacant") else {
+                panic!("key absent")
+            };
+            let error = entry.try_insert(-1).expect_err("fail selected reservation");
+            assert_eq!(error.into_inputs(), (count, -1));
+            assert_eq!(inner_stats(map.allocator()).live_blocks(), before);
+            assert!(map.root.is_some_and(|node| node.ptr_eq(root)));
+            assert!(map.keys().copied().eq(0..count));
+            validate(&map);
+            let Entry::Vacant(entry) = map.try_entry(count).expect("retry") else {
+                panic!("key absent")
+            };
+            *entry.try_insert(-1).expect("retry") = count;
+            assert_eq!(map.get(&count), Some(&count));
+            validate(&map);
+        }
+    }
+
+    #[test]
+    fn mixed_entry_and_filter_edits_match_an_ordered_oracle() {
+        let count = if cfg!(miri) { 38 } else { 1499 };
+        let rounds = if cfg!(miri) { 1 } else { 12 };
+        for seed in 0..rounds {
+            let mut map = BTreeMap::new_in(FaultInjectingAllocator::new(allocator(), None));
+            let mut oracle = OracleMap::new();
+            for i in 0..count {
+                let key = match seed % 3 {
+                    0 => i,
+                    1 => count - 1 - i,
+                    _ => (i * 173 + seed) % count,
+                };
+                let Entry::Vacant(entry) = map.try_entry(key).expect("lookup") else {
+                    panic!("unique")
+                };
+                *entry.try_insert(0).expect("reserve") = key * 3;
+                oracle.insert(key, key * 3);
+            }
+            validate(&map);
+            compare_contents(&map, &oracle);
+            let requests = map.allocator().requests_seen();
+            for i in (seed..count).step_by(19) {
+                let Entry::Occupied(entry) = map.try_entry(i).expect("lookup") else {
+                    panic!("present")
+                };
+                assert_eq!(Some(entry.remove_entry()), oracle.remove_entry(&i));
+            }
+            for modulus in [17, 5, 3, 2, 1] {
+                let mut expected = oracle.keys().copied().collect::<Vec<_>>().into_iter();
+                let predicate = |key: i32| (key * 11 + seed) % modulus == 0;
+                let removed = map
+                    .extract_if(|key, value| {
+                        assert_eq!(expected.next(), Some(*key));
+                        *value += 1;
+                        predicate(*key)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(expected.next(), None);
+                let mut selected = Vec::new();
+                oracle.retain(|key, value| {
+                    *value += 1;
+                    if predicate(*key) {
+                        selected.push((*key, *value));
+                        false
+                    } else {
+                        true
+                    }
+                });
+                assert_eq!(removed, selected);
+                validate(&map);
+                compare_contents(&map, &oracle);
+            }
+            assert!(map.is_empty());
+            assert_eq!(map.allocator().requests_seen(), requests);
+            assert_eq!(inner_stats(map.allocator()).live_blocks(), Some(0));
+        }
+    }
+
+    #[test]
+    fn dropping_a_partially_consumed_map_drops_every_owned_value_once() {
+        let drops = Cell::new(0);
+        let domain = FaultInjectingAllocator::new(allocator(), None);
+        let mut map = BTreeMap::new_in(&domain);
+        for key in 0..36 {
+            assert!(map.try_insert(key, DropValue(&drops)).is_ok());
+        }
+        let mut iter = map.into_iter();
+        let first = iter.next().expect("first");
+        let last = iter.next_back().expect("last");
+        assert_eq!((first.0, last.0), (0, 35));
+        assert_eq!(iter.len(), 34);
+        drop(iter);
+        assert_eq!(drops.get(), 34);
+        assert_eq!(inner_stats(&domain).live_blocks(), Some(0));
+        drop((first, last));
+        assert_eq!(drops.get(), 36);
     }
 }

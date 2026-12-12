@@ -94,60 +94,75 @@ if ! rg -q '`Cell<\(\)>` cannot be shared between threads safely' "$diagnostic_f
     exit 1
 fi
 
-if cargo check --quiet --manifest-path tests/compile-fail/bplus-auto-traits/Cargo.toml 2>"$diagnostic_file"; then
-    echo "B+ tree auto-trait bounds unexpectedly compiled" >&2
-    exit 1
-fi
-if ! rg -q '`Rc<\(\)>` cannot be sent between threads safely' "$diagnostic_file"; then
-    cat "$diagnostic_file" >&2
-    echo "B+ tree Send boundary fixture failed for an unexpected reason" >&2
-    exit 1
-fi
-if ! rg -q '`Cell<\(\)>` cannot be shared between threads safely' "$diagnostic_file"; then
-    cat "$diagnostic_file" >&2
-    echo "B+ tree Sync boundary fixture failed for an unexpected reason" >&2
-    exit 1
-fi
+for tree in btree bplus; do
+    if cargo check --quiet --manifest-path "tests/compile-fail/${tree}-auto-traits/Cargo.toml" 2>"$diagnostic_file"; then
+        echo "$tree auto-trait bounds unexpectedly compiled" >&2
+        exit 1
+    fi
+    if ! rg -q '`Rc<\(\)>` cannot be sent between threads safely' "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "$tree Send boundary fixture failed for an unexpected reason" >&2
+        exit 1
+    fi
+    if ! rg -q '`Cell<\(\)>` cannot be shared between threads safely' "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "$tree Sync boundary fixture failed for an unexpected reason" >&2
+        exit 1
+    fi
 
-if cargo check --quiet --manifest-path tests/compile-fail/bplus-panic-api-disabled/Cargo.toml 2>"$diagnostic_file"; then
-    echo "B+ tree panic APIs unexpectedly compiled without the panic-api feature" >&2
-    exit 1
-fi
-if ! rg -q 'no method named `insert` found for struct' "$diagnostic_file"; then
-    cat "$diagnostic_file" >&2
-    echo "B+ tree panic-api fixture failed for an unexpected reason" >&2
-    exit 1
-fi
-if ! rg -q 'no method named `or_insert` found' "$diagnostic_file"; then
-    cat "$diagnostic_file" >&2
-    echo "B+ tree Entry::or_insert unexpectedly compiled without panic-api" >&2
-    exit 1
-fi
-if ! rg -q 'no method named `or_insert_with` found' "$diagnostic_file"; then
-    cat "$diagnostic_file" >&2
-    echo "B+ tree Entry::or_insert_with unexpectedly compiled without panic-api" >&2
-    exit 1
-fi
-if ! rg -q 'no method named `or_default` found' "$diagnostic_file"; then
-    cat "$diagnostic_file" >&2
-    echo "B+ tree Entry::or_default unexpectedly compiled without panic-api" >&2
-    exit 1
-fi
-if ! rg -q 'cannot index into a value of type' "$diagnostic_file"; then
-    cat "$diagnostic_file" >&2
-    echo "B+ tree Index unexpectedly compiled without panic-api" >&2
-    exit 1
-fi
-if ! rg -q 'no method named `extend` found' "$diagnostic_file"; then
-    cat "$diagnostic_file" >&2
-    echo "B+ tree Extend unexpectedly compiled without panic-api" >&2
-    exit 1
-fi
-if ! rg -q 'FromIterator<.*>.*is not implemented for' "$diagnostic_file"; then
-    cat "$diagnostic_file" >&2
-    echo "B+ tree FromIterator unexpectedly compiled without panic-api" >&2
-    exit 1
-fi
+    # Every rejected bound must fail independently, not just one Rc or Cell example.
+    while read -r assertion; do
+        case "$assertion" in
+            assert_send::*|assert_sync::*)
+                if ! rg -qF "$assertion" "$diagnostic_file"; then
+                    cat "$diagnostic_file" >&2
+                    echo "$tree unexpectedly accepted $assertion" >&2
+                    exit 1
+                fi
+                ;;
+        esac
+    done < "tests/compile-fail/${tree}-auto-traits/src/main.rs"
+
+    if cargo check --quiet --manifest-path "tests/compile-fail/${tree}-panic-api-disabled/Cargo.toml" 2>"$diagnostic_file"; then
+        echo "$tree panic APIs unexpectedly compiled without the panic-api feature" >&2
+        exit 1
+    fi
+    if ! rg -q 'no method named `insert` found for struct' "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "$tree panic-api fixture failed for an unexpected reason" >&2
+        exit 1
+    fi
+    if ! rg -q 'no method named `or_insert` found' "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "$tree Entry::or_insert unexpectedly compiled without panic-api" >&2
+        exit 1
+    fi
+    if ! rg -q 'no method named `or_insert_with` found' "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "$tree Entry::or_insert_with unexpectedly compiled without panic-api" >&2
+        exit 1
+    fi
+    if ! rg -q 'no method named `or_default` found' "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "$tree Entry::or_default unexpectedly compiled without panic-api" >&2
+        exit 1
+    fi
+    if ! rg -q 'cannot index into a value of type' "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "$tree Index unexpectedly compiled without panic-api" >&2
+        exit 1
+    fi
+    if ! rg -q 'no method named `extend` found' "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "$tree Extend unexpectedly compiled without panic-api" >&2
+        exit 1
+    fi
+    if ! rg -q 'FromIterator<.*>.*is not implemented for' "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "$tree FromIterator unexpectedly compiled without panic-api" >&2
+        exit 1
+    fi
+done
 
 if cargo check --quiet -p allocx-sync --target thumbv6m-none-eabi --no-default-features --features parking-mutex 2>"$diagnostic_file"; then
     echo "unsupported parking-mutex target unexpectedly compiled" >&2

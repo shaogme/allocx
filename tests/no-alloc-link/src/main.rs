@@ -18,7 +18,7 @@ use allocx::{
     binary_heap::BinaryHeap,
     boxed::Box,
     bplus::{BPlusTreeMap, BPlusTreeSet},
-    btree::{BTreeMap, BTreeSet},
+    btree::{BTreeMap, BTreeSet, Entry},
     buddy::{Buddy, BuddyOptions},
     buffer::BufferSource,
     cache::{Cache, CacheClass, ThreadCacheClass, ThreadCacheStorage},
@@ -275,6 +275,21 @@ pub extern "C" fn main() -> i32 {
     }
     if index.get(&3) != Some(&12) {
         return -6;
+    }
+    let Ok(Entry::Vacant(entry)) = index.try_entry(4) else {
+        return -70;
+    };
+    if entry.try_insert(16).is_err() {
+        return -71;
+    }
+    let Ok(range) = index.try_range_mut(3..=4) else {
+        return -72;
+    };
+    for (_, value) in range {
+        *value += 1;
+    }
+    if index.extract_if(|key, _| *key == 4).next() != Some((4, 17)) {
+        return -73;
     }
     let mut keys = BTreeSet::new_in(&arena);
     if keys.try_insert(17_u32).is_err() {
@@ -540,7 +555,9 @@ pub extern "C" fn main() -> i32 {
     drop(plus_keys);
     drop(plus_index);
     drop(keys);
-    drop(index);
+    if index.into_iter().next() != Some((3, 13)) {
+        return -74;
+    }
     drop(values);
     drop(arena);
     0

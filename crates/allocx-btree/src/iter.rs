@@ -1,3 +1,7 @@
+mod auxiliary;
+
+pub use self::auxiliary::{IntoIter, Keys, Values, ValuesMut};
+
 use core::{
     borrow::Borrow,
     cmp::Ordering,
@@ -239,6 +243,31 @@ impl<K, V> Cursor<K, V> {
         low
     }
 
+    // Compare the two in-order gaps before advancing either cursor. At a shared
+    // ancestor the pending forward event is 2*i+1, the reverse one 2*(len-i)+1.
+    // This keeps the mutable traversal boundary structural, not dependent on calls
+    // to user comparison code after the two seeks.
+    fn before_reverse_gap(&self, back: &Self) -> bool {
+        for depth in 0..self.depth.min(back.depth) {
+            // SAFETY: Both seeks initialized every frame below their depths.
+            let (left, right) = unsafe {
+                (
+                    self.frames[depth].assume_init_ref(),
+                    back.frames[depth].assume_init_ref(),
+                )
+            };
+            if left.node.is_leaf() {
+                return self.leaf_index < back.leaf_index;
+            }
+            let left_child = left.state / 2;
+            let right_child = right.node.len() - right.state / 2;
+            if left_child != right_child {
+                return left_child < right_child;
+            }
+        }
+        false
+    }
+
     fn seek_forward<Q>(root: Option<NodePtr<K, V>>, bound: Bound<&Q>) -> Self
     where
         K: Borrow<Q>,
@@ -345,6 +374,14 @@ impl<'a, K, V> Iterator for Iter<'a, K, V> {
         Some(Self::item(pointer))
     }
 
+    fn count(self) -> usize {
+        self.remaining
+    }
+
+    fn last(mut self) -> Option<Self::Item> {
+        self.next_back()
+    }
+
     fn size_hint(&self) -> (usize, Option<usize>) {
         (self.remaining, Some(self.remaining))
     }
@@ -410,6 +447,14 @@ impl<'a, K, V> Iterator for IterMut<'a, K, V> {
         Some(Self::item(pointer))
     }
 
+    fn count(self) -> usize {
+        self.remaining
+    }
+
+    fn last(mut self) -> Option<Self::Item> {
+        self.next_back()
+    }
+
     fn size_hint(&self) -> (usize, Option<usize>) {
         (self.remaining, Some(self.remaining))
     }
@@ -433,23 +478,28 @@ impl<K, V> ExactSizeIterator for IterMut<'_, K, V> {}
 
 impl<K, V> FusedIterator for IterMut<'_, K, V> {}
 
-/// A double-ended iterator over the map entries selected by a key range.
-pub struct Range<'a, K, V> {
+impl<K, V> Clone for Iter<'_, K, V> {
+    fn clone(&self) -> Self {
+        Self {
+            front: self.front,
+            back: self.back,
+            remaining: self.remaining,
+            marker: PhantomData,
+        }
+    }
+}
+
+struct RangeState<K, V> {
     front: Cursor<K, V>,
     back: Cursor<K, V>,
     front_item: Option<EntryPointer<K, V>>,
     back_item: Option<EntryPointer<K, V>>,
     remaining: usize,
     finished: bool,
-    marker: PhantomData<&'a (K, V)>,
 }
 
-impl<'a, K, V> Range<'a, K, V> {
-    pub(crate) fn new<Q, R>(
-        root: Option<NodePtr<K, V>>,
-        len: usize,
-        bounds: R,
-    ) -> Result<Self, RangeError>
+impl<K, V> RangeState<K, V> {
+    fn new<Q, R>(root: Option<NodePtr<K, V>>, len: usize, bounds: R) -> Result<Self, RangeError>
     where
         K: Borrow<Q>,
         Q: Ord + ?Sized,
@@ -478,24 +528,9 @@ impl<'a, K, V> Range<'a, K, V> {
         }
         let mut front = Cursor::seek_forward(root, start);
         let mut back = Cursor::seek_reverse(root, end);
+        let finished = len == 0 || !front.before_reverse_gap(&back);
         let front_item = front.next_pointer();
         let back_item = back.next_pointer();
-        let candidates_ordered = match (front_item, back_item) {
-            (Some(front), Some(back))
-                if front.node.ptr_eq(back.node) && front.index == back.index =>
-            {
-                true
-            }
-            (Some(front), Some(back)) => {
-                // SAFETY: Both cursors point to initialized keys in the borrowed immutable tree.
-                let front_key = unsafe { &*front.node.key(front.index) }.borrow();
-                // SAFETY: Both cursors point to initialized keys in the borrowed immutable tree.
-                let back_key = unsafe { &*back.node.key(back.index) }.borrow();
-                front_key.cmp(back_key) != Ordering::Greater
-            }
-            _ => false,
-        };
-        let finished = len == 0 || !candidates_ordered;
         Ok(Self {
             front,
             back,
@@ -503,7 +538,6 @@ impl<'a, K, V> Range<'a, K, V> {
             back_item,
             remaining: len,
             finished,
-            marker: PhantomData,
         })
     }
 
@@ -514,21 +548,25 @@ impl<'a, K, V> Range<'a, K, V> {
         }
     }
 
-    fn item(pointer: EntryPointer<K, V>) -> (&'a K, &'a V) {
-        // SAFETY: Range keeps a shared map borrow and each cursor slot is initialized.
-        unsafe {
-            (
-                &*pointer.node.key(pointer.index),
-                &*pointer.node.value(pointer.index),
-            )
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.finished || self.remaining == 0 {
+            return (0, Some(0));
         }
+        if self.endpoints_meet() {
+            return (1, Some(1));
+        }
+        if let (Some(front), Some(back)) = (self.front_item, self.back_item)
+            && front.node.is_leaf()
+            && front.node.ptr_eq(back.node)
+            && front.index < back.index
+        {
+            let len = back.index - front.index + 1;
+            return (len, Some(len));
+        }
+        (2, None)
     }
-}
 
-impl<'a, K, V> Iterator for Range<'a, K, V> {
-    type Item = (&'a K, &'a V);
-
-    fn next(&mut self) -> Option<Self::Item> {
+    fn next(&mut self) -> Option<EntryPointer<K, V>> {
         if self.finished || self.remaining == 0 {
             return None;
         }
@@ -544,12 +582,10 @@ impl<'a, K, V> Iterator for Range<'a, K, V> {
             }
         }
         self.remaining -= 1;
-        Some(Self::item(pointer))
+        Some(pointer)
     }
-}
 
-impl<K, V> DoubleEndedIterator for Range<'_, K, V> {
-    fn next_back(&mut self) -> Option<Self::Item> {
+    fn next_back(&mut self) -> Option<EntryPointer<K, V>> {
         if self.finished || self.remaining == 0 {
             return None;
         }
@@ -565,8 +601,171 @@ impl<K, V> DoubleEndedIterator for Range<'_, K, V> {
             }
         }
         self.remaining -= 1;
-        Some(Range::item(pointer))
+        Some(pointer)
+    }
+}
+
+/// A shared, double-ended view of the entries selected by a key range.
+pub struct Range<'a, K, V> {
+    state: RangeState<K, V>,
+    marker: PhantomData<&'a (K, V)>,
+}
+
+impl<K, V> Clone for Range<'_, K, V> {
+    fn clone(&self) -> Self {
+        let state = &self.state;
+        Self {
+            state: RangeState {
+                front: state.front,
+                back: state.back,
+                front_item: state.front_item,
+                back_item: state.back_item,
+                remaining: state.remaining,
+                finished: state.finished,
+            },
+            marker: PhantomData,
+        }
+    }
+}
+
+/// An exclusive range yielding disjoint values, including those stored in internal nodes.
+///
+/// Cloning an exclusive cursor would allow yielding the same slot twice:
+///
+/// ```compile_fail,E0599
+/// use allocx_btree::RangeMut;
+/// fn duplicate(range: RangeMut<'_, i32, i32>) {
+///     let _ = range.clone();
+/// }
+/// ```
+///
+/// Structural edits require ending the view and all outstanding value borrows:
+///
+/// ```compile_fail,E0499
+/// use allocx_btree::BTreeMap;
+/// use allocx_core::Release;
+/// fn edit<A: Release>(map: &mut BTreeMap<i32, i32, A>) {
+///     let mut range = map.try_range_mut(..).expect("valid");
+///     let item = range.next();
+///     map.clear();
+///     drop(item);
+/// }
+/// ```
+pub struct RangeMut<'a, K, V> {
+    state: RangeState<K, V>,
+    marker: PhantomData<&'a mut (K, V)>,
+}
+
+impl<'a, K, V> Range<'a, K, V> {
+    pub(crate) fn new<Q, R>(
+        root: Option<NodePtr<K, V>>,
+        len: usize,
+        bounds: R,
+    ) -> Result<Self, RangeError>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+        R: RangeBounds<Q>,
+    {
+        Ok(Self {
+            state: RangeState::new(root, len, bounds)?,
+            marker: PhantomData,
+        })
+    }
+}
+
+impl<'a, K, V> Iterator for Range<'a, K, V> {
+    type Item = (&'a K, &'a V);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.state.next().map(Iter::item)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.state.size_hint()
+    }
+
+    fn last(mut self) -> Option<Self::Item> {
+        self.next_back()
+    }
+}
+
+impl<K, V> DoubleEndedIterator for Range<'_, K, V> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.state.next_back().map(Iter::item)
     }
 }
 
 impl<K, V> FusedIterator for Range<'_, K, V> {}
+
+impl<'a, K, V> RangeMut<'a, K, V> {
+    pub(crate) fn new<Q, R>(
+        root: Option<NodePtr<K, V>>,
+        len: usize,
+        bounds: R,
+    ) -> Result<Self, RangeError>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+        R: RangeBounds<Q>,
+    {
+        Ok(Self {
+            state: RangeState::new(root, len, bounds)?,
+            marker: PhantomData,
+        })
+    }
+}
+
+impl<'a, K, V> Iterator for RangeMut<'a, K, V> {
+    type Item = (&'a K, &'a mut V);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.state.next().map(IterMut::item)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.state.size_hint()
+    }
+
+    fn last(mut self) -> Option<Self::Item> {
+        self.next_back()
+    }
+}
+
+impl<K, V> DoubleEndedIterator for RangeMut<'_, K, V> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.state.next_back().map(IterMut::item)
+    }
+}
+
+impl<K, V> FusedIterator for RangeMut<'_, K, V> {}
+
+// SAFETY: The shared cursor only reads immutable tree structure and Sync payloads;
+// it neither accesses nor owns the allocator.
+unsafe impl<K: Sync, V: Sync> Send for Iter<'_, K, V> {}
+
+// SAFETY: Shared iterator access cannot advance either cursor or mutate tree slots.
+unsafe impl<K: Sync, V: Sync> Sync for Iter<'_, K, V> {}
+
+// SAFETY: The shared cursor only reads immutable tree structure and Sync payloads;
+// it neither accesses nor owns the allocator.
+unsafe impl<K: Sync, V: Sync> Send for Range<'_, K, V> {}
+
+// SAFETY: Shared iterator access cannot advance either cursor or mutate tree slots.
+unsafe impl<K: Sync, V: Sync> Sync for Range<'_, K, V> {}
+
+// SAFETY: The exclusive tree borrow transfers access to unvisited slots only. Both
+// ends exclude delivered slots; traversal reads disjoint headers and edges, never
+// previously yielded payloads. No allocator handle is used or transferred.
+unsafe impl<K: Send, V: Send> Send for IterMut<'_, K, V> {}
+
+// SAFETY: Shared iterator access cannot advance either cursor or mutate tree slots.
+unsafe impl<K: Sync, V: Sync> Sync for IterMut<'_, K, V> {}
+
+// SAFETY: The exclusive tree borrow transfers access to unvisited slots only. Both
+// ends exclude delivered slots; traversal reads disjoint headers and edges, never
+// previously yielded payloads. No allocator handle is used or transferred.
+unsafe impl<K: Send, V: Send> Send for RangeMut<'_, K, V> {}
+
+// SAFETY: Shared iterator access cannot advance either cursor or mutate tree slots.
+unsafe impl<K: Sync, V: Sync> Sync for RangeMut<'_, K, V> {}

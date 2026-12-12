@@ -111,15 +111,9 @@ impl<K, V> NodePtr<K, V> {
     }
 
     pub fn len(self) -> usize {
-        // SAFETY: A node pointer is constructed only after initializing its length byte.
-        unsafe {
-            match self.kind() {
-                NodeKind::Leaf => self.pointer().cast::<Leaf<K, V>>().as_ref().header.len as usize,
-                NodeKind::Internal => {
-                    self.pointer().cast::<Internal<K, V>>().as_ref().header.len as usize
-                }
-            }
-        }
+        // SAFETY: Both repr(C) node layouts begin with an initialized header. Read only
+        // this field: iterators may have handed out live mutable references to values.
+        unsafe { (*self.pointer().cast::<NodeHeader>().as_ptr()).len as usize }
     }
 
     pub fn set_len(self, len: usize) {
