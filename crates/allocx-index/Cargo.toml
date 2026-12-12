@@ -1,0 +1,10 @@
+[package]
+name = "allocx-index"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Bounded, allocation-free integer indexes for allocx engine metadata"
+
+[lints]
+workspace = true

@@ -7,6 +7,7 @@ name = "allocx-arena"
 version = "0.1.0"
 dependencies = [
  "allocx-core",
+ "allocx-index",
  "allocx-source",
 ]
 
@@ -31,6 +32,10 @@ dependencies = [
 
 [[package]]
 name = "allocx-core"
+version = "0.1.0"
+
+[[package]]
+name = "allocx-index"
 version = "0.1.0"
 
 [[package]]

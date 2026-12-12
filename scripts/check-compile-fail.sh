@@ -59,6 +59,14 @@ if ! rg -q 'cannot borrow `arena` as mutable because it is also borrowed as immu
     exit 1
 fi
 
+for diagnostic in 'lifetime may not live long enough' 'try_scope(|scope| scope)' 'try_scope(|scope| Vec::<u8, _>::new_in(scope))' 'closure requires unique access'; do
+    if ! rg -qF "$diagnostic" "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "arena scope did not reject: $diagnostic" >&2
+        exit 1
+    fi
+done
+
 if cargo check --quiet --manifest-path tests/compile-fail/fallback-auto-traits/Cargo.toml 2>"$diagnostic_file"; then
     echo "Fallback unexpectedly remained Sync despite route-local Cell diagnostics" >&2
     exit 1

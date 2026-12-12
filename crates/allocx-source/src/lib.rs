@@ -9,7 +9,7 @@ use core::{
     ptr::NonNull,
 };
 
-use allocx_core::{AllocRequest, BackendDomain};
+use allocx_core::{AllocError, AllocRequest, BackendDomain};
 
 /// A fixed-size reason that an extent source could not provide a range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -133,4 +133,38 @@ pub unsafe trait ExtentSource {
     /// allocation may remain live within it. The implementation must not unwind or allocate
     /// while reclaiming it (C5–C6, C10–C11).
     unsafe fn release_extent(&mut self, extent: Extent);
+}
+
+/// Optional source maintenance, separate from returning an extent to its owner.
+///
+/// # Safety
+/// Reclamation must never invalidate or change leased storage, including on
+/// partial failure. Reports count only backend-accepted operations, not RSS.
+pub unsafe trait ReclaimFree: ExtentSource {
+    /// Source-specific completed work.
+    type Report;
+    /// Failure including any completed work.
+    type Error;
+    /// Reclaims at most the requested target rounded to the backend granularity.
+    fn try_reclaim_free(&mut self, target: usize) -> Result<Self::Report, Self::Error>;
+}
+
+impl SourceError {
+    /// Preserves the backend namespace when adapting an acquisition failure.
+    pub const fn alloc_error(self) -> AllocError {
+        match self {
+            Self::Exhausted => AllocError::exhausted(),
+            Self::Unsupported => AllocError::unsupported_layout(),
+            Self::Backend { domain, code } => AllocError::backend(domain, code),
+        }
+    }
+}
+
+/// Consumption of a bounded engine without allocating space for a large error.
+#[must_use]
+pub enum SourceOutcome<S, A> {
+    /// All leases were returned; the caller owns the source again.
+    Released(S),
+    /// The domain still owns leases. Keep the engine to finish releasing them.
+    Busy(A),
 }

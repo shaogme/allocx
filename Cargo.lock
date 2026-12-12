@@ -57,6 +57,7 @@ version = "0.1.0"
 dependencies = [
  "allocx-buffer",
  "allocx-core",
+ "allocx-index",
  "allocx-source",
 ]
 
@@ -100,6 +101,7 @@ version = "0.1.0"
 dependencies = [
  "allocx-buffer",
  "allocx-core",
+ "allocx-index",
  "allocx-source",
  "allocx-testkit",
 ]
@@ -156,6 +158,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-index"
+version = "0.1.0"
+
+[[package]]
 name = "allocx-lock"
 version = "0.1.0"
 dependencies = [
@@ -205,6 +211,8 @@ dependencies = [
  "allocx-buddy",
  "allocx-buffer",
  "allocx-core",
+ "allocx-index",
+ "allocx-source",
  "allocx-sync",
  "allocx-testkit",
 ]

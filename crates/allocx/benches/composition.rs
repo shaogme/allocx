@@ -20,6 +20,18 @@ use allocx::{
 };
 use std::{boxed::Box, hint::black_box, thread, time::Instant, vec::Vec};
 
+#[cfg(all(
+    feature = "arena",
+    feature = "vm",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+use allocx::{
+    arena::{Arena, ScopeOutcome},
+    core::Trim,
+    vm::{PageState, VmSource},
+};
+
 const ROOT_BYTES: usize = 1 << 16;
 const ROOT_ORDER: u32 = 16;
 const MIN_ORDER: u32 = 4;
@@ -137,10 +149,11 @@ fn percentile(samples: &[u128], numerator: usize, denominator: usize) -> u128 {
 fn report(label: &str, mut summary: RunSummary) {
     summary.samples.sort_unstable();
     let p50 = percentile(&summary.samples, 50, 100);
+    let p95 = percentile(&summary.samples, 95, 100);
     let p99 = percentile(&summary.samples, 99, 100);
     let elapsed = summary.elapsed_ns.max(1);
     let pairs_per_second = (summary.pairs as u128 * 1_000_000_000) / elapsed;
-    println!("{label}: pairs/s={pairs_per_second} p50_ns={p50} p99_ns={p99}");
+    println!("{label}: pairs/s={pairs_per_second} p50_ns={p50} p95_ns={p95} p99_ns={p99}");
 }
 
 fn measure_failed_fallback(allocation: AllocRequest) {
@@ -239,12 +252,25 @@ fn run_scan_workloads(allocation: AllocRequest) {
         .get(1)
         .copied()
         .unwrap_or_else(|| panic!("buddy scan target must exist"));
+    #[cfg(feature = "engine-diagnostics")]
+    let checks = allocator.membership_checks();
     let start = Instant::now();
     // SAFETY: The target is the unique live block at index one, with its original request.
     unsafe { allocator.release(target, request(1 << MIN_ORDER, 1 << MIN_ORDER)) };
     let elapsed = start.elapsed().as_nanos();
-    let expected_scan = block_count / 2;
-    println!("buddy_free_list_scan: nodes_scanned={expected_scan} elapsed_ns={elapsed}");
+    println!(
+        "buddy_tail_free: free_blocks={} elapsed_ns={elapsed}",
+        block_count / 2
+    );
+    #[cfg(feature = "engine-diagnostics")]
+    println!(
+        "buddy_tail_work: membership_checks={}",
+        allocator.membership_checks() - checks
+    );
+    for pointer in blocks.iter().skip(3).step_by(2) {
+        // SAFETY: Only odd-numbered blocks above index one remain live.
+        unsafe { allocator.release(*pointer, request(1 << MIN_ORDER, 1 << MIN_ORDER)) };
+    }
 
     let mut slab_storage = Box::new(AlignedBuffer([const { MaybeUninit::uninit() }; ROOT_BYTES]));
     let slab = create_slab(create_buddy(&mut slab_storage));
@@ -262,16 +288,28 @@ fn run_scan_workloads(allocation: AllocRequest) {
         .get(slots_per_page.saturating_sub(1))
         .copied()
         .unwrap_or_else(|| panic!("slab scan target must exist"));
+    #[cfg(feature = "engine-diagnostics")]
+    let before = slab.work();
+    let free_start = Instant::now();
     // SAFETY: `freed` is the final live slot in the first page and uses `allocation`.
     unsafe { slab.release(freed, allocation) };
+    let free_ns = free_start.elapsed().as_nanos();
     let start = Instant::now();
     let reused = slab
         .try_allocate(allocation)
         .unwrap_or_else(|error| panic!("slab scan allocation failed: {error}"));
     let elapsed = start.elapsed().as_nanos();
+    println!("slab_oldest_page: pages={page_count} free_ns={free_ns} reuse_ns={elapsed}");
+    #[cfg(feature = "engine-diagnostics")]
     println!(
-        "slab_page_bitmap_scan: pages_scanned={page_count} bitmap_bits_read={} elapsed_ns={elapsed}",
-        slots_per_page * page_count
+        "slab_oldest_work: directory_probes={} bitmap_words={}",
+        slab.work().0 - before.0,
+        slab.work().1 - before.1
+    );
+    println!(
+        "inline_metadata_bytes: buddy={} slab={}",
+        Buddy::<BufferSource<'_>>::metadata_layout().size(),
+        Slab::<Buddy<BufferSource<'_>>>::metadata_layout().size()
     );
     // SAFETY: The replacement is the unique live allocation created in the scan above.
     unsafe { slab.release(reused, allocation) };
@@ -349,6 +387,66 @@ fn concurrent_pairs<A: Allocate + Release + Sync>(
         samples,
         elapsed_ns: total_start.elapsed().as_nanos(),
         pairs: THREADS * THREAD_ITERATIONS,
+    }
+}
+
+#[cfg(all(
+    feature = "arena",
+    feature = "vm",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn measure_scoped_growth() {
+    let mut metadata = [PageState::ReservedFree; 128];
+    let source = VmSource::try_new(128 * 4096, &mut metadata).expect("VM reservation");
+    let bytes = source.page_size();
+    let mut arena = Arena::<_, 64>::try_chunked_in(source, bytes.trailing_zeros())
+        .ok()
+        .expect("arena");
+    let full_page = request(bytes, bytes);
+    for pages in [1, 8, 64] {
+        arena.try_trim(usize::MAX).expect("start from zero");
+        let run = |arena: &mut Arena<VmSource<'_>, 64>| {
+            let outcome = arena.try_scope(|scope| {
+                for _ in 0..pages {
+                    let block = scope.try_allocate(full_page).expect("new or spare chunk");
+                    // SAFETY: The callback owns each full page exclusively until release.
+                    // A new page is needed on the next iteration until scope exit.
+                    unsafe {
+                        block.write(0xA5);
+                        scope.release(block, full_page);
+                    }
+                }
+            });
+            assert_eq!(outcome, Ok(ScopeOutcome::Rewound(())));
+            assert_eq!(arena.chunk_count(), pages);
+            assert_eq!(arena.used(), 0);
+        };
+        let start = Instant::now();
+        run(&mut arena);
+        let growth = start.elapsed().as_nanos();
+        let mut samples = Vec::with_capacity(1000);
+        for _ in 0..1000 {
+            let start = Instant::now();
+            run(&mut arena);
+            samples.push(start.elapsed().as_nanos());
+        }
+        samples.sort_unstable();
+        let start = Instant::now();
+        let returned = arena.try_trim(usize::MAX).expect("trim");
+        let trim = start.elapsed().as_nanos();
+        let start = Instant::now();
+        let reclaimed = arena.try_reclaim_free(usize::MAX).expect("decommit");
+        let decommit = start.elapsed().as_nanos();
+        assert_eq!(returned.bytes_released(), pages * bytes);
+        assert_eq!(reclaimed.bytes_decommitted(), pages * bytes);
+        println!(
+            "arena: pages={pages} grow_touch_scope_ns={growth} cached_scope_p50_ns={} p95_ns={} p99_ns={} trim_ns={trim} decommit_ns={decommit} bytes={}",
+            samples[499],
+            samples[949],
+            samples[989],
+            returned.bytes_released()
+        );
     }
 }
 
@@ -431,4 +529,11 @@ fn main() {
     );
 
     run_scan_workloads(allocation);
+    #[cfg(all(
+        feature = "arena",
+        feature = "vm",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    measure_scoped_growth();
 }
