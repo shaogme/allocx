@@ -32,12 +32,12 @@ use allocx::{
     deque::VecDeque,
     hash::{Backend, HashMap, HashSet, Swiss, TphtChained},
     numa::{Enforcement, NumaPolicy, NumaVmSource, PlacementPolicy, PlacementResult},
-    quota::{Quota, QuotaLimits},
+    quota::{Quota, QuotaLimits, ShardedQuota, Watermarks},
     rc::Rc,
     route::{Fallback, FallbackPolicy},
     slab::{Slab, SlabOptions},
     source::ExtentSource,
-    stats::Stats,
+    stats::{AtomicStats, PeakMode, Stats},
     string::String,
     sync::{Mutex, SpinLock},
     tls::LocalKey,
@@ -206,8 +206,36 @@ struct AlignedLargeStorage([MaybeUninit<u8>; 4096]);
 static mut LARGE_STORAGE: AlignedLargeStorage =
     AlignedLargeStorage([const { MaybeUninit::uninit() }; 4096]);
 
+fn linked_accounting() -> bool {
+    let limits = QuotaLimits::new(1024, 8);
+    let marks = Watermarks::new(QuotaLimits::new(128, 1), QuotaLimits::new(256, 2));
+    let Ok(quota) = ShardedQuota::<_, 2>::try_new(&CACHE_UPSTREAM, limits, marks) else {
+        return false;
+    };
+    let Ok(stats) = AtomicStats::<_, 2>::try_new(quota, PeakMode::Exact) else {
+        return false;
+    };
+    let Some(worker) = stats.quota_lane(1) else {
+        return false;
+    };
+    let Ok(request) = AllocRequest::try_new(Layout::new::<u64>()) else {
+        return false;
+    };
+    let Ok(block) = worker.try_allocate(request) else {
+        return false;
+    };
+    // SAFETY: The same domain owns this block; no initialized payload is retained.
+    let block = unsafe { stats.try_resize(block, request, request, &[]) }.unwrap_or(block);
+    // SAFETY: Both resize outcomes have this exact request and the same root.
+    unsafe { stats.release(block, request) };
+    stats.try_snapshot().is_ok_and(|sample| sample.stats().live_blocks() == Some(0))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> i32 {
+    if !linked_accounting() {
+        return 74;
+    }
     let lock = Mutex::new(());
     drop(lock.lock());
 

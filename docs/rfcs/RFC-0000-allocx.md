@@ -202,13 +202,14 @@ Vec<T, &Arena<BufferSource<'buffer>>>
 | `allocx-buddy` | 2 的幂块管理、合并 | allocx-core, allocx-source | 3 |
 | `allocx-slab` | 固定规格对象槽、内嵌位图和空页 trim | allocx-core | 3 |
 | `allocx-classes` | 大小/对齐分级、路由 | allocx-core | 3 |
-| `allocx-quota` | 字节/块预算及回滚 | allocx-core | 3 |
+| `allocx-observe` | 并发记账的单次精确采样与分片隔离 | Rust `core` | 4 |
+| `allocx-quota` | 字节/块预算及回滚；可选分片硬限额 | allocx-core；sharded 可选依赖 allocx-observe | 3–4 |
 | `allocx-sync` | 高层锁与 allocator 访问适配；M3 提供 `SpinLock`，M4 增加基于平台原始锁的非自旋 `Mutex`、RAII guard 和 Core trait 转发 | allocx-core；M4 可选依赖 allocx-lock | 3–4 |
 | `allocx-route` | deterministic layout route、tagged fallback owner | allocx-core | 3 |
 | `allocx-lock` | 平台原始互斥锁与 park/wake 后端；按目标适配 OS/RTOS，不访问 payload 或 allocator | Rust `core`；目标对应的无 `std` 平台 API | 4 |
 | `allocx-tls` | OS 原生线程本地 key、fallible 初始化、闭包式访问和线程退出清理；每线程状态由显式 allocx allocator 提供存储 | allocx-core；目标对应的无 `std` 平台 API | 4 |
 | `allocx-cache` | 固定 class 与固定容量的块缓存；可选 `thread-local` 变体使用 allocx-tls；M4: Advanced 提供 owner-directed lock-free MPSC remote-free queue | allocx-core；`thread-local` 可选依赖 allocx-tls，`remote-free` 依赖 `thread-local` 和 lock-free pointer atomics | 4 |
-| `allocx-stats` | 无额外分配的计数与快照 | allocx-core | 4 |
+| `allocx-stats` | 无额外分配的计数与快照 | allocx-core；atomic 可选依赖 allocx-observe，quota-lanes 可选依赖 allocx-quota | 4 |
 | `allocx-vm` | OS 虚拟内存后端，平台分模块 | allocx-core, allocx-source | 4 |
 | `allocx-numa` | NUMA 放置策略与 VM/source capability 适配 | `allocx-core`, `allocx-source`, `allocx-vm` | 4 |
 | `allocx-testkit` | 故障注入、模型 allocator、trace；M0 边界见 [RFC 0001](RFC-0001-core.md) | 测试专用，可使用 std | 0–4 |
@@ -555,6 +556,8 @@ Fallback 默认只对 `Exhausted`、`UnsupportedLayout` 重试；`QuotaExceeded`
 
 v1 以请求字节和活块数作为计费单位；在底层分配前预留预算，失败回滚，成功转为活账；release 在完成底层逻辑释放后扣减。并发时通过锁或原子事务完成两维预算预留（不使用两次不协调的原子更新）。`Quota` 覆盖统一 `Release::try_resize`：扩大前预留请求字节差额，inner 错误时回滚，成功后提交；缩小则在 inner 成功后返还差额，块数不变。此客户逻辑净增长口径不计 allocate–copy–release 的临时双块峰值。`InPlaceResize` 仍仅在 inner 有该独立能力时转发，且仅在成功后更新账目；具体 quota 与峰值语义见 [RFC 0004](RFC-0004-composition.md)。
 
+可选的 `sharded-quota` 提供 `ShardedQuota<A, N>`：额度而非内存域分片，完整双维预留使用单字 CAS。动态竞争可能保守拒绝；上限不可编码则构造失败。它不使底层引擎自动可共享，也不替换完整字宽限额的 `Quota`。详见 [RFC 0004 §10.5](RFC-0004-composition.md#105-shardedquota)。
+
 ### 7.5 Cache and statistics
 
 `allocx-cache` 是 policy wrapper，不取得 extent、不选底层 allocator。缓存只接收已逻辑释放的块；再次分配时视为新活块，初始化状态未知。基础 `Cache` 使用固定 class table 和有界 slots，不在分配或释放路径动态扩容。
@@ -566,6 +569,8 @@ v1 以请求字节和活块数作为计费单位；在底层分配前预留预�
 `Stats` 记录本节点的精确账目并输出 `Inspect` 子树；每次最终失败 allocation request 只增加一次 `failed_requests`，并按错误摘要 `flags` 对每个不同类别各计一次。类别计数之和不等于 `failed_requests`，也不包含已被 `Fallback` 恢复的 primary 错误。扩展事件计数不改变 Core 口径。当前 `allocx-cache` 与 `allocx-stats` 的源码行为可由各 crate 检查；M3 组合边界见 RFC 0004。
 
 M4 `ThreadCache` 的 `TLS` 初始化失败、class header、remote-free `MPSC`、owner lifetime、退出清理、`Inspect` counter 和 `Stats` wrapper 顺序由 RFC 0005 规范。本文只保留组合层面的设计概要；不得根据实现了 `Release` 或 `TLS` 就推断全局 `Trim`、跨线程枚举或 owner-safe remote release。
+
+可选的 `atomic-stats` 提供 `AtomicStats<A, N>`：默认关闭全局峰值，快照要么精确到一个节点，要么明确不可用。`quota-stats-lanes` 启用组合入口 `quota_lane(i)`，将同一 worker 绑定到两层。三者默认均关闭，平台、观察协议与性能边界见 [RFC 0005 §10.4](RFC-0005-advanced.md#104-atomicstats)。
 
 ## 8. Memory sources and allocation engines
 

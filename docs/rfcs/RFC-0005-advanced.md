@@ -419,6 +419,20 @@ TLS destructor 的顺序必须为：
 
 M4 不修改 Core `Inspect` schema，也不增加统一全局事件总线。应用若需事件导出，应把固定大小 `Inspect` snapshot 复制到调用方拥有的缓冲区，再由应用处理。
 
+### 10.4 AtomicStats
+
+`allocx-stats/atomic`（facade：`atomic-stats`）增加固定内联记录的 `AtomicStats<A, N = 1>`。根调用用 0 号片；`lane(i)` 只选外层统计片。`allocx-stats/quota-lanes`（facade：`quota-stats-lanes`）为 `AtomicStats<ShardedQuota<A, N>, N>` 增加 `quota_lane(i)`，一次选定两层。外层统计能看到配额拒绝；反过来不能。共享要求 inner 自身为 `Sync`；借用句柄不能调用 `Trim`。只有同一实例的不同片才能交接 owner。不要按线程退出清零记录。
+
+**统计语义。** 每片以模 2^usize::BITS 的余数保存成功请求的字节和块数净变化。跨片归还时允许本片从零减；单片值不是 live。对所有片求模和，只有经共同观察窗口验证后才解释为精确值。在受支持的平坦地址空间中，非空、非零、两两不重叠的客户块在静止时总大小及数量都可表示。只适用于客户逻辑请求，不统计物理峰值、内层双块复制或 cache retained。失败请求、七种错误类别、resize / in-place / trim 分别保持 §10.1 的统计边界。事件逐片饱和，聚合再检查溢出；恰好等于 MAX 不算溢出。节点饱和位不依赖输出缓冲容量。
+
+`PeakMode::Off` 不写共享峰值，读作 `None`。`Exact` 按成功操作在一个全局 CAS 字上提交净变化的顺序计峰值，以本次 CAS 产生的值更新最大值，不能重读可能已减少的 live。inner 刚归还、外层尚未记账的块仍可能计入峰值；无法表示后以 MAX 和粘性饱和位报告，不影响独立 live 余数。它不是提交内存量，也不是各片局部峰值之和。
+
+**共用观察协议。** 两种并发包装各自拥有一个 `allocx-observe` 探针，协议字和数据均为 SeqCst 原子。写者只登记自己的发起片，覆盖调用 inner、跨片收拢及回滚；计数从零或正数加一，若遇读标记 ARMED 则直接改为 1，退出时只减计数，绝不补回标记。计数逼近保留值后粘性停用共享采样，不回绕。读者只尝试一次 reader 闸门，逐片将 0 改为 ARMED；全部成功才采样，最后逐片条件清理。任何标记丢失即舍弃结果，包括采集中看似非法的混合读；不能据此污染业务状态。读者互斥，故标记不能被另一读者重建。成功时从最后一次标记到第一次验证之间，所有片必有共同无写窗口。写者不访问 reader 闸门，读者停顿不阻挡写入。
+
+`try_snapshot` 区分 Busy、Disabled 和不可信账本 Corrupt。独占 `snapshot_mut` 重置探针而不清账，不能治愈已损坏的余额。`Inspect` 采样失败时动态字段为 `None` 并报告 `snapshot_available=0`；扩展缓冲满仍遍历可输出的子节点。节点之间没有同时刻保证，inner.inspect 也未承诺无阻塞。持续写入下共享快照可能一直不可用。
+
+两种新包装仅在具备指针 CAS 的 Linux x86 / x86_64 / aarch64、Android aarch64 和 Windows x86_64 导出；构造可在静态存储中常量求值。它们不替换旧类型，不隐式启用外部堆、OS 锁或 TLS。参见[安全审查](../safety/accounting-review.md)和[实测边界](../benchmarks/sharded-accounting.md)。
+
 ## 11. `allocx-vm`：虚拟地址、commit 与回收
 
 ### 11.1 类型与状态

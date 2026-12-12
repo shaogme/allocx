@@ -8,7 +8,7 @@ publish = false
 default = ["allocx/hash-tpht", "allocx/hash-simd"]
 
 [dependencies]
-allocx = { path = "../../crates/allocx", default-features = false, features = ["bootstrap", "composition", "slab-window", "sync", "blocking-mutex", "tls", "stats", "cache", "remote-free", "btree", "bplus", "box", "string", "deque", "binary-heap", "cow", "rc", "arc", "numa"] }
+allocx = { path = "../../crates/allocx", default-features = false, features = ["bootstrap", "composition", "slab-window", "sync", "blocking-mutex", "tls", "stats", "quota-stats-lanes", "cache", "remote-free", "btree", "bplus", "box", "string", "deque", "binary-heap", "cow", "rc", "arc", "numa"] }
 allocx-lock = { path = "../../crates/allocx-lock", default-features = false }
 
 [workspace]

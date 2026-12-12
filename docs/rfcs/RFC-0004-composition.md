@@ -497,7 +497,27 @@ Quota 对所有 `A: Release` 覆盖 unified `try_resize`：只计客户 request 
 
 ### 10.4 并发
 
-不能用两个独立原子 `fetch_add` 实现 bytes 与 blocks 的预留；两个维度必须作为一笔事务检查并提交。v1 不为 `Quota` 单独实现 `Sync`。跨线程共享时将整个 quota 放到 `SpinLock<Quota<A>>` 中，由一把锁保护计数与 inner 调用。锁覆盖 inner 分配期间，因此不会出现并发超额提交。未来若有原子/分片 quota，须另行证明双维原子性、释放顺序和 overshoot 上界。
+不能用两个独立原子 `fetch_add` 实现 bytes 与 blocks 的预留；两个维度必须作为一笔事务检查并提交。v1 不为 `Quota` 单独实现 `Sync`。跨线程共享时将整个 quota 放到 `SpinLock<Quota<A>>` 中，由一把锁保护计数与 inner 调用。锁覆盖 inner 分配期间，因此不会出现并发超额提交。这种串行路径保留完整字宽的两维限额。
+
+### 10.5 ShardedQuota
+
+启用 `allocx-quota/sharded`（facade：`sharded-quota`）。`ShardedQuota<A, N>::try_new(inner, limits, marks)` 要求 N 非零，失败可从错误取回原 inner。根调用用 0 号片；`lane(i)` 越界返回 `None`。同一个根的所有片是同一个分配域，可交接唯一 owner 和原 request；索引、配置、底层对象相同不足以证明两个根同域。分片只是空闲额度的缓存，不是指针路由。没有 TLS、回调、块头或线程退出清算。不得让 inner 回调同一个包装层。
+
+**编码。** 记用户上限为 (B,K)。请求非零，故有效上限 M=(B,min(B,K))；任一维为零时 M=(0,0)。`limits()` 仍报告用户值。有效字节和块数的有效位数之和不能超过 `usize::BITS`，否则返回 `LimitsNotPackable`。块数在低位，字节在高位，每次解码后逐维检查和加减，再用一次强 CAS 替换整个字，不允许跨字段借位。例如 32 位可编码 (2²⁰−1,2¹²−1)，不能编码 (2²⁰,2¹²)。`Watermarks::new(low, high)` 要求逐维 0≤low≤high≤M；`GLOBAL` 直接使用全局余额。
+
+**守恒。** 对字节、块数分别有：
+
+```text
+M = G + Σ C[i] + L + R + T
+G: 全局空闲    0 ≤ C[i] ≤ high: 片内空闲
+L: 已提交活账   R: 在途预留   T: 搬运中、尚未发布的空闲额度
+```
+
+初始只有 G=M。分配从一个余额字以一次 CAS 扣除完整 (size,1) 转入 R；增长仅扣 (delta,0)。本片未命中才向 G 申请，可同时取出不超过 low 缺口的余量补片，增长不预取块数。G 不足时最多扫描一次所有片，将每片余额用 swap 取出再归还 G，最后仅按请求重试 G。搬运先减源再加目的，期间只有当前栈帧持有 T，不调用 inner。归还量本身大于 high 时直接退回 G，否则仅将超过 high 的分量回落至 low，溢出部分退 G。任何合法迁移都只在非负各项间移动，因此 L+R≤M，两维超额量均为零。余额 ABA 只重新出现可互换的额度，不授予指针所有权。
+
+inner 成功后 R 转入 L，失败或可展开的分配路径由 guard 将 R 退回 G。release 和缩小时先等 inner 完成再转出 L。显式 `try_resize_via_allocate_copy_release` 仍通过接收者产生两块临时账目；净增量承诺只覆盖统一 resize 和独立 in-place 接口。发现不可能的编码或超限加法后隔离可疑余额、阻断新预留并报告 `CorruptState`，不能撤销已完成的 inner 操作或阻止合法 release。独占 `reclaim_idle` 只收拢空闲额度；`Trim` 仅从根独占转发。
+
+**有限扫描不是严格串行准入。** 例如 M=(128,2)、low=(32,0)、high=(64,1)，两片各有 (64,1)。扫描取走 0 号片后该片又申请并归还 (1,1)，留下 (33,1)。扫完另一片时 G=(95,1)，即使 live 为零，本次 (120,1) 仍返回 `QuotaExceeded`；静止后下一次扫描可成功。预留持有者停顿或并发搬运也可导致保守拒绝。CAS 可重试，单次操作不保证公平或等待有界，inner 自有锁不受影响。成功的节点快照排除了在途写者，故 R=T=0，可按 M−G−ΣC[i] 精确恢复 L。见 [观察协议](RFC-0005-advanced.md#104-atomicstats)。
 
 ## 11. Sync
 

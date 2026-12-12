@@ -2,6 +2,34 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(all(
+    feature = "atomic",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+mod atomic;
+
+#[cfg(all(
+    feature = "atomic",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+pub use atomic::{AtomicSnapshot, AtomicStats, PeakMode, SnapshotError, StatsInitError, StatsLane};
+
 use core::{cell::Cell, ptr::NonNull};
 
 use allocx_core::{
@@ -11,12 +39,12 @@ use allocx_core::{
 };
 
 #[derive(Clone, Copy)]
-struct ErrorCounterSpec {
-    flag: ErrorFlags,
-    name: &'static str,
+pub(crate) struct ErrorCounterSpec {
+    pub(crate) flag: ErrorFlags,
+    pub(crate) name: &'static str,
 }
 
-const ERROR_COUNTER_SPECS: [ErrorCounterSpec; 7] = [
+pub(crate) const ERROR_COUNTER_SPECS: [ErrorCounterSpec; 7] = [
     ErrorCounterSpec {
         flag: ErrorFlags::EXHAUSTED,
         name: "allocx-stats::failed_exhausted",

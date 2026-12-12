@@ -10,12 +10,17 @@ workspace = true
 
 [dependencies]
 allocx-core.workspace = true
+allocx-observe = { workspace = true, optional = true }
+allocx-quota = { workspace = true, optional = true, features = ["sharded"] }
 
 [dev-dependencies]
+loom = "0.7.3"
 allocx-testkit.workspace = true
 
 [features]
 default = []
+atomic = ["dep:allocx-observe"]
+quota-lanes = ["atomic", "dep:allocx-quota"]
 
 [[bench]]
 name = "stats"

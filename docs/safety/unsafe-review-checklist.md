@@ -23,5 +23,7 @@ invariant identifiers accurate.
 - Does Inspect append only initialized records, keep parent indices within the emitted prefix, and report node/counter truncation independently?
 - Are each node's counters local to its allocation boundary, with no implied ancestor/descendant sum or full-tree atomic snapshot?
 - Do wrapper resize and trim paths preserve exact upstream request, owner, rollback, and partial-progress semantics?
+- For [concurrent accounting](accounting-review.md), do all lanes borrow one domain and hold one indivisible byte/block reservation across the entire inner operation, including rollback?
+- Can any incomplete transfer, concurrent writer, overflow or speculative mixed sample be reported as an exact result? Can a suspended reader prevent release?
 - Do tests cover valid boundary cases without invoking undefined behavior?
 - Do the rustdoc, shared invariants, and `SAFETY:` comments describe the same contract?

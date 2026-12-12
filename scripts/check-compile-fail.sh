@@ -6,6 +6,29 @@ sh scripts/check-fallible-traits.sh
 diagnostic_file=$(mktemp)
 trap 'rm -f "$diagnostic_file"' EXIT
 
+if cargo check --quiet --manifest-path tests/compile-fail/accounting/Cargo.toml 2>"$diagnostic_file"; then
+    echo "accounting unexpectedly allowed unsupported capabilities" >&2
+    exit 1
+fi
+for assertion in 'lifetime may not live long enough' 'root.lane(0)' 'cannot be shared between threads safely' 'is not satisfied'; do
+    if ! rg -qF "$assertion" "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "missing accounting diagnostic: $assertion" >&2
+        exit 1
+    fi
+done
+while read -r assertion; do
+    case "$assertion" in
+        assert_shared::*|assert_trim::*)
+            if ! rg -qF "$assertion" "$diagnostic_file"; then
+                cat "$diagnostic_file" >&2
+                echo "accounting unexpectedly accepted $assertion" >&2
+                exit 1
+            fi
+            ;;
+    esac
+done < tests/compile-fail/accounting/src/main.rs
+
 if cargo check --quiet --manifest-path tests/compile-fail/private-request/Cargo.toml 2>"$diagnostic_file"; then
     echo "private AllocRequest field unexpectedly compiled" >&2
     exit 1

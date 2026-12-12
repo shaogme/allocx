@@ -54,6 +54,9 @@ slab-window = ["slab", "source", "allocx-slab/window"]
 engine-diagnostics = ["allocx-buddy?/diagnostics", "allocx-slab?/diagnostics"]
 classes = ["dep:allocx-classes"]
 quota = ["dep:allocx-quota"]
+sharded-quota = ["quota", "allocx-quota/sharded"]
+atomic-stats = ["stats", "allocx-stats/atomic"]
+quota-stats-lanes = ["sharded-quota", "atomic-stats", "allocx-stats/quota-lanes"]
 sync = ["dep:allocx-sync"]
 blocking-mutex = ["sync", "allocx-sync/parking-mutex"]
 tls = ["dep:allocx-tls"]
@@ -92,3 +95,8 @@ required-features = ["benchmark-collections"]
 name = "composition"
 harness = false
 required-features = ["composition", "buffer", "sync", "stats"]
+
+[[bench]]
+name = "accounting"
+harness = false
+required-features = ["quota-stats-lanes", "blocking-mutex"]
