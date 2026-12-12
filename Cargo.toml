@@ -24,6 +24,7 @@ members = [
     "crates/allocx-deque",
     "crates/allocx-binary-heap",
     "crates/allocx-bplus",
+    "crates/allocx-hash",
     "crates/allocx-box",
     "crates/allocx-btree",
     "crates/allocx-cow",
@@ -55,6 +56,7 @@ default-members = [
     "crates/allocx-deque",
     "crates/allocx-binary-heap",
     "crates/allocx-bplus",
+    "crates/allocx-hash",
     "crates/allocx-box",
     "crates/allocx-btree",
     "crates/allocx-cow",
@@ -91,6 +93,7 @@ allocx-vec = { path = "crates/allocx-vec", version = "0.2.0", default-features =
 allocx-string = { path = "crates/allocx-string", version = "0.2.0", default-features = false }
 allocx-deque = { path = "crates/allocx-deque", version = "0.2.0", default-features = false }
 allocx-binary-heap = { path = "crates/allocx-binary-heap", version = "0.2.0", default-features = false }
+allocx-hash = { path = "crates/allocx-hash", version = "0.2.0", default-features = false }
 allocx-bplus = { path = "crates/allocx-bplus", version = "0.2.0", default-features = false }
 allocx-box = { path = "crates/allocx-box", version = "0.2.0", default-features = false }
 allocx-btree = { path = "crates/allocx-btree", version = "0.2.0", default-features = false }

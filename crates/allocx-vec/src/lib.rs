@@ -8,6 +8,7 @@
 use core::{
     borrow::{Borrow, BorrowMut},
     convert::Infallible,
+    hash::{Hash, Hasher},
     iter::FusedIterator,
     mem::{ManuallyDrop, forget, size_of},
     ops::{Deref, DerefMut},
@@ -687,6 +688,20 @@ where
             sequence.serialize_element(value)?;
         }
         sequence.end()
+    }
+}
+
+impl<T: PartialEq, A: Release, B: Release> PartialEq<Vec<T, B>> for Vec<T, A> {
+    fn eq(&self, other: &Vec<T, B>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: Eq, A: Release> Eq for Vec<T, A> {}
+
+impl<T: Hash, A: Release> Hash for Vec<T, A> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
     }
 }
 

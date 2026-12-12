@@ -19,6 +19,7 @@ dependencies = [
  "allocx-core",
  "allocx-cow",
  "allocx-deque",
+ "allocx-hash",
  "allocx-numa",
  "allocx-quota",
  "allocx-rc",
@@ -125,6 +126,13 @@ dependencies = [
 
 [[package]]
 name = "allocx-deque"
+version = "0.2.0"
+dependencies = [
+ "allocx-core",
+]
+
+[[package]]
+name = "allocx-hash"
 version = "0.2.0"
 dependencies = [
  "allocx-core",

@@ -1,0 +1,11 @@
+[package]
+name = "allocx-hash-contract-compile-fail"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx-hash = { path = "../../../crates/allocx-hash", features = ["tpht-chained"] }
+allocx-core = { path = "../../../crates/allocx-core" }
+
+[workspace]

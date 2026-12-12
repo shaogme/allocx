@@ -4,6 +4,9 @@ version = "0.2.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["allocx/hash-tpht", "allocx/hash-simd"]
+
 [dependencies]
 allocx = { path = "../../crates/allocx", default-features = false, features = ["bootstrap", "composition", "slab-window", "sync", "blocking-mutex", "tls", "stats", "cache", "remote-free", "btree", "bplus", "box", "string", "deque", "binary-heap", "cow", "rc", "arc", "numa"] }
 allocx-lock = { path = "../../crates/allocx-lock", default-features = false }

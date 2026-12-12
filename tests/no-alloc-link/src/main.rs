@@ -5,6 +5,7 @@
 use core::{
     alloc::Layout,
     ffi::{c_int, c_void},
+    hash::{BuildHasherDefault, Hasher},
     mem::MaybeUninit,
     panic::PanicInfo,
     ptr::{NonNull, addr_of_mut, read_volatile, write_volatile},
@@ -29,6 +30,7 @@ use allocx::{
     },
     cow::Cow,
     deque::VecDeque,
+    hash::{Backend, HashMap, HashSet, Swiss, TphtChained},
     numa::{Enforcement, NumaPolicy, NumaVmSource, PlacementPolicy, PlacementResult},
     quota::{Quota, QuotaLimits},
     rc::Rc,
@@ -43,6 +45,39 @@ use allocx::{
     vm::{PageState, VmSource},
 };
 use allocx_lock::RawMutex;
+
+#[derive(Default)]
+struct FixtureHash(u64);
+
+impl Hasher for FixtureHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = self.0.rotate_left(7) ^ u64::from(byte);
+        }
+    }
+}
+
+fn hash_roundtrip<B: Backend<u32>, A: Release>(alloc: &A) -> bool {
+    let mut map = HashMap::<u32, u8, _, _, B>::with_hasher_in(
+        BuildHasherDefault::<FixtureHash>::default(),
+        alloc,
+    );
+    let mut set = HashSet::<u32, _, _, B>::with_hasher_in(
+        BuildHasherDefault::<FixtureHash>::default(),
+        alloc,
+    );
+    map.try_insert(1, 7).is_ok()
+        && map.try_reserve(124).is_ok()
+        && map.get(&1) == Some(&7)
+        && map.remove(&1) == Some(7)
+        && set.try_insert(2).is_ok()
+        && set.contains(&2)
+        && set.remove(&2)
+}
 
 struct TlsAllocator {
     allocated: AtomicBool,
@@ -269,6 +304,14 @@ pub extern "C" fn main() -> i32 {
     });
     if !matches!(scoped, Ok(ScopeOutcome::Rewound(true))) || arena.used() != 0 {
         return -101;
+    }
+    let swiss = arena.try_scope(|frame| hash_roundtrip::<Swiss, _>(frame));
+    let chained = arena.try_scope(|frame| hash_roundtrip::<TphtChained, _>(frame));
+    if !matches!(swiss, Ok(ScopeOutcome::Rewound(true)))
+        || !matches!(chained, Ok(ScopeOutcome::Rewound(true)))
+        || arena.used() != 0
+    {
+        return -102;
     }
     let mut values = Vec::new_in(&arena);
     for value in [7_u32, 8, 9, 10, 11] {

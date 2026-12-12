@@ -1,0 +1,177 @@
+use std::{vec, vec::Vec};
+
+use crate::{
+    backend::{Geometry, Query, Search, Swiss},
+    swiss::Groups,
+};
+
+#[cfg(feature = "tpht-chained")]
+use crate::{backend::TphtChained, tpht::Chains};
+
+fn swiss_audit(ctrl: &[u8], expected: &[Option<u64>], deleted: usize) {
+    assert_eq!(ctrl.iter().filter(|&&b| b == 128).count(), deleted);
+    let groups = ctrl.len() / 16;
+    for (i, &hash) in expected.iter().enumerate() {
+        assert_eq!(hash.is_some(), ctrl[i] < 128);
+        if let Some(hash) = hash {
+            assert_eq!(ctrl[i], (hash >> 57) as u8);
+            for step in 0..groups {
+                let group = ((hash as usize).wrapping_add(step * (step + 1) / 2)) % groups;
+                if group == i / 16 {
+                    break;
+                }
+                assert!(!ctrl[16 * group..16 * group + 16].contains(&255));
+            }
+        }
+    }
+}
+
+#[test]
+fn swiss_tombstones_across_wraparound_and_reuse() {
+    let g = Geometry::for_capacity::<u64, Swiss>(56).expect("geometry");
+    let mut ctrl = vec![0; g.slots()];
+    let mut slots = vec![None; g.slots()];
+    let mut deleted = 0;
+    Groups::reset(&mut ctrl);
+    let xs: Vec<_> = (0..56u64).map(|i| 3 + (i << 57)).collect();
+    for &x in &xs {
+        let Search::Vacant(slot) = Groups::find(&ctrl, x, Query::new(|_| false, None)) else {
+            panic!("occupied")
+        };
+        Groups::place(&mut ctrl, slot, x, &mut deleted);
+        slots[slot] = Some(x);
+        swiss_audit(&ctrl, &slots, deleted);
+    }
+    for &x in xs.iter().take(18) {
+        let Search::Occupied(hit) =
+            Groups::find(&ctrl, x, Query::new(|i| slots[i] == Some(x), None))
+        else {
+            panic!("lost key")
+        };
+        Groups::erase(&mut ctrl, hit.slot, &mut deleted);
+        slots[hit.slot] = None;
+        swiss_audit(&ctrl, &slots, deleted);
+    }
+    assert_eq!(deleted, 18);
+    for &x in &xs[18..] {
+        assert!(matches!(
+            Groups::find(&ctrl, x, Query::new(|i| slots[i] == Some(x), None)),
+            Search::Occupied(_)
+        ));
+    }
+    for &x in &xs[..18] {
+        let Search::Vacant(slot) =
+            Groups::find(&ctrl, x, Query::new(|i| slots[i] == Some(x), None))
+        else {
+            panic!("stale key")
+        };
+        assert!(Groups::reuses(&ctrl, slot));
+        Groups::place(&mut ctrl, slot, x, &mut deleted);
+        slots[slot] = Some(x);
+        swiss_audit(&ctrl, &slots, deleted);
+    }
+    assert_eq!(deleted, 0);
+}
+
+#[cfg(feature = "tpht-chained")]
+fn decode(edge: usize, code: u8, slots: usize) -> usize {
+    assert!(code < 254);
+    let salt = if code < 127 {
+        0x9e37_79b9_7f4a_7c15
+    } else {
+        0xd1b5_4a32_d192_ed03
+    };
+    let mut r = edge as u64 ^ salt;
+    r = (r ^ (r >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    r = (r ^ (r >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    r ^= r >> 31;
+    (r as usize % (slots / 127)) * 127 + usize::from(code % 127)
+}
+
+#[cfg(feature = "tpht-chained")]
+fn chain_audit(meta: &[u8], g: Geometry, slots: &[Option<u64>], spills: usize) {
+    let m = g.slots();
+    let h = g.heads();
+    let mut seen = vec![false; m];
+    for q in 0..h {
+        let mut edge = m + q;
+        while meta[edge] != 254 {
+            let i = decode(edge, meta[edge], m);
+            assert!(!seen[i], "cycle or multiple incoming edges");
+            seen[i] = true;
+            assert_eq!(slots[i].expect("payload") as usize % h, q);
+            edge = i;
+        }
+    }
+    let mut overflow = 0;
+    for (i, payload) in slots.iter().enumerate() {
+        let live = meta[m + h + i / 8] & (1 << (i % 8)) != 0;
+        assert_eq!(live, payload.is_some());
+        if live && meta[i] == 255 {
+            let q = payload.expect("overflow payload") as usize % h;
+            assert_ne!(meta[m + h + m.div_ceil(8) + q / 8] & (1 << (q % 8)), 0);
+            overflow += 1;
+            assert!(!seen[i]);
+        } else {
+            assert_eq!(live, seen[i]);
+        }
+    }
+    assert_eq!(overflow, spills);
+}
+
+#[cfg(feature = "tpht-chained")]
+#[test]
+fn verify_every_tiny_link_and_owner_before_and_after_repairs() {
+    let g = Geometry::for_capacity::<u64, TphtChained>(247).expect("geometry");
+    let mut meta = vec![0; g.meta_len().expect("metadata")];
+    let mut slots = vec![None; g.slots()];
+    let mut spills = 0;
+    Chains::reset(&mut meta, g);
+    let suffix = [
+        10u64, 15, 15, 17, 21, 22, 23, 23, 23, 31, 47, 48, 53, 53, 53, 53, 53,
+    ];
+    let keys: Vec<_> = (0..230u64)
+        .map(|i| 2 * i)
+        .chain(
+            suffix
+                .iter()
+                .enumerate()
+                .map(|(i, &q)| q + ((i as u64 + 230) << 6)),
+        )
+        .collect();
+    for &x in &keys {
+        let Search::Vacant(edge) = Chains::find(
+            &meta,
+            g,
+            x,
+            spills != 0,
+            Query::new(|i| slots[i] == Some(x), None),
+        ) else {
+            panic!("duplicate")
+        };
+        let slot = Chains::place(&mut meta, g, x, edge, &mut spills);
+        assert_eq!(slots[slot].replace(x), None);
+        chain_audit(&meta, g, &slots, spills);
+    }
+    assert_eq!(spills, 5);
+    for j in 0..keys.len() {
+        let key = keys[(j * 11) % keys.len()];
+        let Search::Occupied(hit) = Chains::find(
+            &meta,
+            g,
+            key,
+            true,
+            Query::new(|i| slots[i] == Some(key), None),
+        ) else {
+            panic!("missing")
+        };
+        let tail = Chains::erase(&mut meta, g, hit, &mut spills);
+        assert_eq!(slots[hit.slot].take(), Some(key));
+        if tail != hit.slot {
+            slots[hit.slot] = slots[tail].take();
+        }
+        chain_audit(&meta, g, &slots, spills);
+    }
+    assert_eq!(spills, 0);
+    assert!(slots.iter().all(Option::is_none));
+}

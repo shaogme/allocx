@@ -81,4 +81,10 @@ if rg -q '__rust_(alloc|dealloc|realloc|alloc_zeroed|alloc_error_handler)|(^|[[:
     exit 1
 fi
 
+# The native fixture retains demangled names; PE images may discard them.
+if [ -z "$target" ] && ! rg -q 'allocx_hash::' "$symbol_file"; then
+    echo "no-alloc fixture did not link the hash collection probes" >&2
+    exit 1
+fi
+
 echo "no-alloc link passed: target=${target:-host} binary=$binary symbols=$symbol_tool"

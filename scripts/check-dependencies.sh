@@ -9,6 +9,12 @@ for package in allocx-index allocx-core allocx-source allocx-buffer allocx-arena
     fi
 done
 
+hash_tree=$(cargo tree --all-features -e normal,features -p allocx-hash)
+if printf '%s\n' "$hash_tree" | rg -q '(^| )(allocx-testkit|loom|std|alloc) v'; then
+    echo "a forbidden dependency appeared in the allocx-hash normal dependency graph" >&2
+    exit 1
+fi
+
 cargo check --manifest-path tests/core-raw-contract/Cargo.toml --no-default-features
 fixture_tree=$(cargo tree --manifest-path tests/core-raw-contract/Cargo.toml -e normal)
 if printf '%s\n' "$fixture_tree" | rg -q 'allocx-(raw|testkit)| (std|alloc) v'; then

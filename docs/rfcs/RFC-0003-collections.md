@@ -74,7 +74,7 @@ RFC 0000 定义了分配器组合框架和 B-tree 算法；RFC 0002 初版定义
 
 ### 2.3 非目标
 
-- 本 RFC 不定义 `HashMap`、`HashSet`、固定容量 inline 容器、`Vec`、allocator backend、全局默认堆或标准 allocator API 适配器。
+- 哈希集合 `HashMap`、`HashSet` 见 [RFC 0007](RFC-0007-hash-collections.md)。本 RFC 不定义固定容量 inline 容器、`Vec`、allocator backend、全局默认堆或标准 allocator API 适配器。
 - 不要求布局、ABI、节点格式、迭代器类型或边界行为与 Rust 标准库完全相同；只在明确列出的稳定语义上对齐。
 - 不要求所有集合提供 `Deref`、索引、`FromIterator`、`Extend`、entry API、`drain`、`splice`、持有型迭代器、serde、格式化宏或所有标准库便利 trait。`Vec`/`String` 的 slice/string 解引用和 Vec/String 的可选 serde 支持是本 RFC 明列的例外；非连续集合不因此获得切片视图。独立 `allocx-bplus` crate 的额外集合 API 按 §6.5 单独规定。
 - 不保证用户回调不 panic，不保证 `panic = "abort"` 后继续运行，也不保证操作系统在 overcommit/OOM 下同步提供可恢复错误。

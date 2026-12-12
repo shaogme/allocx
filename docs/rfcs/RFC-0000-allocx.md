@@ -1116,7 +1116,7 @@ Map 还提供 `keys`、`values`、`values_mut` 和 `try_range_mut`；可变范�
 
 M2 中自有 `BTreeMap`/`BTreeSet`、`Box`、`String`、`VecDeque`、`LinkedList`、`BinaryHeap`、`Cow`、`Rc`/`Arc` 和各自的 `Weak`，其 package 边界、API、失败保证、析构和线程契约统一由 [RFC 0003: Collections](RFC-0003-collections.md) 规定。RFC 0003 取代本节此前对 Box/String 的简略描述，并扩展原路线图中尚未详细化的 deque 和共享指针范围。
 
-`HashMap`/`HashSet` 仍是后续独立设计；其 hash builder、seed 来源及安全随机策略不能隐式依赖系统随机源。每个集合独立决定最小 trait bounds；typed ownership 层不得将对象析构委托给不认识 T 的字节 allocator。
+`HashMap`/`HashSet` 见 [RFC 0007](RFC-0007-hash-collections.md)，门面显式启用 `hash`；其 hash builder、seed 来源及安全随机策略不能隐式依赖系统随机源。每个集合独立决定最小 trait bounds；typed ownership 层不得将对象析构委托给不认识 T 的字节 allocator。
 
 ## 13. Concurrency, lifetime and typestate
 
