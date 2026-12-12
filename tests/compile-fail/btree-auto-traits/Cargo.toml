@@ -1,0 +1,11 @@
+[package]
+name = "allocx-btree-auto-traits-compile-fail"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx-btree = { path = "../../../crates/allocx-btree" }
+allocx-core = { path = "../../../crates/allocx-core" }
+
+[workspace]

@@ -88,6 +88,15 @@ fn collections_use_m3_composition_and_release_all_live_requests() {
         assert!(tree.try_insert(key, key * 3).is_ok());
     }
     assert_eq!(tree.get(&17), Some(&51));
+    tree.try_entry(17)
+        .expect("existing key")
+        .and_modify(|value| *value += 1);
+    assert_eq!(tree.get(&17), Some(&52));
+    #[cfg(feature = "panic-api")]
+    {
+        assert_eq!(*tree.try_entry(17).expect("existing key").or_default(), 52);
+        assert_eq!(tree[&17], 52);
+    }
     assert!(quota.stats().live_blocks() > 0);
     drop(tree);
     assert_eq!(quota.stats().live_blocks(), 0);

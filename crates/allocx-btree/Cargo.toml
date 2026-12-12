@@ -17,3 +17,4 @@ allocx-testkit.workspace = true
 [features]
 default = []
 diagnostics = []
+panic-api = []
