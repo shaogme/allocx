@@ -56,7 +56,7 @@ esac
 echo "rustc:"
 rustc -Vv
 echo "target: $target"
-echo "features: allocx-sync/parking-mutex allocx-cache/thread-local allocx-cache/remote-free"
+echo "features: allocx/quota-stats-lanes allocx-sync/parking-mutex allocx-cache/thread-local allocx-cache/remote-free"
 echo "runner_kind: $runner_kind"
 echo "runner: $runner"
 if command -v uname >/dev/null 2>&1; then
@@ -164,6 +164,7 @@ run() {
 }
 
 run_check() {
+    run cargo check --target "$target" -p allocx --no-default-features --features quota-stats-lanes
     for package in allocx-lock allocx-sync allocx-tls allocx-cache allocx-vm allocx-numa; do
         echo "[target-check] $target $package --no-default-features"
         run cargo check --target "$target" -p "$package" --no-default-features
@@ -178,6 +179,7 @@ run_check() {
 }
 
 run_link() {
+    run cargo test --target "$target" -p allocx --no-default-features --features quota-stats-lanes --test accounting --no-run
     echo "[cross-link] $target M4 test binaries"
     run cargo test --target "$target" -p allocx-lock --no-run
     run cargo test --target "$target" -p allocx-sync --no-default-features --features parking-mutex --no-run
@@ -188,6 +190,7 @@ run_link() {
 }
 
 run_tests() {
+    run cargo test --target "$target" -p allocx --no-default-features --features quota-stats-lanes --test accounting
     echo "[$runner_kind-run] $target M4 integration tests"
     if [ "$runner_kind" = qemu-user ] || [ "$runner_kind" = wine ] || [ "$runner_kind" = android-emulator-or-device ]; then
         echo "[emulator-scope] Loom models are covered by the native Linux workspace job"

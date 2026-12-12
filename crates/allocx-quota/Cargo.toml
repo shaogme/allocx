@@ -10,11 +10,14 @@ workspace = true
 
 [dependencies]
 allocx-core.workspace = true
+allocx-observe = { workspace = true, optional = true }
 
 [dev-dependencies]
+loom = "0.7.3"
 allocx-cache.workspace = true
 allocx-sync.workspace = true
 allocx-testkit.workspace = true
 
 [features]
 default = []
+sharded = ["dep:allocx-observe"]

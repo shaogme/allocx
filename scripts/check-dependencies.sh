@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 
-for package in allocx-index allocx-core allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-bplus allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
+for package in allocx-observe allocx-index allocx-core allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-bplus allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
     normal_tree=$(cargo tree --all-features -e normal,features -p "$package")
-    if printf '%s\n' "$normal_tree" | rg -q '(^| )(allocx-testkit|std|alloc) v'; then
+    if printf '%s\n' "$normal_tree" | rg -q '(^| )(allocx-testkit|loom|std|alloc) v'; then
         echo "a forbidden dependency appeared in the $package normal dependency graph" >&2
         exit 1
     fi
@@ -18,3 +18,12 @@ fi
 
 metadata=$(cargo metadata --no-deps --format-version 1)
 printf '%s\n' "$metadata" | python3 -c 'import json, sys; packages=json.load(sys.stdin)["packages"]; testkit=next((p for p in packages if p["name"] == "allocx-testkit"), None); sys.exit(0 if testkit is not None and testkit["publish"] == [] else 1)'
+
+for feature in sharded-quota atomic-stats quota-stats-lanes; do
+    cargo check -p allocx --no-default-features --features "$feature"
+done
+cargo check -p allocx --target thumbv6m-none-eabi --no-default-features --features quota,stats
+if cargo tree -p allocx --no-default-features --features composition,stats -e normal | rg -q 'allocx-observe'; then
+    echo "legacy features selected concurrent accounting" >&2
+    exit 1
+fi

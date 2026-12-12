@@ -1,0 +1,10 @@
+[package]
+name = "allocx-accounting-compile-fail"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx = { path = "../../../crates/allocx", default-features = false, features = ["quota-stats-lanes"] }
+
+[workspace]

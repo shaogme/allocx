@@ -179,13 +179,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-observe"
+version = "0.2.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "allocx-quota"
 version = "0.2.0"
 dependencies = [
  "allocx-cache",
  "allocx-core",
+ "allocx-observe",
  "allocx-sync",
  "allocx-testkit",
+ "loom",
 ]
 
 [[package]]
@@ -230,7 +239,10 @@ name = "allocx-stats"
 version = "0.2.0"
 dependencies = [
  "allocx-core",
+ "allocx-observe",
+ "allocx-quota",
  "allocx-testkit",
+ "loom",
 ]
 
 [[package]]

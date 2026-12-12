@@ -156,10 +156,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-observe"
+version = "0.2.0"
+
+[[package]]
 name = "allocx-quota"
 version = "0.2.0"
 dependencies = [
  "allocx-core",
+ "allocx-observe",
 ]
 
 [[package]]
@@ -197,6 +202,8 @@ name = "allocx-stats"
 version = "0.2.0"
 dependencies = [
  "allocx-core",
+ "allocx-observe",
+ "allocx-quota",
 ]
 
 [[package]]

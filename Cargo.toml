@@ -12,6 +12,7 @@ members = [
     "crates/allocx-buddy",
     "crates/allocx-slab",
     "crates/allocx-classes",
+    "crates/allocx-observe",
     "crates/allocx-quota",
     "crates/allocx-lock",
     "crates/allocx-sync",
@@ -43,6 +44,7 @@ default-members = [
     "crates/allocx-buddy",
     "crates/allocx-slab",
     "crates/allocx-classes",
+    "crates/allocx-observe",
     "crates/allocx-quota",
     "crates/allocx-lock",
     "crates/allocx-sync",
@@ -80,6 +82,7 @@ allocx-arena = { path = "crates/allocx-arena", version = "0.2.0", default-featur
 allocx-buddy = { path = "crates/allocx-buddy", version = "0.2.0", default-features = false }
 allocx-slab = { path = "crates/allocx-slab", version = "0.2.0", default-features = false }
 allocx-classes = { path = "crates/allocx-classes", version = "0.2.0", default-features = false }
+allocx-observe = { path = "crates/allocx-observe", version = "0.2.0", default-features = false }
 allocx-quota = { path = "crates/allocx-quota", version = "0.2.0", default-features = false }
 allocx-sync = { path = "crates/allocx-sync", version = "0.2.0", default-features = false }
 allocx-tls = { path = "crates/allocx-tls", version = "0.2.0", default-features = false }

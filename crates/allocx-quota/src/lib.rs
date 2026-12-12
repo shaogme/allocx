@@ -1,5 +1,37 @@
 //! Request-byte and live-block budgets for an explicit allocator.
 #![no_std]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+#[cfg(all(
+    feature = "sharded",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+mod sharded;
+
+#[cfg(all(
+    feature = "sharded",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+pub use sharded::{
+    QuotaInitError, QuotaInitReason, QuotaLane, QuotaSnapshot, ShardedQuota, SnapshotError,
+    Watermarks,
+};
 
 use core::{cell::Cell, ptr::NonNull};
 
