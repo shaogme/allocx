@@ -132,10 +132,10 @@ Facade 的拟议 feature 关系：
 ```toml
 [dependencies]
 allocx-core = { workspace = true }
-allocx-source = { version = "0.1", optional = true, default-features = false }
-allocx-buffer = { version = "0.1", optional = true, default-features = false }
-allocx-arena = { version = "0.1", optional = true, default-features = false }
-allocx-vec = { version = "0.1", optional = true, default-features = false }
+allocx-source = { version = "0.2", optional = true, default-features = false }
+allocx-buffer = { version = "0.2", optional = true, default-features = false }
+allocx-arena = { version = "0.2", optional = true, default-features = false }
+allocx-vec = { version = "0.2", optional = true, default-features = false }
 
 [features]
 default = []

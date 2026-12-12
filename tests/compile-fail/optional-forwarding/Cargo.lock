@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "allocx-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "allocx-optional-forwarding-compile-fail"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocx-core",
  "allocx-quota",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-quota"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocx-core",
 ]

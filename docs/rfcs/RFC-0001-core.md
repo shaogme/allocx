@@ -87,13 +87,13 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-allocx-core = { path = "crates/allocx-core", version = "0.1.0", default-features = false }
+allocx-core = { path = "crates/allocx-core", version = "0.2.0", default-features = false }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

@@ -1,0 +1,32 @@
+[package]
+name = "allocx-traits-contract"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+
+[workspace]
+
+[dependencies]
+ax = { package = "allocx", path = "../../crates/allocx", default-features = false }
+kernel = { package = "allocx-core", path = "../../crates/allocx-core", default-features = false }
+
+[features]
+default = []
+panic-api = ["ax/panic-api"]
+vec = ["ax/vec"]
+string = ["ax/string"]
+box = ["ax/box"]
+binary-heap = ["ax/binary-heap"]
+deque = ["ax/deque"]
+cow = ["ax/cow"]
+rc = ["ax/rc"]
+arc = ["ax/arc"]
+btree = ["ax/btree"]
+bplus = ["ax/bplus"]
+serde = ["ax/serde"]
+
+[[example]]
+name = "arc_without_atomics"
+crate-type = ["lib"]
+required-features = ["arc"]

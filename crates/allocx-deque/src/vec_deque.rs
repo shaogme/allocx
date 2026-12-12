@@ -6,69 +6,77 @@ use core::{
     slice,
 };
 
-use allocx_core::{RawBuffer, Release, ReserveError};
-
-/// A failed push that returns ownership of the input element.
-#[derive(Debug)]
-pub struct PushError<T> {
-    error: ReserveError,
-    value: T,
-}
-
-impl<T> PushError<T> {
-    pub(crate) fn new(error: ReserveError, value: T) -> Self {
-        Self { error, value }
-    }
-
-    /// Returns the fixed-size capacity error.
-    pub const fn error(&self) -> ReserveError {
-        self.error
-    }
-
-    /// Returns the element that was not inserted.
-    pub fn into_value(self) -> T {
-        self.value
-    }
-}
-
-/// Why an indexed insertion failed before its value was committed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InsertErrorKind {
-    /// The requested index was outside `0..=len`.
-    OutOfBounds {
-        /// The index supplied by the caller.
-        index: usize,
-        /// The deque length when the request was checked.
-        len: usize,
-    },
-    /// Capacity growth failed.
-    Reserve(ReserveError),
-}
-
-/// A failed insertion that returns ownership of the input element.
-#[derive(Debug)]
-pub struct InsertError<T> {
-    error: InsertErrorKind,
-    value: T,
-}
-
-impl<T> InsertError<T> {
-    /// Returns the index or capacity error.
-    pub const fn error(&self) -> InsertErrorKind {
-        self.error
-    }
-
-    /// Returns the element that was not inserted.
-    pub fn into_value(self) -> T {
-        self.value
-    }
-}
+use allocx_core::{
+    AllocatorAware, InsertError, InsertErrorKind, NewIn, PushError, RawBuffer, Release,
+    ReserveError, TryClone, TryCloneIn, TryInsertAt, TryPushBack, TryPushFront, TryReserve,
+    TryWithCapacityIn,
+};
 
 /// A double-ended sequence stored in a circular allocation.
 pub struct VecDeque<T, A: Release> {
     buffer: RawBuffer<T, A>,
     head: usize,
     len: usize,
+}
+
+impl<T, A: Release> AllocatorAware for VecDeque<T, A> {
+    type Allocator = A;
+
+    fn allocator(&self) -> &A {
+        self.allocator()
+    }
+}
+
+impl<T: Clone, A: Release> TryCloneIn for VecDeque<T, A> {
+    type Cloned<B: Release> = VecDeque<T, B>;
+
+    fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
+        self.clone_storage_in(allocator)
+    }
+}
+
+impl<T: Clone, A: Release + Clone> TryClone for VecDeque<T, A> {
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        <Self as TryCloneIn>::try_clone_in(self, self.allocator().clone())
+    }
+}
+
+impl<T, A: Release> NewIn for VecDeque<T, A> {
+    fn new_in(allocator: A) -> Self {
+        Self::new_in(allocator)
+    }
+}
+
+impl<T, A: Release> TryWithCapacityIn for VecDeque<T, A> {
+    fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
+        Self::try_with_capacity_in(capacity, allocator)
+    }
+}
+
+impl<T, A: Release> TryReserve for VecDeque<T, A> {
+    fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
+        self.try_reserve(additional)
+    }
+}
+
+impl<T, A: Release> TryInsertAt<T> for VecDeque<T, A> {
+    fn try_insert_at(&mut self, index: usize, value: T) -> Result<(), InsertError<T>> {
+        self.try_insert(index, value)
+    }
+}
+
+impl<T, A: Release> TryPushBack<T> for VecDeque<T, A> {
+    fn try_push_back(&mut self, value: T) -> Result<(), PushError<T>> {
+        self.try_push_back(value)
+    }
+}
+
+impl<T, A: Release> TryPushFront<T> for VecDeque<T, A> {
+    fn try_push_front(&mut self, value: T) -> Result<(), PushError<T>> {
+        self.try_push_front(value)
+    }
 }
 
 impl<T, A: Release> VecDeque<T, A> {
@@ -248,19 +256,16 @@ impl<T, A: Release> VecDeque<T, A> {
     /// Inserts `value` at `index`, returning it on invalid index or allocation failure.
     pub fn try_insert(&mut self, index: usize, value: T) -> Result<(), InsertError<T>> {
         if index > self.len {
-            return Err(InsertError {
-                error: InsertErrorKind::OutOfBounds {
+            return Err(InsertError::new(
+                InsertErrorKind::OutOfBounds {
                     index,
                     len: self.len,
                 },
                 value,
-            });
+            ));
         }
         if let Err(error) = self.try_reserve(1) {
-            return Err(InsertError {
-                error: InsertErrorKind::Reserve(error),
-                value,
-            });
+            return Err(InsertError::new(InsertErrorKind::Reserve(error), value));
         }
         if size_of::<T>() == 0 {
             forget(value);
@@ -375,8 +380,15 @@ impl<T, A: Release> VecDeque<T, A> {
         unsafe { slice::from_raw_parts_mut(self.buffer.as_mut_ptr(), self.len) }
     }
 
-    /// Clones elements in logical order into a separate allocator domain.
+    /// Clones elements in logical order into the supplied allocator domain.
     pub fn try_clone_in<B: Release>(&self, allocator: B) -> Result<VecDeque<T, B>, ReserveError>
+    where
+        T: Clone,
+    {
+        <Self as TryCloneIn>::try_clone_in(self, allocator)
+    }
+
+    fn clone_storage_in<B: Release>(&self, allocator: B) -> Result<VecDeque<T, B>, ReserveError>
     where
         T: Clone,
     {
@@ -395,7 +407,7 @@ impl<T, A: Release> VecDeque<T, A> {
         T: Clone,
         A: Clone,
     {
-        self.try_clone_in(self.allocator().clone())
+        <Self as TryClone>::try_clone(self)
     }
 
     /// Drops all elements while retaining the backing allocation.

@@ -7,6 +7,7 @@
 
 use core::{
     borrow::{Borrow, BorrowMut},
+    convert::Infallible,
     iter::FusedIterator,
     mem::{ManuallyDrop, forget, size_of},
     ops::{Deref, DerefMut},
@@ -14,7 +15,12 @@ use core::{
     slice,
 };
 
-use allocx_core::{InitGuard, RawBuffer, Release, ReserveError};
+use allocx_core::{
+    AllocatorAware, BuildInError, CollectError, CollectParts, InitGuard, NewIn, RawBuffer, Release,
+    ReserveError, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryFromIterIn, TryInsertAt,
+    TryPush, TryReserve, TryWithCapacityIn,
+};
+pub use allocx_core::{CloneBuildError, InsertError, InsertErrorKind, PushError};
 
 #[cfg(feature = "serde")]
 use core::{
@@ -29,59 +35,6 @@ use serde::{
     ser::SerializeSeq,
 };
 
-/// Why an insertion failed before committing the input value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum InsertErrorKind {
-    /// The requested index was outside `0..=len`.
-    OutOfBounds {
-        /// The index supplied by the caller.
-        index: usize,
-        /// The vector length when the request was checked.
-        len: usize,
-    },
-    /// Capacity growth failed.
-    Reserve(ReserveError),
-}
-
-/// A failed push that returns ownership of the input element.
-#[derive(Debug)]
-pub struct PushError<T> {
-    error: ReserveError,
-    value: T,
-}
-
-impl<T> PushError<T> {
-    /// Returns the fixed-size capacity error.
-    pub const fn error(&self) -> ReserveError {
-        self.error
-    }
-
-    /// Returns the element that was not inserted.
-    pub fn into_value(self) -> T {
-        self.value
-    }
-}
-
-/// A failed insertion that returns ownership of the input element.
-#[derive(Debug)]
-pub struct InsertError<T> {
-    error: InsertErrorKind,
-    value: T,
-}
-
-impl<T> InsertError<T> {
-    /// Returns the index or capacity error.
-    pub const fn error(&self) -> InsertErrorKind {
-        self.error
-    }
-
-    /// Returns the element that was not inserted.
-    pub fn into_value(self) -> T {
-        self.value
-    }
-}
-
 /// An owning, double-ended iterator that releases its backing block on drop.
 pub struct IntoIter<T, A: Release> {
     buffer: RawBuffer<T, A>,
@@ -95,57 +48,10 @@ pub struct Vec<T, A: Release> {
     len: usize,
 }
 
-/// Named values recovered from a failed iterator construction.
-pub struct TryFromIterParts<T, A: Release, I> {
-    /// The capacity or allocation error.
-    pub error: ReserveError,
-    /// The elements accepted before the failure, with their allocator handle.
-    pub partial: Vec<T, A>,
-    /// The item that could not be inserted, if iteration had started.
-    pub failed_value: Option<T>,
-    /// The unconsumed input iterator.
-    pub remaining: I,
-}
-
-/// An iterator construction failure that retains every uncommitted resource.
-pub struct TryFromIterError<T, A: Release, I> {
-    error: ReserveError,
-    partial: Vec<T, A>,
-    failed_value: Option<T>,
-    remaining: I,
-}
-
-impl<T, A: Release, I> TryFromIterError<T, A, I> {
-    /// Returns the capacity or allocation error.
-    pub const fn error(&self) -> ReserveError {
-        self.error
-    }
-
-    /// Returns the constructed prefix and its allocator handle.
-    pub const fn partial(&self) -> &Vec<T, A> {
-        &self.partial
-    }
-
-    /// Returns the item that could not be inserted, if any.
-    pub const fn failed_value(&self) -> Option<&T> {
-        self.failed_value.as_ref()
-    }
-
-    /// Returns the unconsumed iterator.
-    pub const fn remaining(&self) -> &I {
-        &self.remaining
-    }
-
-    /// Recovers all named parts of the failed construction.
-    pub fn into_parts(self) -> TryFromIterParts<T, A, I> {
-        TryFromIterParts {
-            error: self.error,
-            partial: self.partial,
-            failed_value: self.failed_value,
-            remaining: self.remaining,
-        }
-    }
-}
+/// A failed iterator construction retaining the prefix, rejected item and tail.
+pub type TryFromIterError<T, A, I> = CollectError<Vec<T, A>, Option<T>, I>;
+/// Named resources recovered from a failed iterator construction.
+pub type TryFromIterParts<T, A, I> = CollectParts<Vec<T, A>, Option<T>, I>;
 
 /// A seed that deserializes a sequence into an allocator-aware vector.
 #[cfg(feature = "serde")]
@@ -158,6 +64,97 @@ pub struct VecDeserializeSeed<T, A: Release> {
 struct VecVisitor<T, A: Release> {
     allocator: A,
     marker: PhantomData<fn() -> T>,
+}
+
+impl<T, A: Release> AllocatorAware for Vec<T, A> {
+    type Allocator = A;
+
+    fn allocator(&self) -> &A {
+        self.allocator()
+    }
+}
+
+impl<T: Clone, A: Release> TryCloneIn for Vec<T, A> {
+    type Cloned<B: Release> = Vec<T, B>;
+
+    fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
+        Vec::clone_slice_in(self.as_slice(), allocator)
+    }
+}
+
+impl<T: Clone, A: Release + Clone> TryClone for Vec<T, A> {
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        <Self as TryCloneIn>::try_clone_in(self, self.allocator().clone())
+    }
+}
+
+impl<T, A: Release> NewIn for Vec<T, A> {
+    fn new_in(allocator: A) -> Self {
+        Self::new_in(allocator)
+    }
+}
+
+impl<T, A: Release> TryWithCapacityIn for Vec<T, A> {
+    fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
+        Self::try_with_capacity_in(capacity, allocator)
+    }
+}
+
+impl<T, A: Release> TryReserve for Vec<T, A> {
+    fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
+        self.try_reserve(additional)
+    }
+}
+
+impl<T, A: Release> TryInsertAt<T> for Vec<T, A> {
+    fn try_insert_at(&mut self, index: usize, value: T) -> Result<(), InsertError<T>> {
+        self.try_insert(index, value)
+    }
+}
+
+impl<T, A: Release> TryPush<T> for Vec<T, A> {
+    fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
+        self.try_push(value)
+    }
+}
+
+impl<T, A: Release> TryFromIterIn for Vec<T, A> {
+    type Item = T;
+    type Error<I: Iterator<Item = Self::Item>> = TryFromIterError<T, A, I>;
+
+    fn try_from_iter_in<I: IntoIterator<Item = Self::Item>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, Self::Error<I::IntoIter>> {
+        let mut remaining = input.into_iter();
+        let mut partial = Self::new_in(allocator);
+        if let Err(error) = partial.try_reserve(remaining.size_hint().0) {
+            return Err(CollectError::new(error, partial, None, remaining));
+        }
+        if let Err(error) = partial.try_extend(&mut remaining) {
+            return Err(CollectError::new(
+                error.error(),
+                partial,
+                Some(error.into_value()),
+                remaining,
+            ));
+        }
+        Ok(partial)
+    }
+}
+
+impl<T, A: Release> TryExtend<T> for Vec<T, A> {
+    fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
+        self.try_extend(input)
+    }
+}
+
+impl<'a, T: Clone, A: Release + ?Sized> TryFromBorrowedIn<[T], &'a A> for Vec<T, &'a A> {
+    fn try_from_borrowed_in(value: &[T], allocator: &'a A) -> Result<Self, BuildInError<&'a A>> {
+        Self::clone_slice_in(value, allocator).map_err(|error| BuildInError::new(error, allocator))
+    }
 }
 
 impl<T, A: Release> Vec<T, A> {
@@ -183,27 +180,7 @@ impl<T, A: Release> Vec<T, A> {
     where
         I: IntoIterator<Item = T>,
     {
-        let mut remaining = input.into_iter();
-        let mut values = Self::new_in(allocator);
-        if let Err(error) = values.try_reserve(remaining.size_hint().0) {
-            return Err(TryFromIterError {
-                error,
-                partial: values,
-                failed_value: None,
-                remaining,
-            });
-        }
-        while let Some(value) = remaining.next() {
-            if let Err(error) = values.try_push(value) {
-                return Err(TryFromIterError {
-                    error: error.error(),
-                    partial: values,
-                    failed_value: Some(error.into_value()),
-                    remaining,
-                });
-            }
-        }
-        Ok(values)
+        <Self as TryFromIterIn>::try_from_iter_in(input, allocator)
     }
 
     /// Returns the number of initialized elements owned by this collection.
@@ -309,15 +286,12 @@ impl<T, A: Release> Vec<T, A> {
     /// Appends `value`, returning it with the error if capacity growth fails.
     pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
         let Some(new_len) = self.len.checked_add(1) else {
-            return Err(PushError {
-                error: ReserveError::CapacityOverflow,
-                value,
-            });
+            return Err(PushError::new(ReserveError::CapacityOverflow, value));
         };
         if new_len > self.capacity()
             && let Err(error) = self.try_reserve(1)
         {
-            return Err(PushError { error, value });
+            return Err(PushError::new(error, value));
         }
         if size_of::<T>() == 0 {
             forget(value);
@@ -371,19 +345,16 @@ impl<T, A: Release> Vec<T, A> {
     /// Inserts `value` at `index`, returning it unchanged on an invalid index or allocation error.
     pub fn try_insert(&mut self, index: usize, value: T) -> Result<(), InsertError<T>> {
         if index > self.len {
-            return Err(InsertError {
-                error: InsertErrorKind::OutOfBounds {
+            return Err(InsertError::new(
+                InsertErrorKind::OutOfBounds {
                     index,
                     len: self.len,
                 },
                 value,
-            });
+            ));
         }
         if let Err(error) = self.try_reserve(1) {
-            return Err(InsertError {
-                error: InsertErrorKind::Reserve(error),
-                value,
-            });
+            return Err(InsertError::new(InsertErrorKind::Reserve(error), value));
         }
         if size_of::<T>() == 0 {
             forget(value);
@@ -529,23 +500,69 @@ impl<T, A: Release> Vec<T, A> {
         T: Clone,
         A: Clone,
     {
-        self.try_clone_in(self.allocator().clone())
+        <Self as TryClone>::try_clone(self)
     }
 
-    /// Clones this collection into a distinct allocator domain.
+    /// Clones this collection into the supplied allocator domain.
     pub fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Vec<T, B>, ReserveError>
     where
         T: Clone,
     {
-        let mut clone = Vec::try_with_capacity_in(self.len, allocator)?;
-        // SAFETY: The new raw buffer has `self.len` writable slots, including the aligned dangling
-        // pointer case for ZSTs; the guard owns each cloned prefix until disarmed (C1–C3, C7, C11).
-        let mut guard =
-            unsafe { InitGuard::new(NonNull::new_unchecked(clone.buffer.as_mut_ptr()), self.len) };
-        for value in self.as_slice() {
-            if let Err(value) = guard.try_push(value.clone()) {
+        <Self as TryCloneIn>::try_clone_in(self, allocator)
+    }
+
+    /// Copies each element with a fallible callback, reserving the outer storage once.
+    ///
+    /// An outer reserve failure invokes no callbacks. On element failure or unwind only
+    /// the initialized destination prefix is dropped; the source is still owned by the caller.
+    pub fn try_clone_with_in<B, F, E>(
+        &self,
+        allocator: B,
+        copy: F,
+    ) -> Result<Vec<T, B>, CloneBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&T) -> Result<T, E>,
+    {
+        Vec::clone_slice_with(self.as_slice(), allocator, copy)
+    }
+
+    fn clone_slice_in(source: &[T], allocator: A) -> Result<Self, ReserveError>
+    where
+        T: Clone,
+    {
+        Self::clone_slice_with(source, allocator, |value| {
+            Ok::<T, Infallible>(value.clone())
+        })
+        .map_err(|error| match error {
+            CloneBuildError::Reserve(error) => error,
+            CloneBuildError::Element { cause, .. } => match cause {},
+        })
+    }
+
+    fn clone_slice_with<F, E>(
+        source: &[T],
+        allocator: A,
+        mut copy: F,
+    ) -> Result<Self, CloneBuildError<E>>
+    where
+        F: FnMut(&T) -> Result<T, E>,
+    {
+        let mut clone = Self::try_with_capacity_in(source.len(), allocator)
+            .map_err(CloneBuildError::Reserve)?;
+        // SAFETY: The buffer has source.len() writable slots (an aligned dangling pointer
+        // for ZSTs). The guard owns precisely the initialized prefix until disarmed (C1–C3, C7, C11).
+        let mut guard = unsafe {
+            InitGuard::new(
+                NonNull::new_unchecked(clone.buffer.as_mut_ptr()),
+                source.len(),
+            )
+        };
+        for (index, value) in source.iter().enumerate() {
+            let value = copy(value).map_err(|cause| CloneBuildError::Element { index, cause })?;
+            if let Err(value) = guard.try_push(value) {
                 drop(value);
-                return Err(ReserveError::CapacityOverflow);
+                return Err(CloneBuildError::Reserve(ReserveError::CapacityOverflow));
             }
         }
         clone.len = guard.disarm();

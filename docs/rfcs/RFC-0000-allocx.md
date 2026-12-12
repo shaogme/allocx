@@ -96,11 +96,11 @@ Rust 自带 `alloc` 即使处于 `no_std` 环境仍是独立库，通常需要�
 
 ```toml
 [dependencies]
-allocx-core = "0.1"
-allocx-vec = { version = "0.1", default-features = false }
-allocx-btree = { version = "0.1", default-features = false }
-allocx-arena = { version = "0.1", default-features = false }
-allocx-buffer = { version = "0.1", default-features = false }
+allocx-core = "0.2"
+allocx-vec = { version = "0.2", default-features = false }
+allocx-btree = { version = "0.2", default-features = false }
+allocx-arena = { version = "0.2", default-features = false }
+allocx-buffer = { version = "0.2", default-features = false }
 ```
 
 下面的示例只用于说明拟议 API，不表示已发布的版本。
@@ -158,7 +158,7 @@ indexing_slicing = "deny"
 
 ```toml
 [dependencies]
-allocx = { version = "0.1", default-features = false, features = ["buffer", "vec", "btree", "arena", "quota"] }
+allocx = { version = "0.2", default-features = false, features = ["buffer", "vec", "btree", "arena", "quota"] }
 ```
 
 ```rust
@@ -507,6 +507,14 @@ Core 根导出 `BlockGuard<'a, A: Release + ?Sized>`、`RawBuffer<T, A>` 和 `In
 
 基础 trait 无泛型方法、关联常量或 `Self: Sized` 约束，设计为 dyn-compatible。`Vec<T, &dyn Release>` 可选；默认泛型静态分发。不能依赖运行时 RTTI 猜测能力。第三方实现可只实现其具备的 trait，不能以 panic/abort 代替未实现能力。
 
+### 6.6 安全操作能力（0.2）
+
+`allocx-core` 也定义安全、独立的操作契约。它们不扩充 `Allocate` 或 `Release` 的方法集，不能作为 unsafe 代码的可信前提。`InspectableRelease: Release + Inspect` 是现有能力的组合，由 Core 统一实现并供 `dyn InspectableRelease` 使用。转发 `&A` 不获得新的 `Trim` 或其他可选能力。
+
+- `TryClone` 按类型原有语义取得第二个同类型值，错误由关联类型给出。`Rc`、`Arc` 及两种 `Weak` 只增加对应引用计数，失败返回 `RefCountError`；它们不要求 payload 或 allocator 可克隆。
+- `AllocatorAware` 暴露实际持有的句柄。`TryCloneIn` 仅依赖这一能力，关联类型 `Cloned<B>: AllocatorAware<Allocator = B>` 绑定显式目标及其生命周期。它不要求源句柄可克隆，也不假定 `Cloned<A> = Self`。两种复制契约都用于静态分发；`&dyn Release` 仍可作为句柄。
+- 各集合分别实现构造、预留、插入和收集能力，见 [RFC 0003 §4.4](RFC-0003-collections.md#44-02-操作与恢复协议)。来源回收、引擎生命周期、树的 Entry/Range 及计数控制块均保留各自的专用语义，不合并成一个集合超级 trait。
+
 ## 7. Composable allocation model
 
 ### 7.1 Responsibilities
@@ -659,16 +667,18 @@ Core `AllocError` 是私有字段的固定大小、`Copy` 摘要结构体：`kin
 | 查询 | `get`, `get_mut`, `first`, `last` | `Option`，无分配 |
 | 删除 | `pop`, `try_remove(index)`, map `remove_entry` | 无分配；无效索引/缺失通过类型返回 |
 | 批量扩展 | `try_extend` | 明确 partial progress，已提交前缀保留，失败项返还 |
-| Clone | `try_clone`, `try_clone_in` | 可克隆 allocator handle 的集合可同域便捷深拷贝；失败清理目标且源不变 |
+| Clone | `try_clone`, `try_clone_in` | 拥有型容器在克隆所得或显式给定的句柄域构造；失败清理目标，源不变 |
 | 释放 | `Drop`, `clear` | 无额外分配；用户析构 unwind 见安全章节 |
 
-`Vec::try_from_iter_in` 与 `String::try_from_iter_in` 也以 fallible 方式构造。失败时 Vec 错误保留 allocator、已提交前缀、可选失败项和未消费 iterator；String 错误保留合法 UTF-8 前缀、失败字符和未消费 iterator。Serde seed 是边界例外：其 visitor 按 serde 错误模型报告分配失败，核心构造错误仍可恢复所有部分。
+`Vec::try_from_iter_in` 与 `String::try_from_iter_in` 也以 fallible 方式构造。失败时 Vec 错误保留 allocator、已提交前缀、可选失败项和未消费 iterator；String 错误保留合法 UTF-8 前缀、可选失败字符和未消费 iterator。初始预留失败时未调用 `next`，只有消费了一项后失败才返回 `Some`。两树的 Map/Set 逐项提交，失败项必有值。Serde seed 是边界例外：其 visitor 按 serde 错误模型报告分配失败，核心构造错误仍可恢复所有部分。
 
 强失败保证指正常 `Err`，不要求回滚 allocator 的峰值计数、已获取后又释放的缓存、arena bump 消耗或用户比较函数的副作用。对采用不可即时回收 arena 的 allocator，失败虽不泄漏逻辑活块，却可能永久消耗本 region 的部分物理空间，直至 reset；此行为必须文档化。
 
 ### 9.3 Panic feature
 
-默认不实现 `Index`/`IndexMut`、有分配的标准 `Clone`、`FromIterator`、`Extend`、`push`、`insert`（会失败的版本）等会隐藏资源失败的接口。`Vec` 的 `Deref<Target = [T]>` 仍让 Rust slice 索引语法可用，越界按 slice 语义 panic；`Deref` 本身不 panic。需要严格限制此语法的应用可在自己的 crate 配置 `clippy::indexing_slicing = "deny"`。仅 `#[cfg(feature = "panic-api")]` 的扩展模块/impl 可添加资源错误会 panic 的便利 API；不得改变 fallible API 原语或底层契约。无 allocator 参数的 `FromIterator`/`Default`/`From` 不因 panic feature 自动可用；v1 仍不提供需要隐式 allocator 的 trait 实现。
+默认不实现 `Index`/`IndexMut`、有分配的标准 `Clone`、`FromIterator`、`Extend`、`push`、`insert`（会失败的版本）等会隐藏资源失败的接口。`Vec` 的 `Deref<Target = [T]>` 仍让 Rust slice 索引语法可用，越界按 slice 语义 panic；`Deref` 本身不 panic。需要严格限制此语法的应用可在自己的 crate 配置 `clippy::indexing_slicing = "deny"`。仅 `#[cfg(feature = "panic-api")]` 的扩展模块/impl 可添加资源错误会 panic 的便利 API；不得改变 fallible API 原语或底层契约。不引入全局 allocator；经典树和 B+ 树可在显式选定的 `A: Default` 下使用 `Default`，并按 RFC 0003 §6.3.1、§6.5 在 `panic-api` 下提供标准收集入口。
+
+标准 `Clone` 只在类型所属 crate 中显式实现。共享句柄的 `panic-api` 适配器调用同一 `TryClone` 原语，溢出时 panic。深拷贝容器即使开启该 feature 仍不实现标准 `Clone`；要主动接受 panic 策略可用门面的 `PanicClone::new(value)`。反向适配 `ViaClone::new(value)` 的错误是 `Infallible`，并不拦截用户 `Clone` 的 panic。
 
 ```rust
 #[cfg(feature = "panic-api")]
@@ -1057,7 +1067,7 @@ repair_underflow(node, path):
 - `Iter` 使用前游标、惰性构造的后游标和 `remaining=len`；每次产出减一，0 时立即终止，混用 `next` / `next_back` 不重复元素。游标在叶节点缓存当前节点与索引，减少叶内连续访问时的栈状态读写。支持 `ExactSizeIterator`、`FusedIterator` 和 `DoubleEndedIterator`；均无分配。后游标仍在线性内联存储中，因此惰性构造节省初始化写入，不缩小迭代器结构。
 - `IterMut` 采用相同索引策略，但只返回 `(&K, &mut V)`；构造时独占整个 map。内部只能从 raw node pointers 派生当前未访问 slot 的引用，不能在已发出 `&mut V` 仍活时创建覆盖整个 node 或 value array 的 `&mut` / `&`。交错双向迭代以 remaining 保证 slot 唯一。ZST 依据逻辑 slot 唯一性处理。
 - `try_range`: 校验下界不大于上界且非同值双排除（否则 `InvalidBounds`）；允许相等的一边排除并返回空范围。搜索两个边界形成前后游标，Included/Excluded 决定 lower_bound/upper_bound。使用相同节点地址 + slot 索引判断前后游标会合：先保存实际首尾候选，利用借用键比较判定初始顺序（若无候选则空），每次返回前若首尾为同 slot 则标记完成，否则只推进对应端；commit/推进过程不再调用比较器。比较器不一致时仍须防止无限循环（可用全树 len 作为步数上限），不可对 mutable range 复用未经证明的边界逻辑。
-- v1 `Range` 只读，支持双向但不保证 `ExactSizeIterator`（未维护 subtree count）；`range_mut` 与 Entry API 后续 RFC 单独验证。
+- 只读 `Range` 支持双向但不保证 `ExactSizeIterator`（未维护 subtree count）；`try_range_mut` 与 Entry 的可变借用边界见 RFC 0003 §6.3.1。
 
 初始化普通迭代 `O(h)`，单步最坏 `O(h)`、完整遍历 `O(n)`；range 定位 `O(log t*h)`，正常遍历 k 项 `O(k+h)`；栈空间按最大边高固定，不使用 Vec。节点游标的实现需区分“待下降”和“待返回 key”状态，避免重复访问内部键。
 
@@ -1065,7 +1075,7 @@ repair_underflow(node, path):
 
 清空：先 detach root，并把 map 设为空（len=0, height=0），将旧根交给专有 `TreeDropGuard`。Guard 使用固定深度 DFS 后序遍历；每个 frame 维护剩余 child 和 key/value slot 的独立消费计数，拆除拥有边或标记对应 slot 已取出后，才执行析构。正常路径 O(n)，不调用 Ord；每个 typed slot 在调用其析构前先标记为已消费。若 K 或 V 的析构 panic，不能在 unwind 期间再调用其他用户析构；未处理 payload 可泄漏，guard 可释放其 raw node blocks，也可选择泄漏这些 blocks，但绝不能再次释放或把已移动节点整块当成已初始化结构 drop。`clear` panic 时 map 已为空；不承诺所有元素析构都完成。
 
-`BTreeSet` 复用 map 的所有 split/rotate/merge；Set 不额外申请 value storage（ZST），仍保留键的所有权。Set API 与失败保证由 RFC 0003 细化；v1 不提供 `try_extend`，因为批量 API 的 iterator 所有权与失败恢复策略尚未定义。`try_clone_in` 按源树形状递归复制节点与已初始化键值，复杂度 O(n)，不调用 `Ord`；部分节点 guard 分别记录初始化键值对数和已连接子节点数，保证分配失败或 `Clone` unwind 时只清理已构造对象，源不变。排序批量 O(n) build、`append`、`split_off`、entry、持有型 iterator 后续设计；不能用标准 B-tree 实现代替。
+`BTreeSet` 复用 map 的所有 split/rotate/merge；Set 不额外申请 value storage（ZST），仍保留键的所有权。Set API 与失败保证由 RFC 0003 细化；不提供 `try_extend`；可恢复收集使用 `TryFromIterIn`，与向现有树批量追加的契约分开。`try_clone_in` 按源树形状递归复制节点与已初始化键值，复杂度 O(n)，不调用 `Ord`；部分节点 guard 分别记录初始化键值对数和已连接子节点数，保证分配失败或 `Clone` unwind 时只清理已构造对象，源不变。Entry、可变范围和持有型 iterator 见 RFC 0003 §6.3.1；排序批量 O(n) build、`append`、`split_off` 后续设计；不能用标准 B-tree 实现代替。
 
 ### 11.10 Complexity and failure bounds
 
@@ -1169,7 +1179,7 @@ members = [
 [workspace.package]
 edition = "2024"
 rust-version = "1.100.1"
-version = "0.1.0"
+version = "0.2.0"
 license = "MIT OR Apache-2.0"
 ```
 
@@ -1188,17 +1198,18 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-allocx-core = { path = "../allocx-core", version = "0.1", default-features = false }
-allocx-source = { path = "../allocx-source", version = "0.1", optional = true, default-features = false }
-allocx-buffer = { path = "../allocx-buffer", version = "0.1", optional = true, default-features = false }
-allocx-vec = { path = "../allocx-vec", version = "0.1", optional = true, default-features = false }
-allocx-string = { path = "../allocx-string", version = "0.1", optional = true, default-features = false }
-allocx-btree = { path = "../allocx-btree", version = "0.1", optional = true, default-features = false }
-allocx-arena = { path = "../allocx-arena", version = "0.1", optional = true, default-features = false }
-allocx-quota = { path = "../allocx-quota", version = "0.1", optional = true, default-features = false }
-allocx-sync = { path = "../allocx-sync", version = "0.1", optional = true, default-features = false }
-allocx-tls = { path = "../allocx-tls", version = "0.1", optional = true, default-features = false }
-allocx-cache = { path = "../allocx-cache", version = "0.1", optional = true, default-features = false }
+allocx-core = { path = "../allocx-core", version = "0.2", default-features = false }
+allocx-source = { path = "../allocx-source", version = "0.2", optional = true, default-features = false }
+allocx-buffer = { path = "../allocx-buffer", version = "0.2", optional = true, default-features = false }
+allocx-vec = { path = "../allocx-vec", version = "0.2", optional = true, default-features = false }
+allocx-string = { path = "../allocx-string", version = "0.2", optional = true, default-features = false }
+allocx-btree = { path = "../allocx-btree", version = "0.2", optional = true, default-features = false }
+allocx-bplus = { path = "../allocx-bplus", version = "0.2", optional = true, default-features = false }
+allocx-arena = { path = "../allocx-arena", version = "0.2", optional = true, default-features = false }
+allocx-quota = { path = "../allocx-quota", version = "0.2", optional = true, default-features = false }
+allocx-sync = { path = "../allocx-sync", version = "0.2", optional = true, default-features = false }
+allocx-tls = { path = "../allocx-tls", version = "0.2", optional = true, default-features = false }
+allocx-cache = { path = "../allocx-cache", version = "0.2", optional = true, default-features = false }
 serde = { version = "1", default-features = false, optional = true }
 
 [features]
@@ -1208,6 +1219,7 @@ buffer = ["source", "dep:allocx-buffer"]
 vec = ["dep:allocx-vec"]
 string = ["dep:allocx-string"]
 btree = ["dep:allocx-btree"]
+bplus = ["dep:allocx-bplus"]
 arena = ["source", "dep:allocx-arena"]
 bootstrap = ["buffer", "arena", "vec"]
 quota = ["dep:allocx-quota"]
@@ -1218,7 +1230,7 @@ cache = ["dep:allocx-cache"]
 thread-cache = ["cache", "allocx-cache/thread-local"]
 remote-free = ["thread-cache", "allocx-cache/remote-free"]
 collections = ["vec", "btree"]
-panic-api = ["allocx-vec?/panic-api", "allocx-bplus?/panic-api"]
+panic-api = ["allocx-vec?/panic-api", "allocx-btree?/panic-api", "allocx-bplus?/panic-api"]
 serde = ["allocx-vec?/serde", "allocx-string?/serde"]
 ```
 
@@ -1251,8 +1263,8 @@ pub use allocx_cache as cache;
 
 ```toml
 [dependencies]
-allocx-core = { version = "0.1", default-features = false }
-allocx-tls = { version = "0.1", optional = true, default-features = false }
+allocx-core = { version = "0.2", default-features = false }
+allocx-tls = { version = "0.2", optional = true, default-features = false }
 
 [features]
 default = []
@@ -1263,6 +1275,8 @@ remote-free = ["thread-local"]
 `allocx-sync/parking-mutex` 选择高层阻塞互斥 API；其底层 `allocx-lock` 按目标选择平台后端，不支持的目标不导出该后端。`allocx-lock` 和 `allocx-sync` 默认 feature 均关闭。平台后端可使用目标对应的无 `std` 系统接口，但不得通过 Rust 全局 allocator 或 allocx allocator 创建等待队列；阻塞路径没有 allocator 参数，也不因 wait queue 耗尽而让 `Release` 失败。
 
 ### 14.2 API stability
+
+0.2 的工作区依赖、外部夹具和锁文件使用同一代 Core。新旧错误名称、字段和 feature 的转换见 [RFC 0003 §4.4](RFC-0003-collections.md#44-02-操作与恢复协议)。升级时先准备 Core，再按依赖顺序更新实现包和门面；下游一起更新并用 `cargo tree -d` 排查重复 Core。需要回退时对整组包恢复原锁文件；两个版本中同名 trait 不是同一个契约。
 
 0.x 迭代 core 契约允许必要破坏性变更，集合 release 与 core 兼容矩阵公开。1.0 前冻结 unsafe trait 契约及主要错误语义。不能在 minor release 悄悄加强 unsafe caller 前置条件、扩大默认 panic、改变 release 分配域或把原无分配操作改为隐式分配。具体增长因子、fanout、节点布局属内部实现，不构成 ABI 保证，但性能变化应有 release notes。
 

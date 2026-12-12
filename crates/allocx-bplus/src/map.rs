@@ -10,7 +10,10 @@ use core::{
     ops::RangeBounds,
 };
 
-use allocx_core::{Release, ReserveError};
+use allocx_core::{
+    AllocatorAware, CollectError, CollectParts, NewIn, Release, ReserveError, TryClone, TryCloneIn,
+    TryFromIterIn,
+};
 
 use crate::{
     iter::{IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
@@ -83,44 +86,64 @@ pub struct BPlusTreeMap<K, V, A: Release> {
     allocator: A,
 }
 
-/// A failed fallible map build that retains the partial map and all unprocessed input.
-pub struct TryFromIterError<I, K, V, A: Release> {
-    error: ReserveError,
-    map: BPlusTreeMap<K, V, A>,
-    remaining: I,
-    key: K,
-    value: V,
-}
+/// Collection failure retaining the committed map, rejected item and input tail.
+pub type TryFromIterError<I, K, V, A> = CollectError<BPlusTreeMap<K, V, A>, (K, V), I>;
+/// Named resources recovered from a failed map build.
+pub type TryFromIterErrorParts<I, K, V, A> = CollectParts<BPlusTreeMap<K, V, A>, (K, V), I>;
 
-/// Recovered parts of a failed fallible map build.
-pub struct TryFromIterErrorParts<I, K, V, A: Release> {
-    /// The allocation or capacity error that stopped construction.
-    pub error: ReserveError,
-    /// The successfully inserted prefix.
-    pub map: BPlusTreeMap<K, V, A>,
-    /// The iterator positioned after the failed item.
-    pub remaining: I,
-    /// The key whose insertion failed.
-    pub key: K,
-    /// The value whose insertion failed.
-    pub value: V,
-}
+impl<K, V, A: Release> AllocatorAware for BPlusTreeMap<K, V, A> {
+    type Allocator = A;
 
-impl<I, K, V, A: Release> TryFromIterError<I, K, V, A> {
-    /// Returns the allocation or capacity error that stopped construction.
-    pub const fn error(&self) -> ReserveError {
-        self.error
+    fn allocator(&self) -> &A {
+        self.allocator()
     }
+}
 
-    /// Recovers the partial map, failed item, and remaining iterator.
-    pub fn into_parts(self) -> TryFromIterErrorParts<I, K, V, A> {
-        TryFromIterErrorParts {
-            error: self.error,
-            map: self.map,
-            remaining: self.remaining,
-            key: self.key,
-            value: self.value,
+impl<K: Clone, V: Clone, A: Release> TryCloneIn for BPlusTreeMap<K, V, A> {
+    type Cloned<B: Release> = BPlusTreeMap<K, V, B>;
+
+    fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
+        self.clone_storage_in(allocator)
+    }
+}
+
+impl<K: Clone, V: Clone, A: Release + Clone> TryClone for BPlusTreeMap<K, V, A> {
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        <Self as TryCloneIn>::try_clone_in(self, self.allocator().clone())
+    }
+}
+
+impl<K, V, A: Release> NewIn for BPlusTreeMap<K, V, A> {
+    fn new_in(allocator: A) -> Self {
+        Self::new_in(allocator)
+    }
+}
+
+impl<K: Ord, V, A: Release> TryFromIterIn for BPlusTreeMap<K, V, A> {
+    type Item = (K, V);
+    type Error<I: Iterator<Item = Self::Item>> = TryFromIterError<I, K, V, A>;
+
+    fn try_from_iter_in<I: IntoIterator<Item = Self::Item>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, Self::Error<I::IntoIter>> {
+        let mut map = Self::new_in(allocator);
+        let mut remaining = input.into_iter();
+        while let Some((key, value)) = remaining.next() {
+            if let Err(error) = map.try_insert(key, value) {
+                let reserve_error = error.error();
+                let (key, value) = error.into_inputs();
+                return Err(TryFromIterError::new(
+                    reserve_error,
+                    map,
+                    (key, value),
+                    remaining,
+                ));
+            }
         }
+        Ok(map)
     }
 }
 
@@ -172,7 +195,7 @@ impl<K, V, A: Release> BPlusTreeMap<K, V, A> {
         K: Ord,
         A: Default,
     {
-        Self::try_from_iter_in(items, A::default())
+        <Self as TryFromIterIn>::try_from_iter(items)
     }
 
     /// Builds a map in `allocator`, retaining the partial result and pending input on failure.
@@ -190,13 +213,12 @@ impl<K, V, A: Release> BPlusTreeMap<K, V, A> {
             if let Err(error) = map.try_insert(key, value) {
                 let reserve_error = error.error();
                 let (key, value) = error.into_inputs();
-                return Err(TryFromIterError {
-                    error: reserve_error,
+                return Err(TryFromIterError::new(
+                    reserve_error,
                     map,
+                    (key, value),
                     remaining,
-                    key,
-                    value,
-                });
+                ));
             }
         }
         Ok(map)
@@ -398,6 +420,17 @@ impl<K, V, A: Release> BPlusTreeMap<K, V, A> {
         K: Clone,
         V: Clone,
     {
+        <Self as TryCloneIn>::try_clone_in(self, allocator)
+    }
+
+    fn clone_storage_in<B: Release>(
+        &self,
+        allocator: B,
+    ) -> Result<BPlusTreeMap<K, V, B>, ReserveError>
+    where
+        K: Clone,
+        V: Clone,
+    {
         let root = self
             .root
             .map(|root| TreeStorage::clone_subtree(&allocator, root))
@@ -417,7 +450,7 @@ impl<K, V, A: Release> BPlusTreeMap<K, V, A> {
         V: Clone,
         A: Clone,
     {
-        self.try_clone_in(self.allocator.clone())
+        <Self as TryClone>::try_clone(self)
     }
 
     /// Removes all entries while retaining the allocator handle.

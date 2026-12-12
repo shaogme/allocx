@@ -2,89 +2,34 @@
 //! A borrowed value becomes owned only when mutable access is requested.
 #![no_std]
 
-use core::{
-    borrow::{Borrow, BorrowMut},
-    convert::AsRef,
-    ops::Deref,
-};
+use core::{borrow::Borrow, convert::AsRef, ops::Deref};
 
-use allocx_core::{Release, ReserveError};
+pub use allocx_core::BuildInError as CowBuildError;
+use allocx_core::{Release, TryFromBorrowedIn};
 use allocx_string::String;
 use allocx_vec::Vec;
 
-/// A failed copy-on-write conversion and the allocator handle passed to it.
-#[derive(Debug)]
-pub struct CowBuildError<A> {
-    error: ReserveError,
-    allocator: A,
-}
-
-impl<A> CowBuildError<A> {
-    fn new(error: ReserveError, allocator: A) -> Self {
-        Self { error, allocator }
-    }
-
-    /// Returns the fixed capacity or allocation failure.
-    pub const fn error(&self) -> ReserveError {
-        self.error
-    }
-
-    /// Returns the allocator handle that could not complete the conversion.
-    pub fn allocator(&self) -> &A {
-        &self.allocator
-    }
-
-    /// Recovers the failure and allocator handle.
-    pub fn into_parts(self) -> (ReserveError, A) {
-        (self.error, self.allocator)
-    }
-}
-
-/// Fallibly creates an owned representation using an explicit allocator handle.
+/// Selects the owned representation of a borrowed view for an allocator handle.
 pub trait ToOwnedIn<A: Release> {
-    /// The owned representation exposed through shared and exclusive views of the source type.
-    type Owned: Borrow<Self> + BorrowMut<Self>;
+    /// The owner supplies the construction algorithm and both borrowed views.
+    type Owned: TryFromBorrowedIn<Self, A>;
 
     /// Creates an owned copy, preserving the allocator handle if allocation fails.
-    fn try_to_owned_in(&self, allocator: A) -> Result<Self::Owned, CowBuildError<A>>;
+    fn try_to_owned_in(&self, allocator: A) -> Result<Self::Owned, CowBuildError<A>> {
+        <Self::Owned as TryFromBorrowedIn<Self, A>>::try_from_borrowed_in(self, allocator)
+    }
 }
 
-impl<'a, A: Release> ToOwnedIn<&'a A> for str {
+impl<'a, A: Release + ?Sized> ToOwnedIn<&'a A> for str {
     type Owned = String<&'a A>;
-
-    fn try_to_owned_in(&self, allocator: &'a A) -> Result<Self::Owned, CowBuildError<&'a A>> {
-        let allocator_copy = allocator;
-        let mut owned = match String::try_with_capacity_in(self.len(), allocator) {
-            Ok(owned) => owned,
-            Err(error) => return Err(CowBuildError::new(error, allocator_copy)),
-        };
-        if let Err(error) = owned.try_push_str(self) {
-            return Err(CowBuildError::new(error, allocator_copy));
-        }
-        Ok(owned)
-    }
 }
 
-impl<'a, T: Clone, A: Release> ToOwnedIn<&'a A> for [T] {
+impl<'a, T: Clone, A: Release + ?Sized> ToOwnedIn<&'a A> for [T] {
     type Owned = Vec<T, &'a A>;
-
-    fn try_to_owned_in(&self, allocator: &'a A) -> Result<Self::Owned, CowBuildError<&'a A>> {
-        let allocator_copy = allocator;
-        let mut owned = match Vec::try_with_capacity_in(self.len(), allocator) {
-            Ok(owned) => owned,
-            Err(error) => return Err(CowBuildError::new(error, allocator_copy)),
-        };
-        for value in self {
-            if let Err(error) = owned.try_push(value.clone()) {
-                return Err(CowBuildError::new(error.error(), allocator_copy));
-            }
-        }
-        Ok(owned)
-    }
 }
 
 /// A borrowed value that is copied into the selected allocator on its first mutable access.
-pub enum Cow<'a, B: ?Sized, A: Release>
+pub enum Cow<'a, B: ?Sized, A: Release + ?Sized>
 where
     B: ToOwnedIn<&'a A>,
 {
@@ -99,7 +44,7 @@ where
     Owned(<B as ToOwnedIn<&'a A>>::Owned),
 }
 
-impl<'a, B: ?Sized, A: Release> Cow<'a, B, A>
+impl<'a, B: ?Sized, A: Release + ?Sized> Cow<'a, B, A>
 where
     B: ToOwnedIn<&'a A>,
 {
@@ -139,7 +84,7 @@ where
     }
 }
 
-impl<'a, B: ?Sized, A: Release> Deref for Cow<'a, B, A>
+impl<'a, B: ?Sized, A: Release + ?Sized> Deref for Cow<'a, B, A>
 where
     B: ToOwnedIn<&'a A>,
 {
@@ -150,7 +95,7 @@ where
     }
 }
 
-impl<'a, B: ?Sized, A: Release> AsRef<B> for Cow<'a, B, A>
+impl<'a, B: ?Sized, A: Release + ?Sized> AsRef<B> for Cow<'a, B, A>
 where
     B: ToOwnedIn<&'a A>,
 {

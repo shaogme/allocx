@@ -37,6 +37,9 @@ allocx-rc = { workspace = true, optional = true }
 [target.'cfg(target_has_atomic = "ptr")'.dependencies]
 allocx-arc = { workspace = true, optional = true }
 
+[dev-dependencies]
+allocx-testkit.workspace = true
+
 [features]
 default = []
 source = ["dep:allocx-source"]

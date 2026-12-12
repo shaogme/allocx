@@ -11,7 +11,10 @@ use core::{
     ops::RangeBounds,
 };
 
-use allocx_core::{Release, ReserveError};
+use allocx_core::{
+    AllocatorAware, CollectError, CollectParts, NewIn, Release, ReserveError, TryClone, TryCloneIn,
+    TryFromIterIn,
+};
 
 use crate::{
     map::{BPlusTreeMap, InsertOutcome, RangeError},
@@ -61,25 +64,10 @@ pub struct BPlusTreeSet<K, A: Release> {
     map: BPlusTreeMap<K, (), A>,
 }
 
-/// A failed fallible set build that retains the partial set and all unprocessed input.
-pub struct TryFromIterError<I, K, A: Release> {
-    error: ReserveError,
-    set: BPlusTreeSet<K, A>,
-    remaining: I,
-    value: K,
-}
-
-/// Recovered parts of a failed fallible set build.
-pub struct TryFromIterErrorParts<I, K, A: Release> {
-    /// The allocation or capacity error that stopped construction.
-    pub error: ReserveError,
-    /// The successfully inserted prefix.
-    pub set: BPlusTreeSet<K, A>,
-    /// The iterator positioned after the failed value.
-    pub remaining: I,
-    /// The value whose insertion failed.
-    pub value: K,
-}
+/// Collection failure retaining the committed set, rejected item and input tail.
+pub type TryFromIterError<I, K, A> = CollectError<BPlusTreeSet<K, A>, K, I>;
+/// Named resources recovered from a failed set build.
+pub type TryFromIterErrorParts<I, K, A> = CollectParts<BPlusTreeSet<K, A>, K, I>;
 
 /// A mutable iterator that removes matching values from its borrowed set.
 pub struct SetExtractIf<'a, K, A: Release, F> {
@@ -87,6 +75,57 @@ pub struct SetExtractIf<'a, K, A: Release, F> {
     predicate: F,
     index: usize,
     finished: bool,
+}
+
+impl<K, A: Release> AllocatorAware for BPlusTreeSet<K, A> {
+    type Allocator = A;
+
+    fn allocator(&self) -> &A {
+        self.allocator()
+    }
+}
+
+impl<K: Clone, A: Release> TryCloneIn for BPlusTreeSet<K, A> {
+    type Cloned<B: Release> = BPlusTreeSet<K, B>;
+
+    fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
+        self.clone_storage_in(allocator)
+    }
+}
+
+impl<K: Clone, A: Release + Clone> TryClone for BPlusTreeSet<K, A> {
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        <Self as TryCloneIn>::try_clone_in(self, self.allocator().clone())
+    }
+}
+
+impl<K, A: Release> NewIn for BPlusTreeSet<K, A> {
+    fn new_in(allocator: A) -> Self {
+        Self::new_in(allocator)
+    }
+}
+
+impl<K: Ord, A: Release> TryFromIterIn for BPlusTreeSet<K, A> {
+    type Item = K;
+    type Error<I: Iterator<Item = Self::Item>> = TryFromIterError<I, K, A>;
+
+    fn try_from_iter_in<I: IntoIterator<Item = Self::Item>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, Self::Error<I::IntoIter>> {
+        let mut set = Self::new_in(allocator);
+        let mut remaining = input.into_iter();
+        while let Some(value) = remaining.next() {
+            if let Err(error) = set.try_insert(value) {
+                let reserve_error = error.error();
+                let value = error.into_value();
+                return Err(TryFromIterError::new(reserve_error, set, value, remaining));
+            }
+        }
+        Ok(set)
+    }
 }
 
 impl<K, A: Release> BPlusTreeSet<K, A> {
@@ -125,7 +164,7 @@ impl<K, A: Release> BPlusTreeSet<K, A> {
         K: Ord,
         A: Default,
     {
-        Self::try_from_iter_in(items, A::default())
+        <Self as TryFromIterIn>::try_from_iter(items)
     }
 
     /// Builds a set in `allocator`, retaining the partial result and pending input on failure.
@@ -143,12 +182,7 @@ impl<K, A: Release> BPlusTreeSet<K, A> {
             if let Err(error) = set.try_insert(value) {
                 let reserve_error = error.error();
                 let value = error.into_value();
-                return Err(TryFromIterError {
-                    error: reserve_error,
-                    set,
-                    remaining,
-                    value,
-                });
+                return Err(TryFromIterError::new(reserve_error, set, value, remaining));
             }
         }
         Ok(set)
@@ -245,6 +279,13 @@ impl<K, A: Release> BPlusTreeSet<K, A> {
     where
         K: Clone,
     {
+        <Self as TryCloneIn>::try_clone_in(self, allocator)
+    }
+
+    fn clone_storage_in<B: Release>(&self, allocator: B) -> Result<BPlusTreeSet<K, B>, ReserveError>
+    where
+        K: Clone,
+    {
         Ok(BPlusTreeSet {
             map: self.map.try_clone_in(allocator)?,
         })
@@ -256,7 +297,7 @@ impl<K, A: Release> BPlusTreeSet<K, A> {
         K: Clone,
         A: Clone,
     {
-        self.try_clone_in(self.allocator().clone())
+        <Self as TryClone>::try_clone(self)
     }
 
     /// Removes all values while retaining the allocator handle.
@@ -487,23 +528,6 @@ where
         self.len().hash(state);
         for value in self {
             value.hash(state);
-        }
-    }
-}
-
-impl<I, K, A: Release> TryFromIterError<I, K, A> {
-    /// Returns the allocation or capacity error that stopped construction.
-    pub const fn error(&self) -> ReserveError {
-        self.error
-    }
-
-    /// Recovers the partial set, failed value, and remaining iterator.
-    pub fn into_parts(self) -> TryFromIterErrorParts<I, K, A> {
-        TryFromIterErrorParts {
-            error: self.error,
-            set: self.set,
-            remaining: self.remaining,
-            value: self.value,
         }
     }
 }

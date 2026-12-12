@@ -11,8 +11,12 @@ use core::{
     str::{self, Utf8Error, from_utf8_unchecked, from_utf8_unchecked_mut},
 };
 
-use allocx_core::{Release, ReserveError};
-use allocx_vec::{InsertErrorKind, Vec};
+use allocx_core::{
+    AllocatorAware, BuildInError, CollectError, CollectParts, InsertErrorKind, NewIn, PushError,
+    Release, ReserveError, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryFromIterIn,
+    TryPush, TryReserve, TryWithCapacityIn,
+};
+use allocx_vec::Vec;
 
 #[cfg(feature = "serde")]
 use serde::{
@@ -79,75 +83,13 @@ pub struct String<A: Release> {
     bytes: Vec<u8, A>,
 }
 
-/// Named values recovered from a failed character iterator construction.
-pub struct StringFromIterParts<A: Release, I> {
-    /// The capacity or allocation error.
-    pub error: ReserveError,
-    /// The valid UTF-8 prefix and its allocator handle.
-    pub partial: String<A>,
-    /// The character that could not be appended, if any.
-    pub failed_character: Option<char>,
-    /// The unconsumed input iterator.
-    pub remaining: I,
-}
+/// A failed iterator construction retaining the prefix, rejected item and tail.
+pub type StringFromIterError<A, I> = CollectError<String<A>, Option<char>, I>;
+/// Named resources recovered from a failed iterator construction.
+pub type StringFromIterParts<A, I> = CollectParts<String<A>, Option<char>, I>;
 
-/// A failed string append that returns the character it could not store.
-pub struct StringPushError {
-    error: ReserveError,
-    character: char,
-}
-
-impl StringPushError {
-    /// Returns the byte capacity or allocation error.
-    pub const fn error(&self) -> ReserveError {
-        self.error
-    }
-
-    /// Returns the character that was not appended.
-    pub const fn into_character(self) -> char {
-        self.character
-    }
-}
-
-/// A character iterator construction failure that retains its prefix and remainder.
-pub struct StringFromIterError<A: Release, I> {
-    error: ReserveError,
-    partial: String<A>,
-    failed_character: Option<char>,
-    remaining: I,
-}
-
-impl<A: Release, I> StringFromIterError<A, I> {
-    /// Returns the capacity or allocation error.
-    pub const fn error(&self) -> ReserveError {
-        self.error
-    }
-
-    /// Returns the valid UTF-8 prefix and its allocator handle.
-    pub const fn partial(&self) -> &String<A> {
-        &self.partial
-    }
-
-    /// Returns the character that could not be appended, if any.
-    pub const fn failed_character(&self) -> Option<char> {
-        self.failed_character
-    }
-
-    /// Returns the unconsumed iterator.
-    pub const fn remaining(&self) -> &I {
-        &self.remaining
-    }
-
-    /// Recovers all named parts of the failed construction.
-    pub fn into_parts(self) -> StringFromIterParts<A, I> {
-        StringFromIterParts {
-            error: self.error,
-            partial: self.partial,
-            failed_character: self.failed_character,
-            remaining: self.remaining,
-        }
-    }
-}
+/// Failed character append, including the rejected character.
+pub type StringPushError = PushError<char>;
 
 /// A seed that deserializes a string with an explicit allocator handle.
 #[cfg(feature = "serde")]
@@ -158,6 +100,99 @@ pub struct StringDeserializeSeed<A: Release> {
 #[cfg(feature = "serde")]
 struct StringVisitor<A: Release> {
     allocator: A,
+}
+
+impl<A: Release> AllocatorAware for String<A> {
+    type Allocator = A;
+
+    fn allocator(&self) -> &A {
+        self.allocator()
+    }
+}
+
+impl<A: Release> TryCloneIn for String<A> {
+    type Cloned<B: Release> = String<B>;
+
+    fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
+        self.clone_storage_in(allocator)
+    }
+}
+
+impl<A: Release + Clone> TryClone for String<A> {
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        <Self as TryCloneIn>::try_clone_in(self, self.allocator().clone())
+    }
+}
+
+impl<A: Release> NewIn for String<A> {
+    fn new_in(allocator: A) -> Self {
+        Self::new_in(allocator)
+    }
+}
+
+impl<A: Release> TryWithCapacityIn for String<A> {
+    fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
+        Self::try_with_capacity_in(capacity, allocator)
+    }
+}
+
+impl<A: Release> TryReserve for String<A> {
+    fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
+        self.try_reserve(additional)
+    }
+}
+
+impl<A: Release> TryPush<char> for String<A> {
+    fn try_push(&mut self, value: char) -> Result<(), PushError<char>> {
+        self.try_push(value)
+    }
+}
+
+impl<A: Release> TryFromIterIn for String<A> {
+    type Item = char;
+    type Error<I: Iterator<Item = Self::Item>> = StringFromIterError<A, I>;
+
+    fn try_from_iter_in<I: IntoIterator<Item = Self::Item>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, Self::Error<I::IntoIter>> {
+        let mut remaining = input.into_iter();
+        let mut partial = Self::new_in(allocator);
+        if let Err(error) = partial.try_reserve(remaining.size_hint().0) {
+            return Err(CollectError::new(error, partial, None, remaining));
+        }
+        if let Err(error) = partial.try_extend(&mut remaining) {
+            return Err(CollectError::new(
+                error.error(),
+                partial,
+                Some(error.into_value()),
+                remaining,
+            ));
+        }
+        Ok(partial)
+    }
+}
+
+impl<A: Release> TryExtend<char> for String<A> {
+    fn try_extend<I: Iterator<Item = char>>(
+        &mut self,
+        input: &mut I,
+    ) -> Result<(), PushError<char>> {
+        self.try_extend(input)
+    }
+}
+
+impl<'a, A: Release + ?Sized> TryFromBorrowedIn<str, &'a A> for String<&'a A> {
+    fn try_from_borrowed_in(value: &str, allocator: &'a A) -> Result<Self, BuildInError<&'a A>> {
+        let mut owned = Self::try_with_capacity_in(value.len(), allocator)
+            .map_err(|error| BuildInError::new(error, allocator))?;
+        owned
+            .try_push_str(value)
+            .map_err(|error| BuildInError::new(error, allocator))?;
+        Ok(owned)
+    }
 }
 
 impl<A: Release> String<A> {
@@ -210,6 +245,10 @@ impl<A: Release> String<A> {
 
     /// Clones the contents into an explicitly supplied allocator domain.
     pub fn try_clone_in<B: Release>(&self, allocator: B) -> Result<String<B>, ReserveError> {
+        <Self as TryCloneIn>::try_clone_in(self, allocator)
+    }
+
+    fn clone_storage_in<B: Release>(&self, allocator: B) -> Result<String<B>, ReserveError> {
         Ok(String {
             bytes: self.bytes.try_clone_in(allocator)?,
         })
@@ -227,7 +266,7 @@ impl<A: Release> String<A> {
     where
         A: Clone,
     {
-        self.try_clone_in(self.allocator().clone())
+        <Self as TryClone>::try_clone(self)
     }
 
     /// Builds a string from characters, retaining its prefix and remainder on failure.
@@ -238,27 +277,7 @@ impl<A: Release> String<A> {
     where
         I: IntoIterator<Item = char>,
     {
-        let mut remaining = input.into_iter();
-        let mut value = Self::new_in(allocator);
-        if let Err(error) = value.try_reserve(remaining.size_hint().0) {
-            return Err(StringFromIterError {
-                error,
-                partial: value,
-                failed_character: None,
-                remaining,
-            });
-        }
-        while let Some(character) = remaining.next() {
-            if let Err(error) = value.try_push(character) {
-                return Err(StringFromIterError {
-                    error,
-                    partial: value,
-                    failed_character: Some(character),
-                    remaining,
-                });
-            }
-        }
-        Ok(value)
+        <Self as TryFromIterIn>::try_from_iter_in(input, allocator)
     }
 
     /// Converts a byte vector into a string without copying when its bytes are valid UTF-8.
@@ -279,10 +298,11 @@ impl<A: Release> String<A> {
         self.bytes.try_extend_from_slice(text.as_bytes())
     }
 
-    /// Appends one Unicode scalar value.
-    pub fn try_push(&mut self, ch: char) -> Result<(), ReserveError> {
+    /// Appends one Unicode scalar value, returning it on failure.
+    pub fn try_push(&mut self, ch: char) -> Result<(), StringPushError> {
         let mut encoded = [0; 4];
         self.try_push_str(ch.encode_utf8(&mut encoded))
+            .map_err(|error| PushError::new(error, ch))
     }
 
     /// Appends characters, preserving the committed prefix and returning the failed character.
@@ -291,9 +311,7 @@ impl<A: Release> String<A> {
         input: &mut I,
     ) -> Result<(), StringPushError> {
         for character in input.by_ref() {
-            if let Err(error) = self.try_push(character) {
-                return Err(StringPushError { error, character });
-            }
+            self.try_push(character)?;
         }
         Ok(())
     }

@@ -3,7 +3,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub use allocx_core as core;
+pub use allocx_core::{self as core, ViaClone};
+
+#[cfg(feature = "panic-api")]
+use allocx_core::TryClone;
 
 #[cfg(feature = "source")]
 pub use allocx_source as source;
@@ -76,3 +79,38 @@ pub use allocx_rc as rc;
 
 #[cfg(all(feature = "arc", target_has_atomic = "ptr"))]
 pub use allocx_arc as arc;
+
+/// Opts a single wrapped value into panic-on-failure cloning.
+///
+/// Only the facade's `panic-api` feature provides [`Clone`] for this wrapper.
+/// The underlying type never acquires new implementations or an implicit allocator.
+pub struct PanicClone<T> {
+    value: T,
+}
+
+impl<T> PanicClone<T> {
+    /// Wraps the value without copying it.
+    pub const fn new(value: T) -> Self {
+        Self { value }
+    }
+
+    /// Borrows the wrapped value.
+    pub const fn get(&self) -> &T {
+        &self.value
+    }
+
+    /// Removes the adapter without copying the value.
+    pub fn into_inner(self) -> T {
+        self.value
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<T: TryClone> Clone for PanicClone<T> {
+    fn clone(&self) -> Self {
+        match <T as TryClone>::try_clone(&self.value) {
+            Ok(value) => Self::new(value),
+            Err(_) => panic!("allocx: fallible clone failed"),
+        }
+    }
+}

@@ -15,37 +15,15 @@ use core::{
     ptr::{self, NonNull},
 };
 
-use allocx_core::{AllocRequest, Release, ReserveError};
+use allocx_core::{
+    AllocRequest, Release, ReserveError, TryClone, TryDowngrade, TryNewIn, TryUpgrade,
+};
+pub use allocx_core::{
+    BuildError as SharedAllocError, BuildParts as SharedAllocParts, RefCountError,
+};
 
 #[cfg(test)]
 use std::assert_eq;
-
-/// A reference count could not be increased without overflowing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RefCountError {
-    /// The number of shared owners reached its representable limit.
-    StrongCountOverflow,
-    /// The number of weak owners reached its representable limit.
-    WeakCountOverflow,
-}
-
-/// Values returned when a shared allocation cannot be created.
-pub struct SharedAllocParts<T, A> {
-    /// The allocation failure.
-    pub error: ReserveError,
-    /// The value that was not moved into the allocation.
-    pub value: T,
-    /// The allocator handle whose domain could not satisfy the request.
-    pub allocator: A,
-}
-
-/// A failed shared allocation that preserves both construction inputs.
-#[derive(Debug)]
-pub struct SharedAllocError<T, A> {
-    error: ReserveError,
-    value: T,
-    allocator: A,
-}
 
 struct ControlBlock<T, A> {
     strong: Cell<usize>,
@@ -90,19 +68,41 @@ unsafe fn weak_counter<'a, T, A>(pointer: NonNull<ControlBlock<T, A>>) -> &'a Ce
     unsafe { &*ptr::addr_of!((*pointer.as_ptr()).weak) }
 }
 
-impl<T, A> SharedAllocError<T, A> {
-    /// Returns the fixed allocation failure.
-    pub const fn error(&self) -> ReserveError {
-        self.error
+impl<T, A: Release> TryNewIn<T, A> for Rc<T, A> {
+    fn try_new_in(value: T, allocator: A) -> Result<Self, SharedAllocError<T, A>> {
+        Self::try_new_in(value, allocator)
     }
+}
 
-    /// Recovers the error, value, and allocator handle.
-    pub fn into_parts(self) -> SharedAllocParts<T, A> {
-        SharedAllocParts {
-            error: self.error,
-            value: self.value,
-            allocator: self.allocator,
-        }
+impl<T, A: Release> TryClone for Rc<T, A> {
+    type Error = RefCountError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        self.clone_handle()
+    }
+}
+
+impl<T, A: Release> TryClone for Weak<T, A> {
+    type Error = RefCountError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        self.clone_handle()
+    }
+}
+
+impl<T, A: Release> TryDowngrade for Rc<T, A> {
+    type Weak = Weak<T, A>;
+
+    fn try_downgrade(&self) -> Result<Self::Weak, RefCountError> {
+        self.acquire_weak()
+    }
+}
+
+impl<T, A: Release> TryUpgrade for Weak<T, A> {
+    type Strong = Rc<T, A>;
+
+    fn try_upgrade(&self) -> Result<Option<Self::Strong>, RefCountError> {
+        self.acquire_strong()
     }
 }
 
@@ -112,21 +112,21 @@ impl<T, A: Release> Rc<T, A> {
         let request = match AllocRequest::try_new(Layout::new::<ControlBlock<T, A>>()) {
             Ok(request) => request,
             Err(_) => {
-                return Err(SharedAllocError {
-                    error: ReserveError::CapacityOverflow,
+                return Err(SharedAllocError::new(
+                    ReserveError::CapacityOverflow,
                     value,
                     allocator,
-                });
+                ));
             }
         };
         let allocation = match allocator.try_allocate(request) {
             Ok(allocation) => allocation,
             Err(error) => {
-                return Err(SharedAllocError {
-                    error: ReserveError::Alloc(error),
+                return Err(SharedAllocError::new(
+                    ReserveError::Alloc(error),
                     value,
                     allocator,
-                });
+                ));
             }
         };
         let pointer = allocation.cast::<ControlBlock<T, A>>();
@@ -169,6 +169,10 @@ impl<T, A: Release> Rc<T, A> {
 
     /// Increments the strong count without cloning the payload or allocator.
     pub fn try_clone(&self) -> Result<Self, RefCountError> {
+        <Self as TryClone>::try_clone(self)
+    }
+
+    fn clone_handle(&self) -> Result<Self, RefCountError> {
         // SAFETY: `self` owns a strong count, so the control block is live and strong is nonzero.
         let strong = unsafe { strong_counter(self.pointer) };
         increment(strong, usize::MAX, RefCountError::StrongCountOverflow)?;
@@ -180,6 +184,10 @@ impl<T, A: Release> Rc<T, A> {
 
     /// Creates a weak handle without cloning the payload or allocator.
     pub fn try_downgrade(&self) -> Result<Weak<T, A>, RefCountError> {
+        <Self as TryDowngrade>::try_downgrade(self)
+    }
+
+    fn acquire_weak(&self) -> Result<Weak<T, A>, RefCountError> {
         // SAFETY: `self` owns a strong count, so the control block is live.
         let weak = unsafe { weak_counter(self.pointer) };
         increment(weak, usize::MAX, RefCountError::WeakCountOverflow)?;
@@ -227,6 +235,10 @@ impl<T, A: Release> Weak<T, A> {
 
     /// Increments the weak count without cloning the payload or allocator.
     pub fn try_clone(&self) -> Result<Self, RefCountError> {
+        <Self as TryClone>::try_clone(self)
+    }
+
+    fn clone_handle(&self) -> Result<Self, RefCountError> {
         // SAFETY: This `Weak` owns an explicit count, so the control block is live.
         let weak = unsafe { weak_counter(self.pointer) };
         increment(weak, usize::MAX, RefCountError::WeakCountOverflow)?;
@@ -238,6 +250,10 @@ impl<T, A: Release> Weak<T, A> {
 
     /// Creates a strong owner if the payload has not begun destruction.
     pub fn try_upgrade(&self) -> Result<Option<Rc<T, A>>, RefCountError> {
+        <Self as TryUpgrade>::try_upgrade(self)
+    }
+
+    fn acquire_strong(&self) -> Result<Option<Rc<T, A>>, RefCountError> {
         // SAFETY: This `Weak` owns an explicit count, so the control block is live.
         let strong = unsafe { strong_counter(self.pointer) };
         if strong.get() == 0 {
@@ -361,7 +377,7 @@ unsafe fn free_control_block<T, A: Release>(mut pointer: NonNull<ControlBlock<T,
 #[cfg(feature = "panic-api")]
 impl<T, A: Release> Clone for Rc<T, A> {
     fn clone(&self) -> Self {
-        match self.try_clone() {
+        match <Self as TryClone>::try_clone(self) {
             Ok(clone) => clone,
             Err(_) => panic!("Rc strong count overflow"),
         }
@@ -372,7 +388,7 @@ impl<T, A: Release> Clone for Rc<T, A> {
 impl<T, A: Release> Rc<T, A> {
     /// Creates a weak handle, panicking only if the weak count is exhausted.
     pub fn downgrade(this: &Self) -> Weak<T, A> {
-        match this.try_downgrade() {
+        match <Self as TryDowngrade>::try_downgrade(this) {
             Ok(weak) => weak,
             Err(_) => panic!("Rc weak count overflow"),
         }
@@ -382,7 +398,7 @@ impl<T, A: Release> Rc<T, A> {
 #[cfg(feature = "panic-api")]
 impl<T, A: Release> Clone for Weak<T, A> {
     fn clone(&self) -> Self {
-        match self.try_clone() {
+        match <Self as TryClone>::try_clone(self) {
             Ok(clone) => clone,
             Err(_) => panic!("Rc weak count overflow"),
         }
@@ -393,7 +409,7 @@ impl<T, A: Release> Clone for Weak<T, A> {
 impl<T, A: Release> Weak<T, A> {
     /// Upgrades to a strong owner, panicking only if the strong count is exhausted.
     pub fn upgrade(&self) -> Option<Rc<T, A>> {
-        match self.try_upgrade() {
+        match <Self as TryUpgrade>::try_upgrade(self) {
             Ok(owner) => owner,
             Err(_) => panic!("Rc strong count overflow"),
         }

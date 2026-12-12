@@ -381,7 +381,7 @@ fn iterator_construction_recovers_initial_and_growth_failures() {
     };
     let mut initial_parts = initial_error.into_parts();
     assert!(initial_parts.partial.is_empty());
-    assert_eq!(initial_parts.failed_value, None);
+    assert_eq!(initial_parts.failed, None);
     assert_eq!(initial_parts.remaining.next(), Some(10));
     assert_eq!(initial_parts.remaining.next(), Some(20));
     drop(initial_parts);
@@ -404,7 +404,7 @@ fn iterator_construction_recovers_initial_and_growth_failures() {
     };
     let mut growth_parts = growth_error.into_parts();
     assert_eq!(growth_parts.partial.as_slice(), &[0, 1, 2, 3]);
-    assert_eq!(growth_parts.failed_value, Some(4));
+    assert_eq!(growth_parts.failed, Some(4));
     assert_eq!(growth_parts.remaining.next(), Some(5));
     assert_eq!(growth_parts.remaining.next(), None);
     drop(growth_parts);

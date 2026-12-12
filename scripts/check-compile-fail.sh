@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+sh scripts/check-fallible-traits.sh
+
 diagnostic_file=$(mktemp)
 trap 'rm -f "$diagnostic_file"' EXIT
 
