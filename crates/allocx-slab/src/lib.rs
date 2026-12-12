@@ -4,7 +4,7 @@
 
 use core::{
     alloc::Layout,
-    cell::Cell,
+    cell::RefCell,
     error::Error,
     fmt::{self, Debug, Display, Formatter},
     mem::{align_of, size_of},
@@ -16,10 +16,14 @@ use allocx_core::{
     MemoryStatsParts, Release, Trim, TrimError, TrimReport,
 };
 
+use allocx_index::{Queues, Radix};
+
+#[cfg(feature = "window")]
+use allocx_source::{Extent, ExtentSource, SourceError};
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct PageHeader {
-    next: Option<NonNull<PageHeader>>,
     live_slots: usize,
 }
 
@@ -82,171 +86,15 @@ impl<A> Debug for SlabInitError<A> {
 
 impl<A> Error for SlabInitError<A> {}
 
-/// A multi-page allocator for one fixed size and alignment class.
-pub struct Slab<A: Release> {
-    upstream: A,
-    slot_size: usize,
-    slot_align: usize,
-    slab_size: usize,
-    stride: usize,
-    slots_per_page: usize,
-    bitmap_bytes: usize,
-    data_offset: usize,
-    page_request: AllocRequest,
-    pages: Cell<Option<NonNull<PageHeader>>>,
-    page_count: Cell<usize>,
-    live_slots: Cell<usize>,
-}
-
-impl<A: Release> Slab<A> {
-    /// Creates a slab after validating its complete inline page layout.
-    pub fn try_new_in(upstream: A, options: SlabOptions) -> Result<Self, SlabInitError<A>> {
-        let validated = match validate_options(options) {
-            Ok(validated) => validated,
-            Err(error) => return Err(SlabInitError { upstream, error }),
-        };
-
-        Ok(Self {
-            upstream,
-            slot_size: options.slot_size,
-            slot_align: options.slot_align,
-            slab_size: options.slab_size,
-            stride: validated.stride,
-            slots_per_page: validated.slots_per_page,
-            bitmap_bytes: validated.bitmap_bytes,
-            data_offset: validated.data_offset,
-            page_request: validated.page_request,
-            pages: Cell::new(None),
-            page_count: Cell::new(0),
-            live_slots: Cell::new(0),
-        })
-    }
-
-    /// Returns the number of slots that fit in one page after header and bitmap metadata.
-    pub const fn slot_capacity_per_page(&self) -> usize {
-        self.slots_per_page
-    }
-
-    /// Returns the number of pages currently retained by this slab.
-    pub fn page_count(&self) -> usize {
-        self.page_count.get()
-    }
-
-    fn slot_pointer(
-        &self,
-        page: NonNull<PageHeader>,
-        slot: usize,
-    ) -> Result<NonNull<u8>, AllocError> {
-        if slot >= self.slots_per_page {
-            return Err(AllocError::corrupt_state());
-        }
-        let offset = slot
-            .checked_mul(self.stride)
-            .and_then(|slot_offset| self.data_offset.checked_add(slot_offset))
-            .ok_or(AllocError::corrupt_state())?;
-        let end = offset
-            .checked_add(self.slot_size)
-            .ok_or(AllocError::corrupt_state())?;
-        if end > self.slab_size {
-            return Err(AllocError::corrupt_state());
-        }
-        // SAFETY: The validated region calculation keeps every complete slot within this page.
-        let pointer = unsafe { page.cast::<u8>().as_ptr().add(offset) };
-        // SAFETY: Page and slot offsets were checked, and the address is non-null by construction.
-        Ok(unsafe { NonNull::new_unchecked(pointer) })
-    }
-
-    fn bitmap_location(
-        &self,
-        page: NonNull<PageHeader>,
-        slot: usize,
-    ) -> Result<(*mut u8, u8), AllocError> {
-        if slot >= self.slots_per_page {
-            return Err(AllocError::corrupt_state());
-        }
-        let byte_offset = size_of::<PageHeader>()
-            .checked_add(slot / 8)
-            .ok_or(AllocError::corrupt_state())?;
-        let bitmap_end = size_of::<PageHeader>()
-            .checked_add(self.bitmap_bytes)
-            .ok_or(AllocError::corrupt_state())?;
-        if byte_offset >= bitmap_end {
-            return Err(AllocError::corrupt_state());
-        }
-        // SAFETY: The bitmap starts immediately after the header and its checked size is in-page.
-        let byte = unsafe { page.cast::<u8>().as_ptr().add(byte_offset) };
-        Ok((byte, 1_u8 << (slot % 8)))
-    }
-
-    fn first_free_slot(&self, page: NonNull<PageHeader>) -> Result<Option<usize>, AllocError> {
-        for slot in 0..self.slots_per_page {
-            let (byte, mask) = self.bitmap_location(page, slot)?;
-            // SAFETY: bitmap_location only returns addresses in the initialized inline bitmap.
-            if unsafe { byte.read() } & mask == 0 {
-                return Ok(Some(slot));
-            }
-        }
-        Ok(None)
-    }
-
-    fn page_containing(&self, pointer: NonNull<u8>) -> Option<NonNull<PageHeader>> {
-        let address = pointer.as_ptr() as usize;
-        let mut page = self.pages.get();
-        while let Some(header) = page {
-            let start = header.cast::<u8>().as_ptr() as usize;
-            let end = start.checked_add(self.slab_size)?;
-            if (start..end).contains(&address) {
-                return Some(header);
-            }
-            // SAFETY: Every linked page header was initialized before it entered the page list.
-            page = unsafe { header.as_ptr().read() }.next;
-        }
-        None
-    }
-
-    fn slot_index(&self, page: NonNull<PageHeader>, pointer: NonNull<u8>) -> Option<usize> {
-        let page_start = page.cast::<u8>().as_ptr() as usize;
-        let data_start = page_start.checked_add(self.data_offset)?;
-        let address = pointer.as_ptr() as usize;
-        let relative = address.checked_sub(data_start)?;
-        if relative % self.stride != 0 {
-            return None;
-        }
-        let slot = relative / self.stride;
-        if slot >= self.slots_per_page {
-            return None;
-        }
-        let expected = self.slot_pointer(page, slot).ok()?;
-        (expected == pointer).then_some(slot)
-    }
-}
-
-impl<A: Release> Drop for Slab<A> {
-    fn drop(&mut self) {
-        let mut page = self.pages.get();
-        while let Some(header) = page {
-            // SAFETY: The page remains upstream-owned and its header was initialized at linkage.
-            let contents = unsafe { header.as_ptr().read() };
-            page = contents.next;
-            if contents.live_slots == 0 {
-                // SAFETY: Empty pages have no derived live block and this is their exact page request.
-                unsafe { self.upstream.release(header.cast(), self.page_request) };
-            }
-        }
-    }
-}
-
-// SAFETY: Moving A preserves its live allocations under the Core Allocate contract, and the
-// exclusively transferred slab handle is the only access path to its page pointers and metadata.
-unsafe impl<A: Release + Send> Send for Slab<A> {}
-
 fn page_region(
     slots: usize,
     slot_align: usize,
     stride: usize,
     slab_size: usize,
 ) -> Option<PageRegion> {
-    let bitmap_bytes = slots.div_ceil(8);
+    let bitmap_bytes = slots
+        .div_ceil(usize::BITS as usize)
+        .checked_mul(size_of::<usize>())?;
     let metadata_end = size_of::<PageHeader>().checked_add(bitmap_bytes)?;
     let data_offset = metadata_end.checked_add(slot_align.checked_sub(1)?)? & !(slot_align - 1);
     let slots_bytes = slots.checked_mul(stride)?;
@@ -306,193 +154,470 @@ fn validate_options(options: SlabOptions) -> Result<ValidatedOptions, AllocError
     })
 }
 
-// SAFETY: Every returned pointer belongs to one upstream page. Checked layout arithmetic and
-// bitmap state keep live slots disjoint, aligned, and within their page (C1–C4, C7, C10–C11).
-unsafe impl<A: Release> Allocate for Slab<A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        if request.layout().size() > self.slot_size || request.layout().align() > self.slot_align {
-            return Err(AllocError::unsupported_layout());
-        }
-        let next_live = self
-            .live_slots
-            .get()
-            .checked_add(1)
-            .ok_or(AllocError::metadata_exhausted())?;
-        let mut page = self.pages.get();
-        while let Some(header) = page {
-            // SAFETY: This header was initialized before the page was linked and remains retained.
-            let contents = unsafe { header.as_ptr().read() };
-            if contents.live_slots > self.slots_per_page {
-                return Err(AllocError::corrupt_state());
-            }
-            if contents.live_slots < self.slots_per_page {
-                let slot = self
-                    .first_free_slot(header)?
-                    .ok_or(AllocError::corrupt_state())?;
-                let page_live = contents
-                    .live_slots
-                    .checked_add(1)
-                    .ok_or(AllocError::metadata_exhausted())?;
-                let pointer = self.slot_pointer(header, slot)?;
-                let (byte, mask) = self.bitmap_location(header, slot)?;
-                // SAFETY: The slot was found clear and this page metadata has exclusive access
-                // through Slab's single-threaded Cell state (C3, C7, C10).
-                unsafe {
-                    byte.write(byte.read() | mask);
-                    header.as_ptr().write(PageHeader {
-                        next: contents.next,
-                        live_slots: page_live,
-                    });
-                }
-                self.live_slots.set(next_live);
-                return Ok(pointer);
-            }
-            page = contents.next;
-        }
+const EMPTY: usize = 0;
+const PARTIAL: usize = 1;
+const FULL: usize = 2;
 
-        let next_page_count = self
-            .page_count
-            .get()
-            .checked_add(1)
-            .ok_or(AllocError::metadata_exhausted())?;
-        next_page_count
-            .checked_mul(self.slab_size)
-            .ok_or(AllocError::metadata_exhausted())?;
-        let page = self.upstream.try_allocate(self.page_request)?;
-        if page.as_ptr().align_offset(self.slab_size) != 0 {
-            // SAFETY: The returned page is still the unique live block for page_request.
-            unsafe { self.upstream.release(page, self.page_request) };
+struct Page {
+    base: NonNull<u8>,
+    len: usize,
+    #[cfg(feature = "window")]
+    extent: Option<Extent>,
+}
+
+struct Provider<A> {
+    acquire: fn(&mut A, AllocRequest) -> Result<Page, AllocError>,
+    release: fn(&mut A, Page, AllocRequest),
+}
+
+struct State<const N: usize> {
+    pages: [Option<Page>; N],
+    radix: Radix<N>,
+    queues: Queues<N, 3>,
+    count: usize,
+    live: usize,
+    retained: usize,
+    #[cfg(feature = "diagnostics")]
+    probes: usize,
+    #[cfg(feature = "diagnostics")]
+    words: usize,
+}
+
+impl<const N: usize> State<N> {
+    fn empty() -> Self {
+        Self {
+            pages: [const { None }; N],
+            radix: Radix::empty(),
+            queues: Queues::empty(),
+            count: 0,
+            live: 0,
+            retained: 0,
+            #[cfg(feature = "diagnostics")]
+            probes: 0,
+            #[cfg(feature = "diagnostics")]
+            words: 0,
+        }
+    }
+
+    fn available(&self) -> Option<usize> {
+        self.queues
+            .front(PARTIAL)
+            .or_else(|| self.queues.front(EMPTY))
+    }
+
+    fn publish(&mut self, page: Page, size: usize, window: Option<usize>) -> Result<usize, Page> {
+        let base = page.base.addr().get();
+        let Some(retained) = self.retained.checked_add(page.len) else {
+            return Err(page);
+        };
+        if !base.is_multiple_of(size) || page.len < size {
+            return Err(page);
+        }
+        let index = match window {
+            Some(start) => base
+                .checked_sub(start)
+                .map(|offset| offset / size)
+                .filter(|&i| i < N && self.pages[i].is_none()),
+            None => self.radix.insert(base / size),
+        };
+        let Some(i) = index else { return Err(page) };
+        self.pages[i] = Some(page);
+        self.count += 1;
+        self.retained = retained;
+        Ok(i)
+    }
+
+    fn locate(&mut self, address: usize, size: usize, window: Option<usize>) -> Option<usize> {
+        // Mask only a numeric key. A slot pointer may not have provenance
+        // authorizing reads of the page header.
+        let base = address & !(size - 1);
+        let (slot, _steps) = match window {
+            Some(start) => (Some(base.checked_sub(start)? / size), 0),
+            None => self.radix.lookup(base / size),
+        };
+        #[cfg(feature = "diagnostics")]
+        {
+            self.probes = self.probes.saturating_add(1 + _steps as usize);
+        }
+        let i = slot?;
+        let page = self.pages.get(i)?.as_ref()?;
+        (page.base.addr().get() == base).then_some(i)
+    }
+
+    fn take_empty(
+        &mut self,
+        size: usize,
+        window: Option<usize>,
+    ) -> Result<Option<Page>, AllocError> {
+        let Some(i) = self.queues.front(EMPTY) else {
+            return Ok(None);
+        };
+        let page = self.pages[i].as_ref().ok_or(AllocError::corrupt_state())?;
+        // SAFETY: A published page has an initialized, aligned header (C7).
+        if unsafe { page.base.cast::<PageHeader>().read().live_slots } != 0 {
             return Err(AllocError::corrupt_state());
         }
-        let page_header = page.cast::<PageHeader>();
-        // SAFETY: The validated page layout reserves header-sized metadata at its start.
-        let bitmap = unsafe { page.cast::<u8>().as_ptr().add(size_of::<PageHeader>()) };
-        // SAFETY: The validated layout places slot zero fully inside the acquired page.
-        let first_slot = unsafe { page.as_ptr().add(self.data_offset) };
-        // SAFETY: The validated page layout contains the complete bitmap and first slot; no step
-        // after this initialization can fail before the page is linked (C1–C4, C7, C11).
-        unsafe {
-            bitmap.write_bytes(0, self.bitmap_bytes);
-            bitmap.write(1);
-            page_header.as_ptr().write(PageHeader {
-                next: self.pages.get(),
-                live_slots: 1,
-            });
+        if window.is_none() && self.radix.remove(page.base.addr().get() / size) != Some(i) {
+            return Err(AllocError::corrupt_state());
         }
-        self.pages.set(Some(page_header));
-        self.page_count.set(next_page_count);
-        self.live_slots.set(next_live);
-        // SAFETY: first_slot was derived from a non-null page pointer at a validated in-page offset.
-        Ok(unsafe { NonNull::new_unchecked(first_slot) })
+        self.queues.detach(i);
+        self.count -= 1;
+        self.retained -= page.len;
+        Ok(self.pages[i].take())
     }
 }
 
-// SAFETY: Core's release preconditions identify a unique live slot in this slab. The bitmap and
-// per-page/global counts are updated without allocation or user code (C5–C7, C10–C11).
-unsafe impl<A: Release> Release for Slab<A> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        if request.layout().size() > self.slot_size || request.layout().align() > self.slot_align {
-            return;
+impl ValidatedOptions {
+    fn word(&self, base: NonNull<u8>, slot: usize) -> NonNull<usize> {
+        let index = slot / usize::BITS as usize;
+        // SAFETY: All callers use a valid slot, hence the word is in the
+        // word-rounded bitmap following a usize-aligned header (C1,C11).
+        unsafe { base.add(size_of::<PageHeader>()).cast::<usize>().add(index) }
+    }
+
+    fn occupy<const N: usize>(
+        &self,
+        state: &mut State<N>,
+        i: usize,
+    ) -> Result<NonNull<u8>, AllocError> {
+        let base = state.pages[i]
+            .as_ref()
+            .ok_or(AllocError::corrupt_state())?
+            .base;
+        // SAFETY: The published page contains an initialized header and
+        // bitmap disjoint from all client bytes (C3,C7).
+        let live = unsafe { base.cast::<PageHeader>().read().live_slots };
+        if live >= self.slots_per_page {
+            return Err(AllocError::corrupt_state());
         }
-        let Some(page) = self.page_containing(pointer) else {
-            return;
-        };
-        let Some(slot) = self.slot_index(page, pointer) else {
-            return;
-        };
-        let Ok((byte, mask)) = self.bitmap_location(page, slot) else {
-            return;
-        };
-        // SAFETY: page belongs to the linked page list and its header was initialized on linkage.
-        let contents = unsafe { page.as_ptr().read() };
-        let Some(page_live) = contents.live_slots.checked_sub(1) else {
-            return;
-        };
-        let Some(global_live) = self.live_slots.get().checked_sub(1) else {
-            return;
-        };
-        // SAFETY: This exact slot was proven occupied in a page owned by this slab; clearing its
-        // bit and decrementing validated counts preserves every other live slot (C5–C7, C10).
-        unsafe {
-            let current = byte.read();
-            if current & mask == 0 {
-                return;
+        for first in (0..self.slots_per_page).step_by(usize::BITS as usize) {
+            let word = self.word(base, first);
+            #[cfg(feature = "diagnostics")]
+            {
+                state.words = state.words.saturating_add(1);
             }
-            byte.write(current & !mask);
-            page.as_ptr().write(PageHeader {
-                next: contents.next,
-                live_slots: page_live,
-            });
-        }
-        self.live_slots.set(global_live);
-    }
-}
-
-// SAFETY: Trim takes exclusive access, removes only pages whose initialized live count is zero,
-// and uses the exact request supplied for each page (C5–C6, C9–C11).
-unsafe impl<A: Release> Trim for Slab<A> {
-    fn try_trim(&mut self, target_bytes: usize) -> Result<TrimReport, TrimError> {
-        let mut report = TrimReport::default();
-        if target_bytes == 0 {
-            return Ok(report);
-        }
-        let mut previous = None;
-        let mut current = self.pages.get();
-        while report.bytes_released() < target_bytes {
-            let Some(page) = current else {
-                break;
-            };
-            // SAFETY: Every linked header is initialized and its page remains upstream-owned.
-            let contents = unsafe { page.as_ptr().read() };
-            current = contents.next;
-            if contents.live_slots != 0 {
-                previous = Some(page);
+            // SAFETY: The word was initialized when the page was published.
+            let bits = unsafe { word.read() };
+            if bits == usize::MAX {
                 continue;
             }
-            let Some(bytes_released) = report.bytes_released().checked_add(self.slab_size) else {
-                return Err(TrimError::new(report, AllocError::corrupt_state()));
-            };
-            let Some(blocks_released) = report.blocks_released().checked_add(1) else {
-                return Err(TrimError::new(report, AllocError::corrupt_state()));
-            };
-            let Some(page_count) = self.page_count.get().checked_sub(1) else {
-                return Err(TrimError::new(report, AllocError::corrupt_state()));
-            };
-            if let Some(previous) = previous {
-                // SAFETY: previous is a retained page in this list with initialized metadata.
-                let mut previous_contents = unsafe { previous.as_ptr().read() };
-                previous_contents.next = contents.next;
-                // SAFETY: previous remains retained and points within this same page list.
-                unsafe { previous.as_ptr().write(previous_contents) };
-            } else {
-                self.pages.set(contents.next);
+            let bit = bits.trailing_ones();
+            let slot = first + bit as usize;
+            if slot >= self.slots_per_page {
+                return Err(AllocError::corrupt_state());
             }
-            self.page_count.set(page_count);
-            // SAFETY: This page has no live slots and is returned with its original request.
-            unsafe { self.upstream.release(page.cast(), self.page_request) };
-            report = TrimReport::new(bytes_released, blocks_released);
+            // SAFETY: The layout proof covers every complete slot. The
+            // selected bit was clear, so this slot has no live owner (C2–C3).
+            let pointer = unsafe {
+                word.write(bits | (1 << bit));
+                base.cast::<PageHeader>().write(PageHeader {
+                    live_slots: live + 1,
+                });
+                base.add(self.data_offset + slot * self.stride)
+            };
+            if live + 1 == self.slots_per_page {
+                state.queues.push(FULL, i);
+            } else if live == 0 {
+                state.queues.push(PARTIAL, i);
+            }
+            state.live += 1;
+            return Ok(pointer);
+        }
+        Err(AllocError::corrupt_state())
+    }
+}
+
+/// One immutable slot class. N is the inline descriptor budget, or the
+/// number of addressable page positions for a dense source window.
+pub struct Slab<A, const N: usize = 16> {
+    upstream: RefCell<A>,
+    provider: Provider<A>,
+    window: Option<usize>,
+    options: SlabOptions,
+    layout: ValidatedOptions,
+    state: RefCell<State<N>>,
+}
+
+impl<A: Release> Slab<A> {
+    /// Creates a slab with a sixteen-page inline directory.
+    pub fn try_new_in(upstream: A, options: SlabOptions) -> Result<Self, SlabInitError<A>> {
+        Self::try_indexed_in(upstream, options)
+    }
+}
+
+impl<A: Release, const N: usize> Slab<A, N> {
+    /// Uses a bounded compressed radix tree with any Core Release upstream.
+    pub fn try_indexed_in(upstream: A, options: SlabOptions) -> Result<Self, SlabInitError<A>> {
+        let provider = Provider {
+            acquire: |a: &mut A, request| {
+                let base = a.try_allocate(request)?;
+                Ok(Page {
+                    base,
+                    len: request.layout().size(),
+                    #[cfg(feature = "window")]
+                    extent: None,
+                })
+            },
+            release: |a: &mut A, page, request| {
+                // SAFETY: The engine detached the unique page and forwards
+                // its exact original request to the original upstream (C5).
+                unsafe { a.release(page.base, request) };
+            },
+        };
+        Self::new(upstream, options, provider, None)
+    }
+}
+
+#[cfg(feature = "window")]
+impl<S: ExtentSource, const N: usize> Slab<S, N> {
+    /// Acquires pages from a source constrained to N page positions starting
+    /// at `start`. The window is a numeric bound, not a mapped pointer.
+    /// Out-of-window leases are returned intact without touching client bytes.
+    pub fn try_in_window(
+        source: S,
+        start: usize,
+        options: SlabOptions,
+    ) -> Result<Self, SlabInitError<S>> {
+        let provider = Provider {
+            acquire: |source: &mut S, request| {
+                let extent = source
+                    .try_acquire(request)
+                    .map_err(SourceError::alloc_error)?;
+                Ok(Page {
+                    base: extent.base(),
+                    len: extent.len(),
+                    extent: Some(extent),
+                })
+            },
+            release: |source: &mut S, page, _| {
+                if let Some(extent) = page.extent {
+                    // SAFETY: The page has no derived live slots, and the
+                    // exact lease includes any tail not used by this slab.
+                    unsafe { source.release_extent(extent) };
+                }
+            },
+        };
+        Self::new(source, options, provider, Some(start))
+    }
+}
+
+impl<A, const N: usize> Slab<A, N> {
+    fn new(
+        upstream: A,
+        options: SlabOptions,
+        provider: Provider<A>,
+        window: Option<usize>,
+    ) -> Result<Self, SlabInitError<A>> {
+        let layout = match validate_options(options) {
+            Ok(layout) => layout,
+            Err(error) => return Err(SlabInitError { upstream, error }),
+        };
+        if N == 0 {
+            return Err(SlabInitError {
+                upstream,
+                error: AllocError::metadata_exhausted(),
+            });
+        }
+        if let Some(start) = window
+            && (!start.is_multiple_of(options.slab_size)
+                || N.checked_mul(options.slab_size)
+                    .and_then(|len| start.checked_add(len))
+                    .is_none())
+        {
+            return Err(SlabInitError {
+                upstream,
+                error: AllocError::unsupported_layout(),
+            });
+        }
+        Ok(Self {
+            upstream: RefCell::new(upstream),
+            provider,
+            window,
+            options,
+            layout,
+            state: RefCell::new(State::empty()),
+        })
+    }
+
+    /// Storage budget for the inline directory, including links and index.
+    pub const fn metadata_layout() -> Layout {
+        Layout::new::<State<N>>()
+    }
+
+    /// Number of aligned slots in one page after header, bitmap and padding.
+    pub const fn slot_capacity_per_page(&self) -> usize {
+        self.layout.slots_per_page
+    }
+
+    /// Number of currently retained pages.
+    pub fn page_count(&self) -> usize {
+        self.state.borrow().count
+    }
+
+    /// Cumulative page-directory probes and bitmap-word reads on slot search.
+    #[cfg(feature = "diagnostics")]
+    pub fn work(&self) -> (usize, usize) {
+        let state = self.state.borrow();
+        (state.probes, state.words)
+    }
+
+    fn supports(&self, request: AllocRequest) -> bool {
+        request.layout().size() <= self.options.slot_size
+            && request.layout().align() <= self.options.slot_align
+    }
+}
+
+impl<A, const N: usize> Drop for Slab<A, N> {
+    fn drop(&mut self) {
+        let _ = self.try_trim(usize::MAX);
+    }
+}
+
+// SAFETY: The only constructors store a source or Release domain whose pages
+// remain stable on moves. No links point into the movable descriptor table.
+unsafe impl<A: Send, const N: usize> Send for Slab<A, N> {}
+
+// SAFETY: Both private providers supply stable, aligned leases. Typed layout
+// checks and the occupied bitmap keep slots disjoint (C1–C4,C7,C11).
+unsafe impl<A, const N: usize> Allocate for Slab<A, N> {
+    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        if !self.supports(request) {
+            return Err(AllocError::unsupported_layout());
+        }
+        let mut upstream = self
+            .upstream
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(i) = state.available() {
+                return self.layout.occupy(&mut state, i);
+            }
+            if state.count == N {
+                return Err(AllocError::metadata_exhausted());
+            }
+        }
+        let page = (self.provider.acquire)(&mut upstream, self.layout.page_request)?;
+        let mut state = self.state.borrow_mut();
+        if state.available().is_some() {
+            drop(state);
+            (self.provider.release)(&mut upstream, page, self.layout.page_request);
+            let mut state = self.state.borrow_mut();
+            let i = state.available().ok_or(AllocError::corrupt_state())?;
+            return self.layout.occupy(&mut state, i);
+        }
+        let base = page.base;
+        let i = match state.publish(page, self.options.slab_size, self.window) {
+            Ok(i) => i,
+            Err(page) => {
+                drop(state);
+                (self.provider.release)(&mut upstream, page, self.layout.page_request);
+                return Err(AllocError::unsupported_layout());
+            }
+        };
+        // SAFETY: All layout arithmetic succeeded before acquisition. The page
+        // is exclusive and unpublished to clients; mark tail bits unavailable.
+        unsafe {
+            base.cast::<PageHeader>()
+                .write(PageHeader { live_slots: 0 });
+            base.add(size_of::<PageHeader>())
+                .as_ptr()
+                .write_bytes(0, self.layout.bitmap_bytes);
+            let valid = self.layout.slots_per_page % usize::BITS as usize;
+            if valid != 0 {
+                self.layout
+                    .word(base, self.layout.slots_per_page - 1)
+                    .write(usize::MAX << valid);
+            }
+        }
+        state.queues.push(EMPTY, i);
+        self.layout.occupy(&mut state, i)
+    }
+}
+
+// SAFETY: Same-domain release identifies an exact live slot (C5). Neither
+// index mode reads a candidate page until its stored owner is found (C6,C11).
+unsafe impl<A, const N: usize> Release for Slab<A, N> {
+    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        if !self.supports(request) {
+            return;
+        }
+        let address = pointer.addr().get();
+        let mut state = self.state.borrow_mut();
+        let Some(i) = state.locate(address, self.options.slab_size, self.window) else {
+            return;
+        };
+        let Some(page) = state.pages[i].as_ref() else {
+            return;
+        };
+        let base = page.base;
+        let Some(offset) = address.checked_sub(base.addr().get() + self.layout.data_offset) else {
+            return;
+        };
+        let slot = offset / self.layout.stride;
+        if !offset.is_multiple_of(self.layout.stride) || slot >= self.layout.slots_per_page {
+            return;
+        }
+        let word = self.layout.word(base, slot);
+        let mask = 1usize << (slot % usize::BITS as usize);
+        // SAFETY: The exact page and slot select initialized metadata, not
+        // client bytes. The unique slot owner ends before re-publication.
+        let live = unsafe {
+            let live = base.cast::<PageHeader>().read().live_slots;
+            let bits = word.read();
+            if live == 0 || bits & mask == 0 {
+                return;
+            }
+            word.write(bits & !mask);
+            base.cast::<PageHeader>().write(PageHeader {
+                live_slots: live - 1,
+            });
+            live
+        };
+        state.live -= 1;
+        if live == 1 {
+            state.queues.push(EMPTY, i);
+        } else if live == self.layout.slots_per_page {
+            state.queues.push(PARTIAL, i);
+        }
+    }
+}
+
+// SAFETY: Empty pages are detached from all indexes before the provider
+// receives the unique original owner, leaving every live page intact (C9).
+unsafe impl<A, const N: usize> Trim for Slab<A, N> {
+    fn try_trim(&mut self, target: usize) -> Result<TrimReport, TrimError> {
+        let mut report = TrimReport::default();
+        while report.bytes_released() < target {
+            let Some(page) = self
+                .state
+                .get_mut()
+                .take_empty(self.options.slab_size, self.window)
+                .map_err(|e| TrimError::new(report, e))?
+            else {
+                break;
+            };
+            report = TrimReport::new(
+                report.bytes_released() + page.len,
+                report.blocks_released() + 1,
+            );
+            (self.provider.release)(self.upstream.get_mut(), page, self.layout.page_request);
         }
         Ok(report)
     }
 }
 
-impl<A: Release> Inspect for Slab<A> {
+impl<A, const N: usize> Inspect for Slab<A, N> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
-        let (retained_bytes, counters_saturated) =
-            self.page_count.get().overflowing_mul(self.slab_size);
+        let state = self.state.borrow();
         let stats = MemoryStats::from_parts(MemoryStatsParts {
-            live_blocks: Some(self.live_slots.get()),
-            retained_bytes: Some(if counters_saturated {
-                usize::MAX
-            } else {
-                retained_bytes
-            }),
-            counters_saturated,
+            live_blocks: Some(state.live),
+            retained_bytes: Some(state.retained),
             ..MemoryStatsParts::default()
         });
         let Some(node) = output.push_node("allocx-slab::Slab", None, parent, stats) else {
             return;
         };
-        output.push_counter(node, "allocx-slab::pages", self.page_count.get(), false);
+        output.push_counter(node, "allocx-slab::pages", state.count, false);
     }
 }

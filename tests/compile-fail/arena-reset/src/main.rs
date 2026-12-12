@@ -19,7 +19,19 @@ fn main() {
         Ok(arena) => arena,
         Err(_) => return,
     };
-    let _values = Vec::new_in(&arena);
+    let mut _values = Vec::new_in(&arena);
     let _ = _values.try_push(1_u32);
     let _reset = arena.try_reset();
+}
+
+fn return_scope(arena: &mut Arena<BufferSource<'_>>) {
+    let _ = arena.try_scope(|scope| scope);
+}
+
+fn return_collection(arena: &mut Arena<BufferSource<'_>>) {
+    let _ = arena.try_scope(|scope| Vec::<u8, _>::new_in(scope));
+}
+
+fn reset_during_scope(arena: &mut Arena<BufferSource<'_>>) {
+    let _ = arena.try_scope(|_| arena.try_reset());
 }

@@ -14,7 +14,7 @@ use core::{
 
 use allocx::{
     arc::Arc,
-    arena::Arena,
+    arena::{Arena, ScopeOutcome},
     binary_heap::BinaryHeap,
     boxed::Box,
     bplus::{BPlusTreeMap, BPlusTreeSet},
@@ -259,10 +259,17 @@ pub extern "C" fn main() -> i32 {
         Ok(request) => request,
         Err(_) => return -2,
     };
-    let arena = match Arena::try_new_in(BufferSource::new(storage), request) {
+    let mut arena = match Arena::try_new_in(BufferSource::new(storage), request) {
         Ok(arena) => arena,
         Err(_) => return -3,
     };
+    let scoped = arena.try_scope(|frame| {
+        let mut scratch = Vec::new_in(frame);
+        scratch.try_push(7_u32).is_ok()
+    });
+    if !matches!(scoped, Ok(ScopeOutcome::Rewound(true))) || arena.used() != 0 {
+        return -101;
+    }
     let mut values = Vec::new_in(&arena);
     for value in [7_u32, 8, 9, 10, 11] {
         if values.try_push(value).is_err() {

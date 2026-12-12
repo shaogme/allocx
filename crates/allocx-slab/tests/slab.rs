@@ -1,5 +1,8 @@
 use core::{alloc::Layout, cell::Cell, mem::MaybeUninit, ptr::NonNull};
-use std::alloc::{alloc, dealloc};
+use std::{
+    alloc::{alloc, dealloc},
+    rc::Rc,
+};
 
 use allocx_buddy::{Buddy, BuddyOptions};
 use allocx_buffer::BufferSource;
@@ -387,4 +390,123 @@ fn inspect_reports_page_retention_live_slots_and_page_counter() {
             .map(|counter| counter.value()),
         Some(1)
     );
+}
+
+#[cfg(all(feature = "diagnostics", not(miri)))]
+#[test]
+fn indexed_free_work_is_bounded_by_key_width_at_all_occupancies() {
+    use std::thread::Builder;
+
+    // The largest case intentionally reserves a large inline metadata budget.
+    Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let mut slab = Slab::<_, 1024>::try_indexed_in(
+                SystemPages,
+                SlabOptions {
+                    slot_size: 80,
+                    slot_align: 16,
+                    slab_size: 128,
+                },
+            )
+            .expect("single slot pages");
+            let layout = request(64, 16);
+            let mut blocks = Vec::new();
+            assert_eq!(slab.slot_capacity_per_page(), 1);
+            for count in [1, 16, 256, 1024] {
+                while blocks.len() < count {
+                    blocks.push(slab.try_allocate(layout).expect("another page"));
+                }
+                for slot in [0, count - 1, count / 3] {
+                    let before = slab.work();
+                    // SAFETY: Only this slot is freed; the very same page is reused.
+                    unsafe { slab.release(blocks[slot], layout) };
+                    let after = slab.work();
+                    assert!((1..=1 + usize::BITS as usize - 7).contains(&(after.0 - before.0)));
+                    assert_eq!(before.1, after.1);
+                    let next = slab.try_allocate(layout).expect("reuse available page");
+                    assert_eq!(next, blocks[slot]);
+                    assert_eq!(slab.work().1 - after.1, 1);
+                    blocks[slot] = next;
+                }
+            }
+            assert_eq!(
+                slab.try_allocate(layout),
+                Err(AllocError::metadata_exhausted())
+            );
+            for block in blocks {
+                // SAFETY: One unique allocation per remaining page.
+                unsafe { slab.release(block, layout) };
+            }
+            assert_eq!(
+                slab.try_trim(usize::MAX),
+                Ok(TrimReport::new(128 * 1024, 1024))
+            );
+        })
+        .expect("test thread")
+        .join()
+        .expect("page model");
+}
+
+struct Reentrant<'a> {
+    callback: &'a Cell<Option<&'a dyn Fn()>>,
+    returns: &'a Cell<usize>,
+}
+
+// SAFETY: Acquisitions use the system test allocator and never alias a live page.
+unsafe impl Allocate for Reentrant<'_> {
+    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        if let Some(callback) = self.callback.take() {
+            callback();
+        }
+        SystemPages.try_allocate(request)
+    }
+}
+
+// SAFETY: Every returned page belongs to the same system test domain.
+unsafe impl Release for Reentrant<'_> {
+    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        self.returns.set(self.returns.get() + 1);
+        // SAFETY: The exact page owner and original request are preserved.
+        unsafe { SystemPages.release(pointer, request) };
+    }
+}
+
+#[test]
+fn reentrant_free_during_acquisition_reuses_the_old_page() {
+    let callback = Cell::new(None);
+    let returns = Cell::new(0);
+    let hook;
+    let slab = Rc::new(
+        Slab::try_new_in(
+            Reentrant {
+                callback: &callback,
+                returns: &returns,
+            },
+            SlabOptions {
+                slot_size: 80,
+                slot_align: 16,
+                slab_size: 128,
+            },
+        )
+        .expect("single slot page"),
+    );
+    let r = request(80, 16);
+    let old = slab.try_allocate(r).expect("one page");
+    let weak = Rc::downgrade(&slab);
+    hook = move || {
+        let slab = weak.upgrade().expect("live domain");
+        assert_eq!(slab.try_allocate(r), Err(AllocError::would_block()));
+        // SAFETY: The hook owns this unique slot and runs just once.
+        unsafe { slab.release(old, r) };
+    };
+    callback.set(Some(&hook));
+    let reused = slab.try_allocate(r).expect("reentrant free");
+    assert_eq!(reused, old);
+    assert_eq!(returns.get(), 1);
+    assert_eq!(slab.page_count(), 1);
+    // SAFETY: Only the latest owner is released.
+    unsafe { slab.release(reused, r) };
+    drop(slab);
+    assert_eq!(returns.get(), 2);
 }

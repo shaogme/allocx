@@ -9,7 +9,7 @@ use allocx_core::{
     AllocRequest, BackendDomain, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
     MemoryStatsParts,
 };
-use allocx_source::{Extent, ExtentSource, SourceError};
+use allocx_source::{Extent, ExtentSource, ReclaimFree, SourceError};
 
 #[cfg(test)]
 use core::{
@@ -765,6 +765,16 @@ unsafe impl ExtentSource for VmSource<'_> {
         };
         self.metadata[start..end].fill(PageState::CommittedFree);
         self.active_leases = active_leases;
+    }
+}
+
+// SAFETY: The backend only reclaims CommittedFree pages, never active leases.
+unsafe impl ReclaimFree for VmSource<'_> {
+    type Report = ReclaimReport;
+    type Error = ReclaimError;
+
+    fn try_reclaim_free(&mut self, target: usize) -> Result<Self::Report, Self::Error> {
+        self.try_decommit_free(target)
     }
 }
 

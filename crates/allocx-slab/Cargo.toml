@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 allocx-core.workspace = true
+allocx-index.workspace = true
+allocx-source = { workspace = true, optional = true }
 
 [dev-dependencies]
 allocx-buffer.workspace = true
@@ -19,3 +21,5 @@ allocx-testkit.workspace = true
 
 [features]
 default = []
+window = ["dep:allocx-source"]
+diagnostics = []

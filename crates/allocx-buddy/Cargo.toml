@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 allocx-core.workspace = true
+allocx-index.workspace = true
 allocx-source.workspace = true
 
 [dev-dependencies]
@@ -18,3 +19,4 @@ allocx-testkit.workspace = true
 
 [features]
 default = []
+diagnostics = []

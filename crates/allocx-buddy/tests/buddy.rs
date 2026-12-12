@@ -325,7 +325,7 @@ fn inspect_reports_root_capacity_and_exact_live_block_count() {
         .map(|node| node.stats());
     assert_eq!(stats.map(|stats| stats.live_blocks()), Some(Some(1)));
     assert_eq!(stats.map(|stats| stats.live_requested_bytes()), Some(None));
-    assert_eq!(stats.map(|stats| stats.retained_bytes()), Some(Some(64)));
+    assert_eq!(stats.map(|stats| stats.retained_bytes()), Some(Some(1024)));
 }
 
 #[test]
@@ -342,4 +342,17 @@ fn passes_allocx_testkit_allocation_and_release_conformance() {
     assert_eq!(report.cases_run, report.cases_passed);
     assert!(report.failures.is_empty());
     assert!(report.skipped_cases.is_empty());
+}
+
+#[test]
+fn bitmap_capacity_is_reserved_before_the_first_lease() {
+    let error = match Buddy::<_, 4, 1>::try_growing_in(
+        FailingSource::new(SourceError::Exhausted),
+        options(8),
+    ) {
+        Ok(_) => panic!("sixteen leaves cannot fit in one byte"),
+        Err(error) => error,
+    };
+    assert_eq!(error.alloc_error(), AllocError::metadata_exhausted());
+    assert_eq!(error.into_source().acquisitions.get(), 0);
 }

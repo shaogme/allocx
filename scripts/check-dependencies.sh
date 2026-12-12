@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-for package in allocx-core allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-bplus allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
+for package in allocx-index allocx-core allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-bplus allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
     normal_tree=$(cargo tree --all-features -e normal,features -p "$package")
     if printf '%s\n' "$normal_tree" | rg -q '(^| )(allocx-testkit|std|alloc) v'; then
         echo "a forbidden dependency appeared in the $package normal dependency graph" >&2

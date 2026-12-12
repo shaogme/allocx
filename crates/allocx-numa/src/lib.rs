@@ -9,7 +9,7 @@ use core::{
 };
 
 use allocx_core::{AllocRequest, Inspect, InspectNodeIndex, InspectOutput, MemoryStats};
-use allocx_source::{Extent, ExtentSource, SourceError};
+use allocx_source::{Extent, ExtentSource, ReclaimFree, SourceError};
 use allocx_vm::{
     PageState, ReclaimError, ReclaimReport, VmError, VmPlacement, VmPlacementError,
     VmPlacementQueryError, VmSource,
@@ -510,6 +510,16 @@ unsafe impl ExtentSource for NumaVmSource<'_> {
     unsafe fn release_extent(&mut self, extent: Extent) {
         // SAFETY: The caller must return the unique extent previously acquired from this wrapper.
         unsafe { self.source.release_extent(extent) };
+    }
+}
+
+// SAFETY: The backend only reclaims CommittedFree pages, never active leases.
+unsafe impl ReclaimFree for NumaVmSource<'_> {
+    type Report = ReclaimReport;
+    type Error = ReclaimError;
+
+    fn try_reclaim_free(&mut self, target: usize) -> Result<Self::Report, Self::Error> {
+        self.try_decommit_free(target)
     }
 }
 
