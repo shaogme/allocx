@@ -586,6 +586,8 @@ Core trait MUST NOT 要求 `Clone`、`Default`、`'static`、`Send`、`Sync` 或
 
 RFC 0002 的 `&A` `Allocate + Release` 转发是该能力的一个子集；Core 还为 `&mut A` 提供对应转发，并为每种 optional capability 单独检查 inner trait bound。引用转发不要求 `A: Clone`，也不让共享 `&A` 获得 `Trim`。
 
+0.3 另导出 [RFC 0008](RFC-0008-allocation-domain.md) 的 `Domain`、`DomainRef`、封闭的 `DomainMember`、`SameDomain` 与 `prove_same_domain`。只有锚点借用句柄及其引用保留证明能力，`dyn DomainMember` 允许动态分派；给句柄再包一层策略必须重新锚定。此能力不改变 `Release` 的虚表，不要求每个 allocator 实现新方法。
+
 ### 6.6 Raw ownership helpers
 
 Core 根导出 `BlockGuard<'a, A: Release + ?Sized>`、`InitGuard<T>` 和 `RawBuffer<T, A: Release>`。这些类型是正式公共 API，字段私有，具有完整 rustdoc，不使用 `doc(hidden)`，且不由 facade 再导出。它们不增加 allocator trait bound 以外的实现义务，不依赖 `std`、Rust `alloc` 或测试工具。
@@ -621,13 +623,15 @@ Core rustdoc 和安全评审使用稳定编号，以便实现注释和评审意�
 | C2：活块 | 成功分配返回非空、对齐正确、provenance 有效的指针，并在整个存活期内覆盖请求的字节范围。 |
 | C3：唯一性 | 同一分配域中的不同活分配不得重叠；活块不得再交给其他调用方。 |
 | C4：失败 | 分配或 resize 失败后，所有此前分配仍有效，且没有新活块失去 owner。 |
-| C5：所有权 | release 或 resize 使用同一分配域和精确原始请求，并要求唯一所有权、不存在活引用或访问。 |
+| C5：所有权 | release 或 resize 使用稳定的同一分配域和当前精确请求，并要求唯一所有权、不存在活引用或访问。任何共享别名的安全操作不得改变活块的释放与 resize 路径。 |
 | C6：释放 | 活块只释放一次；释放不得 unwind、分配内存或使其他活块失效。 |
 | C7：初始化与别名 | 未初始化字节不得读取或作为已初始化值暴露；引用须满足 Rust 别名和生命周期规则。 |
 | C8：Resize | 成功 resize 保留调用方声明的全部 byte range；失败时旧分配和内容保持完整。 |
 | C9：Trim | 只回收不含活分配的存储，并保留所有活块。 |
 | C10：并发 | 共享访问、内部可变性和同步机制防止数据竞争，并确保所有支持的交错执行均满足 C1–C9。 |
 | C11：Provenance | 指针从有效来源指针派生；整数地址运算不得制造可解引用指针。 |
+
+同域证明不证明块所有权。转交前必须以两个实际端点核对同域及精确请求，在独占借用内提交；完成后仅接收者负责释放。成功 resize 后新指针和新请求成为当前记录，失败时不得改变原记录。即使内层后端相同，也不能跳过路由、配额、缓存和统计。
 
 Unsafe block MUST 附简洁的 `SAFETY:` 注释，列出相关不变量编号，并说明局部条件为何满足这些不变量。注释解释安全决策的依据，不可替代公共契约，也不得用作工作日志。
 

@@ -25,11 +25,11 @@ use allocx::{
     cache::{Cache, CacheClass, ThreadCacheClass, ThreadCacheStorage},
     classes::{SizeClass, SizeClasses},
     core::{
-        AllocError, AllocRequest, Allocate, InspectCounter, InspectNode, InspectOutput, Release,
-        Trim, TryClone, TryPush,
+        AllocError, AllocRequest, Allocate, Domain, DomainMember, InspectCounter, InspectNode,
+        InspectOutput, Release, Trim, TryClone, TryPush,
     },
     cow::Cow,
-    deque::VecDeque,
+    deque::{LinkedList, VecDeque},
     hash::{Backend, HashMap, HashSet, Swiss, TphtChained},
     numa::{Enforcement, NumaPolicy, NumaVmSource, PlacementPolicy, PlacementResult},
     quota::{Quota, QuotaLimits, ShardedQuota, Watermarks},
@@ -39,7 +39,7 @@ use allocx::{
     source::ExtentSource,
     stats::{AtomicStats, PeakMode, Stats},
     string::String,
-    sync::{Mutex, SpinLock},
+    sync::{AllocMutex, FairAllocMutex, Mutex, SpinLock},
     tls::LocalKey,
     vec::Vec,
     vm::{PageState, VmSource},
@@ -231,8 +231,28 @@ fn linked_accounting() -> bool {
     stats.try_snapshot().is_ok_and(|sample| sample.stats().live_blocks() == Some(0))
 }
 
+fn linked_transfer<A: Release>(endpoint: A) -> bool {
+    let domain = Domain::new(endpoint);
+    let handle = domain.handle();
+    let erased: &dyn DomainMember = &handle;
+    let mut dst = LinkedList::new_in(erased);
+    let mut src = LinkedList::new_in(domain.handle());
+    src.try_push_back(5_u32).is_ok()
+        && src.try_push_back(6_u32).is_ok()
+        && dst.try_splice_range(0, &mut src, 0..1).is_ok()
+        && dst.try_append(&mut src).is_ok()
+        && src.is_empty()
+        && dst.pop_front() == Some(5)
+        && dst.pop_back() == Some(6)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> i32 {
+    if !linked_transfer(AllocMutex::new(CacheAllocator))
+        || !linked_transfer(FairAllocMutex::new(CacheAllocator))
+    {
+        return -103;
+    }
     if !linked_accounting() {
         return 74;
     }

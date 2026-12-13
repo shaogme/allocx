@@ -50,7 +50,7 @@
 9. 深拷贝默认使用显式目标 allocator 的 `try_clone_in`；拥有型集合另可在 `A: Clone` 时提供 fallible `try_clone`，克隆 allocator handle 后执行深拷贝。`Rc`、`Arc` 和对应 `Weak` 的浅拷贝只增加现有控制块计数，作为例外可由 `panic-api` 提供 `Clone`。
 10. `VecDeque` 允许任意容量，不要求最低容量或 2 的幂，按 `Vec` 的 fallible 增长规则扩容；逻辑索引映射必须避免 `head + index` 溢出，扩容通过最多两个 `ResizeRange` 映射环形布局。
 11. `String` v1 不实现 `fmt::Write`，也不提供 `try_write_fmt`；这避免把格式化回调错误与分配错误压进同一错误通道。
-12. `LinkedList` v1 不提供跨链表 `append`/`splice`，也不增加 allocation-domain token。未来若要加入跨链表操作，须由单独 RFC 定义分配域和失败语义。
+12. `LinkedList` 的跨链表转接由 [RFC 0008](RFC-0008-allocation-domain.md) 定义，仅限持有可验证同域句柄的列表。
 13. `Arc` 仅在 `target_has_atomic = "ptr"` 时提供；更窄原子宽度不构成部分支持。其 Send/Sync 边界要求 `T: Send + Sync`、`A: Send`，因为唯一 allocator handle 只会在最后释放路径被一个线程访问。
 14. `panic-api` 为 `Rc`、`Arc`、`Weak` 提供 `Clone`、无错误 `downgrade` 与 `upgrade` 便利入口；计数溢出时 panic。默认 API 仍只提供可失败的计数操作，且 `Cow` 不实现 `Clone`。
 15. B-tree v1 的最小度固定为 `t = 8`，不提供同一类型的可配置 fanout；任何后续 fanout 方案须有基准依据并由新 RFC 定义。
@@ -483,7 +483,7 @@ impl<T, A: Release> VecDeque<T, A> {
 
 `LinkedList` 使用自有双向非侵入链表。每个节点为一个精确布局的分配，只包含私有 `prev`、`next` 和一个已初始化的 `T`。链表对象保存唯一 allocator handle、由 `Layout::new::<Node<T>>()` 得出的精确 `AllocRequest`、`head`、`tail` 和 `len`；空链表无 sentinel allocation。所有节点必须属于该链表保存的同一分配域。链表级 request 增加固定容器元数据，避免每个节点保存可由 `T` 唯一重建的 request；例如 `LinkedList<u64>` 的节点 request 为 24 字节。
 
-因为节点释放需要原 allocation domain，初版不提供两个 list 间假设常量时间且不分配的 `append`/`splice`。即使 `A` 类型一致或相等，也不得据此跨域转接节点。v1 不引入 owner tag/domain token；未来若提供跨链表操作，须通过单独 RFC 选择逐项目标域重建或有证明的同域协议，并定义分配失败时的部分进展/回滚语义。
+即使 `A` 类型一致或相等，也不得据此跨域转接节点。0.3 按 [RFC 0008](RFC-0008-allocation-domain.md) 引入外层分配域锚点，不增加每节点 owner tag。
 
 ### 9.2 API 和失败保证
 
@@ -515,7 +515,7 @@ impl<T, A: Release> LinkedList<T, A> {
 
 `try_clone` 克隆 allocator handle 后执行逐节点深拷贝；分配失败或元素 `Clone` unwind 时，源列表不变且目标已构造节点被清理。
 
-不提供索引 `API`、随机访问、内部游标、节点裸指针或任意节点 `splice`。按索引访问若未来提供，须明确 `O(n)` 遍历与越界错误语义。
+当两表的 allocator 都实现 `DomainMember` 时，`try_append(src)`、`try_splice(at, src)` 和 `try_splice_range(at, src, start..end)` 分别转接整表至末尾、整表至指定间隙和半开区间至指定间隙。先检查目标、源，合法空区间无需同根；其余检查长度、精确请求和同域。任何 `TransferError` 均保留两表原状。整表追加 O(1)，其他操作只需从最近端定位各边界，提交均为 O(1)。不提供随机访问、节点裸指针或事后改绑分配器。
 
 ### 9.3 复杂度与代价
 
@@ -796,7 +796,7 @@ B+ layout 的查找数据还须按 workload 报告硬件计数：命中 key 覆�
 
 - 每个集合 crate 都要重复承担一部分 raw-pointer、错误和版本协调成本，但这保持了依赖轻量、功能可选及集合与 backend 解耦。
 - 显式 allocator 和 fallible API 比默认全局堆更繁琐；这让缓冲区预算、arena 生命周期和失败回滚由调用方可见地控制。
-- `LinkedList` 因分配域身份不能安全地零拷贝拼接；v1 选择省略跨链表 `splice`，避免假定 allocator handle 的等价性。
+- `LinkedList` 仅支持有证明的同域转接；未锚定的句柄仍不可直接零拷贝拼接。
 - v1 `VecDeque` 接受任意容量，使内部环绕索引需用不会溢出的映射；不为可能较少的 slack 强制 power-of-two 容量。
 - `Arc` 的原子目标与 Send/Sync 边界偏保守：仅接受 pointer-width atomics，并要求 allocator handle 可跨线程移动，但不要求共享访问 allocator。
 - `Cow` 的借用 allocator 生命周期比标准 `Cow` 多一个显式约束，但避免要求 allocator `Clone`，也不构造自引用对象。
@@ -809,7 +809,7 @@ B+ layout 的查找数据还须按 workload 报告硬件计数：命中 key 覆�
 | --- | --- | --- |
 | String 格式化写入 | 不实现 `fmt::Write`、`try_write_fmt` 或格式化宏 | 单独 RFC 明确错误区分、部分写入和 staging 行为 |
 | VecDeque 容量 | 任意容量，不强制 2 的幂 | 只能基于性能/空间基准变更；不得改变错误原子性 |
-| LinkedList 跨链表操作 | 不提供 `append`/`splice`，不引入域 token | 单独 RFC 证明同域方案或定义逐项重建与失败语义 |
+| LinkedList 跨链表操作 | [RFC 0008](RFC-0008-allocation-domain.md) 已定义并实现同域转接 | 异域逐项重建与失败语义另议 |
 | B-tree 批量 API | v1 不提供 `try_extend`、`append`、`split_off`、entry、批量建树、可变范围或持有型迭代器 | 单独 RFC 定义 iterator 所有权、失败恢复及新增分配保证 |
 | Arc 原子目标 | 仅 `target_has_atomic = "ptr"` | 扩展目标前须验证原子计数、工具链 cfg 和并发模型 |
 | 共享指针 Clone | `panic-api` 提供 `Clone`、`downgrade`、`upgrade`；溢出 panic | 不得改变默认 fallible API 或计数不回绕保证 |

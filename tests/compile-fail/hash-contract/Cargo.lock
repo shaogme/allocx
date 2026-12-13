@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "allocx-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-hash"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-hash-contract-compile-fail"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-hash",

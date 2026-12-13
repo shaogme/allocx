@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "allocx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-arc",
  "allocx-binary-heap",
@@ -22,14 +22,14 @@ dependencies = [
 
 [[package]]
 name = "allocx-arc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-binary-heap"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-vec",
@@ -37,32 +37,32 @@ dependencies = [
 
 [[package]]
 name = "allocx-box"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-bplus"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-btree"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-cow"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-string",
@@ -71,28 +71,28 @@ dependencies = [
 
 [[package]]
 name = "allocx-deque"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-hash"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-rc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-string"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-vec",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-traits-contract"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx",
  "allocx-core",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-vec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "serde",

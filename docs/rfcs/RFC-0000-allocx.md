@@ -175,7 +175,7 @@ BTreeMap<K, V, &SizeClasses<'arena, N, dyn Release>>
 Vec<T, &Arena<BufferSource<'buffer>>>
 ```
 
-以上为类型关系示意。多 class 路由应使用满足相应 trait bounds 的 `SizeClasses`，而不是把分配策略塞入集合。M3 以外层 `SpinLock` 同步包含 `Quota` 与 backend 的状态；M4 还可选择非自旋 `Mutex`。`Quota` 计客户 request，buddy 管理块，静态缓冲区提供真实内存。B-tree 通常需要多种节点布局，宜路由到多个 slab 或通用块分配器。M3 组合细节见 [RFC 0004](RFC-0004-composition.md)。
+以上为类型关系示意。多 class 路由应使用满足相应 trait bounds 的 `SizeClasses`，而不是把分配策略塞入集合。M3 以外层 `SpinLock` 同步包含 `Quota` 与 backend 的状态；M4 还可选择非自旋 `AllocMutex` 或 `FairAllocMutex`。`Quota` 计客户 request，buddy 管理块，静态缓冲区提供真实内存。B-tree 通常需要多种节点布局，宜路由到多个 slab 或通用块分配器。M3 组合细节见 [RFC 0004](RFC-0004-composition.md)。
 
 组合不要求每个组件实现全部能力。例如只有逐块分配的组件不自动获得独占 reset，只有页来源的组件不自动成为集合 allocator。
 
@@ -204,7 +204,7 @@ Vec<T, &Arena<BufferSource<'buffer>>>
 | `allocx-classes` | 大小/对齐分级、路由 | allocx-core | 3 |
 | `allocx-observe` | 并发记账的单次精确采样与分片隔离 | Rust `core` | 4 |
 | `allocx-quota` | 字节/块预算及回滚；可选分片硬限额 | allocx-core；sharded 可选依赖 allocx-observe | 3–4 |
-| `allocx-sync` | 高层锁与 allocator 访问适配；M3 提供 `SpinLock`，M4 增加基于平台原始锁的非自旋 `Mutex`、RAII guard 和 Core trait 转发 | allocx-core；M4 可选依赖 allocx-lock | 3–4 |
+| `allocx-sync` | 高层锁与 allocator 访问适配；M3 提供 `SpinLock`，M4 增加基于平台原始锁的非自旋通用锁与 RAII guard、专用 `AllocMutex` / `FairAllocMutex` 和 Core trait 转发 | allocx-core；M4 可选依赖 allocx-lock | 3–4 |
 | `allocx-route` | deterministic layout route、tagged fallback owner | allocx-core | 3 |
 | `allocx-lock` | 平台原始互斥锁与 park/wake 后端；按目标适配 OS/RTOS，不访问 payload 或 allocator | Rust `core`；目标对应的无 `std` 平台 API | 4 |
 | `allocx-tls` | OS 原生线程本地 key、fallible 初始化、闭包式访问和线程退出清理；每线程状态由显式 allocx allocator 提供存储 | allocx-core；目标对应的无 `std` 平台 API | 4 |
@@ -401,6 +401,8 @@ pub unsafe trait Release: Allocate {
 
 `&A` 可在 `A: Allocate + ?Sized` 时通过受审计的 forwarding impl 实现 `Allocate`；在 `A: Release + ?Sized` 时实现 `Release`，并只转发到同一实例。`&mut A` forwarding 同理但不是基本要求。`Clone` 不表示分配域等价；两实例即使 `PartialEq` 相等也不得交叉释放，除非其实现明确保证同域。
 
+[RFC 0008](RFC-0008-allocation-domain.md) 在 0.3 引入可选的共享锚点：先组合完整管线，再从同一个 `Domain` 借出两个句柄。C5 要求任意共享别名上的安全操作都维持活块的完整释放与 resize 路径。转接须在独占借用中校验真实句柄和当前精确请求；成功 resize 后新请求取代原请求。首个使用者是 `LinkedList`，不增加每块标签，也不改变普通分配路径。
+
 ### 6.3 Resize and optional capability traits
 
 ```rust
@@ -526,7 +528,7 @@ Core 根导出 `BlockGuard<'a, A: Release + ?Sized>`、`RawBuffer<T, A>` 和 `In
 | Engine | 切分、分配及合并块 | buddy、slab、arena | 应用路由和预算策略 |
 | Routing | 根据布局/域选择后端 | size classes、fallback、NUMA | 伪造内存归属 |
 | Policy | 配额、缓存、统计 | quota、cache、stats | 擅自撤销活块 |
-| Access | 并发、独占或局部访问 | `SpinLock`、平台 `RawMutex`、高层 `Mutex`、local handle | 隐式扩大后端线程能力 |
+| Access | 并发、独占或局部访问 | `SpinLock`、平台 `RawMutex`、高层 `AllocMutex`、local handle | 隐式扩大后端线程能力 |
 | Lifetime | 资源范围与批量 reset | scoped region | 擅自运行未知类型的析构 |
 | Consumer | typed ownership 与集合语义 | Vec、BTreeMap、Box | 决定系统页分配算法 |
 
@@ -1142,7 +1144,7 @@ unsafe impl<K: Sync, V: Sync, A: Release + Sync> Sync for BTreeMap<K,V,A> {}
 
 这些 impl 依赖底层 trait 对 Send/Sync 情形的内存域契约；不是自动推论。迭代器和 raw guards 需各自证明 Send/Sync；未证明前不公开 unsafe impl。并发 allocator 不意味着集合本身支持无锁并发 mutation。
 
-`allocx-sync` 只允许包装其内部状态能安全在线程间移动的 `A: Send`；锁保护状态访问，但已分配 payload 在锁外存活。backend 必须保证分配块无需持锁即可由独占 owner 正常使用。M3 提供的 `SpinLock` 只在目标具有所需原子能力时可用。M4 增加非自旋阻塞 `Mutex`，并分为两层：`allocx-lock` 提供目标相关的 LIFO `RawMutex`、显式 FIFO `FifoRawMutex` 与共享 park/wake 后端；`allocx-sync` 提供高层 `Mutex`、RAII guard 和 `Allocate + Release` 转发。默认 `RawMutex` 保留 tagged-pointer waiter 栈与 barging 行为；FIFO 类型以短时 `QUEUE_GATE` 保护 head/tail 和节点链接，等待节点来自 waiter 自己固定的栈帧，unlock 保持 `LOCKED` 并直接授予队首。两种锁的事件都使用 `0` 未 armed、`1` 已 armed、`2` wake 进行中、`3` 释放方最后访问已完成的四态协议。低层后端不接收 allocator、不接触 payload；锁获取、入队、等待、摘链和唤醒路径不得使用 `std`、Rust `alloc`、全局 allocator 或被包装的 allocator。只有通过 pointer-width 原子操作、32-bit waiter event 原子操作和 OS park/wake 审计的目标才导出这两种锁；不支持的目标仍可使用 `SpinLock` 或单线程 allocator。非自旋 `Mutex` 的 allocator 转发使用阻塞获取，`Release` 不得返回 `WouldBlock`，且解锁和唤醒不得 unwind。waiter 仍链接在锁状态中，或释放方尚未完成最后一次 waiter event 访问时，不得异步取消或强制终止其线程。FIFO 类型不允许后来的 waiter 越过已入队者；其顺序不提供 OS 调度时限或硬实时保证。不可在 ISR 中重入持锁线程。
+`allocx-sync` 只允许包装其内部状态能安全在线程间移动的 `A: Send`；锁保护状态访问，但已分配 payload 在锁外存活。backend 必须保证分配块无需持锁即可由独占 owner 正常使用。M3 提供的 `SpinLock` 只在目标具有所需原子能力时可用。M4 增加非自旋阻塞 `Mutex`，并分为两层：`allocx-lock` 提供目标相关的 LIFO `RawMutex`、显式 FIFO `FifoRawMutex` 与共享 park/wake 后端；`allocx-sync` 提供通用 `Mutex` / `FairMutex` 与 RAII guard，另由 `AllocMutex` / `FairAllocMutex` 转发 `Allocate + Release`。默认 `RawMutex` 保留 tagged-pointer waiter 栈与 barging 行为；FIFO 类型以短时 `QUEUE_GATE` 保护 head/tail 和节点链接，等待节点来自 waiter 自己固定的栈帧，unlock 保持 `LOCKED` 并直接授予队首。两种锁的事件都使用 `0` 未 armed、`1` 已 armed、`2` wake 进行中、`3` 释放方最后访问已完成的四态协议。低层后端不接收 allocator、不接触 payload；锁获取、入队、等待、摘链和唤醒路径不得使用 `std`、Rust `alloc`、全局 allocator 或被包装的 allocator。只有通过 pointer-width 原子操作、32-bit waiter event 原子操作和 OS park/wake 审计的目标才导出这两种锁；不支持的目标仍可使用 `SpinLock` 或单线程 allocator。专用分配器锁的 allocator 转发使用阻塞获取，`Release` 不得返回 `WouldBlock`，且解锁和唤醒不得 unwind。waiter 仍链接在锁状态中，或释放方尚未完成最后一次 waiter event 访问时，不得异步取消或强制终止其线程。FIFO 类型不允许后来的 waiter 越过已入队者；其顺序不提供 OS 调度时限或硬实时保证。不可在 ISR 中重入持锁线程。
 
 `ThreadCache` 需要共享访问上游，因此其上游必须满足 `Sync`；`Allocate::try_allocate(&self)` 本身不提供该保证。TLS 状态只由其所属线程访问，不能据此声称返回的 payload 或任意 allocator 是线程安全的。M4: Advanced 的 remote-free feature 还要求经 target capability matrix 确认的 lock-free pointer atomics；无此能力的目标不得启用该 feature。`allocx-tls` 是平台能力，不作为所有目标都支持的 Core 能力；不支持原生 TLS destructor 的目标不能启用 `thread-local` feature。
 
@@ -1417,7 +1419,7 @@ cargo +nightly miri test -p allocx-btree
 
 M2 的 B-tree v1 fanout 已由 [RFC 0003](RFC-0003-collections.md) 定为 `t = 8`；该类型不接受运行时或编译期 fanout 变体。
 
-1. 基础 trait 以 raw pointer + exact request 为主，后续是否需要可选 typed owner token、usable-size 或 allocation domain ID？需验证组合成本后再定。
+1. [RFC 0008](RFC-0008-allocation-domain.md) 用可选借用锚点解决同域证明，不提供开放 ID。其他 typed owner token 和 usable-size 需求仍待评估。
 2. 经典 `allocx-btree` 的 `try_extend`、`RangeMut`、Entry、bulk build、`split_off` 仍不是 v1 承诺；独立 `allocx-bplus` 的 Entry、bulk build 和可变范围契约已由 RFC 0003 §6.5 定义。经典 B-tree 是否补齐这些 API 仍需单独评审。
 3. `ThreadCache` 基础策略按释放线程作为 cache owner；M4 Advanced 的 opt-in owner-directed `MPSC`、固定槽算法、owner metadata、ABA 回避及关闭协议见 RFC 0005。
 4. NUMA / VM 对严格 placement、commit 与 OS 释放失败的支持范围，须按实际平台验证。

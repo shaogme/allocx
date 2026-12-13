@@ -1,5 +1,9 @@
 //! Synchronization wrappers for allocator state.
 //!
+//! With `parking-mutex`, use `Mutex` and `FairMutex` for replaceable data,
+//! `AllocMutex` and `FairAllocMutex` for allocator endpoints. Only the latter
+//! pair implements allocation traits: no shared alias can swap the backend.
+//!
 //! With `parking-mutex`, unrecoverable OS wait/wake errors and detected
 //! protocol violations terminate the process, even during guard drop.
 //! `try_install_fatal_policy` configures both blocking locks, not SpinLock.
@@ -63,7 +67,7 @@ pub use {
         AlreadyInstalled, FatalInfo, FatalLock, FatalOperation, FatalPlatform, FatalPolicy,
         FatalResult, FatalSlot, try_install_fatal_policy,
     },
-    mutex::{FairMutex, Mutex, MutexGuard},
+    mutex::{AllocMutex, FairAllocMutex, FairMutex, Mutex, MutexGuard},
 };
 
 #[cfg(all(

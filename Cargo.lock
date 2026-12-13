@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "allocx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-arc",
  "allocx-arena",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-arc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-testkit",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-arena"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-buffer",
  "allocx-core",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-binary-heap"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-arena",
  "allocx-buffer",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-box"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-testkit",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-bplus"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-testkit",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-btree"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-testkit",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-buddy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-buffer",
  "allocx-core",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-buffer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-source",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-cache"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-stats",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-classes"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-testkit",
@@ -137,11 +137,11 @@ dependencies = [
 
 [[package]]
 name = "allocx-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-cow"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-string",
@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-deque"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-arena",
  "allocx-buffer",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-hash"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-arena",
  "allocx-buddy",
@@ -176,18 +176,18 @@ dependencies = [
 
 [[package]]
 name = "allocx-index"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-lock"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "loom",
 ]
 
 [[package]]
 name = "allocx-numa"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-source",
@@ -196,14 +196,14 @@ dependencies = [
 
 [[package]]
 name = "allocx-observe"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "loom",
 ]
 
 [[package]]
 name = "allocx-quota"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-cache",
  "allocx-core",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-rc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-testkit",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-route"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-quota",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-slab"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-buddy",
  "allocx-buffer",
@@ -245,14 +245,14 @@ dependencies = [
 
 [[package]]
 name = "allocx-source"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-stats"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-observe",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-string"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-arena",
  "allocx-buffer",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-sync"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-lock",
@@ -284,21 +284,21 @@ dependencies = [
 
 [[package]]
 name = "allocx-testkit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-tls"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-vec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-arena",
  "allocx-buffer",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-vm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-source",

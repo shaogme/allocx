@@ -4,25 +4,25 @@ version = 4
 
 [[package]]
 name = "allocx-classes"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-route"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-unsafe-multi-backend-compile-fail"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-classes",
  "allocx-core",

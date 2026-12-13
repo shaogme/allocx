@@ -16,7 +16,7 @@ enum RawLockRef<'a> {
     Fifo(&'a FifoRawMutex),
 }
 
-/// A blocking mutex that serializes access to an allocator handle using the LIFO `RawMutex`.
+/// A blocking mutex that serializes access to a replaceable value using the LIFO `RawMutex`.
 pub struct Mutex<A> {
     raw: RawMutex,
     inner: UnsafeCell<A>,
@@ -26,6 +26,19 @@ pub struct Mutex<A> {
 pub struct FairMutex<A> {
     raw: FifoRawMutex,
     inner: UnsafeCell<A>,
+}
+
+/// A blocking, LIFO allocator adapter with a stable release endpoint.
+///
+/// Unlike [`Mutex`], it never lends out a mutable guard, even to a shared
+/// alias of the wrapper. Allocation results remain live across lock calls.
+pub struct AllocMutex<A> {
+    lock: Mutex<A>,
+}
+
+/// A blocking FIFO allocator adapter with the same restrictions as [`AllocMutex`].
+pub struct FairAllocMutex<A> {
+    lock: FairMutex<A>,
 }
 
 /// An exclusive borrow of a value protected by [`Mutex`] or [`FairMutex`].
@@ -124,58 +137,6 @@ unsafe impl<A: Send> Send for Mutex<A> {}
 // SAFETY: The raw lock serializes every shared access, and A may move between accessing threads.
 unsafe impl<A: Send> Sync for Mutex<A> {}
 
-// SAFETY: Every allocation request is serialized and delegated unchanged to the same inner domain.
-unsafe impl<A: Allocate + Send> Allocate for Mutex<A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.lock().try_allocate(request)
-    }
-}
-
-// SAFETY: The exact pointer and request are forwarded while the inner allocator is exclusively held.
-unsafe impl<A: Release + Send> Release for Mutex<A> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        // SAFETY: The caller's release preconditions apply unchanged to the locked inner allocator.
-        unsafe { self.lock().release(pointer, request) };
-    }
-
-    unsafe fn try_resize(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        // SAFETY: The caller's owner and range preconditions are unchanged inside the same lock.
-        unsafe { self.lock().try_resize(pointer, old, new, ranges) }
-    }
-}
-
-// SAFETY: The same lock serializes in-place resize and preserves the inner address guarantees.
-unsafe impl<A: InPlaceResize + Send> InPlaceResize for Mutex<A> {
-    unsafe fn try_resize_in_place(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-    ) -> Result<(), AllocError> {
-        // SAFETY: The caller's unique owner and exact request are forwarded unchanged.
-        unsafe { self.lock().try_resize_in_place(pointer, old, new) }
-    }
-}
-
-// SAFETY: Trim has exclusive wrapper access and forwards the maintenance request unchanged.
-unsafe impl<A: Trim + Send> Trim for Mutex<A> {
-    fn try_trim(&mut self, target_bytes: usize) -> Result<TrimReport, TrimError> {
-        self.inner.get_mut().try_trim(target_bytes)
-    }
-}
-
-impl<A: Inspect + Send> Inspect for Mutex<A> {
-    fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
-        inspect_locked(self.lock(), output, parent, "allocx-sync::Mutex");
-    }
-}
-
 impl<A> FairMutex<A> {
     /// Creates an unlocked FIFO mutex without requiring `A: Sync`.
     pub const fn new(inner: A) -> Self {
@@ -219,57 +180,80 @@ unsafe impl<A: Send> Send for FairMutex<A> {}
 // SAFETY: The FIFO raw lock serializes every shared access, and A may move between threads.
 unsafe impl<A: Send> Sync for FairMutex<A> {}
 
-// SAFETY: Every allocation request is serialized and delegated unchanged to the same inner domain.
-unsafe impl<A: Allocate + Send> Allocate for FairMutex<A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.lock().try_allocate(request)
-    }
+macro_rules! allocator_lock {
+    ($adapter:ident, $lock:ident) => {
+        impl<A> $adapter<A> {
+            /// Protects this allocator without requiring `A: Sync`.
+            pub const fn new(inner: A) -> Self {
+                Self {
+                    lock: $lock::new(inner),
+                }
+            }
+        }
+
+        // SAFETY: The private lock is owned, never borrowed from an externally
+        // accessible mutex. Neither a guard nor a replacement path escapes;
+        // all requests are serialized on this one endpoint, even via aliases.
+        unsafe impl<A: Allocate + Send> Allocate for $adapter<A> {
+            fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+                self.lock.lock().try_allocate(request)
+            }
+        }
+
+        // SAFETY: The exact pointer and request are forwarded while the inner allocator is exclusively held.
+        unsafe impl<A: Release + Send> Release for $adapter<A> {
+            unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+                // SAFETY: The caller's release preconditions apply unchanged to the locked inner allocator.
+                unsafe { self.lock.lock().release(pointer, request) };
+            }
+
+            unsafe fn try_resize(
+                &self,
+                pointer: NonNull<u8>,
+                old: AllocRequest,
+                new: AllocRequest,
+                ranges: &[ResizeRange],
+            ) -> Result<NonNull<u8>, AllocError> {
+                // SAFETY: The caller's owner and range preconditions are unchanged inside the same lock.
+                unsafe { self.lock.lock().try_resize(pointer, old, new, ranges) }
+            }
+        }
+
+        // SAFETY: The same lock serializes in-place resize and preserves the inner address guarantees.
+        unsafe impl<A: InPlaceResize + Send> InPlaceResize for $adapter<A> {
+            unsafe fn try_resize_in_place(
+                &self,
+                pointer: NonNull<u8>,
+                old: AllocRequest,
+                new: AllocRequest,
+            ) -> Result<(), AllocError> {
+                // SAFETY: The caller's unique owner and exact request are forwarded unchanged.
+                unsafe { self.lock.lock().try_resize_in_place(pointer, old, new) }
+            }
+        }
+
+        // SAFETY: Trim has exclusive wrapper access and forwards the maintenance request unchanged.
+        unsafe impl<A: Trim + Send> Trim for $adapter<A> {
+            fn try_trim(&mut self, target_bytes: usize) -> Result<TrimReport, TrimError> {
+                self.lock.get_mut().try_trim(target_bytes)
+            }
+        }
+
+        impl<A: Inspect + Send> Inspect for $adapter<A> {
+            fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
+                inspect_locked(
+                    self.lock.lock(),
+                    output,
+                    parent,
+                    concat!("allocx-sync::", stringify!($adapter)),
+                );
+            }
+        }
+    };
 }
 
-// SAFETY: The exact pointer and request are forwarded while the inner allocator is exclusively held.
-unsafe impl<A: Release + Send> Release for FairMutex<A> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        // SAFETY: The caller's release preconditions apply unchanged to the locked inner allocator.
-        unsafe { self.lock().release(pointer, request) };
-    }
-
-    unsafe fn try_resize(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        // SAFETY: The caller's owner and range preconditions are unchanged inside the same lock.
-        unsafe { self.lock().try_resize(pointer, old, new, ranges) }
-    }
-}
-
-// SAFETY: The same FIFO lock serializes in-place resize and preserves address guarantees.
-unsafe impl<A: InPlaceResize + Send> InPlaceResize for FairMutex<A> {
-    unsafe fn try_resize_in_place(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-    ) -> Result<(), AllocError> {
-        // SAFETY: The caller's unique owner and exact request are forwarded unchanged.
-        unsafe { self.lock().try_resize_in_place(pointer, old, new) }
-    }
-}
-
-// SAFETY: Trim has exclusive wrapper access and forwards the maintenance request unchanged.
-unsafe impl<A: Trim + Send> Trim for FairMutex<A> {
-    fn try_trim(&mut self, target_bytes: usize) -> Result<TrimReport, TrimError> {
-        self.inner.get_mut().try_trim(target_bytes)
-    }
-}
-
-impl<A: Inspect + Send> Inspect for FairMutex<A> {
-    fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
-        inspect_locked(self.lock(), output, parent, "allocx-sync::FairMutex");
-    }
-}
+allocator_lock!(AllocMutex, Mutex);
+allocator_lock!(FairAllocMutex, FairMutex);
 
 fn inspect_locked<A: Inspect>(
     guard: MutexGuard<'_, A>,

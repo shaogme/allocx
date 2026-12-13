@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "allocx-arena"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-index",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-arena-reset-compile-fail"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-arena",
  "allocx-buffer",
@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-buffer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-source",
@@ -32,22 +32,22 @@ dependencies = [
 
 [[package]]
 name = "allocx-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-index"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-source"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
 
 [[package]]
 name = "allocx-vec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]

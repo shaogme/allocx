@@ -23,7 +23,7 @@ use allocx_core::{
     AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
     MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport,
 };
-use allocx_sync::{FairMutex, Mutex, MutexGuard};
+use allocx_sync::{AllocMutex, FairAllocMutex, FairMutex, Mutex, MutexGuard};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     thread,
@@ -33,17 +33,17 @@ use std::{
 struct Storage([MaybeUninit<u8>; 64]);
 
 struct FixedAllocator {
-    storage: UnsafeCell<Storage>,
+    storage: Box<UnsafeCell<Storage>>,
     request: Cell<Option<AllocRequest>>,
-    trim_calls: Cell<usize>,
 }
 
 impl FixedAllocator {
     fn new() -> Self {
         Self {
-            storage: UnsafeCell::new(Storage([const { MaybeUninit::uninit() }; 64])),
+            storage: Box::new(UnsafeCell::new(Storage(
+                [const { MaybeUninit::uninit() }; 64],
+            ))),
             request: Cell::new(None),
-            trim_calls: Cell::new(0),
         }
     }
 
@@ -122,7 +122,6 @@ unsafe impl InPlaceResize for FixedAllocator {
 // SAFETY: The allocator has no separately reclaimable backing storage.
 unsafe impl Trim for FixedAllocator {
     fn try_trim(&mut self, _target_bytes: usize) -> Result<TrimReport, TrimError> {
-        self.trim_calls.set(self.trim_calls.get().saturating_add(1));
         Ok(TrimReport::default())
     }
 }
@@ -183,9 +182,9 @@ fn mutex_guard_serializes_access_and_releases_during_unwind() {
 #[test]
 fn mutex_forwards_core_capabilities_and_inspection() {
     fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<Mutex<FixedAllocator>>();
+    assert_send_sync::<AllocMutex<FixedAllocator>>();
 
-    let mutex = Mutex::new(FixedAllocator::new());
+    let mutex = AllocMutex::new(FixedAllocator::new());
     let old = request(8);
     let new = request(16);
     let pointer = mutex
@@ -202,7 +201,6 @@ fn mutex_forwards_core_capabilities_and_inspection() {
 
     let mut mutex = mutex;
     assert_eq!(mutex.try_trim(0), Ok(TrimReport::default()));
-    assert_eq!(mutex.get_mut().trim_calls.get(), 1);
 
     let mut nodes = [None; 2];
     let mut counters = [None; 0];
@@ -216,7 +214,7 @@ fn mutex_forwards_core_capabilities_and_inspection() {
             .first()
             .and_then(Option::as_ref)
             .map(|node| node.component()),
-        Some("allocx-sync::Mutex")
+        Some("allocx-sync::AllocMutex")
     );
     assert_eq!(
         output
@@ -227,20 +225,23 @@ fn mutex_forwards_core_capabilities_and_inspection() {
         Some(0)
     );
     assert_eq!(Mutex::new(7).into_inner(), 7);
+    let fair = FairMutex::new(1);
+    *fair.lock() = 2;
+    assert_eq!(*fair.try_lock().expect("guard released"), 2);
 }
 
 #[test]
 fn fair_mutex_uses_the_same_allocator_capability_contract() {
     fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<FairMutex<FixedAllocator>>();
+    assert_send_sync::<FairAllocMutex<FixedAllocator>>();
 
-    let fair_mutex = FairMutex::new(FixedAllocator::new());
+    let fair_mutex = FairAllocMutex::new(FixedAllocator::new());
     let original_request = request(8);
     let pointer = fair_mutex
         .try_allocate(original_request)
         .unwrap_or_else(|error| panic!("allocation failed: {error}"));
     let resized_request = request(16);
-    // SAFETY: The pointer and exact request came from the FairMutex allocator domain.
+    // SAFETY: The pointer and exact request came from the FairAllocMutex allocator domain.
     let pointer = unsafe { fair_mutex.try_resize(pointer, original_request, resized_request, &[]) }
         .unwrap_or_else(|error| panic!("resize failed: {error}"));
     // SAFETY: The resize returned this unique live block with the exact resized request.
@@ -251,12 +252,6 @@ fn fair_mutex_uses_the_same_allocator_capability_contract() {
 
     let mut fair_mutex = fair_mutex;
     assert_eq!(fair_mutex.try_trim(0), Ok(TrimReport::default()));
-    assert_eq!(fair_mutex.get_mut().trim_calls.get(), 1);
-    let guard = fair_mutex.lock();
-    assert_eq!(guard.request.get(), None);
-    drop(guard);
-    assert!(fair_mutex.try_lock().is_some());
-
     let mut nodes = [None; 2];
     let mut counters = [None; 0];
     let mut output = InspectOutput::new(&mut nodes, &mut counters)
@@ -269,6 +264,6 @@ fn fair_mutex_uses_the_same_allocator_capability_contract() {
             .first()
             .and_then(Option::as_ref)
             .map(|node| node.component()),
-        Some("allocx-sync::FairMutex")
+        Some("allocx-sync::FairAllocMutex")
     );
 }

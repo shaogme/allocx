@@ -1,0 +1,37 @@
+[package]
+name = "allocx-domain-contract-compile-fail"
+version = "0.3.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+allocx = { path = "../../../crates/allocx", default-features = false, features = ["arena", "buffer", "blocking-mutex", "deque", "stats"] }
+
+[workspace]
+
+[features]
+lifo = []
+fifo = []
+lifo-release = []
+fifo-release = []
+alias = []
+fair-alias = []
+inner-lock = []
+alias-lock = []
+forged-handle = []
+forged-proof = []
+proof-argument = []
+erase = []
+wrapper = []
+local = []
+anchor = []
+same-list = []
+iterator = []
+sealed = []
+access = []
+move = []
+escape = []
+scope = []
+reset = []
+trim = []
+stamp = []
