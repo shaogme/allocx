@@ -12,7 +12,7 @@ use allocx_core::{
 };
 
 use crate::{
-    entry::{Entry, PreparedEntry, TryEntryError},
+    entry::{Entry, TryEntryError},
     filter::{ExtractIf, Filter},
     iter::{IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
     node::NodePtr,
@@ -257,18 +257,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     where
         K: Ord,
     {
-        let prepared = PreparedEntry::new(self.editor(), key)
-            .map_err(|(error, key)| TryEntryError::new(error, key))?;
-        match prepared {
-            PreparedEntry::Occupied {
-                unused_key,
-                location,
-            } => {
-                drop(unused_key);
-                Ok(Entry::Occupied(location))
-            }
-            PreparedEntry::Vacant(insertion) => Ok(Entry::Vacant(insertion)),
-        }
+        Entry::new(self.editor(), key)
     }
 
     /// Inserts a pair, replacing the value for an equal key when one exists.
@@ -282,19 +271,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     where
         K: Ord,
     {
-        match PreparedEntry::new(self.editor(), key) {
-            Ok(PreparedEntry::Occupied {
-                unused_key,
-                mut location,
-            }) => Ok(InsertOutcome::Replaced {
-                unused_key,
-                old_value: location.insert(value),
-            }),
-            Ok(PreparedEntry::Vacant(entry)) => {
-                entry.try_insert(value).map(|_| InsertOutcome::Inserted)
-            }
-            Err((error, key)) => Err(TreeInsertError::new(error, key, value)),
-        }
+        self.editor().try_insert(key, value)
     }
 
     /// Removes and returns the stored key and value for `key`, if present.
@@ -383,7 +360,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
         Q: Ord + ?Sized,
         R: RangeBounds<Q>,
     {
-        Range::new(self.root, self.len, bounds)
+        Range::new(self.root, bounds)
     }
 
     /// Returns a double-ended iterator with mutable access to values selected by bounds.
@@ -393,7 +370,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
         Q: Ord + ?Sized,
         R: RangeBounds<Q>,
     {
-        RangeMut::new(self.root, self.len, bounds)
+        RangeMut::new(self.root, bounds)
     }
 
     /// Clones the map into a new, explicitly supplied allocator domain.
@@ -653,7 +630,7 @@ mod tests {
     use crate::{
         BTreeMap, Entry, InsertOutcome,
         node::{MAX_KEYS, MIN_KEYS, NodePtr},
-        search::{SearchResult, TreeSearch},
+        search::{SearchPath, SearchResult, TreeSearch},
     };
 
     use super::RangeError;
@@ -1088,6 +1065,127 @@ mod tests {
     }
 
     #[test]
+    fn two_level_split_preserves_every_child_edge_and_promoted_value() {
+        for edge in 0..=MAX_KEYS {
+            if cfg!(miri) && edge != MIN_KEYS {
+                continue;
+            }
+            let mut map = BTreeMap::new_in(FaultInjectingAllocator::new(allocator(), None));
+            let mut oracle = OracleMap::new();
+            // Ascending keys make 16 leaves and a full 15-slot root.
+            for k in (0..128).map(|i| i * 32) {
+                map.try_insert(k, k).expect("build");
+                oracle.insert(k, k);
+            }
+            let root = map.root.expect("root");
+            assert_eq!(root.len(), MAX_KEYS);
+            let leaf = root.child(edge).expect("target child");
+            let first = edge as i32 * 8 * 32;
+            // Fill just this child. Leave the median vacant so its value
+            // will travel up one or (at child seven) two levels.
+            let gap = first + MIN_KEYS as i32;
+            for k in (first + 1..)
+                .filter(|&k| k != gap)
+                .take(MAX_KEYS - leaf.len())
+            {
+                map.try_insert(k, k).expect("fill child");
+                oracle.insert(k, k);
+            }
+            assert_eq!(leaf.len(), MAX_KEYS);
+            let before = map.allocator().requests_seen();
+            let Entry::Vacant(entry) = map.try_entry(gap).expect("preflight") else {
+                panic!("median is absent");
+            };
+            *entry.try_insert(gap).expect("cascade") += 1;
+            assert_eq!(map.allocator().requests_seen(), before + 3);
+            assert_eq!(map.height, 2);
+            oracle.insert(gap, gap + 1);
+            validate(&map);
+            compare_contents(&map, &oracle);
+            // This key now sits in an internal node, not its former leaf.
+            assert_eq!(map.remove_entry(&gap), oracle.remove_entry(&gap));
+            validate(&map);
+            compare_contents(&map, &oracle);
+        }
+    }
+
+    #[test]
+    fn ordinary_insert_rolls_back_every_reservation_before_cascading() {
+        for (count, needed) in [(0, 1), (23, 1), (135, 3)] {
+            let mut base = BTreeMap::new_in(FaultInjectingAllocator::new(allocator(), None));
+            for k in 0..count {
+                base.try_insert(k, k).expect("baseline");
+            }
+            let requests = base.allocator().requests_seen();
+            for offset in 1..=needed {
+                let mut map = BTreeMap::new_in(FaultInjectingAllocator::new(
+                    allocator(),
+                    NonZeroUsize::new(requests + offset),
+                ));
+                for k in 0..count {
+                    map.try_insert(k, k).expect("build");
+                }
+                let root = map.root;
+                let live = inner_stats(map.allocator()).live_blocks();
+                let error = map.try_insert(count, -1).expect_err("fail this allocation");
+                assert_eq!(error.into_inputs(), (count, -1));
+                assert_eq!(map.height, base.height);
+                assert_eq!(map.len, base.len);
+                assert!(map.iter().eq(base.iter()));
+                assert_eq!(inner_stats(map.allocator()).live_blocks(), live);
+                if let Some(previous) = root {
+                    let current = map.root.expect("nonempty");
+                    assert!(previous.ptr_eq(current));
+                    assert_same_shape(current, base.root.expect("same input"));
+                }
+                validate(&map);
+                map.try_insert(count, -1).expect("retry");
+                validate(&map);
+            }
+        }
+    }
+
+    #[test]
+    fn wide_tail_removal_and_predecessor_collapse_preserve_ownership() {
+        let drops = Cell::new(0);
+        let mut map = BTreeMap::new_in(FaultInjectingAllocator::new(allocator(), None));
+        let mut oracle = OracleMap::new();
+        for i in 0..=MAX_KEYS as u64 {
+            let (k, v) = ([i; 4], [!i; 4]);
+            assert!(map.try_insert(k, (v, DropValue(&drops))).is_ok());
+            oracle.insert(k, v);
+        }
+        let requests = map.allocator().requests_seen();
+        let root = map.root.expect("split root");
+        assert_eq!(map.height, 1);
+
+        // The last slot needs neither a shift nor a repair. Then both
+        // leaves are at MIN_KEYS, so removing the separator via its
+        // predecessor must merge the two leaves and collapse the root.
+        for step in 0..=MAX_KEYS {
+            let key = match step {
+                0 => [MAX_KEYS as u64; 4],
+                1 => [MIN_KEYS as u64; 4],
+                _ => *oracle.keys().nth(oracle.len() / 2).expect("middle"),
+            };
+            let (k, (v, owned)) = map.remove_entry(&key).expect("stored");
+            assert_eq!(Some((k, v)), oracle.remove_entry(&key));
+            assert_eq!(drops.get(), step);
+            drop(owned);
+            assert_eq!(drops.get(), step + 1);
+            assert!(map.iter().map(|(k, (v, _))| (k, v)).eq(oracle.iter()));
+            assert_eq!(map.allocator().requests_seen(), requests);
+            if step == 0 {
+                assert!(map.root.expect("same root").ptr_eq(root));
+            } else {
+                assert_eq!(map.height, 0);
+            }
+            validate(&map);
+        }
+        assert_eq!(inner_stats(map.allocator()).live_blocks(), Some(0));
+    }
+
+    #[test]
     fn non_splitting_insert_does_not_request_an_allocation() {
         let allocator = FaultInjectingAllocator::new(allocator(), None);
         let mut map = BTreeMap::new_in(allocator);
@@ -1181,19 +1279,14 @@ mod tests {
             assert!(map.try_insert(key, key).is_ok());
         }
 
-        let SearchResult::Vacant {
-            path: reverse_path, ..
-        } = TreeSearch::search(map.root, &256)
-        else {
-            panic!("the absent key must produce an insertion path");
-        };
-        let SearchResult::Vacant {
-            path: mut consumed_path,
-            ..
-        } = TreeSearch::search(map.root, &256)
-        else {
-            panic!("the absent key must produce an insertion path");
-        };
+        let mut reverse_path = SearchPath::new();
+        let mut consumed_path = SearchPath::new();
+        for path in [&mut reverse_path, &mut consumed_path] {
+            assert!(matches!(
+                TreeSearch::search(map.root, &256, path),
+                SearchResult::Vacant { .. }
+            ));
+        }
 
         let mut offset = 0;
         loop {

@@ -13,43 +13,30 @@ use core::{
 
 use crate::{
     map::RangeError,
-    node::{MAX_HEIGHT, NodePtr},
+    node::{MAX_HEIGHT, MAX_KEYS, NodePtr},
 };
-
-const MAX_DEPTH: usize = MAX_HEIGHT + 1;
 
 struct EntryPointer<K, V> {
     node: NodePtr<K, V>,
     index: usize,
 }
 
-struct CursorFrame<K, V> {
-    node: NodePtr<K, V>,
-    state: usize,
-}
+// Node headers already require every key count to fit in a byte. The
+// rightmost child index equals that count. Store indices separately so
+// every frame does not acquire a word of padding on 64-bit machines.
+const _: () = assert!(MAX_KEYS <= u8::MAX as usize);
 
-impl<K, V> Copy for EntryPointer<K, V> {}
-
-impl<K, V> Clone for EntryPointer<K, V> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<K, V> Copy for CursorFrame<K, V> {}
-
-impl<K, V> Clone for CursorFrame<K, V> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
+// Only internal nodes need a frame. Each frame records the edge leading
+// to the active leaf; its two adjacent separators still belong to the
+// parent. A leaf run is a *logical* half-open slot interval, not a slice:
+// values from earlier calls may still be exclusively borrowed, even for ZSTs.
 struct Cursor<K, V> {
-    frames: [MaybeUninit<CursorFrame<K, V>>; MAX_DEPTH],
+    parents: [MaybeUninit<NodePtr<K, V>>; MAX_HEIGHT],
+    edges: [u8; MAX_HEIGHT],
     depth: usize,
-    reverse: bool,
     leaf: Option<NodePtr<K, V>>,
-    leaf_index: usize,
+    lo: usize,
+    hi: usize,
 }
 
 impl<K, V> Copy for Cursor<K, V> {}
@@ -61,275 +48,191 @@ impl<K, V> Clone for Cursor<K, V> {
 }
 
 impl<K, V> Cursor<K, V> {
-    fn new(root: Option<NodePtr<K, V>>, reverse: bool) -> Self {
-        let mut cursor = Self {
-            frames: [MaybeUninit::uninit(); MAX_DEPTH],
+    fn empty() -> Self {
+        Self {
+            parents: [MaybeUninit::uninit(); MAX_HEIGHT],
+            edges: [0; MAX_HEIGHT],
             depth: 0,
-            reverse,
             leaf: None,
-            leaf_index: 0,
-        };
-        if let Some(root) = root {
-            let state = if reverse && root.is_leaf() {
-                root.len()
-            } else {
-                0
-            };
-            let _ = cursor.push(root, state);
+            lo: 0,
+            hi: 0,
+        }
+    }
+
+    fn edge<const BACK: bool>(root: Option<NodePtr<K, V>>) -> Self {
+        let mut cursor = Self::empty();
+        if let Some(node) = root {
+            cursor.descend::<BACK>(node);
         }
         cursor
     }
 
-    fn push(&mut self, node: NodePtr<K, V>, state: usize) -> bool {
-        let Some(slot) = self.frames.get_mut(self.depth) else {
-            self.depth = 0;
-            return false;
-        };
-        slot.write(CursorFrame { node, state });
+    fn push(&mut self, node: NodePtr<K, V>, child: usize) {
+        // Every pushed edge decreases the remaining height. Even the
+        // sparsest tree representable by usize has at most MAX_HEIGHT edges.
+        self.parents[self.depth].write(node);
+        self.edges[self.depth] = child as u8;
         self.depth += 1;
-        if node.is_leaf() {
-            self.leaf = Some(node);
-            self.leaf_index = state;
+    }
+
+    fn descend<const BACK: bool>(&mut self, mut node: NodePtr<K, V>) {
+        while !node.is_leaf() {
+            let index = if BACK { node.len() } else { 0 };
+            self.push(node, index);
+            node = node
+                .child(index)
+                .expect("internal node has an extreme child");
         }
-        true
+        self.leaf = Some(node);
+        self.lo = 0;
+        self.hi = node.len();
     }
 
-    fn top(&self) -> Option<CursorFrame<K, V>> {
-        let index = self.depth.checked_sub(1)?;
-        let frame = self.frames.get(index)?;
-        // SAFETY: Every frame below `depth` was initialized by `push` and has not been popped.
-        Some(unsafe { *frame.assume_init_ref() })
-    }
-
-    fn set_top_state(&mut self, state: usize) -> bool {
-        let Some(index) = self.depth.checked_sub(1) else {
-            return false;
-        };
-        let Some(frame) = self.frames.get_mut(index) else {
-            return false;
-        };
-        // SAFETY: The top frame is initialized while its index is below `depth`.
-        unsafe { frame.assume_init_mut().state = state };
-        true
-    }
-
-    fn pop(&mut self) {
-        if let Some(index) = self.depth.checked_sub(1) {
-            if let Some(frame) = self.frames.get(index) {
-                // SAFETY: The top frame is initialized while its index is below the old depth.
-                let frame = unsafe { frame.assume_init_ref() };
-                if self.leaf.is_some_and(|leaf| leaf.ptr_eq(frame.node)) {
-                    self.leaf = None;
-                }
-            }
-            self.depth = index;
-        }
+    fn parent(&self, level: usize) -> NodePtr<K, V> {
+        debug_assert!(level < self.depth);
+        // SAFETY: push initialized all parent pointers below depth.
+        unsafe { self.parents[level].assume_init() }
     }
 
     fn root(&self) -> Option<NodePtr<K, V>> {
         if self.depth == 0 {
-            return None;
+            return self.leaf;
         }
-        let frame = self.frames.first()?;
-        // SAFETY: A nonzero cursor depth means the root frame was initialized by `push`.
-        Some(unsafe { frame.assume_init_ref().node })
+        Some(self.parent(0))
     }
 
-    fn next_pointer(&mut self) -> Option<EntryPointer<K, V>> {
-        loop {
-            if let Some(node) = self.leaf {
-                if self.reverse {
-                    if self.leaf_index > 0 {
-                        self.leaf_index -= 1;
-                        return Some(EntryPointer {
-                            node,
-                            index: self.leaf_index,
-                        });
-                    }
-                } else if self.leaf_index < node.len() {
-                    let index = self.leaf_index;
-                    self.leaf_index += 1;
-                    return Some(EntryPointer { node, index });
-                }
-                self.leaf = None;
-                self.pop();
+    // Called only when the leaf run is exhausted or skipped. Move to
+    // the adjacent leaf and return the unique real K/V between the two.
+    fn separator<const BACK: bool>(&mut self) -> Option<EntryPointer<K, V>> {
+        while self.depth != 0 {
+            let level = self.depth - 1;
+            let node = self.parent(level);
+            let edge = self.edges[level] as usize;
+            let at_edge = if BACK { edge == 0 } else { edge == node.len() };
+            if at_edge {
+                self.depth -= 1;
                 continue;
             }
-            let frame = self.top()?;
-            let len = frame.node.len();
-            if frame.node.is_leaf() {
-                self.leaf = Some(frame.node);
-                self.leaf_index = frame.state;
-                continue;
-            }
-            let event_count = len.saturating_mul(2);
-            if frame.state > event_count {
-                self.pop();
-                continue;
-            }
-            let event = frame.state;
-            let _ = self.set_top_state(event + 1);
-            if event % 2 == 0 {
-                let child_index = if self.reverse {
-                    len.saturating_sub(event / 2)
-                } else {
-                    event / 2
-                };
-                if let Some(child) = frame.node.child(child_index)
-                    && !self.push(
-                        child,
-                        if self.reverse && child.is_leaf() {
-                            child.len()
-                        } else {
-                            0
-                        },
-                    )
-                {
-                    return None;
-                }
+            let (index, next) = if BACK {
+                (edge - 1, edge - 1)
             } else {
-                let index = if self.reverse {
-                    len.saturating_sub(event / 2).saturating_sub(1)
-                } else {
-                    event / 2
-                };
-                return Some(EntryPointer {
-                    node: frame.node,
-                    index,
-                });
-            }
-        }
-    }
-
-    fn lower_bound<Q>(node: NodePtr<K, V>, query: &Q) -> usize
-    where
-        K: Borrow<Q>,
-        Q: Ord + ?Sized,
-    {
-        let keys = node.keys_pointer();
-        let mut low = 0;
-        let mut high = node.len();
-        while low < high {
-            let middle = low + (high - low) / 2;
-            // SAFETY: `middle` is below the initialized key prefix returned by `node.len()`.
-            let key = unsafe { &*keys.wrapping_add(middle) };
-            if key.borrow().cmp(query) == Ordering::Less {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
-    }
-
-    fn upper_bound<Q>(node: NodePtr<K, V>, query: &Q) -> usize
-    where
-        K: Borrow<Q>,
-        Q: Ord + ?Sized,
-    {
-        let keys = node.keys_pointer();
-        let mut low = 0;
-        let mut high = node.len();
-        while low < high {
-            let middle = low + (high - low) / 2;
-            // SAFETY: `middle` is below the initialized key prefix returned by `node.len()`.
-            let key = unsafe { &*keys.wrapping_add(middle) };
-            if key.borrow().cmp(query) == Ordering::Greater {
-                high = middle;
-            } else {
-                low = middle + 1;
-            }
-        }
-        low
-    }
-
-    // Compare the two in-order gaps before advancing either cursor. At a shared
-    // ancestor the pending forward event is 2*i+1, the reverse one 2*(len-i)+1.
-    // This keeps the mutable traversal boundary structural, not dependent on calls
-    // to user comparison code after the two seeks.
-    fn before_reverse_gap(&self, back: &Self) -> bool {
-        for depth in 0..self.depth.min(back.depth) {
-            // SAFETY: Both seeks initialized every frame below their depths.
-            let (left, right) = unsafe {
-                (
-                    self.frames[depth].assume_init_ref(),
-                    back.frames[depth].assume_init_ref(),
-                )
+                (edge, edge + 1)
             };
-            if left.node.is_leaf() {
-                return self.leaf_index < back.leaf_index;
+            self.edges[level] = next as u8;
+            let child = node.child(next)?;
+            self.descend::<BACK>(child);
+            return Some(EntryPointer { node, index });
+        }
+        None
+    }
+
+    #[inline]
+    fn available(&self) -> usize {
+        self.hi - self.lo
+    }
+
+    #[inline]
+    fn take_slot<const BACK: bool>(&mut self, skip: usize) -> Option<EntryPointer<K, V>> {
+        debug_assert!(skip < self.available());
+        let index = if BACK {
+            self.hi -= skip + 1;
+            self.hi
+        } else {
+            let index = self.lo + skip;
+            self.lo = index + 1;
+            index
+        };
+        Some(EntryPointer {
+            node: self.leaf?,
+            index,
+        })
+    }
+
+    // Whole-map iterators know the exact remaining count, so crossing a
+    // leaf never needs to inspect the opposite cursor.
+    #[inline]
+    fn nth<const BACK: bool>(&mut self, mut skip: usize) -> Option<EntryPointer<K, V>> {
+        loop {
+            let available = self.available();
+            if skip < available {
+                return self.take_slot::<BACK>(skip);
             }
-            let left_child = left.state / 2;
-            let right_child = right.node.len() - right.state / 2;
-            if left_child != right_child {
-                return left_child < right_child;
+            let separator = self.separator::<BACK>()?;
+            skip -= available;
+            if skip == 0 {
+                return Some(separator);
+            }
+            skip -= 1;
+        }
+    }
+
+    fn seek<const BACK: bool, Q>(root: Option<NodePtr<K, V>>, bound: Bound<&Q>) -> Self
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let (query, upper) = match bound {
+            Bound::Included(query) => (query, BACK),
+            Bound::Excluded(query) => (query, !BACK),
+            Bound::Unbounded => return Self::edge::<BACK>(root),
+        };
+        let mut cursor = Self::empty();
+        let Some(mut node) = root else { return cursor };
+        loop {
+            let keys = node.keys_pointer();
+            let mut low = 0;
+            let mut high = node.len();
+            while low < high {
+                let middle = low + (high - low) / 2;
+                // SAFETY: middle is within this node's initialized prefix.
+                // Both seeks finish before the range can yield any values.
+                let key = unsafe { &*keys.wrapping_add(middle) };
+                let ordering = key.borrow().cmp(query);
+                if ordering == Ordering::Less || (upper && ordering == Ordering::Equal) {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            if node.is_leaf() {
+                cursor.leaf = Some(node);
+                cursor.lo = if BACK { 0 } else { low };
+                cursor.hi = if BACK { low } else { node.len() };
+                return cursor;
+            }
+            cursor.push(node, low);
+            node = node.child(low).expect("internal node has all child edges");
+        }
+    }
+
+    // Adjacent leaves share precisely one separator. Above their common
+    // ancestor the paths agree; below it each follows the inward extreme.
+    fn adjacent(&self, other: &Self) -> bool {
+        for level in (0..self.depth.min(other.depth)).rev() {
+            let parent = self.parent(level);
+            let left = self.edges[level] as usize;
+            let right = other.edges[level] as usize;
+            if parent.ptr_eq(other.parent(level)) {
+                return left + 1 == right;
+            }
+            if left != parent.len() || right != 0 {
+                return false;
             }
         }
         false
     }
 
-    fn seek_forward<Q>(root: Option<NodePtr<K, V>>, bound: Bound<&Q>) -> Self
-    where
-        K: Borrow<Q>,
-        Q: Ord + ?Sized,
-    {
-        let mut cursor = Self::new(None, false);
-        let Some(mut node) = root else {
-            return cursor;
-        };
-        loop {
-            let index = match bound {
-                Bound::Included(query) => Self::lower_bound(node, query),
-                Bound::Excluded(query) => Self::upper_bound(node, query),
-                Bound::Unbounded => 0,
-            };
-            if node.is_leaf() {
-                let _ = cursor.push(node, index);
-                return cursor;
+    // Even an inconsistent Ord cannot cause a mutable range to walk past
+    // itself. Compare structural gaps, not keys or payload addresses.
+    fn before(&self, other: &Self) -> bool {
+        for level in 0..self.depth.min(other.depth) {
+            let a = self.edges[level];
+            let b = other.edges[level];
+            if a != b {
+                return a < b;
             }
-            let state = index.saturating_mul(2).saturating_add(1);
-            if !cursor.push(node, state) {
-                return Self::new(None, false);
-            }
-            let Some(child) = node.child(index) else {
-                return Self::new(None, false);
-            };
-            node = child;
         }
-    }
-
-    fn seek_reverse<Q>(root: Option<NodePtr<K, V>>, bound: Bound<&Q>) -> Self
-    where
-        K: Borrow<Q>,
-        Q: Ord + ?Sized,
-    {
-        let mut cursor = Self::new(None, true);
-        let Some(mut node) = root else {
-            return cursor;
-        };
-        loop {
-            let index = match bound {
-                Bound::Included(query) => Self::upper_bound(node, query),
-                Bound::Excluded(query) => Self::lower_bound(node, query),
-                Bound::Unbounded => node.len(),
-            };
-            if node.is_leaf() {
-                let _ = cursor.push(node, index);
-                return cursor;
-            }
-            let state = node
-                .len()
-                .saturating_sub(index)
-                .saturating_mul(2)
-                .saturating_add(1);
-            if !cursor.push(node, state) {
-                return Self::new(None, true);
-            }
-            let Some(child) = node.child(index) else {
-                return Self::new(None, true);
-            };
-            node = child;
-        }
+        self.lo < other.hi
     }
 }
 
@@ -344,7 +247,7 @@ pub struct Iter<'a, K, V> {
 impl<'a, K, V> Iter<'a, K, V> {
     pub(crate) fn new(root: Option<NodePtr<K, V>>, len: usize) -> Self {
         Self {
-            front: Cursor::new(root, false),
+            front: Cursor::edge::<false>(root),
             back: None,
             remaining: len,
             marker: PhantomData,
@@ -365,13 +268,19 @@ impl<'a, K, V> Iter<'a, K, V> {
 impl<'a, K, V> Iterator for Iter<'a, K, V> {
     type Item = (&'a K, &'a V);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.remaining == 0 {
+        self.nth(0)
+    }
+
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if n >= self.remaining {
+            self.remaining = 0;
             return None;
         }
-        let pointer = self.front.next_pointer()?;
-        self.remaining -= 1;
-        Some(Self::item(pointer))
+        self.remaining -= n + 1;
+        self.front.nth::<false>(n).map(Self::item)
     }
 
     fn count(self) -> usize {
@@ -388,16 +297,22 @@ impl<'a, K, V> Iterator for Iter<'a, K, V> {
 }
 
 impl<K, V> DoubleEndedIterator for Iter<'_, K, V> {
+    #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        if self.remaining == 0 {
+        self.nth_back(0)
+    }
+
+    #[inline]
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        if n >= self.remaining {
+            self.remaining = 0;
             return None;
         }
-        if self.back.is_none() {
-            self.back = Some(Cursor::new(self.front.root(), true));
-        }
-        let pointer = self.back.as_mut()?.next_pointer()?;
-        self.remaining -= 1;
-        Some(Iter::item(pointer))
+        self.remaining -= n + 1;
+        let back = self
+            .back
+            .get_or_insert_with(|| Cursor::edge::<true>(self.front.root()));
+        back.nth::<true>(n).map(Self::item)
     }
 }
 
@@ -416,7 +331,7 @@ pub struct IterMut<'a, K, V> {
 impl<'a, K, V> IterMut<'a, K, V> {
     pub(crate) fn new(root: Option<NodePtr<K, V>>, len: usize) -> Self {
         Self {
-            front: Cursor::new(root, false),
+            front: Cursor::edge::<false>(root),
             back: None,
             remaining: len,
             marker: PhantomData,
@@ -438,13 +353,19 @@ impl<'a, K, V> IterMut<'a, K, V> {
 impl<'a, K, V> Iterator for IterMut<'a, K, V> {
     type Item = (&'a K, &'a mut V);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.remaining == 0 {
+        self.nth(0)
+    }
+
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if n >= self.remaining {
+            self.remaining = 0;
             return None;
         }
-        let pointer = self.front.next_pointer()?;
-        self.remaining -= 1;
-        Some(Self::item(pointer))
+        self.remaining -= n + 1;
+        self.front.nth::<false>(n).map(Self::item)
     }
 
     fn count(self) -> usize {
@@ -461,16 +382,22 @@ impl<'a, K, V> Iterator for IterMut<'a, K, V> {
 }
 
 impl<K, V> DoubleEndedIterator for IterMut<'_, K, V> {
+    #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        if self.remaining == 0 {
+        self.nth_back(0)
+    }
+
+    #[inline]
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        if n >= self.remaining {
+            self.remaining = 0;
             return None;
         }
-        if self.back.is_none() {
-            self.back = Some(Cursor::new(self.front.root(), true));
-        }
-        let pointer = self.back.as_mut()?.next_pointer()?;
-        self.remaining -= 1;
-        Some(IterMut::item(pointer))
+        self.remaining -= n + 1;
+        let back = self
+            .back
+            .get_or_insert_with(|| Cursor::edge::<true>(self.front.root()));
+        back.nth::<true>(n).map(Self::item)
     }
 }
 
@@ -492,14 +419,12 @@ impl<K, V> Clone for Iter<'_, K, V> {
 struct RangeState<K, V> {
     front: Cursor<K, V>,
     back: Cursor<K, V>,
-    front_item: Option<EntryPointer<K, V>>,
-    back_item: Option<EntryPointer<K, V>>,
-    remaining: usize,
-    finished: bool,
+    // Once the cursors meet, only front owns the residual leaf interval.
+    joined: bool,
 }
 
 impl<K, V> RangeState<K, V> {
-    fn new<Q, R>(root: Option<NodePtr<K, V>>, len: usize, bounds: R) -> Result<Self, RangeError>
+    fn new<Q, R>(root: Option<NodePtr<K, V>>, bounds: R) -> Result<Self, RangeError>
     where
         K: Borrow<Q>,
         Q: Ord + ?Sized,
@@ -526,82 +451,68 @@ impl<K, V> RangeState<K, V> {
                 Ordering::Less | Ordering::Equal => {}
             }
         }
-        let mut front = Cursor::seek_forward(root, start);
-        let mut back = Cursor::seek_reverse(root, end);
-        let finished = len == 0 || !front.before_reverse_gap(&back);
-        let front_item = front.next_pointer();
-        let back_item = back.next_pointer();
-        Ok(Self {
+        let front = Cursor::seek::<false, _>(root, start);
+        let back = Cursor::seek::<true, _>(root, end);
+        let mut state = Self {
             front,
             back,
-            front_item,
-            back_item,
-            remaining: len,
-            finished,
-        })
+            joined: false,
+        };
+        if !state.front.before(&state.back) {
+            state.front.hi = state.front.lo;
+            state.joined = true;
+        } else {
+            state.join_if_same_leaf();
+        }
+        Ok(state)
     }
 
-    fn endpoints_meet(&self) -> bool {
-        match (self.front_item, self.back_item) {
-            (Some(front), Some(back)) => front.node.ptr_eq(back.node) && front.index == back.index,
-            _ => false,
+    #[inline]
+    fn join_if_same_leaf(&mut self) {
+        if let (Some(left), Some(right)) = (self.front.leaf, self.back.leaf)
+            && left.ptr_eq(right)
+        {
+            self.front.hi = self.back.hi;
+            self.joined = true;
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        if self.finished || self.remaining == 0 {
-            return (0, Some(0));
-        }
-        if self.endpoints_meet() {
-            return (1, Some(1));
-        }
-        if let (Some(front), Some(back)) = (self.front_item, self.back_item)
-            && front.node.is_leaf()
-            && front.node.ptr_eq(back.node)
-            && front.index < back.index
-        {
-            let len = back.index - front.index + 1;
+        if self.joined {
+            let len = self.front.available();
             return (len, Some(len));
         }
-        (2, None)
+        // Different leaves have at least one separator between them.
+        let lower = self.front.available() + self.back.available() + 1;
+        (lower, self.front.adjacent(&self.back).then_some(lower))
     }
 
-    fn next(&mut self) -> Option<EntryPointer<K, V>> {
-        if self.finished || self.remaining == 0 {
-            return None;
-        }
-        let endpoints_meet = self.endpoints_meet();
-        let pointer = self.front_item.take()?;
-        if endpoints_meet {
-            self.back_item = None;
-            self.finished = true;
-        } else {
-            self.front_item = self.front.next_pointer();
-            if self.front_item.is_none() {
-                self.finished = true;
+    #[inline]
+    fn nth<const BACK: bool>(&mut self, mut skip: usize) -> Option<EntryPointer<K, V>> {
+        loop {
+            let active = if BACK && !self.joined {
+                &mut self.back
+            } else {
+                &mut self.front
+            };
+            let available = active.available();
+            if skip < available {
+                return active.take_slot::<BACK>(skip);
             }
-        }
-        self.remaining -= 1;
-        Some(pointer)
-    }
-
-    fn next_back(&mut self) -> Option<EntryPointer<K, V>> {
-        if self.finished || self.remaining == 0 {
-            return None;
-        }
-        let endpoints_meet = self.endpoints_meet();
-        let pointer = self.back_item.take()?;
-        if endpoints_meet {
-            self.front_item = None;
-            self.finished = true;
-        } else {
-            self.back_item = self.back.next_pointer();
-            if self.back_item.is_none() {
-                self.finished = true;
+            if self.joined {
+                active.lo = active.hi;
+                return None;
             }
+            // Distinct leaves imply a separator. Crossing it can only
+            // approach the other endpoint, never step over its leaf.
+            let separator = active.separator::<BACK>()?;
+            self.join_if_same_leaf();
+            skip -= available;
+            if skip == 0 {
+                return Some(separator);
+            }
+            skip -= 1;
         }
-        self.remaining -= 1;
-        Some(pointer)
     }
 }
 
@@ -618,10 +529,7 @@ impl<K, V> Clone for Range<'_, K, V> {
             state: RangeState {
                 front: state.front,
                 back: state.back,
-                front_item: state.front_item,
-                back_item: state.back_item,
-                remaining: state.remaining,
-                finished: state.finished,
+                joined: state.joined,
             },
             marker: PhantomData,
         }
@@ -657,18 +565,14 @@ pub struct RangeMut<'a, K, V> {
 }
 
 impl<'a, K, V> Range<'a, K, V> {
-    pub(crate) fn new<Q, R>(
-        root: Option<NodePtr<K, V>>,
-        len: usize,
-        bounds: R,
-    ) -> Result<Self, RangeError>
+    pub(crate) fn new<Q, R>(root: Option<NodePtr<K, V>>, bounds: R) -> Result<Self, RangeError>
     where
         K: Borrow<Q>,
         Q: Ord + ?Sized,
         R: RangeBounds<Q>,
     {
         Ok(Self {
-            state: RangeState::new(root, len, bounds)?,
+            state: RangeState::new(root, bounds)?,
             marker: PhantomData,
         })
     }
@@ -677,8 +581,14 @@ impl<'a, K, V> Range<'a, K, V> {
 impl<'a, K, V> Iterator for Range<'a, K, V> {
     type Item = (&'a K, &'a V);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.state.next().map(Iter::item)
+        self.nth(0)
+    }
+
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.state.nth::<false>(n).map(Iter::item)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -691,26 +601,28 @@ impl<'a, K, V> Iterator for Range<'a, K, V> {
 }
 
 impl<K, V> DoubleEndedIterator for Range<'_, K, V> {
+    #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.state.next_back().map(Iter::item)
+        self.nth_back(0)
+    }
+
+    #[inline]
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        self.state.nth::<true>(n).map(Iter::item)
     }
 }
 
 impl<K, V> FusedIterator for Range<'_, K, V> {}
 
 impl<'a, K, V> RangeMut<'a, K, V> {
-    pub(crate) fn new<Q, R>(
-        root: Option<NodePtr<K, V>>,
-        len: usize,
-        bounds: R,
-    ) -> Result<Self, RangeError>
+    pub(crate) fn new<Q, R>(root: Option<NodePtr<K, V>>, bounds: R) -> Result<Self, RangeError>
     where
         K: Borrow<Q>,
         Q: Ord + ?Sized,
         R: RangeBounds<Q>,
     {
         Ok(Self {
-            state: RangeState::new(root, len, bounds)?,
+            state: RangeState::new(root, bounds)?,
             marker: PhantomData,
         })
     }
@@ -719,8 +631,14 @@ impl<'a, K, V> RangeMut<'a, K, V> {
 impl<'a, K, V> Iterator for RangeMut<'a, K, V> {
     type Item = (&'a K, &'a mut V);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.state.next().map(IterMut::item)
+        self.nth(0)
+    }
+
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.state.nth::<false>(n).map(IterMut::item)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -733,8 +651,14 @@ impl<'a, K, V> Iterator for RangeMut<'a, K, V> {
 }
 
 impl<K, V> DoubleEndedIterator for RangeMut<'_, K, V> {
+    #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.state.next_back().map(IterMut::item)
+        self.nth_back(0)
+    }
+
+    #[inline]
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        self.state.nth::<true>(n).map(IterMut::item)
     }
 }
 

@@ -5,8 +5,8 @@ use allocx_core::{Release, ReserveError};
 use crate::{
     map::TreeInsertError,
     node::NodePtr,
-    ops::{InsertionLocation, TreeEditor},
-    search::{SearchPath, SearchResult, TreeSearch},
+    ops::{InsertionLocation, Location, TreeEditor},
+    search::SearchPath,
 };
 
 /// An entry lookup failure that returns the key and capacity error.
@@ -58,6 +58,7 @@ pub struct VacantEntry<'a, K, V, A: Release> {
     editor: TreeEditor<'a, K, V, A>,
     key: K,
     location: InsertionLocation<K, V>,
+    path: SearchPath<K, V>,
 }
 
 /// A fallible entry lookup with a cached vacant search path.
@@ -68,49 +69,32 @@ pub enum Entry<'a, K, V, A: Release> {
     Vacant(VacantEntry<'a, K, V, A>),
 }
 
-pub(crate) enum PreparedEntry<'a, K, V, A: Release> {
-    Occupied {
-        unused_key: K,
-        location: OccupiedEntry<'a, K, V, A>,
-    },
-    Vacant(VacantEntry<'a, K, V, A>),
-}
-
-impl<'a, K, V, A: Release> PreparedEntry<'a, K, V, A> {
-    pub(crate) fn new(editor: TreeEditor<'a, K, V, A>, key: K) -> Result<Self, (ReserveError, K)>
+impl<'a, K, V, A: Release> Entry<'a, K, V, A> {
+    pub(crate) fn new(editor: TreeEditor<'a, K, V, A>, key: K) -> Result<Self, TryEntryError<K>>
     where
         K: Ord,
     {
-        let vacant = match TreeSearch::search(editor.root(), &key) {
-            SearchResult::Found { node, index, path } => {
-                return Ok(Self::Occupied {
-                    unused_key: key,
-                    location: OccupiedEntry {
-                        editor,
-                        node,
-                        index,
-                        path,
-                    },
-                });
+        let mut path = SearchPath::new();
+        match editor.locate(&key, &mut path) {
+            Ok(Location::Occupied { node, index }) => {
+                drop(key);
+                Ok(Self::Occupied(OccupiedEntry {
+                    editor,
+                    node,
+                    index,
+                    path,
+                }))
             }
-            SearchResult::Empty => editor.prepare_vacant(None, 0, SearchPath::new()),
-            SearchResult::Vacant { node, index, path } => {
-                editor.prepare_vacant(Some(node), index, path)
-            }
-            SearchResult::Corrupt => Err(ReserveError::CapacityOverflow),
-        };
-        match vacant {
-            Ok(location) => Ok(Self::Vacant(VacantEntry {
+            Ok(Location::Vacant(location)) => Ok(Self::Vacant(VacantEntry {
                 editor,
                 key,
                 location,
+                path,
             })),
-            Err(error) => Err((error, key)),
+            Err(error) => Err(TryEntryError::new(error, key)),
         }
     }
-}
 
-impl<'a, K, V, A: Release> Entry<'a, K, V, A> {
     /// Returns the stored or prospective key associated with this entry.
     pub fn key(&self) -> &K {
         match self {
@@ -194,7 +178,7 @@ impl<'a, K, V, A: Release> OccupiedEntry<'a, K, V, A> {
     /// Removes and returns the stored key and value.
     pub fn remove_entry(mut self) -> (K, V) {
         self.editor
-            .remove_at(self.node, self.index, self.path, None)
+            .remove_at(self.node, self.index, &mut self.path, None)
             .expect("an occupied entry retains its initialized slot and a bounded predecessor path")
     }
 
@@ -218,8 +202,9 @@ impl<'a, K, V, A: Release> VacantEntry<'a, K, V, A> {
     }
 
     /// Inserts the value, returning allocation failure with both inputs.
-    pub fn try_insert(self, value: V) -> Result<&'a mut V, TreeInsertError<K, V>> {
-        self.editor.insert_vacant(self.location, self.key, value)
+    pub fn try_insert(mut self, value: V) -> Result<&'a mut V, TreeInsertError<K, V>> {
+        self.editor
+            .insert_vacant(self.location, &mut self.path, self.key, value)
     }
 
     /// Inserts the value, panicking if the allocator cannot provide required nodes.

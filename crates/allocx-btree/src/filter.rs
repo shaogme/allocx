@@ -117,14 +117,14 @@ impl<'a, K, V, A: Release> Filter<'a, K, V, A> {
                 continue;
             }
             let internal = !node.is_leaf();
-            let path = replace(&mut self.path, SearchPath::new());
             let mut gap = Resume {
                 positions: [0; MAX_HEIGHT + 1],
             };
             self.node = None;
             let pair = self
                 .editor
-                .remove_at(node, self.index, path, Some(&mut gap))?;
+                .remove_at(node, self.index, &mut self.path, Some(&mut gap))?;
+            self.path.clear();
             if remaining > 0 {
                 self.descend(&gap);
                 if internal {
