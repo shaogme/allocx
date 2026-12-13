@@ -17,7 +17,7 @@ use allocx::{
     core::{AllocError, AllocRequest, Allocate, Release},
     quota::{Quota, QuotaLimits, ShardedQuota, Watermarks},
     stats::{AtomicStats, PeakMode, Stats},
-    sync::{Mutex, SpinLock},
+    sync::{AllocMutex, SpinLock},
 };
 
 #[cfg(all(feature = "thread-cache", not(target_arch = "x86")))]
@@ -263,7 +263,7 @@ impl Trial {
         match index {
             0 => self.measure("cache", |_| cache),
             1 => {
-                let a = Mutex::new(Stats::new(Quota::new(cache, limits)));
+                let a = AllocMutex::new(Stats::new(Quota::new(cache, limits)));
                 self.measure("cache-mutex", |_| &a);
             }
             _ => {
@@ -286,7 +286,7 @@ impl Trial {
                 self.measure("spin", |_| &a);
             }
             2 => {
-                let a = Mutex::new(Stats::new(Quota::new(Heap, limits)));
+                let a = AllocMutex::new(Stats::new(Quota::new(Heap, limits)));
                 self.measure("mutex", |_| &a);
             }
             3 | 4 => {

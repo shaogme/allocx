@@ -12,7 +12,7 @@ consumers are sound only when every implementation it uses fulfills its obligati
 | C2 | A successful allocation returns a non-null, aligned, provenance-valid pointer covering every requested byte for its full live interval. |
 | C3 | Distinct live allocations in one domain do not overlap, and a live block has one owner. |
 | C4 | Allocation and resize failure preserve prior live blocks and do not leave a new live block ownerless. |
-| C5 | Release and resize use the same allocation domain and exact original request, with unique ownership and no live references or access. |
+| C5 | Release and resize use the same stable allocation domain and exact current request, with unique ownership and no live references or access. |
 | C6 | A live block is released once. Release does not unwind, allocate, or invalidate another live block. |
 | C7 | Uninitialized bytes are not read or exposed as initialized values; references obey Rust aliasing and lifetime rules. |
 | C8 | Successful resize preserves every caller-described byte range as a simultaneous mapping; failed resize leaves the old allocation, request, contents, and owner intact. |
@@ -33,6 +33,22 @@ An `Allocate` implementation owns the postconditions of successful pointers and 
 atomicity of `Err`. A `Release` caller supplies the exact request and proves unique ownership;
 implementations preserve their allocation-domain identity through wrappers and handle moves.
 Logical release does not imply returning physical pages to the operating system.
+
+C5 includes endpoint stability across **all** safe operations through shared aliases.
+A mutable guard that can replace an allocator is incompatible with forwarding allocation
+traits on that lock. A common upstream, equal configuration, a clone, matching vtables,
+or an error-code namespace is not a domain proof. `Domain` anchors the final policy
+stack. Only its sealed borrowed handles (including references and `dyn DomainMember`)
+can establish `SameDomain` using a live, nonzero-sized stamp. Two separately constructed
+anchors are deliberately distinct even over the same endpoint.
+
+Owner transfer must check the actual destination and source handles while exclusively
+borrowing both owners. Preserve the unique provenance-carrying pointer, complete current
+request, initialization and per-type invariants. Commit without unwinding. The receiving
+owner continues to borrow the anchor and alone releases or resizes the block. Success
+of resize establishes a **new** current request even at the original address. Neither
+proof nor address can authorize access after logical release. Forgetting a handle or
+container is not release and cannot justify reset.
 
 `Release::try_resize` accepts explicit `ResizeRange` mappings for initialized values. The default
 helper validates checked endpoints, request bounds, and pairwise source/destination non-overlap,

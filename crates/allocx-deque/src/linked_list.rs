@@ -1,19 +1,91 @@
 use core::{
     alloc::Layout,
+    error::Error,
+    fmt::{self, Display, Formatter},
     iter::FusedIterator,
     marker::PhantomData,
+    ops::Range,
     ptr::{NonNull, drop_in_place, read},
 };
 
 use allocx_core::{
-    AllocRequest, AllocatorAware, BlockGuard, NewIn, PushError, Release, ReserveError, TryClone,
-    TryCloneIn, TryPushBack, TryPushFront,
+    AllocRequest, AllocatorAware, BlockGuard, DomainMember, NewIn, PushError, Release,
+    ReserveError, SameDomain, TryClone, TryCloneIn, TryPushBack, TryPushFront, prove_same_domain,
+};
+
+#[cfg(test)]
+use {
+    allocx_arena::Arena,
+    allocx_buffer::BufferSource,
+    allocx_core::Domain,
+    allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig, TracingAllocator},
+    std::{mem::MaybeUninit, vec, vec::Vec},
 };
 
 struct Node<T> {
     prev: Option<NonNull<Node<T>>>,
     next: Option<NonNull<Node<T>>>,
     value: T,
+}
+
+/// Why a cross-list node transfer was rejected. Both lists remain unchanged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransferError {
+    /// The insertion gap is beyond the destination length.
+    DestinationOutOfBounds,
+    /// The source range is reversed or extends beyond the list.
+    InvalidSourceRange,
+    /// The combined length would not fit in a `usize`.
+    CapacityOverflow,
+    /// The exact node allocation requests do not match.
+    RequestMismatch,
+    /// The two allocator handles were not borrowed from the same anchor.
+    DomainUnproven,
+}
+
+type Link<T> = Option<NonNull<Node<T>>>;
+
+struct Header<'a, A> {
+    allocator: &'a A,
+    request: AllocRequest,
+    len: usize,
+}
+
+struct Checked<'a, A, B> {
+    _proof: SameDomain<'a, A, B>,
+    dst_len: usize,
+    src_len: usize,
+}
+
+struct Ends<'a, T> {
+    head: &'a mut Link<T>,
+    tail: &'a mut Link<T>,
+    len: &'a mut usize,
+}
+
+struct Gap<T> {
+    left: Link<T>,
+    right: Link<T>,
+}
+
+struct Transfer<'a, T, A, B> {
+    checked: Checked<'a, A, B>,
+    src: Ends<'a, T>,
+    dst: Ends<'a, T>,
+    close: Gap<T>,
+    insert: Gap<T>,
+    first: NonNull<Node<T>>,
+    last: NonNull<Node<T>>,
+}
+
+// The counters are absent in production. All transfer-specific node
+// accesses go through this one boundary, including traversal.
+#[derive(Default)]
+struct LinkAccess {
+    #[cfg(test)]
+    reads: usize,
+    #[cfg(test)]
+    writes: usize,
 }
 
 struct NodeReleaseGuard<'a, A: Release> {
@@ -45,6 +117,257 @@ pub struct LinkedListIterMut<'a, T, A: Release> {
     back: Option<NonNull<Node<T>>>,
     remaining: usize,
     marker: PhantomData<&'a mut LinkedList<T, A>>,
+}
+
+impl Display for TransferError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::DestinationOutOfBounds => "destination gap out of bounds",
+            Self::InvalidSourceRange => "invalid source range",
+            Self::CapacityOverflow => "linked list length overflow",
+            Self::RequestMismatch => "node allocation requests differ",
+            Self::DomainUnproven => "shared allocation domain not proven",
+        })
+    }
+}
+
+impl Error for TransferError {}
+
+impl<'a, A: DomainMember> Header<'a, A> {
+    // Deliberately has no node pointers, allocator callbacks or mutable state.
+    fn check<B: DomainMember>(
+        self,
+        at: usize,
+        src: Header<'a, B>,
+        range: &Range<usize>,
+    ) -> Result<Option<Checked<'a, A, B>>, TransferError> {
+        if at > self.len {
+            return Err(TransferError::DestinationOutOfBounds);
+        }
+        if range.start > range.end || range.end > src.len {
+            return Err(TransferError::InvalidSourceRange);
+        }
+        let count = range.end - range.start;
+        if count == 0 {
+            return Ok(None);
+        }
+        let dst_len = self
+            .len
+            .checked_add(count)
+            .ok_or(TransferError::CapacityOverflow)?;
+        let src_len = src.len - count;
+        if self.request != src.request {
+            return Err(TransferError::RequestMismatch);
+        }
+        let proof = prove_same_domain(self.allocator, src.allocator)
+            .ok_or(TransferError::DomainUnproven)?;
+        Ok(Some(Checked {
+            _proof: proof,
+            dst_len,
+            src_len,
+        }))
+    }
+}
+
+impl LinkAccess {
+    unsafe fn step<T>(&mut self, node: NonNull<Node<T>>, backwards: bool) -> Link<T> {
+        #[cfg(test)]
+        {
+            self.reads = self.reads.saturating_add(1);
+        }
+        // SAFETY: The caller traverses only initialized links of a live,
+        // exclusively borrowed chain. No reference to a node or T escapes.
+        unsafe {
+            if backwards {
+                (*node.as_ptr()).prev
+            } else {
+                (*node.as_ptr()).next
+            }
+        }
+    }
+
+    unsafe fn connect<T>(&mut self, ends: &mut Ends<'_, T>, gap: Gap<T>) {
+        if let Some(left) = gap.left {
+            #[cfg(test)]
+            {
+                self.writes = self.writes.saturating_add(1);
+            }
+            // SAFETY: The caller owns both chains and selected the unique
+            // successor field on the left boundary before starting the commit.
+            unsafe { (*left.as_ptr()).next = gap.right };
+        } else {
+            *ends.head = gap.right;
+        }
+        if let Some(right) = gap.right {
+            #[cfg(test)]
+            {
+                self.writes = self.writes.saturating_add(1);
+            }
+            // SAFETY: As above, now for the distinct predecessor field.
+            unsafe { (*right.as_ptr()).prev = gap.left };
+        } else {
+            *ends.tail = gap.left;
+        }
+    }
+}
+
+impl<T> Ends<'_, T> {
+    fn gap(&self, at: usize, links: &mut LinkAccess) -> Gap<T> {
+        if at == 0 {
+            return Gap {
+                left: None,
+                right: *self.head,
+            };
+        }
+        if at == *self.len {
+            return Gap {
+                left: *self.tail,
+                right: None,
+            };
+        }
+        let backwards = at > *self.len - at;
+        let (mut cursor, steps) = if backwards {
+            (*self.tail, *self.len - at)
+        } else {
+            (*self.head, at)
+        };
+        let mut previous = None;
+        for _ in 0..steps {
+            let node = cursor.expect("validated interior gap");
+            previous = cursor;
+            // SAFETY: Bounds are checked against the length of this still
+            // intact list. Both cursors stay within its exclusive borrow.
+            cursor = unsafe { links.step(node, backwards) };
+        }
+        if backwards {
+            Gap {
+                left: cursor,
+                right: previous,
+            }
+        } else {
+            Gap {
+                left: previous,
+                right: cursor,
+            }
+        }
+    }
+}
+
+impl<T, A, B> Transfer<'_, T, A, B> {
+    fn commit(mut self, links: &mut LinkAccess) {
+        // SAFETY: Both owners remain exclusively borrowed. C3 makes their live
+        // nodes disjoint. The proof for their actual allocator fields and the
+        // exact requests remain fixed, so the destination can ultimately release
+        // the transferred nodes (C5). Reconnect the source, then join the two
+        // destination boundaries. For a singleton first == last but the writes
+        // are to distinct fields. No user code or fallible work after the cut.
+        unsafe {
+            links.connect(&mut self.src, self.close);
+            links.connect(
+                &mut self.dst,
+                Gap {
+                    left: self.insert.left,
+                    right: Some(self.first),
+                },
+            );
+            links.connect(
+                &mut self.dst,
+                Gap {
+                    left: Some(self.last),
+                    right: self.insert.right,
+                },
+            );
+        }
+        *self.src.len = self.checked.src_len;
+        *self.dst.len = self.checked.dst_len;
+    }
+}
+
+impl<T, A: DomainMember> LinkedList<T, A> {
+    /// Moves every source node to the back in O(1), leaving the source reusable.
+    ///
+    /// Nonempty transfers require handles borrowed from one [`Domain`](allocx_core::Domain).
+    /// Never allocates, clones or drops elements. On error both lists are unchanged.
+    pub fn try_append<B: DomainMember>(
+        &mut self,
+        src: &mut LinkedList<T, B>,
+    ) -> Result<(), TransferError> {
+        self.try_splice(self.len, src)
+    }
+
+    /// Moves the entire source before position `at` (the length means append).
+    ///
+    /// Only gap location requires traversal, from the closer end. The operation
+    /// has the same domain, failure and ownership semantics as [`Self::try_append`].
+    pub fn try_splice<B: DomainMember>(
+        &mut self,
+        at: usize,
+        src: &mut LinkedList<T, B>,
+    ) -> Result<(), TransferError> {
+        self.try_splice_range(at, src, 0..src.len)
+    }
+
+    /// Moves the source's half-open `range` to the destination gap `at`.
+    ///
+    /// Validates the destination, then the source. A valid empty range is a
+    /// no-op even for different roots. Otherwise checks length overflow, exact
+    /// node request and common domain before reading links. Failure preserves
+    /// both chains. Each boundary is located from the nearer end; rewiring
+    /// uses O(1) time and space without touching payloads or invoking allocators.
+    pub fn try_splice_range<B: DomainMember>(
+        &mut self,
+        at: usize,
+        src: &mut LinkedList<T, B>,
+        range: Range<usize>,
+    ) -> Result<(), TransferError> {
+        self.splice_counted(at, src, range, &mut LinkAccess::default())
+    }
+
+    fn split(&mut self) -> (Header<'_, A>, Ends<'_, T>) {
+        (
+            Header {
+                allocator: &self.allocator,
+                request: self.request,
+                len: self.len,
+            },
+            Ends {
+                head: &mut self.head,
+                tail: &mut self.tail,
+                len: &mut self.len,
+            },
+        )
+    }
+
+    fn splice_counted<B: DomainMember>(
+        &mut self,
+        at: usize,
+        src: &mut LinkedList<T, B>,
+        range: Range<usize>,
+        links: &mut LinkAccess,
+    ) -> Result<(), TransferError> {
+        let (dst_header, dst) = self.split();
+        let (src_header, src) = src.split();
+        let Some(checked) = dst_header.check(at, src_header, &range)? else {
+            return Ok(());
+        };
+        let start = src.gap(range.start, links);
+        let end = src.gap(range.end, links);
+        let insert = dst.gap(at, links);
+        Transfer {
+            checked,
+            src,
+            dst,
+            close: Gap {
+                left: start.left,
+                right: end.right,
+            },
+            insert,
+            first: start.right.expect("validated nonempty source range"),
+            last: end.left.expect("validated nonempty source range"),
+        }
+        .commit(links);
+        Ok(())
+    }
 }
 
 impl<'a, A: Release> NodeReleaseGuard<'a, A> {
@@ -455,3 +778,191 @@ unsafe impl<T: Send, A: Release + Send> Send for LinkedListIterMut<'_, T, A> {}
 // SAFETY: Sharing a reference to the iterator cannot yield or mutate values; T and A: Sync preserve
 // the shared-reference guarantee of its exclusive list-borrow marker.
 unsafe impl<T: Sync, A: Release + Sync> Sync for LinkedListIterMut<'_, T, A> {}
+
+#[cfg(test)]
+fn snapshot<A: Release>(list: &LinkedList<usize, A>) -> Vec<(NonNull<Node<usize>>, usize)> {
+    let mut entries = Vec::new();
+    let mut cursor = list.head;
+    let mut previous = None;
+    for _ in 0..list.len {
+        let node = cursor.expect("chain shorter than length");
+        // SAFETY: All nodes are kept live by the exclusive owning list's
+        // shared borrow. Check both links including head.prev and tail.next.
+        unsafe {
+            assert_eq!((*node.as_ptr()).prev, previous);
+            entries.push((node, (*node.as_ptr()).value));
+            previous = cursor;
+            cursor = (*node.as_ptr()).next;
+        }
+    }
+    assert!(cursor.is_none(), "cycle or overlong chain");
+    assert_eq!(previous, list.tail);
+    entries
+}
+
+#[cfg(test)]
+fn fixture() -> ModelAllocator {
+    ModelAllocator::new(ModelConfig {
+        region_bytes: 2048,
+        max_alignment: 16,
+        max_metadata_records: 16,
+    })
+    .expect("test region")
+}
+
+#[cfg(test)]
+#[test]
+fn every_small_pair_gap_and_range_preserves_exact_nodes_and_reciprocal_links() {
+    let model = fixture();
+    let root = Domain::new(&model);
+    let limit = if cfg!(miri) { 2 } else { 6 };
+    for n in 0..=limit {
+        for m in 0..=limit {
+            for at in 0..=n {
+                for start in 0..=m {
+                    for end in start..=m {
+                        let mut dst = LinkedList::new_in(root.handle());
+                        let mut src = LinkedList::new_in(root.handle());
+                        for i in 0..n {
+                            assert!(dst.try_push_back(i).is_ok());
+                        }
+                        for i in n..n + m {
+                            assert!(src.try_push_back(i).is_ok());
+                        }
+                        let mut expected = snapshot(&dst);
+                        let mut remaining = snapshot(&src);
+                        expected.splice(at..at, remaining.drain(start..end));
+                        dst.try_splice_range(at, &mut src, start..end)
+                            .expect("valid transfer");
+                        assert_eq!(snapshot(&dst), expected);
+                        assert_eq!(snapshot(&src), remaining);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(model.inspect_stats().live_blocks(), Some(0));
+}
+
+#[cfg(test)]
+#[test]
+fn rejected_transfers_never_read_or_write_a_link_or_touch_the_endpoint() {
+    let trace = TracingAllocator::new(fixture(), 16).expect("trace");
+    let root = Domain::new(&trace);
+    let other = Domain::new(&trace);
+    let mut dst = LinkedList::new_in(root.handle());
+    let mut src = LinkedList::new_in(other.handle());
+    let mut empty = LinkedList::new_in(root.handle());
+    for i in 0..3 {
+        assert!(dst.try_push_back(i).is_ok());
+        assert!(src.try_push_back(i + 3).is_ok());
+    }
+    let before = (snapshot(&dst), snapshot(&src));
+    let events = trace.try_snapshot().expect("events");
+    let mut links = LinkAccess::default();
+    for (at, error) in [
+        (4, TransferError::DestinationOutOfBounds),
+        (1, TransferError::InvalidSourceRange),
+    ] {
+        let reversed = Range { start: 2, end: 1 };
+        assert_eq!(
+            dst.splice_counted(at, &mut src, reversed, &mut links),
+            Err(error)
+        );
+    }
+    assert_eq!(
+        dst.splice_counted(0, &mut src, 3..4, &mut links),
+        Err(TransferError::InvalidSourceRange)
+    );
+    assert_eq!(
+        dst.splice_counted(4, &mut src, 0..0, &mut links),
+        Err(TransferError::DestinationOutOfBounds)
+    );
+    assert_eq!(
+        dst.splice_counted(0, &mut src, 4..4, &mut links),
+        Err(TransferError::InvalidSourceRange)
+    );
+    assert_eq!(
+        dst.splice_counted(1, &mut src, 1..2, &mut links),
+        Err(TransferError::DomainUnproven)
+    );
+    assert_eq!(
+        empty.splice_counted(0, &mut src, 0..3, &mut links),
+        Err(TransferError::DomainUnproven)
+    );
+    assert_eq!(dst.splice_counted(2, &mut src, 1..1, &mut links), Ok(()));
+
+    // Only the pure header validator sees synthetic lengths and requests.
+    let header = |len, request| Header {
+        allocator: dst.allocator(),
+        request,
+        len,
+    };
+    let different = AllocRequest::try_new(
+        Layout::from_size_align(src.request.layout().size(), 1).expect("byte alignment"),
+    )
+    .expect("nonempty");
+    assert_ne!(src.request, different);
+    assert!(matches!(
+        header(usize::MAX, dst.request).check(0, header(1, different), &(0..1)),
+        Err(TransferError::CapacityOverflow)
+    ));
+    assert!(matches!(
+        header(dst.len, dst.request).check(0, header(src.len, different), &(0..1)),
+        Err(TransferError::RequestMismatch)
+    ));
+    assert_eq!((links.reads, links.writes), (0, 0));
+    assert_eq!((snapshot(&dst), snapshot(&src)), before);
+    assert!(empty.is_empty());
+    assert_eq!(trace.try_snapshot().expect("events"), events);
+}
+
+#[cfg(test)]
+#[test]
+fn whole_list_work_is_constant_and_only_interior_gap_traversal_scales() {
+    let word = Layout::new::<usize>();
+    let layout = Layout::new::<Node<usize>>();
+    assert_eq!(layout.size(), 3 * word.size());
+    assert_eq!(layout.align(), word.align());
+    let lengths: &[usize] = if cfg!(miri) { &[1, 4] } else { &[1, 64, 4096] };
+    for &len in lengths {
+        let size = 2 * len * layout.size() + 64;
+        let mut storage = vec![MaybeUninit::uninit(); size];
+        let request =
+            AllocRequest::try_new(Layout::array::<u8>(size).expect("layout")).expect("request");
+        let arena = Arena::try_new_in(BufferSource::new(&mut storage), request)
+            .unwrap_or_else(|_| panic!("arena"));
+        let trace = TracingAllocator::new(&arena, 4 * len).expect("trace");
+        let root = Domain::new(&trace);
+        let mut src = LinkedList::new_in(root.handle());
+        let mut dst = LinkedList::new_in(root.handle());
+        for i in 0..len {
+            assert!(src.try_push_back(i).is_ok());
+            assert!(dst.try_push_back(i + len).is_ok());
+        }
+        let initial = trace.try_snapshot().expect("trace");
+        let mut empty = LinkedList::new_in(root.handle());
+        let mut into_empty = LinkAccess::default();
+        empty
+            .splice_counted(0, &mut src, 0..len, &mut into_empty)
+            .expect("empty");
+        assert_eq!((into_empty.reads, into_empty.writes), (0, 2));
+        src.try_append(&mut empty).expect("restore");
+        let mut append = LinkAccess::default();
+        dst.splice_counted(len, &mut src, 0..len, &mut append)
+            .expect("append");
+        assert_eq!((append.reads, append.writes), (0, 3));
+        src.try_splice_range(0, &mut dst, len..2 * len)
+            .expect("restore");
+        let mut middle = LinkAccess::default();
+        dst.splice_counted(len / 2, &mut src, 0..len, &mut middle)
+            .expect("middle");
+        assert_eq!(middle.reads, len / 2);
+        assert_eq!(middle.writes, if len == 1 { 3 } else { 4 });
+        assert_eq!(initial, trace.try_snapshot().expect("trace"));
+        assert!(!trace.is_overflowed());
+        drop(dst);
+        drop(src);
+        assert_eq!(arena.live_blocks(), 0);
+    }
+}

@@ -51,12 +51,12 @@ M4 在不扩展 Core allocator trait、不启用默认 feature、不引入 Rust 
 本 RFC 作出以下决定：
 
 1. `allocx-lock` 是低层平台 crate，负责构造、获取、尝试获取和释放原始阻塞 mutex，并在不可恢复错误时终止进程。`RawMutex` 保留单字 tagged-pointer LIFO waiter 链表与 barging 行为；显式公平性需求使用 `FifoRawMutex`，它使用状态字、FIFO waiter head/tail 和竞争线程栈上的节点，并由 unlock 直接把锁授予队首。两种原语共用平台 wait/wake backend，不接收 allocator、不保存 payload，也不调用用户闭包。
-2. `allocx-sync` 在可选的 `parking-mutex` feature 下提供 `Mutex`、不可跨线程移动的 `MutexGuard`，以及 `Allocate`、`Release` 等 Core 能力的条件转发。它与 M3 `SpinLock` 并存，不做隐式后备切换。
+2. `allocx-sync` 在可选的 `parking-mutex` feature 下提供 `Mutex`、不可跨线程移动的 `MutexGuard`，以及由专用 `AllocMutex` / `FairAllocMutex` 条件转发的 `Allocate`、`Release` 等 Core 能力。它与 M3 `SpinLock` 并存，不做隐式后备切换。
 3. `allocx-tls` 为长期存活的 `LocalKey` 提供 OS TLS key、显式 allocator 支持、闭包式借用和退出清理。TLS key 不在仍可能有线程状态时删除。
 4. `allocx-cache` 保留现有固定 class、固定容量 `Cache`。`thread-local` feature 新增 `ThreadCache`；缓存、owner 状态和队列均有上界，首次初始化失败退化为同域上游分配。
 5. remote-free 是 `ThreadCache` 上独立 opt-in 的 feature。每个 owner descriptor 使用固定容量原子状态槽，多个 producer 发布、唯一 owner consumer drain。槽以状态 CAS 管理，不把链表指针塞进用户小块，也不复用可能仍被 producer 观察的节点指针。
 6. owner descriptor 由显式上游 allocator 创建。每个仍由客户端持有或仍在 remote queue 中的块持有 descriptor 引用；owner 退出先关闭入口、等待已进入的 producer 完成、drain 队列并 flush 本地槽，再释放 owner 引用。迟到释放检测到关闭状态后直接释放到同一上游。
-7. `allocx-stats` 的 `Stats` 继续表示其包装边界上的客户 request 记账；计数和 Core `Inspect` 均不分配。现有 `Cell` 版 `Stats` 默认不是线程安全的，多线程记账通过外层 `Mutex` 明确串行化。
+7. `allocx-stats` 的 `Stats` 继续表示其包装边界上的客户 request 记账；计数和 Core `Inspect` 均不分配。现有 `Cell` 版 `Stats` 默认不是线程安全的，多线程记账通过外层 `AllocMutex` 明确串行化。
 8. `allocx-vm` 只把已 commit、可访问的虚拟地址范围作为 `ExtentSource` 输出。reserve、commit、decommit、release 是不同操作；逻辑 release 不隐式承诺物理驻留或系统成功回收。
 9. `allocx-numa` 只接受显式 placement policy。unsupported、strict failure 和 best-effort 降级都须可观察；它不改变 Core `AllocRequest`，不承诺 CPU affinity、永久驻留或自动迁移。
 
@@ -86,7 +86,7 @@ OS TLS callback 只运行本 RFC 定义的状态清理，不调用用户注册�
 | Crate | M4 职责 | 生产依赖 |
 | --- | --- | --- |
 | `allocx-lock` | target-specific LIFO `RawMutex`、FIFO `FifoRawMutex` 与共享平台 wait/wake backend | `core` 与受支持 target 的原生 API |
-| `allocx-sync` | `Mutex` / `MutexGuard`、allocator capability 转发；保留 `SpinLock` | `allocx-core`；`parking-mutex` 时可选 `allocx-lock` |
+| `allocx-sync` | `Mutex` / `MutexGuard`、由 `AllocMutex` / `FairAllocMutex` 转发 allocator capability；保留 `SpinLock` | `allocx-core`；`parking-mutex` 时可选 `allocx-lock` |
 | `allocx-tls` | OS TLS key、fallible 状态创建、闭包访问、线程退出 callback | `allocx-core` 与 target 原生 API |
 | `allocx-cache` | 固定类普通 `Cache`；`thread-local` 时增加 `ThreadCache` 和 owner 状态 | `allocx-core`；`thread-local` 可选 `allocx-tls` |
 | `allocx-stats` | 固定大小计数、`Stats` 与 Core `Inspect` | `allocx-core` |
@@ -255,21 +255,23 @@ Linux / Android backend 对 waiter 的 32-bit `park` 字使用 process-private `
 
 ### 6.2 Thread safety 与能力转发
 
+**0.3 破坏性调整（[RFC 0008](RFC-0008-allocation-domain.md)）**：`Mutex` 和 `FairMutex` 的 guard 可替换 A，因此通用锁不再转发 allocator 能力。改用 `AllocMutex::new(a)` 或 `FairAllocMutex::new(a)` 私有拥有对应通用锁。专用锁没有 guard、内部锁引用、替换入口或可写回调。
+
 `Mutex<A>` 与 `FairMutex<A>` 只在 `A: Send` 时实现 `Sync`；它们不要求 `A: Sync`。两种 wrapper 在 `A: Send` 时可以 `Send`。锁只保护 allocator metadata 访问；返回给客户的 payload 在锁释放后按其独立 owner 继续存活。
 
-在 `A: Send` 且 `A` 实现对应 Core capability 时，`Mutex` 与 `FairMutex` 条件转发 `Allocate`、`Release`、`InPlaceResize`、`Trim` 和 `Inspect`。`Release` 同时包含 unified `try_resize` 操作，因此该操作总是在满足 `Release` bound 时可用：
+在 `A: Send` 且 `A` 实现对应 Core capability 时，`AllocMutex` 与 `FairAllocMutex` 条件转发 `Allocate`、`Release`、`InPlaceResize`、`Trim` 和 `Inspect`。`Release` 同时包含 unified `try_resize` 操作，因此该操作总是在满足 `Release` bound 时可用：
 
-- `Allocate` 与所有通过共享引用的 allocator 操作都在对应的 raw mutex 内调用 `A`；`Mutex` 使用 `RawMutex`，`FairMutex` 使用 `FifoRawMutex`。
+- `Allocate` 与所有通过共享引用的 allocator 操作都在对应的 raw mutex 内调用 `A`；`AllocMutex` 使用 `RawMutex`，`FairAllocMutex` 使用 `FifoRawMutex`。
 - `Release` 必须阻塞获取锁并完成 inner release；不得返回 `WouldBlock`，不得分配或 unwind。
 - `Release::try_resize` 及 `InPlaceResize` 在锁内完整完成；默认 helper 的 allocate、range copy 和 release 全程持有同一把锁。
-- `Trim` 接受 `&mut Mutex` 或 `&mut FairMutex`，可通过独占访问直接调用 inner，不再获取 mutex。
+- `Trim` 接受 `&mut AllocMutex` 或 `&mut FairAllocMutex`，可通过独占访问直接调用 inner，不再获取 mutex。
 - `Inspect` 在锁内输出 wrapper 节点及 inner 子树；整个子树只对该 wrapper 覆盖的状态有一致窗口，不构成其他 allocator node 的全局快照。
 
 两种 mutex wrapper 都不执行用户 closure。不得在持锁时调用比较器、析构器、formatter、hook 或上游回调同一 wrapper。锁顺序必须外层到内层固定，内层不得反向获取外层。
 
 ### 6.3 与 SpinLock 的关系
 
-M3 `SpinLock` 保持独立 API、原子 feature gate 和既有无 OS 依赖语义。应用必须显式选择 `Mutex`、FIFO `FairMutex` 或 `SpinLock`。低竞争、短临界区、无阻塞平台可继续使用 `SpinLock`；可能出现长临界区或高竞争的线程 allocator 可使用 `Mutex`，需要 FIFO waiter 授予时可使用 `FairMutex`。性能优劣由 benchmark 决定。
+M3 `SpinLock` 保持独立 API、原子 feature gate 和既有无 OS 依赖语义。分配器必须显式选择 `AllocMutex`、FIFO `FairAllocMutex` 或 `SpinLock`。低竞争、短临界区、无阻塞平台可继续使用 `SpinLock`；可能出现长临界区或高竞争的线程 allocator 可使用 `AllocMutex`，需要 FIFO waiter 授予时可使用 `FairAllocMutex`。性能优劣由 benchmark 决定。
 
 ## 7. `allocx-tls`：显式 `TLS` key 与退出清理
 
@@ -403,7 +405,7 @@ TLS destructor 的顺序必须为：
 
 错误类别扩展 counter 名称为 `allocx-stats::failed_exhausted`、`failed_unsupported_layout`、`failed_quota_exceeded`、`failed_metadata_exhausted`、`failed_would_block`、`failed_corrupt_state` 和 `failed_backend`。Core 对 `MemoryStats.counters_saturated` 的定义覆盖该节点报告的计数。`StatsState::core_saturated` 汇总 Core 计数、错误类别计数及 `resize_failures`、`in_place_resize_failures` 和 `trim_failures` 的饱和位。
 
-`Stats` 使用 `Cell`，默认是单线程状态，不能因 `A: Sync` 而声称 `Stats` 为 `Sync`。需要同时共享时，把整个 `Stats` 放在 `Mutex<Stats<A>>` 或其他经审计同步组件内。
+`Stats` 使用 `Cell`，默认是单线程状态，不能因 `A: Sync` 而声称 `Stats` 为 `Sync`。需要同时共享时，把整个 `Stats` 放在 `AllocMutex<Stats<A>>` 或其他经审计同步组件内。
 
 ### 10.2 Inspect 与 Cache 指标
 
@@ -538,7 +540,7 @@ NUMA source 不做隐式自动 node selection、热迁移、负载采样、threa
 
 ### 13.2 Auto traits
 
-- `Mutex<A>`：`A: Send` 时可 `Send + Sync`；不得要求 `A: Sync`。
+- `Mutex<A>`、`FairMutex<A>`、`AllocMutex<A>`、`FairAllocMutex<A>`：`A: Send` 时可 `Send + Sync`；不得要求 `A: Sync`。
 - `MutexGuard<A>`：不实现 `Send`；只有 `A: Sync` 时才实现 `Sync`；其借用 lifetime 不超过 `Mutex`。
 - `ThreadCache`：只有在上游 `A: Sync`、TLS key descriptor 和 owner state 共享语义已审计后才实现 `Sync`。
 - `LocalKey<T, A>`：`T: Send + 'static`；只有平台 key 可安全并发读写不同 TLS context 槽位、descriptor 生命周期静态且 callback 状态受保护时才实现 `Sync`。`T` 不要求 `Sync`，因为同一 context 的访问由 `in_use` 状态串行化。
@@ -555,7 +557,7 @@ TLS key 数量、每线程 class slots、每 owner remote slots、owner state by
 
 ### 13.4 重入与锁顺序
 
-Allocator 上游不得回调同一 `ThreadCache` 或 `Mutex` wrapper。TLS initializer 可调用显式上游，但不能递归构造同一 `LocalKey`。`Mutex` 持锁期间只调用其内层 allocator capability；内层不得回头获取此 `Mutex`。多锁组合由应用固定全局顺序。allocator 不运行用户代码，因此不应在临界区内触发用户析构。
+Allocator 上游不得回调同一 `ThreadCache` 或分配器锁。TLS initializer 可调用显式上游，但不能递归构造同一 `LocalKey`。分配器锁持锁期间只调用其内层 allocator capability；内层不得回头获取此锁。多锁组合由应用固定全局顺序。allocator 不运行用户代码，因此不应在临界区内触发用户析构。
 
 ## 14. 验证、平台矩阵与性能基线
 
@@ -586,7 +588,7 @@ Allocator 上游不得回调同一 `ThreadCache` 或 `Mutex` wrapper。TLS initi
 - waiter 节点在整个链入区间保持固定地址，摘链前不会离开栈帧；异步取消/强制终止受契约禁止或由单独清理协议覆盖；
 - waiter 指针直接来自固定栈节点，链接、摘链和解引用都保留有效 provenance；pointer-width CAS、指针原子和 32-bit event atomic 没有隐藏锁或分配；
 - 普通 waiter 链接、tail/head 转换和栈节点生命周期通过 Miri 覆盖；Loom 状态模型在常规测试运行；
-- `A: Send + !Sync` backend 可由 `Mutex` 安全共享；
+- `A: Send + !Sync` backend 可由 `AllocMutex` / `FairAllocMutex` 安全共享；
 - `RawMutex` 与 `FifoRawMutex` 销毁都不与 `lock/wait/wake` 并发；
 - OS primitive 路径无 Rust global allocator、`std`、`alloc` 或包装 allocator 调用；
 - 分离的事件模型验证异常返回只分派一次、不重试、不补写 3；Windows mock 只在 FALSE 后读取一次错误码。测试替身不在真实队列上拦截终止决策；
@@ -624,7 +626,7 @@ NUMA 测试验证 node mask、Default acquisition/report、Strict failure、Best
 实施按以下顺序推进；后续阶段不得绕过前一阶段的生命周期审查：
 
 1. [x] `allocx-lock`：冻结 target raw-lock contract 与共享 ABI backend；`RawMutex` 保持 LIFO，另提供 FIFO `FifoRawMutex`；完成 wait/wake 交错模型验证和 `no-alloc` link 检查。
-2. [x] `allocx-sync` `Mutex` 与 FIFO `FairMutex`：实现 RAII guard、`A: Send` auto-trait 边界及 Core capability forwarding。
+2. [x] `allocx-sync` `Mutex` 与 FIFO `FairMutex`：实现 RAII guard、`A: Send` auto-trait 边界；0.3 由专用分配器锁转发 Core 能力。
 3. [x] `allocx-tls`：实现静态 `LocalKey`、fallible initialization、reentrancy sentinel 和目标 destructor integration。
 4. [x] `ThreadCache` 基础策略：static storage 初始化、class header、固定本地 slots、失败直达上游、退出 flush。
 5. [x] `remote-free`：实现固定状态槽 `MPSC`、owner references、close/drain/fallback；完成独立 unsafe review 与并发状态机 review，记录见 [`remote-free-review.md`](../safety/remote-free-review.md)。

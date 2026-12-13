@@ -40,7 +40,8 @@ pub unsafe trait Allocate {
     /// On success, the pointer is non-null, correctly aligned, has valid provenance, and covers
     /// at least the requested number of writable bytes. It must not overlap another live block in
     /// the same allocation domain. On failure, all prior live blocks remain valid and no new live
-    /// block is left without an owner. Moving an allocator handle must not invalidate live blocks.
+    /// block is left without an owner. Neither moving an allocator handle nor
+    /// safe operations through shared aliases may invalidate live blocks.
     fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError>;
 }
 
@@ -133,7 +134,10 @@ fn resize_ranges_valid(old: AllocRequest, new: AllocRequest, ranges: &[ResizeRan
 
 /// # Safety
 /// Implementations must preserve allocation-domain identity and uphold C5–C6 for every block
-/// returned by this allocation domain. See the [shared Core invariants](index.html#stable-invariant-identifiers).
+/// returned by this allocation domain. Safe operations through any shared
+/// alias must preserve the complete release and resize endpoint, including
+/// routing, accounting and synchronization, for each live block (C5).
+/// See the [shared Core invariants](index.html#stable-invariant-identifiers).
 pub unsafe trait Release: Allocate {
     /// Ends the caller's logical ownership of a live allocation.
     ///

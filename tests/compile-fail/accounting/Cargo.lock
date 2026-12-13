@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "allocx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-quota",
@@ -13,22 +13,22 @@ dependencies = [
 
 [[package]]
 name = "allocx-accounting-compile-fail"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx",
 ]
 
 [[package]]
 name = "allocx-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-observe"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-quota"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-observe",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "allocx-stats"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-observe",

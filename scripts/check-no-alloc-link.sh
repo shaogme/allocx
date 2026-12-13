@@ -87,4 +87,9 @@ if [ -z "$target" ] && ! rg -q 'allocx_hash::' "$symbol_file"; then
     exit 1
 fi
 
+if [ -z "$target" ] && ! rg -q 'allocx_deque::.*try_splice_range' "$symbol_file"; then
+    echo "no-alloc fixture did not link the domain transfer probe" >&2
+    exit 1
+fi
+
 echo "no-alloc link passed: target=${target:-host} binary=$binary symbols=$symbol_tool"

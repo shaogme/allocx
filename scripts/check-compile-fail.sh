@@ -2,6 +2,7 @@
 set -eu
 
 sh scripts/check-fallible-traits.sh
+sh scripts/check-domain-contract.sh
 
 diagnostic_file=$(mktemp)
 trap 'rm -f "$diagnostic_file"' EXIT

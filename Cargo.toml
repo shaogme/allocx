@@ -68,42 +68,42 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-allocx-core = { path = "crates/allocx-core", version = "0.2.0", default-features = false }
-allocx-index = { path = "crates/allocx-index", version = "0.2.0", default-features = false }
-allocx-source = { path = "crates/allocx-source", version = "0.2.0", default-features = false }
-allocx-vm = { path = "crates/allocx-vm", version = "0.2.0", default-features = false }
-allocx-numa = { path = "crates/allocx-numa", version = "0.2.0", default-features = false }
-allocx-buffer = { path = "crates/allocx-buffer", version = "0.2.0", default-features = false }
-allocx-arena = { path = "crates/allocx-arena", version = "0.2.0", default-features = false }
-allocx-buddy = { path = "crates/allocx-buddy", version = "0.2.0", default-features = false }
-allocx-slab = { path = "crates/allocx-slab", version = "0.2.0", default-features = false }
-allocx-classes = { path = "crates/allocx-classes", version = "0.2.0", default-features = false }
-allocx-observe = { path = "crates/allocx-observe", version = "0.2.0", default-features = false }
-allocx-quota = { path = "crates/allocx-quota", version = "0.2.0", default-features = false }
-allocx-sync = { path = "crates/allocx-sync", version = "0.2.0", default-features = false }
-allocx-tls = { path = "crates/allocx-tls", version = "0.2.0", default-features = false }
-allocx-lock = { path = "crates/allocx-lock", version = "0.2.0", default-features = false }
-allocx-route = { path = "crates/allocx-route", version = "0.2.0", default-features = false }
-allocx-stats = { path = "crates/allocx-stats", version = "0.2.0", default-features = false }
-allocx-cache = { path = "crates/allocx-cache", version = "0.2.0", default-features = false }
-allocx-vec = { path = "crates/allocx-vec", version = "0.2.0", default-features = false }
-allocx-string = { path = "crates/allocx-string", version = "0.2.0", default-features = false }
-allocx-deque = { path = "crates/allocx-deque", version = "0.2.0", default-features = false }
-allocx-binary-heap = { path = "crates/allocx-binary-heap", version = "0.2.0", default-features = false }
-allocx-hash = { path = "crates/allocx-hash", version = "0.2.0", default-features = false }
-allocx-bplus = { path = "crates/allocx-bplus", version = "0.2.0", default-features = false }
-allocx-box = { path = "crates/allocx-box", version = "0.2.0", default-features = false }
-allocx-btree = { path = "crates/allocx-btree", version = "0.2.0", default-features = false }
-allocx-cow = { path = "crates/allocx-cow", version = "0.2.0", default-features = false }
-allocx-rc = { path = "crates/allocx-rc", version = "0.2.0", default-features = false }
-allocx-arc = { path = "crates/allocx-arc", version = "0.2.0", default-features = false }
-allocx-testkit = { path = "crates/allocx-testkit", version = "0.2.0", default-features = false }
+allocx-core = { path = "crates/allocx-core", version = "0.3.0", default-features = false }
+allocx-index = { path = "crates/allocx-index", version = "0.3.0", default-features = false }
+allocx-source = { path = "crates/allocx-source", version = "0.3.0", default-features = false }
+allocx-vm = { path = "crates/allocx-vm", version = "0.3.0", default-features = false }
+allocx-numa = { path = "crates/allocx-numa", version = "0.3.0", default-features = false }
+allocx-buffer = { path = "crates/allocx-buffer", version = "0.3.0", default-features = false }
+allocx-arena = { path = "crates/allocx-arena", version = "0.3.0", default-features = false }
+allocx-buddy = { path = "crates/allocx-buddy", version = "0.3.0", default-features = false }
+allocx-slab = { path = "crates/allocx-slab", version = "0.3.0", default-features = false }
+allocx-classes = { path = "crates/allocx-classes", version = "0.3.0", default-features = false }
+allocx-observe = { path = "crates/allocx-observe", version = "0.3.0", default-features = false }
+allocx-quota = { path = "crates/allocx-quota", version = "0.3.0", default-features = false }
+allocx-sync = { path = "crates/allocx-sync", version = "0.3.0", default-features = false }
+allocx-tls = { path = "crates/allocx-tls", version = "0.3.0", default-features = false }
+allocx-lock = { path = "crates/allocx-lock", version = "0.3.0", default-features = false }
+allocx-route = { path = "crates/allocx-route", version = "0.3.0", default-features = false }
+allocx-stats = { path = "crates/allocx-stats", version = "0.3.0", default-features = false }
+allocx-cache = { path = "crates/allocx-cache", version = "0.3.0", default-features = false }
+allocx-vec = { path = "crates/allocx-vec", version = "0.3.0", default-features = false }
+allocx-string = { path = "crates/allocx-string", version = "0.3.0", default-features = false }
+allocx-deque = { path = "crates/allocx-deque", version = "0.3.0", default-features = false }
+allocx-binary-heap = { path = "crates/allocx-binary-heap", version = "0.3.0", default-features = false }
+allocx-hash = { path = "crates/allocx-hash", version = "0.3.0", default-features = false }
+allocx-bplus = { path = "crates/allocx-bplus", version = "0.3.0", default-features = false }
+allocx-box = { path = "crates/allocx-box", version = "0.3.0", default-features = false }
+allocx-btree = { path = "crates/allocx-btree", version = "0.3.0", default-features = false }
+allocx-cow = { path = "crates/allocx-cow", version = "0.3.0", default-features = false }
+allocx-rc = { path = "crates/allocx-rc", version = "0.3.0", default-features = false }
+allocx-arc = { path = "crates/allocx-arc", version = "0.3.0", default-features = false }
+allocx-testkit = { path = "crates/allocx-testkit", version = "0.3.0", default-features = false }
 serde = { version = "1", default-features = false }
 serde_test = "1"
 

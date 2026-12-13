@@ -4,6 +4,7 @@
 
 mod capabilities;
 mod contracts;
+mod domain;
 mod ownership;
 mod recovery;
 
@@ -21,9 +22,25 @@ pub use contracts::{
     TrimError, TrimReport, Zeroed,
 };
 
+pub use domain::{Domain, DomainMember, DomainRef, SameDomain};
+
 pub use ownership::{BlockGuard, InitGuard, RawBuffer};
 
 pub use recovery::{
     BuildError, BuildInError, BuildParts, CloneBuildError, CollectError, CollectParts, InsertError,
     InsertErrorKind, PushError, RecoverBuild, RefCountError,
 };
+
+/// Checks whether two handles borrow the same complete [`Domain`].
+///
+/// A positive answer proves that either endpoint can release or resize a
+/// block from the other, subject to the remaining [`Release`] preconditions
+/// (exact current request, liveness, unique ownership and no aliasing).
+/// A resize may still fail. `None` means unproven, not necessarily incompatible.
+/// The check is constant-time and never queries the underlying allocator.
+pub fn prove_same_domain<'a, D: DomainMember + ?Sized, S: DomainMember + ?Sized>(
+    destination: &'a D,
+    source: &'a S,
+) -> Option<SameDomain<'a, D, S>> {
+    SameDomain::check(destination, source)
+}

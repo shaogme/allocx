@@ -3,7 +3,10 @@
 Use this checklist for every unsafe implementation change. Keep the related API rustdoc and
 invariant identifiers accurate.
 
-- Does the operation preserve the exact allocation domain and original request?
+- Does the operation preserve the complete allocation domain and exact current request (including after same-address resize)?
+- Can a shared alias, public lock guard, callback, or exposed inner endpoint invalidate live storage or replace its release path?
+- For [domain transfers](../rfcs/RFC-0008-allocation-domain.md), are the *actual* handles checked under exclusive owner borrows, without inferring identity from clones, raw addresses, shared upstreams or user callbacks?
+- Are all node bounds, layouts and lengths checked before link traversal, with no fallible work after the first mutation? Does only the recipient retain the transferred nodes?
 - Does a raw block guard release once, and does ownership transfer consume the guard?
 - Does raw storage account for every initialized value before moving or releasing its block?
 - Are ZST logical values, zero capacity, over-alignment, capacity overflow, and allocation failure covered?

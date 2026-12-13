@@ -548,6 +548,8 @@ v1 的 `try_allocate` 使用阻塞自旋 lock；不提供基于 try-lock 的 Cor
 
 本节只定义 M3 的 `SpinLock`，不把 M4 平台阻塞实现纳入本 RFC 的 API 或验收。M4 的 `RawMutex`、`Mutex`/guard、allocator forwarding、target backend 和 no-allocation 要求以 [RFC 0005: M4 Advanced](RFC-0005-advanced.md) 为准；RFC 0004 的 M3 边界与验收不因此改变。
 
+按 [RFC 0008](RFC-0008-allocation-domain.md)，凡转发分配能力的锁都不得从共享引用暴露可替换后端的 guard。`SpinLock` 保持私有 guard；阻塞锁只由 `AllocMutex`、`FairAllocMutex` 承担转发。组合层全部装配完成后才锚定；不得把内层同域凭证当作外层路由、额度或缓存的释放资格。
+
 ### 11.2 临界区与重入
 
 持锁期间不得运行用户 closure、比较器、析构函数或 formatter。inner allocator 不得回调同一个 `SpinLock`；重入会死锁，属于配置错误。锁顺序为外层到内层的单向调用：wrapper 调 inner，不允许 inner 反向获取 wrapper。嵌套多把锁时，应用须保证全局固定顺序；M3 不提供运行时 deadlock detector。
