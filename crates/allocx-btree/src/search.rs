@@ -44,6 +44,11 @@ impl<K, V> SearchPath<K, V> {
         }
     }
 
+    pub fn clear(&mut self) {
+        // Frames are non-owning; ignore stale edges after a structural edit.
+        self.len = 0;
+    }
+
     pub fn push(&mut self, frame: SearchFrame<K, V>) -> bool {
         let Some(slot) = self.frames.get_mut(self.len) else {
             return false;
@@ -72,16 +77,8 @@ impl<K, V> SearchPath<K, V> {
 
 pub enum SearchResult<K, V> {
     Empty,
-    Found {
-        node: NodePtr<K, V>,
-        index: usize,
-        path: SearchPath<K, V>,
-    },
-    Vacant {
-        node: NodePtr<K, V>,
-        index: usize,
-        path: SearchPath<K, V>,
-    },
+    Found { node: NodePtr<K, V>, index: usize },
+    Vacant { node: NodePtr<K, V>, index: usize },
     Corrupt,
 }
 
@@ -135,23 +132,29 @@ impl TreeSearch {
         }
     }
 
-    pub fn search<K, V, Q>(root: Option<NodePtr<K, V>>, query: &Q) -> SearchResult<K, V>
+    // The editor owns one bounded path. Return only the terminal location
+    // instead of moving the full ancestor array on each successful lookup.
+    pub fn search<K, V, Q>(
+        root: Option<NodePtr<K, V>>,
+        query: &Q,
+        path: &mut SearchPath<K, V>,
+    ) -> SearchResult<K, V>
     where
         K: Borrow<Q>,
         Q: Ord + ?Sized,
     {
+        path.clear();
         let Some(mut node) = root else {
             return SearchResult::Empty;
         };
-        let mut path = SearchPath::new();
         loop {
             match Self::search_node(node, query) {
                 NodeSearchResult::Found(index) => {
-                    return SearchResult::Found { node, index, path };
+                    return SearchResult::Found { node, index };
                 }
                 NodeSearchResult::Vacant(index) => {
                     if node.is_leaf() {
-                        return SearchResult::Vacant { node, index, path };
+                        return SearchResult::Vacant { node, index };
                     }
                     if !path.push(SearchFrame {
                         node,

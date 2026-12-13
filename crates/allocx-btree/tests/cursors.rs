@@ -267,3 +267,255 @@ fn set_projection_and_algebra_preserve_the_left_representative_across_domains() 
     assert_eq!(right.extract_if(|_| true).count(), 32);
     assert!(right.is_empty());
 }
+
+#[test]
+fn leaf_runs_and_separator_skips_match_all_bound_kinds() {
+    use std::collections::{BTreeMap as Oracle, BTreeSet as OracleSet};
+    let mut map = BTreeMap::new_in(allocator());
+    let mut set = BTreeSet::new_in(allocator());
+    let mut oracle = Oracle::new();
+    let mut oracle_set = OracleSet::new();
+    let count = if cfg!(miri) { 18 } else { 280 };
+    for k in (0..count).map(|i| i * 2) {
+        map.try_insert(k, k + 1).expect("insert");
+        set.try_insert(k).expect("insert");
+        oracle.insert(k, k + 1);
+        oracle_set.insert(k);
+        let singleton = map.try_range(k..=k).expect("single");
+        assert_eq!(singleton.size_hint(), (1, Some(1)));
+    }
+    let mut bounds = vec![Bound::Unbounded];
+    let points: &[i32] = if cfg!(miri) {
+        &[0, 14, 15, 37]
+    } else {
+        &[
+            -1, 0, 1, 12, 13, 14, 15, 16, 28, 30, 32, 125, 126, 127, 128, 254, 255, 256, 510, 558,
+            559, 560,
+        ]
+    };
+    for &k in points {
+        bounds.extend([Bound::Included(k), Bound::Excluded(k)]);
+    }
+    for &start in &bounds {
+        for &end in &bounds {
+            let invalid = match (start, end) {
+                (Bound::Unbounded, _) | (_, Bound::Unbounded) => false,
+                (Bound::Excluded(a), Bound::Excluded(b)) => a >= b,
+                (
+                    Bound::Included(a) | Bound::Excluded(a),
+                    Bound::Included(b) | Bound::Excluded(b),
+                ) => a > b,
+            };
+            let view = map.try_range((start, end));
+            let projection = set.try_range((start, end));
+            if invalid {
+                assert!(matches!(view, Err(RangeError::InvalidBounds)));
+                assert!(matches!(projection, Err(RangeError::InvalidBounds)));
+                continue;
+            }
+            let mut it = view.expect("valid");
+            let mut set_it = projection.expect("valid");
+            let mut reference = oracle.range((start, end));
+            let mut expected_set = oracle_set.range((start, end));
+            let mut remaining = reference.clone().count();
+            let mut turn = 0;
+            loop {
+                let (lo, hi) = it.size_hint();
+                assert!(lo <= remaining && hi.is_none_or(|n| n >= remaining));
+                assert_eq!(set_it.size_hint(), (lo, hi));
+                if remaining <= 1 {
+                    assert_eq!((lo, hi), (remaining, Some(remaining)));
+                }
+                let skip = [0, 1, 6, 7, 8, 15, 16, 23][turn % 8];
+                if turn % 2 == 0 {
+                    assert_eq!(it.nth(skip), reference.nth(skip));
+                    assert_eq!(set_it.nth(skip), expected_set.nth(skip));
+                } else {
+                    assert_eq!(it.nth_back(skip), reference.nth_back(skip));
+                    assert_eq!(set_it.nth_back(skip), expected_set.nth_back(skip));
+                }
+                if remaining <= skip {
+                    break;
+                }
+                remaining -= skip + 1;
+                turn += 1;
+            }
+            assert_eq!(it.next_back(), None);
+            assert_eq!(it.next(), None);
+            assert_eq!(set_it.next_back(), None);
+            assert_eq!(set_it.next(), None);
+        }
+    }
+    for i in 0..=count as usize {
+        let mut it = map.iter();
+        assert_eq!(it.nth(i), oracle.iter().nth(i));
+        assert_eq!(it.len(), (count as usize).saturating_sub(i + 1));
+        assert_eq!(it.nth_back(usize::MAX), None);
+        assert_eq!(it.len(), 0);
+        assert_eq!(it.next(), None);
+    }
+}
+
+#[test]
+fn skipped_mutable_runs_never_reborrow_an_issued_slot() {
+    #[derive(Debug)]
+    #[repr(align(64))]
+    struct Aligned(i32);
+    let mut map = BTreeMap::new_in(allocator());
+    for k in 0..160 {
+        map.try_insert(k, Aligned(k)).expect("insert");
+    }
+    let mut range = map.try_range_mut(6..=153).expect("bounds");
+    let mut borrowed = Vec::new();
+    for (back, skip, expected) in [
+        (false, 1, 7),
+        (true, 2, 151),
+        (false, 55, 63),
+        (true, 23, 127),
+        (true, 46, 80),
+        (false, 7, 71),
+        (false, 7, 79),
+    ] {
+        let (k, v) = if back {
+            range.nth_back(skip)
+        } else {
+            range.nth(skip)
+        }
+        .expect("available");
+        assert_eq!(*k, expected);
+        borrowed.push(v);
+    }
+    assert!(range.next().is_none());
+    assert!(range.nth_back(usize::MAX).is_none());
+    for v in borrowed {
+        v.0 += 1;
+    }
+    let mut iter = map.iter_mut();
+    let (_, left) = iter.nth(7).expect("first separator");
+    let (_, right) = iter.nth_back(8).expect("last separator");
+    let (_, middle) = iter.nth(55).expect("upper separator");
+    assert_eq!(iter.len(), 87);
+    assert!(iter.nth(usize::MAX).is_none());
+    assert!(iter.next_back().is_none());
+    assert_eq!((left.0, middle.0, right.0), (8, 64, 152));
+    left.0 += 1;
+    right.0 += 1;
+    middle.0 += 1;
+    assert_eq!(map.get(&63).expect("stored").0, 65);
+}
+
+// A deliberately bad comparator can choose structurally reversed gaps even
+// though comparing the two query bounds in isolation reports a valid range.
+#[test]
+fn inconsistent_comparison_cannot_cross_a_mutable_cursor() {
+    #[derive(Debug, Eq, PartialEq)]
+    struct Bad(i32);
+    impl PartialOrd for Bad {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Bad {
+        fn cmp(&self, other: &Self) -> Ordering {
+            match (self.0, other.0) {
+                (0.., -2) => Ordering::Less,
+                (0.., -1) => Ordering::Greater,
+                _ => self.0.cmp(&other.0),
+            }
+        }
+    }
+    let mut map = BTreeMap::new_in(allocator());
+    for i in 0..48 {
+        map.try_insert(Bad(i), i).expect("insert");
+    }
+    let mut view = map
+        .try_range_mut(Bad(-2)..=Bad(-1))
+        .expect("valid query bounds");
+    assert_eq!(view.size_hint(), (0, Some(0)));
+    assert!(view.next().is_none());
+    assert!(view.next_back().is_none());
+    assert!(view.nth(usize::MAX).is_none());
+    assert!(map.values().copied().eq(0..48));
+}
+
+#[test]
+fn every_fallible_comparison_precedes_the_first_structural_edit() {
+    #[derive(Debug)]
+    struct Checked<'a>(u32, &'a Cell<usize>);
+    impl PartialEq for Checked<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+    impl Eq for Checked<'_> {}
+    impl PartialOrd for Checked<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Checked<'_> {
+        fn cmp(&self, other: &Self) -> Ordering {
+            let left = self.1.get();
+            assert!(left != 0, "injected comparison panic");
+            self.1.set(left - 1);
+            self.0.cmp(&other.0)
+        }
+    }
+    let remaining = Cell::new(usize::MAX);
+    let key = |n| Checked(n, &remaining);
+    let mut map = BTreeMap::new_in(FaultInjectingAllocator::new(allocator(), None));
+    let n = if cfg!(miri) { 15 } else { 135 };
+    for k in 0..n {
+        map.try_insert(key(k), k).expect("build");
+    }
+    let requests = map.allocator().requests_seen();
+    for op in 0..3 {
+        let k = if op == 0 { n } else { n / 2 };
+        remaining.set(usize::MAX);
+        let _ = map.get(&key(k));
+        let count = usize::MAX - remaining.get();
+        for limit in 0..count {
+            remaining.set(limit);
+            let failure = catch_unwind(AssertUnwindSafe(|| match op {
+                0 | 1 => {
+                    let _ = map.try_insert(key(k), 999);
+                }
+                _ => {
+                    let _ = map.remove_entry(&key(k));
+                }
+            }));
+            assert!(failure.is_err());
+            assert_eq!(map.allocator().requests_seen(), requests);
+            assert!(
+                map.iter()
+                    .map(|(k, v)| (k.0, *v))
+                    .eq((0..n).map(|i| (i, i)))
+            );
+        }
+    }
+}
+
+#[test]
+fn clear_skips_only_columns_without_drop_glue() {
+    #[derive(Debug)]
+    struct Payload<'a>(&'a Cell<usize>);
+    impl Drop for Payload<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    let drops = Cell::new(0);
+    let mut map = BTreeMap::new_in(allocator());
+    for i in 0..48 {
+        map.try_insert(i, Payload(&drops)).expect("insert");
+    }
+    map.clear();
+    assert_eq!(drops.get(), 48);
+    let mut keys = BTreeMap::new_in(allocator());
+    for key in 0..48 {
+        keys.try_insert(key.to_string(), ())
+            .expect("key owns a string");
+    }
+    keys.clear();
+    assert!(keys.is_empty());
+}

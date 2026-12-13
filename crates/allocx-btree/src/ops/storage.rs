@@ -286,22 +286,22 @@ impl TreeStorage {
                 }
                 continue;
             }
-            if frame.next_key < frame.key_len {
+            // For a trivial column skip the *whole* run: the cursor update
+            // loop itself would otherwise survive even without drop glue.
+            if needs_drop::<K>() && frame.next_key < frame.key_len {
                 let index = frame.next_key;
                 let _ = guard.set_key_cursor(index + 1);
-                if needs_drop::<K>() {
-                    // SAFETY: The frame cursor consumes each initialized key before advancing.
-                    unsafe { drop_in_place(frame.node.key_pointer(index)) };
-                }
+                // SAFETY: The cursor advances before calling the destructor, consuming
+                // this initialized key once even if the destructor unwinds.
+                unsafe { drop_in_place(frame.node.key_pointer(index)) };
                 continue;
             }
-            if frame.next_value < frame.key_len {
+            if needs_drop::<V>() && frame.next_value < frame.key_len {
                 let index = frame.next_value;
                 let _ = guard.set_value_cursor(index + 1);
-                if needs_drop::<V>() {
-                    // SAFETY: The frame cursor consumes each initialized value before advancing.
-                    unsafe { drop_in_place(frame.node.value_pointer(index)) };
-                }
+                // SAFETY: The cursor advances before calling the destructor, consuming
+                // this initialized value once even if the destructor unwinds.
+                unsafe { drop_in_place(frame.node.value_pointer(index)) };
                 continue;
             }
             let Some(finished) = guard.pop() else {
