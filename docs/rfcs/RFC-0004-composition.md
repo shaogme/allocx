@@ -1,7 +1,7 @@
 # RFC 0004: Composition — Buddy、Slab、Size Classes、Quota、Route 与 Sync
 
 - **Feature Name:** `allocx_composition`
-- **Status:** Implemented
+- **Status:** Implemented；Buddy、Slab 的现行构造、预算、索引与回收协议见 [RFC 0006](RFC-0006-indexed-engines.md)，下文保留 M3 原始接口作为历史记录。
 - **RFC:** 0004
 - **Created:** 2026-12-01
 - **MSRV:** Rust 1.100.1 (stable)

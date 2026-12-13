@@ -1,0 +1,483 @@
+//! Table owners. Only this module splits external byte storage into columns.
+use core::{
+    marker::PhantomData,
+    mem::{MaybeUninit, size_of},
+    ptr::{NonNull, drop_in_place, slice_from_raw_parts_mut},
+    slice::from_raw_parts_mut,
+};
+
+use allocx_core::{AllocError, AllocRequest, Release};
+use allocx_index::{Columns, Fork};
+use allocx_source::Extent;
+
+use crate::geometry::{Encoding, Geometry, Links, MetadataPlan, Native};
+
+/// Where the directory, order heads and bitmaps live.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StorageKind {
+    /// Included in the handle.
+    Inline,
+    /// Exclusively lent by the caller.
+    Borrowed,
+    /// One independent allocation.
+    Allocated,
+}
+
+/// Stage of construction, distinguishing identical backend errors in two domains.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InitStage {
+    /// Invalid link width, node layout or table layout.
+    Layout,
+    /// Inline root count differs from the geometry.
+    RootCount,
+    /// Not enough bitmap bytes per slot.
+    Bitmap,
+    /// Not enough order heads.
+    Heads,
+    /// External buffer is too short.
+    Buffer,
+    /// External buffer does not start on the required boundary.
+    Alignment,
+    /// Independent metadata allocator failed.
+    Metadata,
+    /// First lease could not be obtained.
+    Source,
+    /// The first lease failed validation.
+    Publication,
+}
+
+/// A size or count mismatch at the indicated construction stage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Budget {
+    /// Required count, length in bytes or alignment.
+    pub required: usize,
+    /// Configured count, supplied byte length or actual alignment.
+    pub supplied: usize,
+}
+
+pub struct Failure {
+    pub(crate) error: AllocError,
+    pub(crate) stage: InitStage,
+    pub(crate) budget: Option<Budget>,
+}
+
+fn mismatch(stage: InitStage, required: usize, supplied: usize) -> Failure {
+    Failure {
+        error: AllocError::metadata_exhausted(),
+        stage,
+        budget: Some(Budget { required, supplied }),
+    }
+}
+
+/// No default byte budget. The table is part of the movable engine, but this
+/// input is just a zero-sized token, including when recovered after a failure.
+pub struct Inline<const N: usize, const MAP: usize, const ORDERS: usize, C: Links = Native>(
+    PhantomData<fn() -> C>,
+);
+
+/// Exactly fits one 4 KiB root with a 16-byte minimum and native links.
+pub type Inline4K = Inline<1, 64, 9>;
+/// Exactly fits one 64 KiB root with a 16-byte minimum and native links.
+pub type Inline64K = Inline<1, 1024, 13>;
+
+/// Exclusive storage for one engine. No leading bytes are silently skipped.
+pub struct Borrowed<'m, C: Links = Native> {
+    pointer: NonNull<MaybeUninit<u8>>,
+    len: usize,
+    borrow: PhantomData<&'m mut [MaybeUninit<u8>]>,
+    code: PhantomData<fn() -> C>,
+}
+
+/// An explicit allocator for one separate table block. Its routing must not
+/// recurse into this engine or the same non-reentrant lock.
+pub struct Allocated<A: Release, C: Links = Native> {
+    allocator: A,
+    code: PhantomData<fn() -> C>,
+}
+
+pub struct Tables<'a, C> {
+    pub(crate) roots: &'a mut [Option<Extent>],
+    pub(crate) live: &'a mut [usize],
+    pub(crate) index: Columns<'a>,
+    pub(crate) heads: &'a mut [C],
+    pub(crate) stride: usize,
+    pub(crate) maps: &'a mut [u8],
+}
+
+pub trait Store {
+    type Code: Links;
+    type Input;
+
+    fn tables(&mut self) -> Tables<'_, Self::Code>;
+
+    fn reserved(&self) -> usize;
+
+    fn recover(&mut self) -> Self::Input;
+}
+
+pub trait Factory: Sized {
+    type Code: Links;
+    type Bound: Store<Input = Self, Code = Self::Code>;
+    const KIND: StorageKind;
+
+    fn bind(self, geometry: Geometry) -> Result<Self::Bound, (Self, Failure)>;
+}
+
+/// Sealed storage policy accepted by Buddy. All columns are reserved before
+/// the first data lease. Growth does not consult the metadata allocator.
+///
+/// ```compile_fail,E0277
+/// use allocx_buddy::Metadata;
+/// struct Unchecked;
+/// impl Metadata for Unchecked {}
+/// ```
+pub trait Metadata: Factory {}
+
+#[repr(C)]
+pub struct Fixed<const N: usize, const MAP: usize, const K: usize, C> {
+    roots: [Option<Extent>; N],
+    live: [usize; N],
+    keys: [usize; N],
+    forks: [Fork; N],
+    leaves_free: [u32; N],
+    forks_free: [u32; N],
+    heads: [C; K],
+    maps: [[u8; MAP]; N],
+}
+
+impl<const N: usize, const MAP: usize, const K: usize, C: Links> Inline<N, MAP, K, C> {
+    /// Select inline storage. Overprovisioned heads and map bytes remain charged.
+    pub const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<const N: usize, const MAP: usize, const K: usize, C: Links> Default for Inline<N, MAP, K, C> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize, const MAP: usize, const K: usize, C: Links> Metadata for Inline<N, MAP, K, C> {}
+
+impl<const N: usize, const MAP: usize, const K: usize, C: Links> Factory for Inline<N, MAP, K, C> {
+    type Code = C;
+    type Bound = Fixed<N, MAP, K, C>;
+
+    const KIND: StorageKind = StorageKind::Inline;
+
+    fn bind(self, geometry: Geometry) -> Result<Self::Bound, (Self, Failure)> {
+        let plan = match geometry.metadata_plan::<C>() {
+            Ok(plan) => plan,
+            Err(error) => {
+                return Err((
+                    self,
+                    Failure {
+                        stage: InitStage::Layout,
+                        error,
+                        budget: None,
+                    },
+                ));
+            }
+        };
+        if N != plan.roots {
+            return Err((self, mismatch(InitStage::RootCount, plan.roots, N)));
+        }
+        if MAP < plan.bitmap_bytes {
+            return Err((self, mismatch(InitStage::Bitmap, plan.bitmap_bytes, MAP)));
+        }
+        if K < plan.orders {
+            return Err((self, mismatch(InitStage::Heads, plan.orders, K)));
+        }
+        Ok(Fixed {
+            roots: [const { None }; N],
+            live: [0; N],
+            keys: [0; N],
+            forks: [Fork::default(); N],
+            leaves_free: [0; N],
+            forks_free: [0; N],
+            heads: [C::NONE; K],
+            maps: [[0; MAP]; N],
+        })
+    }
+}
+
+impl<const N: usize, const MAP: usize, const K: usize, C: Links> Store for Fixed<N, MAP, K, C> {
+    type Code = C;
+    type Input = Inline<N, MAP, K, C>;
+
+    #[inline]
+    fn tables(&mut self) -> Tables<'_, C> {
+        Tables {
+            roots: &mut self.roots,
+            live: &mut self.live,
+            index: Columns {
+                keys: &mut self.keys,
+                forks: &mut self.forks,
+                leaves_free: &mut self.leaves_free,
+                forks_free: &mut self.forks_free,
+            },
+            heads: &mut self.heads,
+            stride: MAP,
+            maps: self.maps.as_flattened_mut(),
+        }
+    }
+
+    fn reserved(&self) -> usize {
+        size_of::<Self>()
+    }
+
+    fn recover(&mut self) -> Self::Input {
+        Inline::new()
+    }
+}
+
+impl<'m, C: Links> Borrowed<'m, C> {
+    /// Lends the complete slice. Use the plan's layout to select an aligned range.
+    pub fn new(bytes: &'m mut [MaybeUninit<u8>]) -> Self {
+        Self {
+            pointer: NonNull::from(&mut *bytes).cast(),
+            len: bytes.len(),
+            borrow: PhantomData,
+            code: PhantomData,
+        }
+    }
+
+    /// Takes back the entire original slice, including unused trailing bytes.
+    /// Contents of the table region are unspecified.
+    pub fn into_buffer(self) -> &'m mut [MaybeUninit<u8>] {
+        // SAFETY: This non-cloneable input owns the original exclusive borrow.
+        // No table remains bound when the input is returned (C7,C11).
+        unsafe { from_raw_parts_mut(self.pointer.as_ptr(), self.len) }
+    }
+}
+
+// SAFETY: The unique borrow moves with the raw pointer; there are no aliases.
+unsafe impl<C: Links> Send for Borrowed<'_, C> {}
+
+impl<A: Release, C: Links> Allocated<A, C> {
+    /// Supplies a separate upstream. A shared reference also works when it
+    /// implements Release.
+    pub const fn new(allocator: A) -> Self {
+        Self {
+            allocator,
+            code: PhantomData,
+        }
+    }
+
+    /// Returns the original metadata allocator, with no outstanding table.
+    pub fn into_allocator(self) -> A {
+        self.allocator
+    }
+}
+
+/// # Safety
+/// A successful acquisition supplies a stable, exclusive, aligned block of
+/// the exact requested layout until release, even across owner moves. Send
+/// must imply that this ownership may cross threads. Release cannot unwind.
+pub unsafe trait Region {
+    type Code: Links;
+    const KIND: StorageKind;
+
+    fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure>;
+
+    unsafe fn release(&mut self, pointer: NonNull<u8>, request: AllocRequest);
+
+    fn reserved(&self, request: AllocRequest) -> usize;
+}
+
+// SAFETY: The input owns the exclusive borrow, which remains stable for
+// its entire lifetime. Acquisition checks length and alignment.
+unsafe impl<C: Links> Region for Borrowed<'_, C> {
+    type Code = C;
+
+    const KIND: StorageKind = StorageKind::Borrowed;
+
+    fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure> {
+        let layout = request.layout();
+        let align = layout.align();
+        if self.len < layout.size() {
+            return Err(mismatch(InitStage::Buffer, layout.size(), self.len));
+        }
+        let address = self.pointer.addr().get();
+        if !address.is_multiple_of(align) {
+            return Err(Failure {
+                error: AllocError::unsupported_layout(),
+                ..mismatch(
+                    InitStage::Alignment,
+                    align,
+                    1usize << address.trailing_zeros(),
+                )
+            });
+        }
+        Ok(self.pointer.cast())
+    }
+
+    unsafe fn release(&mut self, _: NonNull<u8>, _: AllocRequest) {}
+
+    fn reserved(&self, _: AllocRequest) -> usize {
+        self.len
+    }
+}
+
+// SAFETY: The explicit allocator guarantees stable ownership, including
+// across domain moves. Its Send bound governs movement of the policy.
+unsafe impl<A: Release, C: Links> Region for Allocated<A, C> {
+    type Code = C;
+
+    const KIND: StorageKind = StorageKind::Allocated;
+
+    fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure> {
+        self.allocator
+            .try_allocate(request)
+            .map_err(|error| Failure {
+                stage: InitStage::Metadata,
+                error,
+                budget: None,
+            })
+    }
+
+    unsafe fn release(&mut self, pointer: NonNull<u8>, request: AllocRequest) {
+        // SAFETY: The binding retains the original pointer, domain and exact
+        // request. No references or initialized owners remain in it (C5,C6).
+        unsafe { self.allocator.release(pointer, request) };
+    }
+
+    fn reserved(&self, request: AllocRequest) -> usize {
+        request.layout().size()
+    }
+}
+
+pub struct External<R: Region> {
+    region: Option<R>,
+    base: NonNull<u8>,
+    request: AllocRequest,
+    plan: MetadataPlan,
+}
+
+impl<R: Region> Metadata for R {}
+
+impl<R: Region> Factory for R {
+    type Code = R::Code;
+    type Bound = External<R>;
+
+    const KIND: StorageKind = R::KIND;
+
+    fn bind(mut self, geometry: Geometry) -> Result<Self::Bound, (Self, Failure)> {
+        let plan = match geometry.metadata_plan::<R::Code>() {
+            Ok(plan) => plan,
+            Err(error) => {
+                return Err((
+                    self,
+                    Failure {
+                        stage: InitStage::Layout,
+                        error,
+                        budget: None,
+                    },
+                ));
+            }
+        };
+        let request = AllocRequest::try_new(plan.layout).expect("nonempty root directory");
+        let base = match self.acquire(request) {
+            Ok(base) => base,
+            Err(error) => return Err((self, error)),
+        };
+        let bound = External {
+            region: Some(self),
+            base,
+            request,
+            plan,
+        };
+        let p = plan.offsets;
+        // SAFETY: Layout::extend checked alignment, lengths, non-overlap and
+        // offsets of exactly these columns. The region exclusively supplies
+        // the plan's whole layout. Only byte/integer columns are zero-filled;
+        // all other values are written as their actual types before borrowing.
+        // None of these closed initializers can allocate or unwind (C1,C7,C11).
+        unsafe {
+            for i in 0..plan.roots {
+                base.cast::<Option<Extent>>().add(i).write(None);
+                base.add(p.branches)
+                    .cast::<Fork>()
+                    .add(i)
+                    .write(Fork::default());
+            }
+            base.add(p.live).write_bytes(0, p.branches - p.live);
+            base.add(p.leaves_free)
+                .write_bytes(0, p.heads - p.leaves_free);
+            for i in 0..plan.orders {
+                base.add(p.heads)
+                    .cast::<R::Code>()
+                    .add(i)
+                    .write(R::Code::NONE);
+            }
+            base.add(p.maps)
+                .write_bytes(0, plan.roots * plan.bitmap_bytes);
+        }
+        Ok(bound)
+    }
+}
+
+impl<R: Region> External<R> {
+    fn detach(&mut self) -> Option<R> {
+        let mut region = self.region.take()?;
+        // SAFETY: The only non-Copy column is the initialized lease column;
+        // no later view can exist. Dropping a live descriptor does not claim
+        // its lease was returned. All other columns are trivially droppable.
+        unsafe {
+            let roots = slice_from_raw_parts_mut(
+                self.base.cast::<Option<Extent>>().as_ptr(),
+                self.plan.roots,
+            );
+            drop_in_place(roots);
+            region.release(self.base, self.request);
+        }
+        Some(region)
+    }
+}
+
+impl<R: Region> Store for External<R> {
+    type Code = R::Code;
+    type Input = R;
+
+    #[inline]
+    fn tables(&mut self) -> Tables<'_, Self::Code> {
+        assert!(self.region.is_some(), "detached table");
+        let p = self.plan.offsets;
+        let n = self.plan.roots;
+        let stride = self.plan.bitmap_bytes;
+        let base = self.base.as_ptr();
+        // SAFETY: bind initialized every element. Each slice uses the same
+        // type, extent and offset as the checked plan, with one exclusive
+        // reborrow of the owner and no reference to the whole region (C7,C11).
+        unsafe {
+            Tables {
+                roots: from_raw_parts_mut(base.cast(), n),
+                live: from_raw_parts_mut(base.add(p.live).cast(), n),
+                index: Columns {
+                    keys: from_raw_parts_mut(base.add(p.keys).cast(), n),
+                    forks: from_raw_parts_mut(base.add(p.branches).cast(), n),
+                    leaves_free: from_raw_parts_mut(base.add(p.leaves_free).cast(), n),
+                    forks_free: from_raw_parts_mut(base.add(p.branches_free).cast(), n),
+                },
+                heads: from_raw_parts_mut(base.add(p.heads).cast(), self.plan.orders),
+                stride,
+                maps: from_raw_parts_mut(base.add(p.maps), stride * n),
+            }
+        }
+    }
+
+    fn reserved(&self) -> usize {
+        self.region.as_ref().expect("bound").reserved(self.request)
+    }
+
+    fn recover(&mut self) -> Self::Input {
+        self.detach().expect("bound exactly once")
+    }
+}
+
+impl<R: Region> Drop for External<R> {
+    fn drop(&mut self) {
+        let _ = self.detach();
+    }
+}

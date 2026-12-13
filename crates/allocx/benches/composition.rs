@@ -5,7 +5,7 @@ use core::{
 };
 
 use allocx::{
-    buddy::{Buddy, BuddyOptions},
+    buddy::{Buddy, BuddyOptions, Geometry, Inline64K},
     buffer::BufferSource,
     classes::{InspectableRelease, SizeClass, SizeClasses},
     core::{
@@ -91,18 +91,27 @@ fn request(size: usize, alignment: usize) -> AllocRequest {
     AllocRequest::try_new(layout).unwrap_or_else(|_| panic!("benchmark request must be non-zero"))
 }
 
-fn create_buddy<const N: usize>(buffer: &mut AlignedBuffer<N>) -> Buddy<BufferSource<'_>> {
+fn create_buddy<const N: usize>(
+    buffer: &mut AlignedBuffer<N>,
+) -> Buddy<BufferSource<'_>, Inline64K> {
     Buddy::try_new_in(
         BufferSource::new(&mut buffer.0),
-        BuddyOptions {
-            root_order: ROOT_ORDER,
-            min_order: MIN_ORDER,
-        },
+        Geometry::try_new(
+            BuddyOptions {
+                root_order: ROOT_ORDER,
+                min_order: MIN_ORDER,
+            },
+            1,
+        )
+        .expect("geometry"),
+        Inline64K::new(),
     )
     .unwrap_or_else(|error| panic!("buddy setup failed: {}", error.alloc_error()))
 }
 
-fn create_slab(upstream: Buddy<BufferSource<'_>>) -> Slab<Buddy<BufferSource<'_>>> {
+fn create_slab(
+    upstream: Buddy<BufferSource<'_>, Inline64K>,
+) -> Slab<Buddy<BufferSource<'_>, Inline64K>> {
     Slab::try_new_in(
         upstream,
         SlabOptions {
@@ -308,8 +317,8 @@ fn run_scan_workloads(allocation: AllocRequest) {
     );
     println!(
         "inline_metadata_bytes: buddy={} slab={}",
-        Buddy::<BufferSource<'_>>::metadata_layout().size(),
-        Slab::<Buddy<BufferSource<'_>>>::metadata_layout().size()
+        allocator.metadata_usage().reserved_bytes + allocator.metadata_usage().control_bytes,
+        Slab::<Buddy<BufferSource<'_>, Inline64K>>::metadata_layout().size()
     );
     // SAFETY: The replacement is the unique live allocation created in the scan above.
     unsafe { slab.release(reused, allocation) };

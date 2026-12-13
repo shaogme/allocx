@@ -1,13 +1,40 @@
-//! Bounded multi-root buddy allocation with indexed free blocks.
+//! Bounded multi-root buddy allocation with explicit metadata placement.
+//!
+//! The source supplies data leases. The metadata policy separately reserves
+//! the complete table once, without a global heap fallback.
+//!
+//! ```
+//! use allocx_buddy::{Borrowed, Buddy, BuddyOptions, Geometry, Inline4K, Native};
+//! use allocx_buffer::BufferSource;
+//! use allocx_source::SourceOutcome;
+//! use core::mem::MaybeUninit;
+//!
+//! #[repr(align(4096))]
+//! struct Page([MaybeUninit<u8>; 4096]);
+//! let mut page = Page([MaybeUninit::uninit(); 4096]);
+//! let g = Geometry::try_new(BuddyOptions { root_order: 12, min_order: 4 }, 1).expect("4 KiB");
+//! let source = BufferSource::new(&mut page.0);
+//! let a = Buddy::try_new_in(source, g, Inline4K::new()).expect("inline");
+//! let SourceOutcome::Released((source, _)) = a.try_into_parts() else { panic!("busy") };
+//! let plan = g.metadata_plan::<Native>().expect("native links");
+//! let mut bytes = [MaybeUninit::uninit(); 512];
+//! let prefix = bytes.as_ptr().align_offset(plan.layout.align());
+//! let buf = &mut bytes[prefix..prefix + plan.layout.size()];
+//! let b = Buddy::try_new_in(source, g, Borrowed::<Native>::new(buf)).expect("borrowed");
+//! assert_eq!(b.metadata_usage().external_bytes, plan.layout.size());
+//! ```
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod engine;
+mod geometry;
+mod storage;
+
 use core::{
-    alloc::Layout,
     cell::RefCell,
     error::Error,
     fmt::{self, Debug, Display, Formatter},
-    mem::{align_of, size_of},
+    mem::size_of,
     ptr::NonNull,
 };
 
@@ -15,348 +42,263 @@ use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
     MemoryStatsParts, Release, Trim, TrimError, TrimReport,
 };
-use allocx_index::Radix;
-use allocx_source::{Extent, ExtentSource, ReclaimFree, SourceError, SourceOutcome};
+use allocx_source::{ExtentSource, ReclaimFree, SourceError, SourceOutcome};
+use engine::State;
+pub use geometry::{
+    BuddyOptions, Geometry, Index16, Index32, Links, MetadataPlan, Native, Offsets,
+};
+pub use storage::{
+    Allocated, Borrowed, Budget, InitStage, Inline, Inline4K, Inline64K, Metadata, StorageKind,
+};
 
-#[derive(Clone, Copy)]
-struct FreeNode {
-    next: Option<NonNull<FreeNode>>,
-    prev: Option<NonNull<FreeNode>>,
-}
-
-/// The root and minimum block sizes for a Buddy allocator.
-///
-/// The minimum block must fit and align two intrusive free-list links. Both orders must produce
-/// valid layouts, and min_order cannot exceed root_order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BuddyOptions {
-    /// The root extent size is 2 to the power of root_order bytes.
-    pub root_order: u32,
-    /// The smallest managed block size is 2 to the power of min_order bytes.
-    pub min_order: u32,
-}
-
-/// A construction error that returns the original extent source.
-pub struct BuddyInitError<S> {
+/// Construction did not publish a domain. Both of the original inputs can
+/// be recovered, even when the first data lease failed after binding a table.
+pub struct BuddyInitError<S, M> {
     source: S,
+    input: M,
     error: AllocError,
+    stage: InitStage,
+    budget: Option<Budget>,
 }
 
-impl<S> BuddyInitError<S> {
-    /// Returns the fixed-size reason construction failed.
+impl<S, M> BuddyInitError<S, M> {
+    /// Original allocation error, including any backend namespace.
     pub const fn alloc_error(&self) -> AllocError {
         self.error
     }
 
-    /// Returns the source so the caller can retry or choose another strategy.
-    pub fn into_source(self) -> S {
-        self.source
+    /// Indicates which domain or budget rejected the request.
+    pub const fn stage(&self) -> InitStage {
+        self.stage
+    }
+
+    /// Details for an inline count or borrowed layout mismatch.
+    pub const fn budget(&self) -> Option<Budget> {
+        self.budget
+    }
+
+    /// Takes back the source and unbound policy.
+    pub fn into_parts(self) -> (S, M) {
+        (self.source, self.input)
     }
 }
 
-impl<S> Display for BuddyInitError<S> {
+impl<S, M> Display for BuddyInitError<S, M> {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        Display::fmt(&self.error, formatter)
+        write!(formatter, "{:?}: {}", self.stage, self.error)
     }
 }
 
-impl<S> Debug for BuddyInitError<S> {
+impl<S, M> Debug for BuddyInitError<S, M> {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("BuddyInitError")
+            .field("stage", &self.stage)
+            .field("budget", &self.budget)
             .field("error", &self.error)
             .finish_non_exhaustive()
     }
 }
 
-impl<S> Error for BuddyInitError<S> {}
+impl<S, M> Error for BuddyInitError<S, M> {}
 
-struct State<const N: usize, const BYTES: usize> {
-    index: Radix<N>,
-    roots: [Option<Extent>; N],
-    live: [usize; N],
-    maps: [[u8; BYTES]; N],
-    lists: [Option<NonNull<FreeNode>>; usize::BITS as usize],
-    nonempty: usize,
-    blocks: usize,
-    retained: usize,
-    #[cfg(feature = "diagnostics")]
-    checks: usize,
+/// Measured in logical bytes, not upstream rounding, residency or RSS.
+/// Add handle and external bytes once; control is already in the handle.
+#[derive(Clone, Copy, Debug)]
+pub struct MetadataUsage {
+    /// Storage location.
+    pub kind: StorageKind,
+    /// Exact minimum table for this geometry and encoding.
+    pub plan: MetadataPlan,
+    /// Currently held root leases.
+    pub active_roots: usize,
+    /// Actual table budget including overprovisioning.
+    pub reserved_bytes: usize,
+    /// Scalar control including enabled diagnostics.
+    pub control_bytes: usize,
+    /// Full movable handle including source and policy owner.
+    pub handle_bytes: usize,
+    /// Original external slice length or exact allocator request; zero for inline.
+    pub external_bytes: usize,
+    /// Total data lease lengths including unused tails, excluding metadata.
+    pub retained_bytes: usize,
 }
 
-impl<const N: usize, const BYTES: usize> State<N, BYTES> {
-    fn empty() -> Self {
-        Self {
-            index: Radix::empty(),
-            roots: [const { None }; N],
-            live: [0; N],
-            maps: [[0; BYTES]; N],
-            lists: [None; usize::BITS as usize],
-            nonempty: 0,
-            blocks: 0,
-            retained: 0,
-            #[cfg(feature = "diagnostics")]
-            checks: 0,
-        }
-    }
-
-    // A breadth-first bit denotes exactly one linked block, never a split
-    // ancestor or a child hidden under a free ancestor.
-    fn bit(max: u32, order: u32, offset: usize) -> (usize, u8) {
-        let bit = ((1usize << (max - order)) - 1) + (offset >> order);
-        (bit / 8, 1 << (bit % 8))
-    }
-
-    fn push(&mut self, root: usize, max: u32, order: u32, pointer: NonNull<u8>) {
-        let node = pointer.cast::<FreeNode>();
-        let offset = pointer.addr().get() & ((1usize << max) - 1);
-        let (byte, mask) = Self::bit(max, order, offset);
-        let head = &mut self.lists[order as usize];
-        // SAFETY: The block has just become exclusively free, is large and
-        // aligned enough for both links, and the old head is still free (C3,C7).
-        unsafe {
-            node.as_ptr().write(FreeNode {
-                next: *head,
-                prev: None,
-            });
-            if let Some(old) = *head {
-                (*old.as_ptr()).prev = Some(node);
-            }
-        }
-        *head = Some(node);
-        self.nonempty |= 1 << order;
-        self.maps[root][byte] |= mask;
-    }
-
-    fn unlink(&mut self, root: usize, max: u32, order: u32, pointer: NonNull<u8>) {
-        let offset = pointer.addr().get() & ((1usize << max) - 1);
-        let (byte, mask) = Self::bit(max, order, offset);
-        let head = &mut self.lists[order as usize];
-        // SAFETY: Called only for a linked head or after testing its exact
-        // membership bit. No links live in an allocated block (C3,C7,C11).
-        unsafe {
-            let links = pointer.cast::<FreeNode>().as_ptr().read();
-            if let Some(prev) = links.prev {
-                (*prev.as_ptr()).next = links.next;
-            } else {
-                *head = links.next;
-            }
-            if let Some(next) = links.next {
-                (*next.as_ptr()).prev = links.prev;
-            }
-        }
-        self.maps[root][byte] &= !mask;
-        if head.is_none() {
-            self.nonempty &= !(1 << order);
-        }
-    }
-
-    fn publish(&mut self, extent: Extent, order: u32) -> Result<(), Extent> {
-        let base = extent.base();
-        let size = 1usize << order;
-        if extent.len() < size || !base.addr().get().is_multiple_of(size) {
-            return Err(extent);
-        }
-        let Some(retained) = self.retained.checked_add(extent.len()) else {
-            return Err(extent);
-        };
-        let Some(i) = self.index.insert(base.addr().get() >> order) else {
-            return Err(extent);
-        };
-        self.roots[i] = Some(extent);
-        self.retained = retained;
-        self.push(i, order, order, base);
-        Ok(())
-    }
-
-    fn allocate(&mut self, target: u32, max: u32) -> Result<Option<NonNull<u8>>, AllocError> {
-        let choices = self.nonempty & (usize::MAX << target);
-        if choices == 0 {
-            return Ok(None);
-        }
-        let mut order = choices.trailing_zeros();
-        let block = self.lists[order as usize]
-            .ok_or(AllocError::corrupt_state())?
-            .cast::<u8>();
-        let i = self
-            .index
-            .find(block.addr().get() >> max)
-            .ok_or(AllocError::corrupt_state())?;
-        let live = self
-            .blocks
-            .checked_add(1)
-            .ok_or(AllocError::metadata_exhausted())?;
-        self.unlink(i, max, order, block);
-        while order > target {
-            order -= 1;
-            // SAFETY: Each right half lies within this free block of the
-            // preceding order; block was derived from the stable root (C11).
-            let right = unsafe { block.add(1 << order) };
-            self.push(i, max, order, right);
-        }
-        self.blocks = live;
-        self.live[i] += 1;
-        Ok(Some(block))
-    }
-
-    fn release(&mut self, address: usize, mut order: u32, max: u32) {
-        let Some(i) = self.index.find(address >> max) else {
-            return;
-        };
-        let Some(extent) = self.roots[i].as_ref() else {
-            return;
-        };
-        let base = extent.base();
-        let mut offset = address - base.addr().get();
-        if self.live[i] == 0 || !offset.is_multiple_of(1 << order) {
-            return;
-        }
-        while order < max {
-            let buddy = offset ^ (1 << order);
-            let (byte, mask) = Self::bit(max, order, buddy);
-            #[cfg(feature = "diagnostics")]
-            {
-                self.checks = self.checks.saturating_add(1);
-            }
-            if self.maps[i][byte] & mask == 0 {
-                break;
-            }
-            // SAFETY: XOR changes only an in-root bit. Membership proves this
-            // exact order is free, so reading the two links is valid (C7,C11).
-            let other = unsafe { base.add(buddy) };
-            self.unlink(i, max, order, other);
-            offset = offset.min(buddy);
-            order += 1;
-        }
-        // SAFETY: Each coalescing step retained the lower in-root offset.
-        self.push(i, max, order, unsafe { base.add(offset) });
-        self.live[i] -= 1;
-        self.blocks -= 1;
-    }
-
-    fn take_empty(&mut self, max: u32) -> Result<Option<Extent>, AllocError> {
-        let Some(head) = self.lists[max as usize] else {
-            return Ok(None);
-        };
-        let key = head.addr().get() >> max;
-        let i = self.index.find(key).ok_or(AllocError::corrupt_state())?;
-        let extent = self.roots[i].as_ref().ok_or(AllocError::corrupt_state())?;
-        if self.live[i] != 0 || self.maps[i][0] & 1 == 0 || extent.base() != head.cast() {
-            return Err(AllocError::corrupt_state());
-        }
-        self.retained -= extent.len();
-        self.unlink(i, max, max, head.cast());
-        self.index.remove(key);
-        Ok(self.roots[i].take())
-    }
-}
-
-/// A movable, single-threaded buddy engine. N bounds simultaneously leased
-/// roots; BYTES reserves the membership bitmap for each root inline.
-pub struct Buddy<S: ExtentSource, const N: usize = 1, const BYTES: usize = 1024> {
+/// A movable, single-threaded domain. The nonempty mask and the intrusive
+/// lists span all roots; sibling tests never cross a lease boundary.
+///
+/// A table borrow must outlive the engine, and the bytes cannot be accessed
+/// through the caller until it has gone away:
+///
+/// ```compile_fail,E0515
+/// use allocx_buddy::{Borrowed, Native};
+/// use core::mem::MaybeUninit;
+/// fn dangling() -> Borrowed<'static, Native> {
+///     let mut buffer = [MaybeUninit::uninit(); 512];
+///     Borrowed::new(&mut buffer)
+/// }
+/// ```
+///
+/// ```compile_fail,E0506
+/// use allocx_buddy::{Borrowed, Buddy, Geometry, Native};
+/// use allocx_source::ExtentSource;
+/// use core::mem::MaybeUninit;
+/// fn alias<S: ExtentSource>(source: S, g: Geometry, buf: &mut [MaybeUninit<u8>]) {
+///     let b = Buddy::try_new_in(source, g, Borrowed::<Native>::new(buf)).expect("valid");
+///     buf[0] = MaybeUninit::new(0);
+///     drop(b);
+/// }
+/// ```
+///
+/// Neither a thread-local source nor a thread-local metadata allocator can
+/// become transferable just by placing it in Buddy:
+///
+/// ```compile_fail,E0277
+/// use allocx_buddy::{Buddy, Inline4K};
+/// use allocx_source::ExtentSource;
+/// fn check<S: ExtentSource>() {
+///     fn send<T: Send>() {}
+///     send::<Buddy<S, Inline4K>>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use allocx_buddy::{Allocated, Buddy};
+/// use allocx_buffer::BufferSource;
+/// use allocx_core::Release;
+/// fn check<A: Release>() {
+///     fn send<T: Send>() {}
+///     send::<Buddy<BufferSource<'static>, Allocated<A>>>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use allocx_buddy::{Buddy, Inline4K};
+/// use allocx_buffer::BufferSource;
+/// fn sync<T: Sync>() {}
+/// sync::<Buddy<BufferSource<'static>, Inline4K>>();
+/// ```
+pub struct Buddy<S: ExtentSource, M: Metadata> {
     source: RefCell<Option<S>>,
-    state: RefCell<State<N, BYTES>>,
-    request: AllocRequest,
-    max: u32,
-    min: u32,
+    state: RefCell<State<M::Bound>>,
+    geometry: Geometry,
 }
 
-impl<S: ExtentSource> Buddy<S> {
-    /// Creates a single-root engine with space for up to 4096 minimum blocks.
-    pub fn try_new_in(source: S, options: BuddyOptions) -> Result<Self, BuddyInitError<S>> {
-        Self::try_growing_in(source, options)
-    }
-}
-
-impl<S: ExtentSource, const N: usize, const BYTES: usize> Buddy<S, N, BYTES> {
-    /// Acquires the first root now and grows on demand up to N. The bitmap
-    /// requires ceil((2 * leaves - 1)/8) bytes per root.
-    pub fn try_growing_in(mut source: S, options: BuddyOptions) -> Result<Self, BuddyInitError<S>> {
-        let request = match Self::validate(options) {
-            Ok(r) => r,
-            Err(error) => return Err(BuddyInitError { source, error }),
-        };
-        let extent = match source.try_acquire(request) {
-            Ok(e) => e,
-            Err(error) => {
+impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
+    /// Binds storage before acquiring the first whole data lease. Only the
+    /// extent source is consulted on later growth, up to the root limit.
+    pub fn try_new_in(
+        mut source: S,
+        geometry: Geometry,
+        input: M,
+    ) -> Result<Self, BuddyInitError<S, M>> {
+        let storage = match input.bind(geometry) {
+            Ok(storage) => storage,
+            Err((input, failure)) => {
                 return Err(BuddyInitError {
                     source,
-                    error: error.alloc_error(),
+                    input,
+                    stage: failure.stage,
+                    error: failure.error,
+                    budget: failure.budget,
                 });
             }
         };
-        let mut state = State::empty();
-        if let Err(extent) = state.publish(extent, options.root_order) {
-            // SAFETY: Publication failed before deriving any block (C4,C6).
+        let mut state = State::new(storage);
+        let extent = match source.try_acquire(geometry.request()) {
+            Ok(extent) => extent,
+            Err(error) => {
+                return Err(BuddyInitError {
+                    source,
+                    input: state.recover(),
+                    stage: InitStage::Source,
+                    error: error.alloc_error(),
+                    budget: None,
+                });
+            }
+        };
+        if let Err(extent) = state.view(geometry.options()).publish(extent) {
+            // SAFETY: Rejected before publishing a slot or deriving a block (C4,C6).
             unsafe { source.release_extent(extent) };
             return Err(BuddyInitError {
                 source,
+                input: state.recover(),
+                stage: InitStage::Publication,
                 error: AllocError::corrupt_state(),
+                budget: None,
             });
         }
         Ok(Self {
             source: RefCell::new(Some(source)),
             state: RefCell::new(state),
-            request,
-            max: options.root_order,
-            min: options.min_order,
+            geometry,
         })
     }
 
-    fn validate(options: BuddyOptions) -> Result<AllocRequest, AllocError> {
-        let root = 1usize
-            .checked_shl(options.root_order)
-            .ok_or(AllocError::unsupported_layout())?;
-        let min = 1usize
-            .checked_shl(options.min_order)
-            .ok_or(AllocError::unsupported_layout())?;
-        if min > root || min < size_of::<FreeNode>() || min < align_of::<FreeNode>() {
-            return Err(AllocError::unsupported_layout());
-        }
-        let layout =
-            Layout::from_size_align(root, root).map_err(|_| AllocError::unsupported_layout())?;
-        if N == 0 || BYTES < (2 * (root / min) - 1).div_ceil(8) {
-            return Err(AllocError::metadata_exhausted());
-        }
-        AllocRequest::try_new(layout).map_err(|_| AllocError::unsupported_layout())
-    }
-
+    #[inline]
     fn order(&self, request: AllocRequest) -> Result<u32, AllocError> {
         let layout = request.layout();
-        let size = layout.size().max(layout.align()).max(1 << self.min);
-        if size > self.request.layout().size() {
+        let size = layout.size().max(layout.align());
+        if size > self.geometry.request().layout().size() {
             return Err(AllocError::unsupported_layout());
         }
-        Ok(size.next_power_of_two().trailing_zeros())
+        // Requests are nonempty; avoid rounding to a power only to
+        // immediately recover its logarithm.
+        Ok((usize::BITS - (size - 1).leading_zeros()).max(self.geometry.options().min_order))
     }
 
-    /// Returns the inline metadata layout, excluding the source handle.
-    pub const fn metadata_layout() -> Layout {
-        Layout::new::<State<N, BYTES>>()
+    /// Actual reservation and minimum plan, without an upstream allocation.
+    pub fn metadata_usage(&self) -> MetadataUsage {
+        let state = self.state.borrow();
+        let reserved_bytes = state.reserved();
+        MetadataUsage {
+            kind: M::KIND,
+            plan: self
+                .geometry
+                .metadata_plan::<M::Code>()
+                .expect("validated before binding"),
+            active_roots: state.root_count(),
+            reserved_bytes,
+            control_bytes: state.control_bytes(),
+            handle_bytes: size_of::<Self>(),
+            external_bytes: if M::KIND == StorageKind::Inline {
+                0
+            } else {
+                reserved_bytes
+            },
+            retained_bytes: state.retained(),
+        }
     }
 
     /// Number of currently leased roots.
     pub fn root_count(&self) -> usize {
-        self.state.borrow().index.count()
+        self.state.borrow().root_count()
     }
 
-    /// Managed bytes, excluding any excess tail retained in the source lease.
+    /// Managed bytes, excluding excess tails in the source leases.
     pub fn capacity(&self) -> usize {
-        self.root_count() << self.max
+        self.root_count() << self.geometry.options().root_order
     }
 
-    /// Returns the current number of live blocks.
+    /// Current live block count.
     pub fn live_blocks(&self) -> usize {
-        self.state.borrow().blocks
+        self.state.borrow().blocks()
     }
 
-    /// Number of exact same-order buddy membership tests since initialization.
+    /// Number of same-order buddy membership tests during coalescing.
     #[cfg(feature = "diagnostics")]
     pub fn membership_checks(&self) -> usize {
-        self.state.borrow().checks
+        self.state.borrow().checks()
     }
 
-    /// Decommits only source-owned free pages, separately from returning roots.
+    /// Patricia branches visited by explicit block lookups, excluding
+    /// insertion and deletion work at lease boundaries.
+    #[cfg(feature = "diagnostics")]
+    pub fn lookup_branches(&self) -> usize {
+        self.state.borrow().branches()
+    }
+
+    /// Reclaims only source-owned free pages, separately from returning roots.
     pub fn try_reclaim_free(&mut self, target: usize) -> Result<S::Report, S::Error>
     where
         S: ReclaimFree,
@@ -364,64 +306,41 @@ impl<S: ExtentSource, const N: usize, const BYTES: usize> Buddy<S, N, BYTES> {
         self.source
             .get_mut()
             .as_mut()
-            .expect("source is present until consumption")
+            .expect("present until consumption")
             .try_reclaim_free(target)
     }
 
-    /// Returns the original source after returning all roots, or this engine
-    /// unchanged if any live blocks remain.
-    pub fn try_into_source(mut self) -> SourceOutcome<S, Self> {
+    /// With no live blocks, returns all leases and unbinds the table before
+    /// returning both original inputs. A busy engine remains usable.
+    pub fn try_into_parts(mut self) -> SourceOutcome<(S, M), Self> {
         if self.live_blocks() == 0
             && self.try_trim(usize::MAX).is_ok()
+            && self.root_count() == 0
             && let Some(source) = self.source.get_mut().take()
         {
-            return SourceOutcome::Released(source);
+            return SourceOutcome::Released((source, self.state.get_mut().recover()));
         }
         SourceOutcome::Busy(self)
     }
-}
 
-impl<S: ExtentSource, const N: usize, const BYTES: usize> Drop for Buddy<S, N, BYTES> {
-    fn drop(&mut self) {
-        let _ = self.try_trim(usize::MAX);
-    }
-}
-
-// SAFETY: Only stable source blocks are linked. Moving the engine moves the
-// unique source and inline slot numbers, never the leased storage (C10–C11).
-unsafe impl<S: ExtentSource + Send, const N: usize, const BYTES: usize> Send
-    for Buddy<S, N, BYTES>
-{
-}
-
-// SAFETY: Checked size classes and exact free membership keep returned blocks
-// aligned and disjoint. No engine borrow crosses an acquisition callback (C1–C4).
-unsafe impl<S: ExtentSource, const N: usize, const BYTES: usize> Allocate for Buddy<S, N, BYTES> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        let target = self.order(request)?;
-        let mut source = self
-            .source
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?;
-        if let Some(block) = self.state.borrow_mut().allocate(target, self.max)? {
-            return Ok(block);
-        }
-        if self.root_count() == N {
+    #[cold]
+    fn grow(&self, source: &mut S, target: u32) -> Result<NonNull<u8>, AllocError> {
+        if self.root_count() == self.geometry.root_limit() {
             return Err(AllocError::exhausted());
         }
-        let source = source.as_mut().ok_or(AllocError::corrupt_state())?;
         let extent = source
-            .try_acquire(self.request)
+            .try_acquire(self.geometry.request())
             .map_err(SourceError::alloc_error)?;
         let mut state = self.state.borrow_mut();
-        if state.nonempty & (usize::MAX << target) != 0 {
+        let mut view = state.view(self.geometry.options());
+        if view.choices(target) != 0 {
             drop(state);
-            // SAFETY: Reentrant release made an old root usable. This new
-            // lease has never been published or subdivided.
+            // SAFETY: Reentrant release freed space. No derived owner exists.
             unsafe { source.release_extent(extent) };
-        } else if let Err(extent) = state.publish(extent, self.max) {
+        } else if let Err(extent) = view.publish(extent) {
             drop(state);
-            // SAFETY: No derived owner exists after rejected publication.
+            // SAFETY: Rejection preceded publication. No engine borrow crosses
+            // the source callback, which may release an unrelated live block.
             unsafe { source.release_extent(extent) };
             return Err(AllocError::corrupt_state());
         } else {
@@ -429,25 +348,62 @@ unsafe impl<S: ExtentSource, const N: usize, const BYTES: usize> Allocate for Bu
         }
         self.state
             .borrow_mut()
-            .allocate(target, self.max)?
+            .view(self.geometry.options())
+            .allocate(target)?
             .ok_or(AllocError::corrupt_state())
     }
 }
 
-// SAFETY: C5 gives the exact order and same live domain. Membership bits guard
-// all intrusive reads and no source operation is needed to merge (C6,C7,C11).
-unsafe impl<S: ExtentSource, const N: usize, const BYTES: usize> Release for Buddy<S, N, BYTES> {
+impl<S: ExtentSource, M: Metadata> Drop for Buddy<S, M> {
+    fn drop(&mut self) {
+        let _ = self.try_trim(usize::MAX);
+    }
+}
+
+// SAFETY: Only stable data leases are linked. External metadata either moves
+// its exclusive borrow or its exact owning allocator. The sealed policies
+// cannot contain other thread-affine state; Inline has no self-reference.
+// RefCell keeps the domain !Sync (C10,C11).
+unsafe impl<S: ExtentSource + Send, M: Metadata + Send> Send for Buddy<S, M> {}
+
+// SAFETY: Checked classes and exact free membership keep blocks aligned
+// and disjoint. No table borrow crosses a source callback (C1–C4).
+unsafe impl<S: ExtentSource, M: Metadata> Allocate for Buddy<S, M> {
+    #[inline]
+    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        let target = self.order(request)?;
+        let mut source = self
+            .source
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        if let Some(block) = self
+            .state
+            .borrow_mut()
+            .view(self.geometry.options())
+            .allocate(target)?
+        {
+            return Ok(block);
+        }
+        self.grow(source.as_mut().ok_or(AllocError::corrupt_state())?, target)
+    }
+}
+
+// SAFETY: C5 gives an exact request and live domain. No upstream call or
+// allocation occurs while coalescing, and all reads are of free nodes (C6,C7).
+unsafe impl<S: ExtentSource, M: Metadata> Release for Buddy<S, M> {
+    #[inline]
     unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
         if let Ok(order) = self.order(request) {
             self.state
                 .borrow_mut()
-                .release(pointer.addr().get(), order, self.max);
+                .view(self.geometry.options())
+                .release(pointer.addr().get(), order);
         }
     }
 }
 
-// SAFETY: Only unlinked order-M roots with no live owners are returned (C9).
-unsafe impl<S: ExtentSource, const N: usize, const BYTES: usize> Trim for Buddy<S, N, BYTES> {
+// SAFETY: Only fully detached, empty roots are returned (C9).
+unsafe impl<S: ExtentSource, M: Metadata> Trim for Buddy<S, M> {
     fn try_trim(&mut self, target: usize) -> Result<TrimReport, TrimError> {
         let mut report = TrimReport::default();
         while report.bytes_released() < target {
@@ -457,29 +413,29 @@ unsafe impl<S: ExtentSource, const N: usize, const BYTES: usize> Trim for Buddy<
             let Some(extent) = self
                 .state
                 .get_mut()
-                .take_empty(self.max)
-                .map_err(|e| TrimError::new(report, e))?
+                .view(self.geometry.options())
+                .take_empty()
+                .map_err(|error| TrimError::new(report, error))?
             else {
                 break;
             };
-            // Counts are bounded by retained bytes checked at every publication.
             report = TrimReport::new(
                 report.bytes_released() + extent.len(),
                 report.blocks_released() + 1,
             );
-            // SAFETY: The unique whole lease was detached before this call.
+            // SAFETY: Unlinked the original whole lease before this call.
             unsafe { source.release_extent(extent) };
         }
         Ok(report)
     }
 }
 
-impl<S: ExtentSource, const N: usize, const BYTES: usize> Inspect for Buddy<S, N, BYTES> {
+impl<S: ExtentSource, M: Metadata> Inspect for Buddy<S, M> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         let state = self.state.borrow();
         let stats = MemoryStats::from_parts(MemoryStatsParts {
-            live_blocks: Some(state.blocks),
-            retained_bytes: Some(state.retained),
+            live_blocks: Some(state.blocks()),
+            retained_bytes: Some(state.retained()),
             ..MemoryStatsParts::default()
         });
         output.push_node("allocx-buddy::Buddy", None, parent, stats);
@@ -487,81 +443,204 @@ impl<S: ExtentSource, const N: usize, const BYTES: usize> Inspect for Buddy<S, N
 }
 
 #[cfg(test)]
-#[test]
-fn each_model_step_agrees_with_free_bits_and_both_link_directions() {
-    use core::mem::MaybeUninit;
+mod tests {
+    use core::{alloc::Layout, mem::MaybeUninit, ptr::NonNull};
 
     use allocx_buffer::BufferSource;
+    use allocx_core::{AllocError, AllocRequest, Allocate, Release, Trim, TrimReport};
+    use allocx_source::{Extent, ExtentSource, SourceError};
+
+    use crate::{
+        Allocated, Borrowed, Buddy, BuddyOptions, Geometry, Index16, Index32, Inline, Metadata,
+        Native,
+    };
 
     #[repr(align(256))]
-    struct Storage([MaybeUninit<u8>; 256]);
+    struct Memory([MaybeUninit<u8>; 768]);
 
-    let mut memory = Storage([MaybeUninit::uninit(); 256]);
-    let start = memory.0.as_ptr().addr();
-    let allocator = Buddy::<_, 1, 4>::try_growing_in(
-        BufferSource::new(&mut memory.0),
-        BuddyOptions {
-            root_order: 8,
-            min_order: 4,
-        },
-    )
-    .expect("a four-byte map covers sixteen leaves");
-    let mut allocated = [None; 16];
-    let mut seed = 0x9E37_79B9u32;
-    for _ in 0..512 {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        let index = (seed >> 28) as usize;
-        if let Some((block, request)) = allocated[index].take() {
-            // SAFETY: Removing the model entry transfers its unique live owner.
-            unsafe { allocator.release(block, request) };
-        } else {
-            let size = 16 << (seed % 4);
-            let layout = Layout::from_size_align(size, 16).expect("representable");
-            let request = AllocRequest::try_new(layout).expect("nonempty");
-            if let Ok(block) = allocator.try_allocate(request) {
-                allocated[index] = Some((block, request));
-            }
-        }
-        let mut leaves = [false; 16];
-        for (pointer, request) in allocated.iter().flatten() {
-            let offset = pointer.addr().get() - start;
-            for leaf in &mut leaves[offset / 16..(offset + request.layout().size()) / 16] {
-                assert!(!*leaf);
-                *leaf = true;
-            }
-        }
-        let state = allocator.state.borrow();
-        let mut expected = [0_u8; 4];
-        for order in 4..=8 {
-            let mut current = state.lists[order as usize];
-            assert_eq!(current.is_some(), state.nonempty & (1 << order) != 0);
-            let mut previous = None;
-            while let Some(node) = current {
-                let offset = node.addr().get() - start;
-                assert_eq!(offset % (1 << order), 0);
-                for leaf in &mut leaves[offset / 16..(offset + (1 << order)) / 16] {
-                    assert!(!*leaf);
-                    *leaf = true;
-                }
-                let (byte, mask) = State::<1, 4>::bit(8, order, offset);
-                expected[byte] |= mask;
-                if order < 8 {
-                    let (peer, bit) = State::<1, 4>::bit(8, order, offset ^ (1 << order));
-                    assert_eq!(state.maps[0][peer] & bit, 0);
-                }
-                // SAFETY: The list and the model identify a fully free node,
-                // and no allocation can mutate it during this state borrow.
-                let links = unsafe { node.read() };
-                assert_eq!(links.prev, previous);
-                previous = current;
-                current = links.next;
-            }
-        }
-        assert_eq!(expected, state.maps[0]);
-        assert!(leaves.iter().all(|&x| x));
+    struct Pool<'a> {
+        sources: [BufferSource<'a>; 3],
+        start: usize,
     }
-    for (block, request) in allocated.into_iter().flatten() {
-        // SAFETY: The remaining model entries are unique and live.
-        unsafe { allocator.release(block, request) };
+
+    impl<'a> Pool<'a> {
+        fn new(memory: &'a mut Memory) -> Self {
+            let start = memory.0.as_ptr().addr();
+            let (parts, _) = memory.0.as_chunks_mut::<256>();
+            let [a, b, c] = parts else {
+                panic!("three roots")
+            };
+            Self {
+                start,
+                sources: [
+                    BufferSource::new(a),
+                    BufferSource::new(b),
+                    BufferSource::new(c),
+                ],
+            }
+        }
+    }
+
+    // SAFETY: The three disjoint buffers retain their exclusive borrows and
+    // exact source identity until the engine ends.
+    unsafe impl ExtentSource for Pool<'_> {
+        fn try_acquire(&mut self, request: AllocRequest) -> Result<Extent, SourceError> {
+            self.sources
+                .iter_mut()
+                .find(|s| !s.is_leased())
+                .ok_or(SourceError::Exhausted)?
+                .try_acquire(request)
+        }
+
+        unsafe fn release_extent(&mut self, extent: Extent) {
+            let i = (extent.base().addr().get() - self.start) / 256;
+            // SAFETY: Disjoint aligned ranges identify the exact issuer.
+            unsafe { self.sources[i].release_extent(extent) };
+        }
+    }
+
+    fn request(size: usize) -> AllocRequest {
+        AllocRequest::try_new(Layout::from_size_align(size, 16).expect("size class"))
+            .expect("nonzero")
+    }
+
+    fn geometry(max: u32, roots: usize) -> Geometry {
+        Geometry::try_new(
+            BuddyOptions {
+                root_order: max,
+                min_order: 4,
+            },
+            roots,
+        )
+        .expect("valid tree")
+    }
+
+    fn model<M: Metadata>(input: M) -> u64 {
+        let mut memory = Memory([MaybeUninit::uninit(); 768]);
+        let start = memory.0.as_ptr().addr();
+        let geometry = geometry(8, 3);
+        let mut buddy = Buddy::try_new_in(Pool::new(&mut memory), geometry, input).expect("model");
+        let mut owners = [(NonNull::dangling(), 0usize); 48];
+        let mut len = 0;
+        let mut seed = 0x9E37_79B9u32;
+        let mut trace = 0u64;
+        let steps = if cfg!(miri) { 64 } else { 2048 };
+        for step in 0..steps {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            if step % 71 == 70 {
+                let report = buddy.try_trim(1).expect("return one empty root");
+                assert!(report.bytes_released() == 0 || report.bytes_released() == 256);
+            } else if len != 0 && (seed >> 28) < 7 {
+                let i = seed as usize % len;
+                let (pointer, size) = owners[i];
+                len -= 1;
+                owners[i] = owners[len];
+                // SAFETY: Removing this unique owner supplies the same exact request.
+                unsafe { buddy.release(pointer, request(size)) };
+            } else {
+                let size = if step < 24 {
+                    16
+                } else {
+                    16 << ((seed >> 4) % 5)
+                };
+                match buddy.try_allocate(request(size)) {
+                    Ok(pointer) => {
+                        owners[len] = (pointer, size);
+                        len += 1;
+                        trace = trace.rotate_left(5) ^ ((pointer.addr().get() - start) as u64);
+                    }
+                    Err(error) => assert_eq!(error, AllocError::exhausted()),
+                }
+            }
+            buddy
+                .state
+                .get_mut()
+                .view(geometry.options())
+                .audit(&owners[..len]);
+        }
+        for &(pointer, size) in &owners[..len] {
+            // SAFETY: These are the remaining unique live owners.
+            unsafe { buddy.release(pointer, request(size)) };
+        }
+        let _ = buddy.try_trim(usize::MAX).expect("drain");
+        buddy.state.get_mut().view(geometry.options()).audit(&[]);
+        trace
+    }
+
+    #[test]
+    fn all_policies_and_encodings_preserve_cross_root_model() {
+        let reference = model(Inline::<3, 4, 5>::new());
+        assert_eq!(model(Inline::<3, 9, 7, Index16>::new()), reference);
+        let mut mem = Memory([MaybeUninit::uninit(); 768]);
+        assert_eq!(model(Borrowed::<Index32>::new(&mut mem.0)), reference);
+        let upstream = Buddy::try_new_in(
+            BufferSource::new(&mut mem.0),
+            geometry(8, 1),
+            Inline::<1, 4, 5>::new(),
+        )
+        .expect("upstream");
+        assert_eq!(model(Allocated::<_, Native>::new(&upstream)), reference);
+        assert_eq!(upstream.live_blocks(), 0);
+    }
+
+    #[test]
+    fn every_subset_of_small_trees_preserves_exact_membership() {
+        let mut memory = Memory([MaybeUninit::uninit(); 768]);
+        let mut owners = [(NonNull::dangling(), 16usize); 8];
+        for depth in 0..=3 {
+            let leaves = 1 << depth;
+            let geometry = geometry(4 + depth, 1);
+            let mut buddy = Buddy::try_new_in(
+                BufferSource::new(&mut memory.0),
+                geometry,
+                Inline::<1, 2, 4, Index16>::new(),
+            )
+            .expect("small tree");
+            for subset in 0..(1usize << leaves) {
+                let mut count = 0;
+                for slot in &mut owners[..leaves] {
+                    slot.0 = buddy.try_allocate(request(16)).expect("leaf");
+                }
+                for i in 0..leaves {
+                    if subset & (1 << i) != 0 {
+                        owners[count] = owners[i];
+                        count += 1;
+                    } else {
+                        // SAFETY: Each excluded leaf is returned exactly once.
+                        unsafe { buddy.release(owners[i].0, request(16)) };
+                    }
+                }
+                buddy
+                    .state
+                    .get_mut()
+                    .view(geometry.options())
+                    .audit(&owners[..count]);
+                for &(pointer, _) in &owners[..count] {
+                    // SAFETY: The compacted prefix retains exactly the selected owners.
+                    unsafe { buddy.release(pointer, request(16)) };
+                }
+                buddy.state.get_mut().view(geometry.options()).audit(&[]);
+            }
+        }
+    }
+
+    #[test]
+    fn trim_keeps_progress_before_rejecting_an_inconsistent_member_bit() {
+        let mut memory = Memory([MaybeUninit::uninit(); 768]);
+        let g = geometry(8, 3);
+        let mut b = Buddy::try_new_in(Pool::new(&mut memory), g, Inline::<3, 4, 5>::new())
+            .expect("two leases");
+        let a = b.try_allocate(request(256)).expect("first");
+        let c = b.try_allocate(request(256)).expect("second");
+        // SAFETY: Both whole roots are uniquely owned.
+        unsafe {
+            b.release(a, request(256));
+            b.release(c, request(256));
+        }
+        b.state.get_mut().view(g.options()).spoil_next_empty();
+        let err = b.try_trim(usize::MAX).expect_err("second bit missing");
+        assert_eq!(err.completed(), TrimReport::new(256, 1));
+        assert_eq!(err.cause(), AllocError::corrupt_state());
+        assert_eq!(b.root_count(), 1);
     }
 }

@@ -2,7 +2,7 @@ use core::{
     alloc::Layout, cell::Cell, mem::MaybeUninit, ptr::addr_of_mut, slice::from_raw_parts_mut,
 };
 
-use allocx_buddy::{Buddy, BuddyOptions};
+use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline, Inline4K};
 use allocx_buffer::BufferSource;
 use allocx_core::{AllocError, AllocRequest, Allocate, BackendDomain, InspectOutput, Release};
 use allocx_source::{Extent, ExtentSource, SourceError};
@@ -20,7 +20,7 @@ static mut CONFORMANCE_STORAGE: ConformanceStorage =
 struct BuddyFactory;
 
 impl AllocatorFactory for BuddyFactory {
-    type Allocator = Buddy<BufferSource<'static>>;
+    type Allocator = Buddy<BufferSource<'static>, Inline4K>;
 
     fn create(&mut self) -> Result<Self::Allocator, AllocError> {
         // SAFETY: This factory is used once by its test; no other test accesses this static buffer.
@@ -28,10 +28,15 @@ impl AllocatorFactory for BuddyFactory {
         let bytes: &'static mut [MaybeUninit<u8>] = unsafe { from_raw_parts_mut(storage, 4096) };
         Buddy::try_new_in(
             BufferSource::new(bytes),
-            BuddyOptions {
-                root_order: 12,
-                min_order: 4,
-            },
+            Geometry::try_new(
+                BuddyOptions {
+                    root_order: 12,
+                    min_order: 4,
+                },
+                1,
+            )
+            .expect("geometry"),
+            Inline4K::new(),
         )
         .map_err(|error| error.alloc_error())
     }
@@ -105,10 +110,14 @@ unsafe impl ExtentSource for CountingSource<'_> {
 fn caller_buffer_preserves_provenance_and_satisfies_large_alignment() {
     fn assert_send<T: Send>() {}
 
-    assert_send::<Buddy<BufferSource<'static>>>();
+    assert_send::<Buddy<BufferSource<'static>, Inline4K>>();
     let mut storage = AlignedStorage([const { MaybeUninit::uninit() }; 1024]);
     let start = storage.0.as_mut_ptr() as usize;
-    let buddy = match Buddy::try_new_in(BufferSource::new(&mut storage.0), options(10)) {
+    let buddy = match Buddy::try_new_in(
+        BufferSource::new(&mut storage.0),
+        Geometry::try_new(options(10), 1).expect("geometry"),
+        Inline4K::new(),
+    ) {
         Ok(buddy) => buddy,
         Err(_) => panic!("the aligned caller buffer must fit"),
     };
@@ -137,7 +146,11 @@ fn caller_buffer_preserves_provenance_and_satisfies_large_alignment() {
 #[test]
 fn split_exhaust_coalesce_and_reuse_the_single_root() {
     let mut storage = AlignedStorage([const { MaybeUninit::uninit() }; 1024]);
-    let buddy = match Buddy::try_new_in(BufferSource::new(&mut storage.0), options(8)) {
+    let buddy = match Buddy::try_new_in(
+        BufferSource::new(&mut storage.0),
+        Geometry::try_new(options(8), 1).expect("geometry"),
+        Inline4K::new(),
+    ) {
         Ok(buddy) => buddy,
         Err(_) => panic!("the caller buffer must fit"),
     };
@@ -193,7 +206,11 @@ fn split_exhaust_coalesce_and_reuse_the_single_root() {
 #[test]
 fn unsupported_and_exhausted_requests_leave_existing_blocks_unchanged() {
     let mut storage = AlignedStorage([const { MaybeUninit::uninit() }; 1024]);
-    let buddy = match Buddy::try_new_in(BufferSource::new(&mut storage.0), options(7)) {
+    let buddy = match Buddy::try_new_in(
+        BufferSource::new(&mut storage.0),
+        Geometry::try_new(options(7), 1).expect("geometry"),
+        Inline4K::new(),
+    ) {
         Ok(buddy) => buddy,
         Err(_) => panic!("the caller buffer must fit"),
     };
@@ -229,16 +246,21 @@ fn invalid_options_are_rejected_before_acquiring_the_source() {
     let source = FailingSource::new(SourceError::Exhausted);
     let error = match Buddy::try_new_in(
         source,
-        BuddyOptions {
-            root_order: 8,
-            min_order: 2,
-        },
+        Geometry::try_new(
+            BuddyOptions {
+                root_order: 8,
+                min_order: 2,
+            },
+            1,
+        )
+        .expect("geometry"),
+        Inline4K::new(),
     ) {
         Ok(_) => panic!("a minimum block cannot hold its intrusive link"),
         Err(error) => error,
     };
     assert_eq!(error.alloc_error(), AllocError::unsupported_layout());
-    assert_eq!(error.into_source().acquisitions.get(), 0);
+    assert_eq!(error.into_parts().0.acquisitions.get(), 0);
 }
 
 #[test]
@@ -255,12 +277,16 @@ fn source_failures_map_to_core_errors_and_return_the_source() {
         ),
     ];
     for (source_failure, expected) in cases {
-        let error = match Buddy::try_new_in(FailingSource::new(source_failure), options(8)) {
+        let error = match Buddy::try_new_in(
+            FailingSource::new(source_failure),
+            Geometry::try_new(options(8), 1).expect("geometry"),
+            Inline4K::new(),
+        ) {
             Ok(_) => panic!("the fixture always fails to acquire an extent"),
             Err(error) => error,
         };
         assert_eq!(error.alloc_error(), expected);
-        assert_eq!(error.into_source().acquisitions.get(), 1);
+        assert_eq!(error.into_parts().0.acquisitions.get(), 1);
     }
 }
 
@@ -273,7 +299,11 @@ fn drop_returns_the_extent_only_when_no_blocks_remain_live() {
             inner: BufferSource::new(&mut storage.0),
             releases: &releases,
         };
-        let buddy = match Buddy::try_new_in(source, options(8)) {
+        let buddy = match Buddy::try_new_in(
+            source,
+            Geometry::try_new(options(8), 1).expect("geometry"),
+            Inline4K::new(),
+        ) {
             Ok(buddy) => buddy,
             Err(_) => panic!("the caller buffer must fit"),
         };
@@ -293,7 +323,11 @@ fn drop_returns_the_extent_only_when_no_blocks_remain_live() {
         inner: BufferSource::new(&mut storage.0),
         releases: &releases,
     };
-    let buddy = match Buddy::try_new_in(source, options(8)) {
+    let buddy = match Buddy::try_new_in(
+        source,
+        Geometry::try_new(options(8), 1).expect("geometry"),
+        Inline4K::new(),
+    ) {
         Ok(buddy) => buddy,
         Err(_) => panic!("the caller buffer must fit"),
     };
@@ -308,8 +342,12 @@ fn drop_returns_the_extent_only_when_no_blocks_remain_live() {
 #[test]
 fn inspect_reports_root_capacity_and_exact_live_block_count() {
     let mut storage = AlignedStorage([const { MaybeUninit::uninit() }; 1024]);
-    let buddy = Buddy::try_new_in(BufferSource::new(&mut storage.0), options(6))
-        .unwrap_or_else(|_| panic!("the caller buffer must fit"));
+    let buddy = Buddy::try_new_in(
+        BufferSource::new(&mut storage.0),
+        Geometry::try_new(options(6), 1).expect("geometry"),
+        Inline4K::new(),
+    )
+    .unwrap_or_else(|_| panic!("the caller buffer must fit"));
     let _block = buddy
         .try_allocate(request(16, 16))
         .unwrap_or_else(|error| panic!("the block must fit: {error}"));
@@ -346,13 +384,14 @@ fn passes_allocx_testkit_allocation_and_release_conformance() {
 
 #[test]
 fn bitmap_capacity_is_reserved_before_the_first_lease() {
-    let error = match Buddy::<_, 4, 1>::try_growing_in(
+    let error = match Buddy::try_new_in(
         FailingSource::new(SourceError::Exhausted),
-        options(8),
+        Geometry::try_new(options(8), 4).expect("geometry"),
+        Inline::<4, 1, 5>::new(),
     ) {
         Ok(_) => panic!("sixteen leaves cannot fit in one byte"),
         Err(error) => error,
     };
     assert_eq!(error.alloc_error(), AllocError::metadata_exhausted());
-    assert_eq!(error.into_source().acquisitions.get(), 0);
+    assert_eq!(error.into_parts().0.acquisitions.get(), 0);
 }

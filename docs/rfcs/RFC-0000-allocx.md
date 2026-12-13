@@ -170,7 +170,7 @@ Facade 不会为 `Vec` 或 `BTreeMap` 注入默认 allocator，也不自动构�
 ### 4.3 组合示例
 
 ```text
-Vec<T, &SpinLock<Quota<Buddy<StaticBuffer>>>>
+Vec<T, &SpinLock<Quota<Buddy<StaticBuffer, Inline4K>>>>
 BTreeMap<K, V, &SizeClasses<'arena, N, dyn Release>>
 Vec<T, &Arena<BufferSource<'buffer>>>
 ```

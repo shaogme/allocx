@@ -1,0 +1,477 @@
+use core::{
+    alloc::Layout,
+    cell::{Cell, RefCell},
+    mem::{MaybeUninit, align_of, size_of},
+    ptr::{NonNull, eq},
+};
+use std::{
+    process::abort,
+    rc::{Rc, Weak},
+};
+
+use allocx_buddy::{
+    Allocated, Borrowed, Buddy, BuddyOptions, Geometry, Index16, Index32, InitStage, Inline,
+    Inline4K, Native, StorageKind,
+};
+use allocx_buffer::BufferSource;
+use allocx_core::{
+    AllocError, AllocRequest, Allocate, BackendDomain, Release, ResizeRange, Trim, TrimReport,
+};
+use allocx_index::{Directory, Fork};
+use allocx_source::{Extent, ExtentSource, SourceError, SourceOutcome};
+
+#[repr(align(4096))]
+struct Page([MaybeUninit<u8>; 4096]);
+
+impl Page {
+    fn new() -> Self {
+        Self([MaybeUninit::uninit(); 4096])
+    }
+
+    fn source(&mut self) -> BufferSource<'_> {
+        BufferSource::new(&mut self.0)
+    }
+}
+
+fn geometry(root_order: u32, min_order: u32, roots: usize) -> Geometry {
+    Geometry::try_new(
+        BuddyOptions {
+            root_order,
+            min_order,
+        },
+        roots,
+    )
+    .expect("valid geometry")
+}
+
+fn request(size: usize, align: usize) -> AllocRequest {
+    AllocRequest::try_new(Layout::from_size_align(size, align).expect("valid layout"))
+        .expect("nonzero")
+}
+
+#[test]
+fn layouts_are_checked_before_binding_and_track_actual_target_width() {
+    for (depth, bytes) in [
+        (0, 1),
+        (1, 1),
+        (2, 1),
+        (3, 2),
+        (8, 64),
+        (12, 1024),
+        (16, 16384),
+    ] {
+        let g = geometry(4 + depth, 4, 1);
+        let plan = g.metadata_plan::<Native>().expect("native");
+        assert_eq!(plan.bitmap_bytes, bytes);
+        assert_eq!(plan.orders, depth as usize + 1);
+        assert_eq!(plan.link_bytes, size_of::<usize>());
+    }
+    let g = geometry(12, 4, 1);
+    let p = g.metadata_plan::<Native>().expect("native");
+    let o = p.offsets;
+    let word = size_of::<usize>();
+    assert_eq!(o.live, size_of::<Option<Extent>>());
+    assert_eq!(o.keys, o.live + word);
+    assert_eq!(o.branches, o.keys + word);
+    assert_eq!(o.leaves_free, o.branches + size_of::<Fork>());
+    assert_eq!(o.branches_free, o.leaves_free + 4);
+    assert_eq!(o.heads, o.branches_free + 4);
+    assert_eq!(o.maps, o.heads + 9 * word);
+    assert_eq!(p.layout.size(), o.maps + 64);
+    assert_eq!(p.layout.align(), align_of::<usize>());
+    assert_eq!(size_of::<Directory>(), 8);
+    let mut data = Page::new();
+    let buddy = Buddy::try_new_in(data.source(), g, Inline4K::new()).expect("exact");
+    let u = buddy.metadata_usage();
+    assert_eq!(
+        u.handle_bytes,
+        size_of::<Buddy<BufferSource<'_>, Inline4K>>()
+    );
+    assert_eq!(u.kind, StorageKind::Inline);
+    assert_eq!(
+        u.control_bytes,
+        (3 + 2 * usize::from(cfg!(feature = "diagnostics"))) * word + 8
+    );
+    assert_eq!(u.reserved_bytes, p.layout.size());
+    assert_eq!(u.external_bytes, 0);
+    let native_min = (2 * word).trailing_zeros();
+    assert!(
+        geometry(native_min, native_min, 1)
+            .metadata_plan::<Native>()
+            .is_ok()
+    );
+    assert!(
+        geometry(native_min, native_min - 1, 1)
+            .metadata_plan::<Native>()
+            .is_err()
+    );
+    assert!(
+        geometry(usize::BITS - 2, 4, 1)
+            .metadata_plan::<Native>()
+            .is_ok()
+    );
+    for (h, n) in [
+        (4, 0),
+        (4, Directory::LIMIT + 1),
+        (usize::BITS, 1),
+        (usize::BITS - 1, 1),
+        (usize::BITS - 2, 4),
+        (3, 1),
+    ] {
+        let result = Geometry::try_new(
+            BuddyOptions {
+                root_order: h,
+                min_order: 4,
+            },
+            n,
+        );
+        assert_eq!(
+            result.expect_err("invalid geometry"),
+            AllocError::unsupported_layout()
+        );
+    }
+    #[cfg(target_pointer_width = "32")]
+    assert!(geometry(3, 3, 1 << 28).metadata_plan::<Index32>().is_err());
+}
+
+#[test]
+fn compact_codes_reserve_the_null_sentinel_over_the_entire_budget() {
+    assert!(geometry(4, 4, 65535).metadata_plan::<Index16>().is_ok());
+    assert!(geometry(4, 4, 65536).metadata_plan::<Index16>().is_err());
+    assert!(geometry(16, 4, 15).metadata_plan::<Index16>().is_ok());
+    assert!(geometry(16, 4, 16).metadata_plan::<Index16>().is_err());
+    assert!(geometry(16, 2, 3).metadata_plan::<Index16>().is_ok());
+    assert!(geometry(16, 2, 4).metadata_plan::<Index16>().is_err());
+    assert!(geometry(16, 2, 1).metadata_plan::<Index32>().is_err());
+    assert!(geometry(16, 3, 8).metadata_plan::<Index32>().is_ok());
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert!(
+            geometry(5, 3, (1 << 30) - 1)
+                .metadata_plan::<Index32>()
+                .is_ok()
+        );
+        assert!(geometry(5, 3, 1 << 30).metadata_plan::<Index32>().is_err());
+    }
+}
+
+#[test]
+fn exact_buffer_move_trim_to_zero_regrowth_and_recovery() {
+    let mut data = Page::new();
+    let mut table = Page::new();
+    let g = geometry(8, 2, 1);
+    let p = g.metadata_plan::<Index16>().expect("small nodes");
+    let n = p.layout.size();
+    let start = table.0.as_mut_ptr();
+    let buf = Borrowed::<Index16>::new(&mut table.0[..n]);
+    let b = Buddy::try_new_in(data.source(), g, buf).expect("exact bytes");
+    let usage = b.metadata_usage();
+    assert_eq!(usage.kind, StorageKind::Borrowed);
+    assert_eq!(usage.external_bytes, n);
+    assert_eq!(usage.retained_bytes, 4096);
+    assert_eq!(b.capacity(), 256);
+    let r = request(4, 4);
+    let mut blocks = [NonNull::dangling(); 64];
+    for pointer in &mut blocks {
+        *pointer = b.try_allocate(r).expect("one leaf each");
+        // SAFETY: Exact request size and alignment match u32.
+        unsafe { pointer.cast::<u32>().write(123) };
+    }
+    assert_eq!(b.try_allocate(r), Err(AllocError::exhausted()));
+    let SourceOutcome::Busy(mut moved) = b.try_into_parts() else {
+        panic!("must retain live domain")
+    };
+    for p in blocks {
+        // SAFETY: All owners are live across the engine move and unaliased.
+        unsafe {
+            assert_eq!(p.cast::<u32>().read(), 123);
+            moved.release(p, r);
+        }
+    }
+    assert_eq!(moved.try_trim(0), Ok(TrimReport::default()));
+    assert_eq!(moved.try_trim(1), Ok(TrimReport::new(4096, 1)));
+    assert_eq!(moved.metadata_usage().active_roots, 0);
+    assert_eq!(moved.metadata_usage().external_bytes, n);
+    let p = moved.try_allocate(r).expect("regrow");
+    assert_eq!(p, blocks[0]);
+    // SAFETY: The newly acquired owner has the original small request.
+    unsafe { moved.release(p, r) };
+    let SourceOutcome::Released((source, input)) = moved.try_into_parts() else {
+        panic!("released")
+    };
+    assert!(!source.is_leased());
+    let slice = input.into_buffer();
+    assert_eq!(slice.len(), n);
+    assert_eq!(slice.as_mut_ptr(), start);
+}
+
+#[test]
+fn rejects_short_or_misaligned_storage_and_preserves_both_inputs() {
+    let mut data = Page::new();
+    let mut table = Page::new();
+    let g = geometry(12, 4, 1);
+    let n = g.metadata_plan::<Native>().expect("layout").layout.size();
+    for (offset, len) in [(0, n - 1), (1, n)] {
+        let bytes = &mut table.0[offset..offset + len];
+        let start = bytes.as_mut_ptr();
+        let result = Buddy::try_new_in(data.source(), g, Borrowed::<Native>::new(bytes));
+        let err = result.err().expect("bad buffer");
+        let budget = err.budget().expect("size or alignment");
+        if offset == 0 {
+            assert_eq!(err.stage(), InitStage::Buffer);
+            assert_eq!(err.alloc_error(), AllocError::metadata_exhausted());
+            assert_eq!((budget.required, budget.supplied), (n, n - 1));
+        } else {
+            assert_eq!(err.stage(), InitStage::Alignment);
+            assert_eq!(err.alloc_error(), AllocError::unsupported_layout());
+            assert_eq!(budget.supplied, 1);
+        }
+        let (source, input) = err.into_parts();
+        assert!(!source.is_leased());
+        assert_eq!(input.into_buffer().as_mut_ptr(), start);
+    }
+    let result = Buddy::try_new_in(data.source(), g, Inline::<1, 63, 9>::new());
+    assert_eq!(
+        result.err().expect("short stride").stage(),
+        InitStage::Bitmap
+    );
+    let result = Buddy::try_new_in(data.source(), g, Inline::<1, 64, 8>::new());
+    assert_eq!(result.err().expect("short heads").stage(), InitStage::Heads);
+    let result = Buddy::try_new_in(data.source(), g, Inline::<2, 64, 9>::new());
+    assert_eq!(
+        result.err().expect("different N").stage(),
+        InitStage::RootCount
+    );
+    let b = Buddy::try_new_in(data.source(), g, Borrowed::<Native>::new(&mut table.0))
+        .expect("extra bytes");
+    assert_eq!(b.metadata_usage().reserved_bytes, 4096);
+    let SourceOutcome::Released((_, input)) = b.try_into_parts() else {
+        panic!("released")
+    };
+    assert_eq!(input.into_buffer().len(), 4096);
+}
+
+struct Counted<A> {
+    allocator: A,
+    calls: Cell<usize>,
+    releases: Cell<usize>,
+    original: Cell<Option<(NonNull<u8>, AllocRequest)>>,
+    fail: bool,
+}
+
+// SAFETY: The private fixture delegates all pointer guarantees, tracks at
+// most one table owner and injects failure before the wrapped operation.
+unsafe impl<A: Release> Allocate for Counted<A> {
+    fn try_allocate(&self, r: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        self.calls.set(self.calls.get() + 1);
+        if self.fail {
+            return Err(AllocError::backend(BackendDomain::POSIX_ERRNO, -75));
+        }
+        if self.original.get().is_some() {
+            return Err(AllocError::exhausted());
+        }
+        let p = self.allocator.try_allocate(r)?;
+        self.original.set(Some((p, r)));
+        Ok(p)
+    }
+}
+
+// SAFETY: Only the original pointer and request are passed back.
+unsafe impl<A: Release> Release for Counted<A> {
+    unsafe fn release(&self, p: NonNull<u8>, r: AllocRequest) {
+        if self.original.take() != Some((p, r)) {
+            abort()
+        }
+        self.releases.set(self.releases.get() + 1);
+        // SAFETY: Matched both the original pointer and the unrounded request.
+        unsafe { self.allocator.release(p, r) }
+    }
+}
+
+struct NoLease<'a>(&'a Cell<usize>);
+
+// SAFETY: This source cannot publish any lease.
+unsafe impl ExtentSource for NoLease<'_> {
+    fn try_acquire(&mut self, _: AllocRequest) -> Result<Extent, SourceError> {
+        self.0.set(self.0.get() + 1);
+        Err(SourceError::Backend {
+            domain: BackendDomain::POSIX_ERRNO,
+            code: -75,
+        })
+    }
+
+    unsafe fn release_extent(&mut self, _: Extent) {}
+}
+
+#[test]
+fn data_and_metadata_errors_keep_namespace_and_roll_back_exactly_once() {
+    let mut table = Page::new();
+    let mut data = Page::new();
+    let g = geometry(12, 4, 1);
+    let mut meta = Counted {
+        allocator: Buddy::try_new_in(table.source(), g, Inline4K::new()).expect("independent"),
+        calls: Cell::new(0),
+        releases: Cell::new(0),
+        original: Cell::new(None),
+        fail: true,
+    };
+    let attempts = Cell::new(0);
+    let backend = AllocError::backend(BackendDomain::POSIX_ERRNO, -75);
+    for stage in [InitStage::Metadata, InitStage::Source] {
+        let err = Buddy::try_new_in(NoLease(&attempts), g, Allocated::<_, Native>::new(&meta))
+            .err()
+            .expect("injected");
+        assert_eq!(err.stage(), stage);
+        assert_eq!(err.alloc_error(), backend);
+        let (_, input) = err.into_parts();
+        assert!(eq(input.into_allocator(), &meta));
+        assert_eq!(attempts.get(), usize::from(!meta.fail));
+        assert_eq!(meta.releases.get(), attempts.get());
+        assert_eq!(meta.allocator.live_blocks(), 0);
+        meta.fail = false;
+    }
+    let bad = geometry(12, 2, 1);
+    let err = Buddy::try_new_in(NoLease(&attempts), bad, Allocated::<_, Index32>::new(&meta))
+        .err()
+        .expect("invalid encoding");
+    assert_eq!(err.stage(), InitStage::Layout);
+    assert_eq!(meta.calls.get(), 2);
+    assert_eq!(attempts.get(), 1);
+    for leave_live in [false, true] {
+        let before = meta.calls.get();
+        let released = meta.releases.get();
+        let mut b =
+            Buddy::try_new_in(data.source(), g, Allocated::<_, Index32>::new(&meta)).expect("bind");
+        let u = b.metadata_usage();
+        assert_eq!(u.kind, StorageKind::Allocated);
+        assert_eq!(
+            *meta.original.get().expect("one table").1.layout(),
+            u.plan.layout
+        );
+        for _ in 0..3 {
+            let r = request(8, 8);
+            let p = b.try_allocate(r).expect("allocated");
+            // SAFETY: Unique owner and original request.
+            unsafe { b.release(p, r) };
+            assert_eq!(b.try_trim(1), Ok(TrimReport::new(4096, 1)));
+        }
+        if leave_live {
+            let _p = b.try_allocate(request(8, 8)).expect("live");
+            drop(b);
+        } else {
+            let SourceOutcome::Released((src, policy)) = b.try_into_parts() else {
+                panic!("released")
+            };
+            assert!(!src.is_leased());
+            assert!(eq(policy.into_allocator(), &meta));
+        }
+        assert_eq!(meta.calls.get(), before + 1);
+        assert_eq!(meta.releases.get(), released + 1);
+        assert_eq!(meta.allocator.live_blocks(), 0);
+    }
+}
+
+#[test]
+fn failed_resize_preserves_the_owner_and_its_contents() {
+    let mut data = Page::new();
+    let g = geometry(8, 3, 2);
+    let b = Buddy::try_new_in(data.source(), g, Inline::<2, 8, 6, Index32>::new())
+        .expect("one source lease");
+    let r = request(128, 8);
+    let p = b.try_allocate(r).expect("live");
+    let range = ResizeRange {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 128,
+    };
+    // SAFETY: p covers all 128 bytes; the failed move retains ownership.
+    unsafe {
+        p.write_bytes(0x5a, 128);
+        assert_eq!(
+            b.try_resize(p, r, request(256, 16), &[range]),
+            Err(AllocError::exhausted())
+        );
+        for i in 0..128 {
+            assert_eq!(p.add(i).read(), 0x5a);
+        }
+        b.release(p, r);
+    }
+    assert_eq!(b.live_blocks(), 0);
+}
+
+type Reentrant<'a> = Buddy<ReleasingSource<'a>, Inline<2, 4, 5>>;
+
+struct Hooks<'a> {
+    engine: RefCell<Weak<Reentrant<'a>>>,
+    pending: Cell<Option<NonNull<u8>>>,
+    nested: Cell<Option<AllocError>>,
+    releases: Cell<usize>,
+}
+
+struct ReleasingSource<'a> {
+    hooks: Rc<Hooks<'a>>,
+    first: BufferSource<'a>,
+    second: BufferSource<'a>,
+    initial: usize,
+}
+
+// SAFETY: The two buffers are disjoint. A callback releases only a previously
+// issued allocation, not its lease. The new lease is still unpublished.
+unsafe impl ExtentSource for ReleasingSource<'_> {
+    fn try_acquire(&mut self, r: AllocRequest) -> Result<Extent, SourceError> {
+        if !self.first.is_leased() {
+            return self.first.try_acquire(r);
+        }
+        let lease = self.second.try_acquire(r)?;
+        if let Some(p) = self.hooks.pending.take() {
+            let b = self.hooks.engine.borrow().upgrade().expect("live engine");
+            self.hooks.nested.set(b.try_allocate(r).err());
+            // SAFETY: The pending owner was transferred to this callback with the exact root request.
+            unsafe { b.release(p, r) };
+        }
+        Ok(lease)
+    }
+
+    unsafe fn release_extent(&mut self, e: Extent) {
+        let issuer = if e.base().addr().get() == self.initial {
+            &mut self.first
+        } else {
+            &mut self.second
+        };
+        // SAFETY: The stable whole lease is returned to its original issuer.
+        unsafe { issuer.release_extent(e) };
+        self.hooks.releases.set(self.hooks.releases.get() + 1);
+    }
+}
+
+#[test]
+fn acquisition_callback_releases_old_block_and_rejects_nested_allocation() {
+    let mut first = Page::new();
+    let mut second = Page::new();
+    let hooks = Rc::new(Hooks {
+        engine: RefCell::new(Weak::new()),
+        pending: Cell::new(None),
+        nested: Cell::new(None),
+        releases: Cell::new(0),
+    });
+    let source = ReleasingSource {
+        hooks: hooks.clone(),
+        initial: first.0.as_ptr().addr(),
+        first: first.source(),
+        second: second.source(),
+    };
+    let b = Rc::new(Buddy::try_new_in(source, geometry(8, 4, 2), Inline::new()).expect("initial"));
+    *hooks.engine.borrow_mut() = Rc::downgrade(&b);
+    let r = request(256, 256);
+    let first = b.try_allocate(r).expect("root");
+    hooks.pending.set(Some(first));
+    let recycled = b.try_allocate(r).expect("reuse");
+    assert_eq!(first, recycled);
+    assert_eq!(hooks.nested.get(), Some(AllocError::would_block()));
+    assert_eq!(b.root_count(), 1);
+    assert_eq!(hooks.releases.get(), 1);
+    // SAFETY: This is the newly reacquired root owner.
+    unsafe { b.release(recycled, r) };
+    drop(b);
+    assert_eq!(hooks.releases.get(), 2);
+}
