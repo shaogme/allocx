@@ -20,7 +20,7 @@ use allocx::{
     boxed::Box,
     bplus::{BPlusTreeMap, BPlusTreeSet},
     btree::{BTreeMap, BTreeSet, Entry},
-    buddy::{Buddy, BuddyOptions},
+    buddy::{Allocated, Borrowed, Buddy, BuddyOptions, Geometry, Index16, Index32, Inline4K},
     buffer::BufferSource,
     cache::{Cache, CacheClass, ThreadCacheClass, ThreadCacheStorage},
     classes::{SizeClass, SizeClasses},
@@ -228,7 +228,9 @@ fn linked_accounting() -> bool {
     let block = unsafe { stats.try_resize(block, request, request, &[]) }.unwrap_or(block);
     // SAFETY: Both resize outcomes have this exact request and the same root.
     unsafe { stats.release(block, request) };
-    stats.try_snapshot().is_ok_and(|sample| sample.stats().live_blocks() == Some(0))
+    stats
+        .try_snapshot()
+        .is_ok_and(|sample| sample.stats().live_blocks() == Some(0))
 }
 
 fn linked_transfer<A: Release>(endpoint: A) -> bool {
@@ -478,16 +480,32 @@ pub extern "C" fn main() -> i32 {
     let slab_storage_pointer = unsafe { addr_of_mut!(SLAB_STORAGE.0).cast::<MaybeUninit<u8>>() };
     // SAFETY: `SLAB_STORAGE` is exclusively borrowed for this call and is 4096-byte aligned.
     let slab_storage = unsafe { from_raw_parts_mut(slab_storage_pointer, 4096) };
-    let slab_buddy = match Buddy::try_new_in(
-        BufferSource::new(slab_storage),
+    let geometry = match Geometry::try_new(
         BuddyOptions {
             root_order: 12,
             min_order: 4,
         },
+        1,
     ) {
-        Ok(buddy) => buddy,
-        Err(_) => return -25,
+        Ok(g) => g,
+        Err(_) => return -75,
     };
+    // A separate arena-backed table precedes the data lease; dropping the
+    // engine must return both before the same buffer can be used again.
+    let trial = match Buddy::try_new_in(
+        BufferSource::new(&mut *slab_storage),
+        geometry,
+        Allocated::<_, Index32>::new(&arena),
+    ) {
+        Ok(b) => b,
+        Err(_) => return -76,
+    };
+    drop(trial);
+    let slab_buddy =
+        match Buddy::try_new_in(BufferSource::new(slab_storage), geometry, Inline4K::new()) {
+            Ok(buddy) => buddy,
+            Err(_) => return -25,
+        };
     let mut slab = match Slab::try_new_in(
         slab_buddy,
         SlabOptions {
@@ -511,12 +529,12 @@ pub extern "C" fn main() -> i32 {
     let large_storage_pointer = unsafe { addr_of_mut!(LARGE_STORAGE.0).cast::<MaybeUninit<u8>>() };
     // SAFETY: `LARGE_STORAGE` is exclusively borrowed for this call and is 4096-byte aligned.
     let large_storage = unsafe { from_raw_parts_mut(large_storage_pointer, 4096) };
+    let mut table = [MaybeUninit::uninit(); 256];
+    let start = table.as_ptr().align_offset(16);
     let mut large_buddy = match Buddy::try_new_in(
         BufferSource::new(large_storage),
-        BuddyOptions {
-            root_order: 12,
-            min_order: 4,
-        },
+        geometry,
+        Borrowed::<Index16>::new(&mut table[start..]),
     ) {
         Ok(buddy) => buddy,
         Err(_) => return -32,

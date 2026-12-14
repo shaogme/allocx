@@ -14,7 +14,7 @@ use core::mem::MaybeUninit;
 use allocx::{
     boxed::Box,
     btree::BTreeMap,
-    buddy::{Buddy, BuddyOptions},
+    buddy::{Buddy, BuddyOptions, Geometry, Inline4K},
     buffer::BufferSource,
     classes::{SizeClass, SizeClasses},
     core::Release,
@@ -38,10 +38,15 @@ fn collections_use_m3_composition_and_release_all_live_requests() {
     let mut large_storage = AlignedStorage([const { MaybeUninit::uninit() }; 4096]);
     let page_buddy = Buddy::try_new_in(
         BufferSource::new(&mut page_storage.0),
-        BuddyOptions {
-            root_order: 12,
-            min_order: 4,
-        },
+        Geometry::try_new(
+            BuddyOptions {
+                root_order: 12,
+                min_order: 4,
+            },
+            1,
+        )
+        .expect("geometry"),
+        Inline4K::new(),
     )
     .unwrap_or_else(|error| panic!("page buddy must initialize: {}", error.alloc_error()));
     let mut slab = Slab::try_new_in(
@@ -55,10 +60,15 @@ fn collections_use_m3_composition_and_release_all_live_requests() {
     .unwrap_or_else(|error| panic!("class slab must initialize: {}", error.alloc_error()));
     let mut large_buddy = Buddy::try_new_in(
         BufferSource::new(&mut large_storage.0),
-        BuddyOptions {
-            root_order: 12,
-            min_order: 4,
-        },
+        Geometry::try_new(
+            BuddyOptions {
+                root_order: 12,
+                min_order: 4,
+            },
+            1,
+        )
+        .expect("geometry"),
+        Inline4K::new(),
     )
     .unwrap_or_else(|error| panic!("large buddy must initialize: {}", error.alloc_error()));
     // SAFETY: The page and large-object backends use separate caller-owned storage ranges.

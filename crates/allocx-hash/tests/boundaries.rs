@@ -7,7 +7,7 @@ use std::{
     ptr,
 };
 
-use allocx_buddy::{Buddy, BuddyOptions};
+use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline};
 use allocx_buffer::BufferSource;
 use allocx_core::{AllocError, ReserveError};
 use allocx_hash::{Backend, HashMap, InsertOutcome, Swiss};
@@ -300,12 +300,17 @@ fn requested_bytes_match_geometry_and_growth_peak() {
 
 fn reuse_engine<B: Backend<u32>>() {
     let mut bytes = Region([MaybeUninit::uninit(); 8192]);
-    let a = Buddy::<_, 1, 128>::try_growing_in(
+    let a = Buddy::try_new_in(
         BufferSource::new(&mut bytes.0),
-        BuddyOptions {
-            root_order: 13,
-            min_order: 4,
-        },
+        Geometry::try_new(
+            BuddyOptions {
+                root_order: 13,
+                min_order: 4,
+            },
+            1,
+        )
+        .expect("geometry"),
+        Inline::<1, 128, 10>::new(),
     )
     .expect("buddy");
     for _ in 0..3 {

@@ -3,6 +3,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod compact;
+
+pub use compact::{Columns, Directory, Fork};
+
 #[derive(Clone, Copy)]
 enum Node {
     Leaf(usize),
@@ -226,6 +230,13 @@ impl<const N: usize, const K: usize> Queues<N, K> {
 #[test]
 fn sparse_and_recycled_slots_match_a_small_model() {
     let mut trie = Radix::<8>::empty();
+    let mut columns = Columns {
+        keys: &mut [0; 8],
+        forks: &mut [Fork::default(); 8],
+        leaves_free: &mut [0; 8],
+        forks_free: &mut [0; 8],
+    };
+    let mut compact = Directory::initialize(&mut columns).expect("equal columns");
     let mut model = [None; 16];
     let mut seed = 7_u32;
     for _ in 0..4096 {
@@ -233,9 +244,12 @@ fn sparse_and_recycled_slots_match_a_small_model() {
         let key = (seed >> 28) as usize;
         let sparse = key.rotate_right(2);
         if seed & 4 == 0 {
-            assert_eq!(trie.remove(sparse), model[key].take());
+            let removed = trie.remove(sparse);
+            assert_eq!(compact.remove(&mut columns, sparse), removed);
+            assert_eq!(removed, model[key].take());
         } else {
             let result = trie.insert(sparse);
+            assert_eq!(compact.insert(&mut columns, sparse), result);
             if model[key].is_some() || trie.count() == 8 && result.is_none() {
                 assert_eq!(result, None);
             } else {
@@ -243,8 +257,13 @@ fn sparse_and_recycled_slots_match_a_small_model() {
                 model[key] = result;
             }
         }
+        assert_eq!(compact.count(), trie.count());
         for (n, &expected) in model.iter().enumerate() {
             let (actual, branches) = trie.lookup(n.rotate_right(2));
+            assert_eq!(
+                compact.lookup(&columns, n.rotate_right(2)),
+                (actual, branches)
+            );
             assert_eq!(actual, expected);
             assert!(branches <= 4);
         }

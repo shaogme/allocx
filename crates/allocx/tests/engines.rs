@@ -13,7 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use allocx::{
     arena::{Arena, ArenaResetError, ScopeOutcome},
-    buddy::{Buddy, BuddyOptions},
+    buddy::{Buddy, BuddyOptions, Geometry, Inline},
     buffer::BufferSource,
     core::{AllocError, AllocRequest, Allocate, Release, Trim, TrimReport},
     slab::{Slab, SlabOptions},
@@ -99,7 +99,12 @@ fn buddy_root_boundaries_failure_atomicity_and_complete_leases() {
     let released = Cell::new(0);
     let mut source = Pool::new(&mut storage, &released);
     source.fail_at = Some(2);
-    let mut buddy = Buddy::<_, 3, 2>::try_growing_in(source, options()).expect("two bitmap bytes");
+    let mut buddy = Buddy::try_new_in(
+        source,
+        Geometry::try_new(options(), 3).expect("geometry"),
+        Inline::<3, 2, 4>::new(),
+    )
+    .expect("two bitmap bytes");
     let r = request(128);
     let first = buddy.try_allocate(r).expect("root");
     // SAFETY: The first block remains live across every growth attempt.
@@ -126,15 +131,12 @@ fn buddy_root_boundaries_failure_atomicity_and_complete_leases() {
     assert_eq!(buddy.try_trim(usize::MAX), Ok(TrimReport::new(768, 3)));
     assert_eq!(buddy.capacity(), 0);
     let again = buddy.try_allocate(r).expect("grow from zero");
-    let SourceOutcome::Busy(buddy) = buddy.try_into_source() else {
+    let SourceOutcome::Busy(buddy) = buddy.try_into_parts() else {
         panic!("live source escaped")
     };
     // SAFETY: The unique block follows its moved domain.
     unsafe { buddy.release(again, r) };
-    assert!(matches!(
-        buddy.try_into_source(),
-        SourceOutcome::Released(_)
-    ));
+    assert!(matches!(buddy.try_into_parts(), SourceOutcome::Released(_)));
     assert_eq!(released.get(), 5);
 }
 
@@ -143,12 +145,17 @@ fn buddy_interleaved_orders_merge_within_one_root_only() {
     let mut storage = Memory([MaybeUninit::uninit(); 1024]);
     let released = Cell::new(0);
     let source = Pool::new(&mut storage, &released);
-    let mut buddy = Buddy::<_, 4, 4>::try_growing_in(
+    let mut buddy = Buddy::try_new_in(
         source,
-        BuddyOptions {
-            root_order: 8,
-            min_order: 4,
-        },
+        Geometry::try_new(
+            BuddyOptions {
+                root_order: 8,
+                min_order: 4,
+            },
+            4,
+        )
+        .expect("geometry"),
+        Inline::<4, 4, 5>::new(),
     )
     .expect("pool");
     let r = request(16);
@@ -414,12 +421,17 @@ fn vm_reclaims_only_after_whole_lease_return_and_closes_explicitly() {
     let mut records = [PageState::ReservedFree; 64];
     let source = VmSource::try_new(64 * 4096, &mut records).expect("vm");
     let order = source.page_size().trailing_zeros();
-    let mut buddy = Buddy::<_, 3, 1024>::try_growing_in(
+    let mut buddy = Buddy::try_new_in(
         source,
-        BuddyOptions {
-            root_order: order,
-            min_order: 4,
-        },
+        Geometry::try_new(
+            BuddyOptions {
+                root_order: order,
+                min_order: 4,
+            },
+            3,
+        )
+        .expect("geometry"),
+        Inline::<3, 1024, 13>::new(),
     )
     .expect("vm roots");
     let r = request(1 << order);
@@ -444,7 +456,7 @@ fn vm_reclaims_only_after_whole_lease_return_and_closes_explicitly() {
         assert_eq!(a.read(), 29);
         buddy.release(a, r);
     }
-    let SourceOutcome::Released(source) = buddy.try_into_source() else {
+    let SourceOutcome::Released((source, _)) = buddy.try_into_parts() else {
         panic!("return")
     };
     let mut arena = Arena::<_, 2>::try_chunked_in(source, order)

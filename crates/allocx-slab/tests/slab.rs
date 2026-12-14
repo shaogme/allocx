@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use allocx_buddy::{Buddy, BuddyOptions};
+use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline};
 use allocx_buffer::BufferSource;
 use allocx_core::{AllocError, AllocRequest, Allocate, InspectOutput, Release, Trim, TrimReport};
 use allocx_slab::{Slab, SlabOptions};
@@ -50,13 +50,21 @@ fn request(size: usize, align: usize) -> AllocRequest {
     }
 }
 
-fn create_buddy(storage: &mut AlignedStorage, root_order: u32) -> Buddy<BufferSource<'_>> {
+fn create_buddy(
+    storage: &mut AlignedStorage,
+    root_order: u32,
+) -> Buddy<BufferSource<'_>, Inline<1, 16, 7>> {
     match Buddy::try_new_in(
         BufferSource::new(&mut storage.0),
-        BuddyOptions {
-            root_order,
-            min_order: 4,
-        },
+        Geometry::try_new(
+            BuddyOptions {
+                root_order,
+                min_order: 4,
+            },
+            1,
+        )
+        .expect("geometry"),
+        Inline::<1, 16, 7>::new(),
     ) {
         Ok(buddy) => buddy,
         Err(_) => panic!("the caller buffer must fit"),
