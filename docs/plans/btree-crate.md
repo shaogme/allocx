@@ -12,6 +12,8 @@
 
 ### 节点与搜索
 
+[节点字节预算与同树搜索实验](../benchmarks/btree-byte-budget/README.md)保留了可复现的独立度数、布局校验和本地筛选结果。尚无候选通过晋级条件，不改变以下生产契约。
+
 采用经典内存 B-tree，键和值同时存放在内部节点和叶节点。生产最小度固定为 `t = 8`：节点最多 15 个 key/value，内部节点最多 16 个 child；非根节点至少 7 个 key/value。叶与内部节点分别按包含真实 padding 的精确 `Layout` 单独分配。`NodePtr` 仅为内部句柄，唯一拥有关系由 root、child slot 或暂存 guard 表达；节点不含 parent pointer 或 allocator clone，也不形成公开 ABI。
 
 点查找在每个节点二分搜索。`SearchPath`、迭代器和析构遍历使用按可证明最大树高确定的固定容量，不临时堆分配。类型/布局容量计算使用 checked 操作，超限通过 `ReserveError` 返回。
