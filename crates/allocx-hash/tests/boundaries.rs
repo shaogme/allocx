@@ -295,7 +295,7 @@ fn requested_bytes_match_geometry_and_growth_peak() {
         m.try_insert(i, i).expect("insert");
     }
     assert_eq!(m.diagnostics().bytes, 2_228_224);
-    assert_eq!(a.inspect_stats().peak_live_bytes(), Some(3_801_088));
+    assert_eq!(a.inspect_stats().peak_live_bytes(), Some(3_571_712));
 }
 
 fn reuse_engine<B: Backend<u32>>() {

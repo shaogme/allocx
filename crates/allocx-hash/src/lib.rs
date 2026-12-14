@@ -8,7 +8,11 @@
 //!
 //! A successful reserve covers that many consecutive fresh insertions without
 //! another allocation by the table. Rebuilding is synchronous and holds the old
-//! block, a new block and one temporary index per live element at the same time.
+//! block, a new block and (unless empty) a separate array of destination slots.
+//! Each live element needs two temporary bytes for up to 65,536 target slots,
+//! four for up to 2³² slots, otherwise a word. This is based on physical slots,
+//! not length, capacity or the number of chain heads. The array is released at
+//! commit; its allocation can fail even when both main blocks fit.
 //! Iteration order is unspecified; traversal may scan the entire pool.
 //!
 //! ```

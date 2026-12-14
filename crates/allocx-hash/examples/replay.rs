@@ -46,6 +46,7 @@ struct Run {
     set: bool,
     track: &'static str,
     timed: bool,
+    batch: bool,
 }
 
 enum Table<A: Release, B: Backend<u64>> {
@@ -289,6 +290,7 @@ impl Run {
         let mut times = Samples::default();
         let expected = |k| if self.set { k } else { value(k) };
         let mut status = "ok";
+        let mut batch_ns = String::new();
         let err = ReserveError::Alloc(AllocError::quota_exceeded());
         if !growth && let Err(e) = t.reserve(live) {
             assert!(bounded && e == err);
@@ -316,12 +318,13 @@ impl Run {
         }
         if !growth && status == "ok" {
             let mut slots = t.diagnostics().slots;
-            if !self.timed {
+            if !self.timed && !self.batch {
                 out.sample(t.diagnostics());
             }
             for k in 0..512u64.min(live as u64) {
                 assert_eq!(t.get(k), Some(expected(k)));
             }
+            let batch_start = self.batch.then(Instant::now);
             for p in &tr.ops {
                 assert_eq!(
                     measure(&mut times.delete, self.timed, || t.remove(p.dead)),
@@ -351,12 +354,15 @@ impl Run {
                 );
                 assert_eq!(measure(&mut times.miss, self.timed, || t.get(p.miss)), None);
                 out.completed += 1;
-                if !self.timed {
+                if !self.timed && !self.batch {
                     out.record(t.probe(p.miss));
                     if out.completed.is_multiple_of(4096) {
                         out.sample(t.diagnostics());
                     }
                 }
+            }
+            if let Some(start) = batch_start {
+                batch_ns = format!(",{}", start.elapsed().as_nanos());
             }
         }
         let d = t.diagnostics();
@@ -366,7 +372,7 @@ impl Run {
         let mode = self.mode;
         let kind = if self.set { "set" } else { "map" };
         println!(
-            "{mode},{kind},{n},{live},{seed},{hot},{},{},{:016x},{status},{},{},{},{},{},{peak},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{mode},{kind},{n},{live},{seed},{hot},{},{},{:016x},{status},{},{},{},{},{},{peak},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}{batch_ns}",
             self.track,
             self.timed,
             tr.signature,
@@ -412,13 +418,20 @@ fn main() {
         None | Some("reserve") => "reserve",
         _ => panic!("use reserve/equal/growth/growth-equal"),
     };
-    let timed = args.next().is_some_and(|s| s == "timing");
+    let measurement = args.next();
+    let timed = measurement.as_deref() == Some("timing");
+    let batch = measurement.as_deref() == Some("batch");
+    assert!(
+        !batch || track == "reserve",
+        "batch requires an unbounded rotation track"
+    );
+    let extra = if batch { ",batch_ns" } else { "" };
     let ns = args.next().unwrap_or_else(|| "16384,65536".to_owned());
     let modes = args
         .next()
         .unwrap_or_else(|| "swiss,c975,c95,c975s,c95s,std".to_owned());
     println!(
-        "mode,kind,n,live,seed,hot,track,timed,signature,status,prefill,completed,slots,heads,bytes,peak,requests,moved,rebuilds,cleanup,deleted,spills,spill_placements,marks,longest,miss_groups,miss_eq,miss_scans,scan_slots,growth_ns,delete_ns,insert_ns,hit_ns,miss_ns,series"
+        "mode,kind,n,live,seed,hot,track,timed,signature,status,prefill,completed,slots,heads,bytes,peak,requests,moved,rebuilds,cleanup,deleted,spills,spill_placements,marks,longest,miss_groups,miss_eq,miss_scans,scan_slots,growth_ns,delete_ns,insert_ns,hit_ns,miss_ns,series{extra}"
     );
     for n in ns.split(',').map(|v| v.parse::<usize>().expect("N")) {
         assert!(n.is_power_of_two() && (32..=65536).contains(&n));
@@ -451,6 +464,7 @@ fn main() {
                                 track,
                                 set,
                                 timed,
+                                batch,
                             };
                             match mode {
                                 "swiss" => run.run::<Swiss>(&tr),
