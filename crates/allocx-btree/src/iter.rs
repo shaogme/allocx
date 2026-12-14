@@ -21,6 +21,42 @@ struct EntryPointer<K, V> {
     index: usize,
 }
 
+// Each bound selects a gap between keys, including on internal nodes:
+// equality does not end the descent because a separator is itself an item.
+struct Endpoint<'a, Q: ?Sized> {
+    query: &'a Q,
+    upper: bool,
+}
+
+impl<'a, Q: Ord + ?Sized> Endpoint<'a, Q> {
+    fn new<const BACK: bool>(bound: Bound<&'a Q>) -> Option<Self> {
+        let (query, upper) = match bound {
+            Bound::Included(query) => (query, BACK),
+            Bound::Excluded(query) => (query, !BACK),
+            Bound::Unbounded => return None,
+        };
+        Some(Self { query, upper })
+    }
+
+    fn partition<K: Borrow<Q>, V>(&self, node: NodePtr<K, V>) -> usize {
+        let mut low = 0;
+        let mut high = node.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            // SAFETY: middle is within the initialized prefix. Both
+            // endpoints are located before any values can be yielded.
+            let key = unsafe { &*node.key(middle) };
+            let order = key.borrow().cmp(self.query);
+            if order == Ordering::Less || (self.upper && order == Ordering::Equal) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+}
+
 // Node headers already require every key count to fit in a byte. The
 // rightmost child index equals that count. Store indices separately so
 // every frame does not acquire a word of padding on 64-bit machines.
@@ -166,42 +202,28 @@ impl<K, V> Cursor<K, V> {
         }
     }
 
-    fn seek<const BACK: bool, Q>(root: Option<NodePtr<K, V>>, bound: Bound<&Q>) -> Self
-    where
+    fn seek<const BACK: bool, Q>(
+        &mut self,
+        mut node: NodePtr<K, V>,
+        bound: Option<&Endpoint<'_, Q>>,
+    ) where
         K: Borrow<Q>,
         Q: Ord + ?Sized,
     {
-        let (query, upper) = match bound {
-            Bound::Included(query) => (query, BACK),
-            Bound::Excluded(query) => (query, !BACK),
-            Bound::Unbounded => return Self::edge::<BACK>(root),
+        let Some(bound) = bound else {
+            self.descend::<BACK>(node);
+            return;
         };
-        let mut cursor = Self::empty();
-        let Some(mut node) = root else { return cursor };
         loop {
-            let keys = node.keys_pointer();
-            let mut low = 0;
-            let mut high = node.len();
-            while low < high {
-                let middle = low + (high - low) / 2;
-                // SAFETY: middle is within this node's initialized prefix.
-                // Both seeks finish before the range can yield any values.
-                let key = unsafe { &*keys.wrapping_add(middle) };
-                let ordering = key.borrow().cmp(query);
-                if ordering == Ordering::Less || (upper && ordering == Ordering::Equal) {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
+            let slot = bound.partition(node);
             if node.is_leaf() {
-                cursor.leaf = Some(node);
-                cursor.lo = if BACK { 0 } else { low };
-                cursor.hi = if BACK { low } else { node.len() };
-                return cursor;
+                self.leaf = Some(node);
+                self.lo = if BACK { 0 } else { slot };
+                self.hi = if BACK { slot } else { node.len() };
+                return;
             }
-            cursor.push(node, low);
-            node = node.child(low).expect("internal node has all child edges");
+            self.push(node, slot);
+            node = node.child(slot).expect("internal node has all child edges");
         }
     }
 
@@ -220,19 +242,6 @@ impl<K, V> Cursor<K, V> {
             }
         }
         false
-    }
-
-    // Even an inconsistent Ord cannot cause a mutable range to walk past
-    // itself. Compare structural gaps, not keys or payload addresses.
-    fn before(&self, other: &Self) -> bool {
-        for level in 0..self.depth.min(other.depth) {
-            let a = self.edges[level];
-            let b = other.edges[level];
-            if a != b {
-                return a < b;
-            }
-        }
-        self.lo < other.hi
     }
 }
 
@@ -430,41 +439,71 @@ impl<K, V> RangeState<K, V> {
         Q: Ord + ?Sized,
         R: RangeBounds<Q>,
     {
-        let start = bounds.start_bound();
-        let end = bounds.end_bound();
-        let start_key = match start {
-            Bound::Included(key) | Bound::Excluded(key) => Some(key),
-            Bound::Unbounded => None,
+        let start = Endpoint::new::<false>(bounds.start_bound());
+        let end = Endpoint::new::<true>(bounds.end_bound());
+        let mut state = Self {
+            front: Cursor::empty(),
+            back: Cursor::empty(),
+            joined: true,
         };
-        let end_key = match end {
-            Bound::Included(key) | Bound::Excluded(key) => Some(key),
-            Bound::Unbounded => None,
-        };
-        if let (Some(start_key), Some(end_key)) = (start_key, end_key) {
-            match start_key.cmp(end_key) {
+        if let (Some(left), Some(right)) = (&start, &end) {
+            match left.query.cmp(right.query) {
                 Ordering::Greater => return Err(RangeError::InvalidBounds),
-                Ordering::Equal
-                    if matches!(start, Bound::Excluded(_)) && matches!(end, Bound::Excluded(_)) =>
-                {
+                Ordering::Equal if left.upper && !right.upper => {
                     return Err(RangeError::InvalidBounds);
                 }
-                Ordering::Less | Ordering::Equal => {}
+                _ => {}
             }
-        }
-        let front = Cursor::seek::<false, _>(root, start);
-        let back = Cursor::seek::<true, _>(root, end);
-        let mut state = Self {
-            front,
-            back,
-            joined: false,
-        };
-        if !state.front.before(&state.back) {
-            state.front.hi = state.front.lo;
-            state.joined = true;
-        } else {
+            if let Some(node) = root {
+                state.seek_both(node, left, right);
+            }
+        } else if let Some(node) = root {
+            state.front.seek::<false, _>(node, start.as_ref());
+            state.back.seek::<true, _>(node, end.as_ref());
+            state.joined = false;
             state.join_if_same_leaf();
         }
         Ok(state)
+    }
+
+    // Separators above the first differing child are outside both ends.
+    // Retain the fork itself: [s, s] for an internal key s enters its two
+    // adjacent children and must still yield s exactly once.
+    fn seek_both<Q>(
+        &mut self,
+        mut node: NodePtr<K, V>,
+        left: &Endpoint<'_, Q>,
+        right: &Endpoint<'_, Q>,
+    ) where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        loop {
+            let i = left.partition(node);
+            let j = right.partition(node);
+            if i > j {
+                // Reversed physical gaps from an inconsistent comparator.
+                return;
+            }
+            if node.is_leaf() {
+                self.front.leaf = Some(node);
+                self.front.lo = i;
+                self.front.hi = j;
+                return;
+            }
+            let child = node.child(i).expect("internal node has all child edges");
+            if i == j {
+                node = child;
+                continue;
+            }
+            self.front.push(node, i);
+            self.back.push(node, j);
+            self.front.seek::<false, _>(child, Some(left));
+            let other = node.child(j).expect("internal node has all child edges");
+            self.back.seek::<true, _>(other, Some(right));
+            self.joined = false;
+            return;
+        }
     }
 
     #[inline]
@@ -693,3 +732,41 @@ unsafe impl<K: Send, V: Send> Send for RangeMut<'_, K, V> {}
 
 // SAFETY: Shared iterator access cannot advance either cursor or mutate tree slots.
 unsafe impl<K: Sync, V: Sync> Sync for RangeMut<'_, K, V> {}
+
+#[cfg(test)]
+mod tests {
+    use allocx_testkit::{ModelAllocator, ModelConfig};
+
+    use crate::BTreeMap;
+
+    #[test]
+    fn equal_length_ranges_keep_only_edges_at_and_below_the_fork() {
+        let small = cfg!(miri);
+        let allocator = ModelAllocator::new(ModelConfig {
+            region_bytes: if small { 32_768 } else { 65_536 },
+            max_alignment: 64,
+            max_metadata_records: if small { 32 } else { 192 },
+        })
+        .expect("domain");
+        let mut map = BTreeMap::new_in(allocator);
+        let count = if small { 160 } else { 1100 };
+        for i in 0..count {
+            map.try_insert(i, i).expect("ascending insertion");
+        }
+        // Every eighth key is promoted on the ascending split path.
+        // Repeated promotions exercise every possible shared prefix.
+        let levels = if small { 3 } else { 4 };
+        for (depth, mid) in [3, 7, 63, 511].into_iter().take(levels).enumerate() {
+            let mut range = map.try_range(mid - 1..=mid + 1).expect("three items");
+            assert_eq!(range.state.front.depth, depth);
+            assert_eq!(range.state.back.depth, depth);
+            assert_eq!(range.state.joined, depth == 0);
+            assert_eq!(range.size_hint(), (3, Some(3)));
+            assert_eq!(range.next_back(), Some((&(mid + 1), &(mid + 1))));
+            let snapshot = range.clone();
+            assert_eq!(range.nth(1), Some((&mid, &mid)));
+            assert_eq!(range.next_back(), None);
+            assert!(snapshot.map(|(k, _)| *k).eq(mid - 1..=mid));
+        }
+    }
+}

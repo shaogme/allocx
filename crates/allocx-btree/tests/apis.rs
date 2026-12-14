@@ -1,7 +1,11 @@
 use allocx_btree::{BTreeMap, BTreeSet, Entry, MapTryFromIterError, SetTryFromIterError};
 use allocx_core::{AllocError, AllocRequest, Allocate, Release, ReserveError};
 use allocx_testkit::{ModelAllocator, ModelConfig};
-use core::ptr::NonNull;
+use core::{
+    cell::Cell,
+    ops::{Bound, RangeBounds},
+    ptr::NonNull,
+};
 
 #[cfg(feature = "panic-api")]
 use allocx_btree::InsertOutcome;
@@ -348,4 +352,38 @@ fn structure_counts_internal_payloads_and_empty_trees() {
     assert_eq!(set.diagnostic_structure().height, 0);
     assert_eq!(set.diagnostic_structure().leaf_entries, 4);
     assert_eq!(set.diagnostic_structure().min_internal_children, 0);
+}
+
+struct SingleRead {
+    left: Cell<bool>,
+    right: Cell<bool>,
+}
+
+impl RangeBounds<i32> for &SingleRead {
+    fn start_bound(&self) -> Bound<&i32> {
+        assert!(!self.left.replace(true));
+        Bound::Included(&7)
+    }
+
+    fn end_bound(&self) -> Bound<&i32> {
+        assert!(!self.right.replace(true));
+        Bound::Included(&7)
+    }
+}
+
+#[test]
+fn bounded_range_observes_each_endpoint_once_even_on_an_empty_tree() {
+    let mut map = BTreeMap::new_in(allocator_with_records(8));
+    for n in [0, 16] {
+        for i in 0..n {
+            map.try_insert(i, i).expect("grow root");
+        }
+        let bounds = SingleRead {
+            left: Cell::new(false),
+            right: Cell::new(false),
+        };
+        let range = map.try_range_mut(&bounds).expect("valid");
+        assert!(bounds.left.get() && bounds.right.get());
+        assert_eq!(range.map(|(k, _)| *k).next_back(), (n > 0).then_some(7));
+    }
 }
