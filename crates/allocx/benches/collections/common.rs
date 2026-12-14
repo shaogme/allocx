@@ -103,7 +103,7 @@ pub(crate) struct Harness {
     cache_items: usize,
     large_items: usize,
     last_level_cache_bytes: usize,
-    last_level_cache_cpu: usize,
+    cache_source: String,
     single_cpu_affinity: bool,
     working_set: WorkingSetMode,
     gate_applicable: bool,
@@ -192,11 +192,15 @@ impl SampleSet {
 
 impl Harness {
     pub(crate) fn from_options(options: &BenchOptions) -> Self {
-        let (detected_llc_bytes, last_level_cache_cpu, single_cpu_affinity) =
-            detect_last_level_cache();
-        let last_level_cache_bytes = options
-            .last_level_cache_bytes()
-            .unwrap_or(detected_llc_bytes);
+        let (cpu, single_cpu_affinity) = cpu_affinity();
+        let (last_level_cache_bytes, cache_source) = match options.last_level_cache_bytes() {
+            Some(bytes) => (bytes, String::from("--llc-bytes")),
+            None => {
+                let root = format!("/sys/devices/system/cpu/cpu{cpu}/cache");
+                let bytes = detect_last_level_cache(Path::new(&root));
+                (bytes, root)
+            }
+        };
         let default_large_items = last_level_cache_bytes
             .checked_div(size_of::<u32>())
             .unwrap_or(0)
@@ -207,7 +211,7 @@ impl Harness {
             cache_items: options.cache_items(),
             large_items: default_large_items,
             last_level_cache_bytes,
-            last_level_cache_cpu,
+            cache_source,
             single_cpu_affinity,
             working_set: options.working_set(),
             gate_applicable: options.working_set() == WorkingSetMode::Full
@@ -291,8 +295,8 @@ impl Harness {
             }
         );
         println!(
-            "meta,last_level_cache_bytes,{};cache_cpu={};source=/sys/devices/system/cpu/cpu{}/cache",
-            self.last_level_cache_bytes, self.last_level_cache_cpu, self.last_level_cache_cpu
+            "meta,last_level_cache_bytes,{};source={}",
+            self.last_level_cache_bytes, self.cache_source
         );
         println!("meta,requested_working_set,{}", self.working_set.name());
         println!("meta,seed,{:#x}", self.seed);
@@ -812,7 +816,7 @@ fn metadata_value(metadata: &str, key: &str) -> String {
         .to_owned()
 }
 
-fn detect_last_level_cache() -> (usize, usize, bool) {
+fn cpu_affinity() -> (usize, bool) {
     let allowed_cpus = fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|status| {
@@ -828,21 +832,23 @@ fn detect_last_level_cache() -> (usize, usize, bool) {
         .and_then(|list| list.split([',', '-']).next())
         .and_then(|first| first.parse::<usize>().ok())
         .unwrap_or(0);
-    let root = format!("/sys/devices/system/cpu/cpu{cpu}/cache");
-    let cache_root = Path::new(&root);
+    (cpu, single_cpu_affinity)
+}
+
+fn detect_last_level_cache(cache_root: &Path) -> usize {
     let entries = match fs::read_dir(cache_root) {
         Ok(entries) => entries,
-        Err(_) => return (0, cpu, single_cpu_affinity),
+        Err(_) => return 0,
     };
     for entry in entries.flatten() {
         let directory = entry.path();
         let level = fs::read_to_string(directory.join("level")).unwrap_or_default();
         if level.trim() == "3" {
             let size = fs::read_to_string(directory.join("size")).unwrap_or_default();
-            return (parse_cache_size(size.trim()), cpu, single_cpu_affinity);
+            return parse_cache_size(size.trim());
         }
     }
-    (0, cpu, single_cpu_affinity)
+    0
 }
 
 fn parse_cache_size(value: &str) -> usize {

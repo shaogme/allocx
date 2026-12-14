@@ -12,6 +12,8 @@ fn assert_send_sync<T: Send + Sync>() {}
 
 fn assert_send<T: Send>() {}
 
+fn assert_clone<T: Clone>() {}
+
 #[test]
 fn map_and_set_follow_payload_and_allocator_bounds() {
     assert_send_sync::<BTreeMap<u32, u64, SharedAllocator>>();
@@ -20,6 +22,9 @@ fn map_and_set_follow_payload_and_allocator_bounds() {
 
 #[test]
 fn iterators_follow_their_borrow_and_payload_bounds() {
+    struct NonClone;
+    assert_clone::<Range<'static, NonClone, NonClone>>();
+    assert_clone::<SetRange<'static, NonClone>>();
     assert_send_sync::<Iter<'static, u32, u64>>();
     assert_send_sync::<IterMut<'static, u32, u64>>();
     assert_send_sync::<Range<'static, u32, u64>>();
