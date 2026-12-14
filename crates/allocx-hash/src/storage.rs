@@ -2,7 +2,7 @@ use core::{
     alloc::Layout,
     hash::{BuildHasher, Hash},
     marker::PhantomData,
-    mem::{needs_drop, replace, take},
+    mem::{MaybeUninit, needs_drop, replace, take},
     ptr::NonNull,
     slice::{from_raw_parts, from_raw_parts_mut},
 };
@@ -25,6 +25,21 @@ struct Plan {
     values: usize,
     metadata: usize,
     request: AllocRequest,
+}
+
+// A scratch entry is a *destination slot*, not a vacancy token, an
+// element count, or a Chained edge. Every bit pattern is usable.
+enum IndexPlan {
+    U16(AllocRequest),
+    #[cfg(target_pointer_width = "64")]
+    U32(AllocRequest),
+    Word(AllocRequest),
+}
+
+// Closed to this module. Only lossless integer widening is allowed in
+// the commit loop; no fallible conversion or user code can run there.
+trait Slot: Copy + TryFrom<usize> {
+    fn widen(self) -> usize;
 }
 
 // All three pointers refer to disjoint regions of one exact allocation.
@@ -67,6 +82,55 @@ unsafe impl<K: Send, V: Send, A: Release + Send, B: Backend<K> + Send> Send for 
 
 // SAFETY: Shared operations only read metadata and project shared element references.
 unsafe impl<K: Sync, V: Sync, A: Release + Sync, B: Backend<K> + Sync> Sync for Table<K, V, A, B> {}
+
+impl Slot for u16 {
+    fn widen(self) -> usize {
+        usize::from(self)
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+impl Slot for u32 {
+    fn widen(self) -> usize {
+        self as usize
+    }
+}
+
+impl Slot for usize {
+    fn widen(self) -> usize {
+        self
+    }
+}
+
+impl IndexPlan {
+    fn new(len: usize, slots: usize) -> Result<Option<Self>, ReserveError> {
+        if len == 0 {
+            return Ok(None);
+        }
+        let last = slots.checked_sub(1).ok_or(ReserveError::CapacityOverflow)?;
+        if usize::BITS > u16::BITS && u16::try_from(last).is_ok() {
+            return Ok(Some(Self::U16(Self::array::<u16>(len)?)));
+        }
+        #[cfg(target_pointer_width = "64")]
+        if u32::try_from(last).is_ok() {
+            return Ok(Some(Self::U32(Self::array::<u32>(len)?)));
+        }
+        Ok(Some(Self::Word(Self::array::<usize>(len)?)))
+    }
+
+    fn array<I: Slot>(len: usize) -> Result<AllocRequest, ReserveError> {
+        let layout = Layout::array::<I>(len).map_err(|_| ReserveError::CapacityOverflow)?;
+        AllocRequest::try_new(layout).map_err(|_| ReserveError::CapacityOverflow)
+    }
+
+    fn request(&self) -> AllocRequest {
+        match *self {
+            Self::U16(request) | Self::Word(request) => request,
+            #[cfg(target_pointer_width = "64")]
+            Self::U32(request) => request,
+        }
+    }
+}
 
 impl Plan {
     fn new<K, V, B: Backend<K>>(n: usize) -> Result<Self, ReserveError> {
@@ -317,34 +381,40 @@ impl<K, V> Raw<K, V> {
         }
     }
 
-    unsafe fn transfer(&self, next: &mut Self, slots: *mut usize, builder: &impl BuildHasher)
+    // Caller provides a distinct, unpublished empty table and a separate
+    // scratch allocation for exactly self.len entries of I.
+    unsafe fn transfer<I: Slot>(
+        &self,
+        next: &mut Self,
+        slots: *mut I,
+        builder: &impl BuildHasher,
+    ) -> Result<(), ReserveError>
     where
         K: Hash,
     {
-        let n = self.len;
+        // SAFETY: The guard owns this aligned scratch array exclusively.
+        let records = unsafe { from_raw_parts_mut(slots.cast::<MaybeUninit<I>>(), self.len) };
+        let mut remaining = records.iter_mut();
         let sources = self.live_indices();
         for i in sources.clone() {
-            assert!(next.len < n);
+            let record = remaining.next().ok_or(ReserveError::CapacityOverflow)?;
             let hash = builder.hash_one(self.pair(i).0);
             let token = next.vacancy(hash);
             let j = next.claim(hash, token);
-            // SAFETY: Each live source slot appends one element to the n-slot array.
-            unsafe {
-                slots.add(next.len - 1).write(j);
-            }
+            record.write(I::try_from(j).map_err(|_| ReserveError::CapacityOverflow)?);
         }
-        // Commit cannot call user code. Neither checks nor allocator
-        // requests follow the first move. Both walks use identical occupancy.
-        assert_eq!(next.len, n);
-        let mut p = slots;
-        for i in sources {
-            // SAFETY: The first walk assigned one unique destination per
-            // source, in this order. Source metadata is retired wholesale.
-            unsafe {
-                next.write(p.read(), self.read(i));
-                p = p.add(1);
-            }
+        if !remaining.as_slice().is_empty() {
+            return Err(ReserveError::CapacityOverflow);
         }
+        // The same bounded walk sees unchanged metadata. No more callbacks,
+        // allocation, indexing assertions or fallible conversions after this point.
+        for (i, record) in sources.zip(records) {
+            // SAFETY: All records were initialized above. Each claim returned
+            // a distinct in-bounds slot; widening recovers that exact slot.
+            // Source occupancy will be retired wholesale, not dropped.
+            unsafe { next.write(record.assume_init().widen(), self.read(i)) };
+        }
+        Ok(())
     }
 
     // Caller must hold a detached block from this exact domain, and must
@@ -511,7 +581,7 @@ impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
     // until the caller actually supplies a value to the vacant entry.
     pub(crate) fn check_vacancy(&self, token: usize) -> Result<(), ReserveError> {
         if !self.fits(token) {
-            self.automatic()?;
+            IndexPlan::new(self.len(), self.automatic()?.geometry.slots())?;
         }
         Ok(())
     }
@@ -561,31 +631,37 @@ impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
     where
         K: Hash,
     {
-        let n = self.len();
-        let map_request = if n == 0 {
-            None
-        } else {
-            let layout = Layout::array::<usize>(n).map_err(|_| ReserveError::CapacityOverflow)?;
-            Some(AllocRequest::try_new(layout).map_err(|_| ReserveError::CapacityOverflow)?)
-        };
+        let index = IndexPlan::new(self.len(), plan.geometry.slots())?;
         let guard = BlockGuard::try_new(&self.alloc, plan.request).map_err(ReserveError::Alloc)?;
         // SAFETY: Matching plan and block. The tentative metadata is never
         // exposed as an initialized table until transfer completes.
         let mut next = unsafe { Raw::init(plan, &guard) };
-        let mapping = map_request
-            .map(|r| BlockGuard::try_new(&self.alloc, r))
-            .transpose()
-            .map_err(ReserveError::Alloc)?;
-        if let Some(map) = &mapping {
-            let slots = map.pointer().cast::<usize>().as_ptr();
-            // SAFETY: The mapping has exactly n slots. next is a distinct,
-            // empty raw block; self.raw is replaced without dropping its payload.
-            unsafe { self.raw.transfer(&mut next, slots, builder) };
-        }
+        let mapping = if let Some(index) = index {
+            let map =
+                BlockGuard::try_new(&self.alloc, index.request()).map_err(ReserveError::Alloc)?;
+            let slots = map.pointer().as_ptr();
+            // SAFETY: IndexPlan selected both the request and its element
+            // type from the same destination geometry before allocation.
+            // Both guards remain armed if planning fails or Hash unwinds.
+            unsafe {
+                match index {
+                    IndexPlan::U16(_) => self.raw.transfer(&mut next, slots.cast::<u16>(), builder),
+                    #[cfg(target_pointer_width = "64")]
+                    IndexPlan::U32(_) => self.raw.transfer(&mut next, slots.cast::<u32>(), builder),
+                    IndexPlan::Word(_) => {
+                        self.raw.transfer(&mut next, slots.cast::<usize>(), builder)
+                    }
+                }?;
+            }
+            Some(map)
+        } else {
+            None
+        };
         let old = replace(&mut self.raw, next);
         guard.into_raw_parts();
         // SAFETY: All live pairs have moved to the published replacement.
         drop(unsafe { old.guard(&self.alloc) });
+        drop(mapping);
         Ok(())
     }
 
@@ -695,5 +771,49 @@ impl<'a, K, V> ViewMut<'a, K, V> {
                 &mut *self.raw.values.as_ptr().add(slot),
             ))
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn scratch_uses_the_whole_unsigned_slot_domain() {
+    fn width(slots: usize) -> usize {
+        let plan = IndexPlan::new(1, slots)
+            .expect("representable")
+            .expect("one entry");
+        plan.request().layout().size()
+    }
+
+    fn roundtrip<I: Slot>(slot: usize) {
+        let Ok(index) = I::try_from(slot) else {
+            panic!("index did not fit");
+        };
+        assert_eq!(index.widen(), slot);
+    }
+
+    assert!(matches!(IndexPlan::new(0, 0), Ok(None)));
+    assert!(matches!(IndexPlan::new(0, usize::MAX), Ok(None)));
+    assert!(matches!(
+        IndexPlan::new(1, 0),
+        Err(ReserveError::CapacityOverflow)
+    ));
+    assert!(matches!(
+        IndexPlan::new(usize::MAX, usize::MAX),
+        Err(ReserveError::CapacityOverflow)
+    ));
+    assert_eq!(width(1), 2);
+    assert_eq!(width(65_535), 2);
+    assert_eq!(width(65_536), 2);
+    assert_eq!(width(65_537), 4);
+    roundtrip::<u16>(0);
+    roundtrip::<u16>(65_535);
+    roundtrip::<usize>(usize::MAX - 1);
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(width(4_294_967_295), 4);
+        assert_eq!(width(4_294_967_296), 4);
+        assert_eq!(width(4_294_967_297), 8);
+        roundtrip::<u32>(0);
+        roundtrip::<u32>(4_294_967_295);
     }
 }

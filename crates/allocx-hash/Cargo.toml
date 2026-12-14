@@ -31,3 +31,7 @@ panic-api = []
 [[example]]
 name = "replay"
 required-features = ["diagnostics", "tpht-chained"]
+
+[[example]]
+name = "rehash"
+required-features = ["diagnostics", "tpht-chained"]

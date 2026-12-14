@@ -1,0 +1,71 @@
+--- a/crates/allocx-hash/src/storage.rs
++++ b/crates/allocx-hash/src/storage.rs
+@@ -5 +5 @@
+-    mem::{MaybeUninit, needs_drop, replace, take},
++    mem::{MaybeUninit, needs_drop, replace, size_of, take},
+@@ -383,0 +384,45 @@
++    // Experiment only. Caller has proved that a single K or V slot can
++    // hold I, that I covers every source slot and that next is disjoint.
++    unsafe fn reverse<I: Slot>(
++        &self,
++        next: &mut Self,
++        builder: &impl BuildHasher,
++    ) -> Result<(), ReserveError>
++    where
++        K: Hash,
++    {
++        let keys = next.keys.as_ptr();
++        let values = next.values.as_ptr();
++        let record = |j| {
++            if size_of::<K>() >= size_of::<I>() {
++                keys.wrapping_add(j).cast::<I>()
++            } else {
++                values.wrapping_add(j).cast::<I>()
++            }
++        };
++        let mut count = 0;
++        for i in self.live_indices() {
++            let source = I::try_from(i).map_err(|_| ReserveError::CapacityOverflow)?;
++            let hash = builder.hash_one(self.pair(i).0);
++            let j = next.claim(hash, next.vacancy(hash));
++            // SAFETY: Each claim is fresh and in range. Only bytes local to
++            // this uninitialized slot are used, never a K/V reference.
++            unsafe { record(j).write_unaligned(source) };
++            count += 1;
++        }
++        let destinations = next.live_indices();
++        if count != self.len || destinations.clone().count() != self.len {
++            return Err(ReserveError::CapacityOverflow);
++        }
++        for j in destinations {
++            // SAFETY: Metadata sees exactly the distinct claimed slots.
++            // Consume the local record *before* overwriting that slot. Each
++            // source occurs exactly once; no write touches another record.
++            unsafe {
++                let i = record(j).read_unaligned().widen();
++                next.write(j, self.read(i));
++            }
++        }
++        Ok(())
++    }
++
+@@ -634,0 +680,4 @@
++        // A source index, not a destination index. Decide the strategy
++        // before the first request; never retry on allocation failure.
++        let reverse = IndexPlan::new(usize::from(self.len() != 0), self.raw.geometry.slots())?
++            .filter(|i| i.request().layout().size() <= size_of::<K>().max(size_of::<V>()));
+@@ -639 +688,13 @@
+-        let mapping = if let Some(index) = index {
++        let mapping = if let Some(width) = reverse {
++            // SAFETY: Each source slot fits the selected type. At least one
++            // payload array has enough bytes in each disjoint destination.
++            unsafe {
++                match width {
++                    IndexPlan::U16(_) => self.raw.reverse::<u16>(&mut next, builder),
++                    #[cfg(target_pointer_width = "64")]
++                    IndexPlan::U32(_) => self.raw.reverse::<u32>(&mut next, builder),
++                    IndexPlan::Word(_) => self.raw.reverse::<usize>(&mut next, builder),
++                }?;
++            }
++            None
++        } else if let Some(index) = index {
