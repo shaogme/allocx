@@ -35,7 +35,7 @@ use allocx::{
     quota::{Quota, QuotaLimits, ShardedQuota, Watermarks},
     rc::Rc,
     route::{Fallback, FallbackPolicy},
-    slab::{Slab, SlabOptions},
+    slab::{Borrowed as SlabBorrowed, Slab, SlabOptions, WindowSlab},
     source::ExtentSource,
     stats::{AtomicStats, PeakMode, Stats},
     string::String,
@@ -501,6 +501,37 @@ pub extern "C" fn main() -> i32 {
         Err(_) => return -76,
     };
     drop(trial);
+    // The window really runs without global alloc: caller-owned directory
+    // plus a page with enough byte slots to require the summary path.
+    {
+        let start = slab_storage.as_ptr().addr();
+        let mut bytes = [MaybeUninit::uninit(); 128];
+        let padding = bytes.as_ptr().align_offset(8);
+        let mut window = match WindowSlab::try_in_window(
+            BufferSource::new(&mut *slab_storage),
+            start,
+            SlabOptions {
+                slot_size: 1,
+                slot_align: 1,
+                slab_size: 4096,
+            },
+            SlabBorrowed::new(1, &mut bytes[padding..]),
+        ) {
+            Ok(window) => window,
+            Err(_) => return -77,
+        };
+        let Ok(byte) = AllocRequest::try_new(Layout::new::<u8>()) else {
+            return -78;
+        };
+        let Ok(p) = window.try_allocate(byte) else {
+            return -79;
+        };
+        // SAFETY: Return the sole live slot with its exact original request.
+        unsafe { window.release(p, byte) };
+        if window.try_trim(1).map(|report| report.bytes_released()) != Ok(4096) {
+            return -80;
+        }
+    }
     let slab_buddy =
         match Buddy::try_new_in(BufferSource::new(slab_storage), geometry, Inline4K::new()) {
             Ok(buddy) => buddy,

@@ -16,7 +16,7 @@ use allocx::{
     buddy::{Buddy, BuddyOptions, Geometry, Inline},
     buffer::BufferSource,
     core::{AllocError, AllocRequest, Allocate, Release, Trim, TrimReport},
-    slab::{Slab, SlabOptions},
+    slab::{Inline as SlabInline, SlabOptions, WindowSlab},
     source::{Extent, ExtentSource, SourceError, SourceOutcome},
     vec::Vec as DomainVec,
 };
@@ -363,8 +363,8 @@ fn window_masks_only_numeric_keys_and_returns_the_original_long_lease() {
     let released = Cell::new(0);
     let source = Pool::new(&mut storage, &released);
     let start = source.start;
-    let mut slab =
-        Slab::<_, 7>::try_in_window(source, start, slab_options()).expect("sparse window");
+    let mut slab = WindowSlab::try_in_window(source, start, slab_options(), SlabInline::<7>::new())
+        .expect("sparse window");
     let r = AllocRequest::try_new(Layout::new::<u8>()).expect("byte");
     let count = slab.slot_capacity_per_page();
     assert!(count > usize::BITS as usize && !count.is_multiple_of(usize::BITS as usize));
@@ -405,8 +405,9 @@ fn window_rejects_a_valid_lease_outside_its_budget_without_leaking() {
     let released = Cell::new(0);
     let source = Pool::new(&mut storage, &released);
     let start = source.start;
-    let slab = Slab::<_, 2>::try_in_window(source, start + 256, slab_options())
-        .expect("valid narrower window");
+    let slab =
+        WindowSlab::try_in_window(source, start + 256, slab_options(), SlabInline::<2>::new())
+            .expect("valid narrower window");
     assert_eq!(
         slab.try_allocate(AllocRequest::try_new(Layout::new::<u8>()).expect("byte")),
         Err(AllocError::unsupported_layout())
