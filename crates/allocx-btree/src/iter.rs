@@ -292,6 +292,31 @@ impl<'a, K, V> Iterator for Iter<'a, K, V> {
         self.front.nth::<false>(n).map(Self::item)
     }
 
+    fn fold<B, F>(mut self, mut acc: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        while self.remaining != 0 {
+            // The back cursor may already have consumed part of this leaf.
+            // Clip the entire run once, rather than checking each slot.
+            let node = self.front.leaf.expect("nonempty iterator has a leaf");
+            let run = self.front.available().min(self.remaining);
+            for index in self.front.lo..self.front.lo + run {
+                acc = f(acc, Self::item(EntryPointer { node, index }));
+            }
+            self.remaining -= run;
+            if self.remaining == 0 {
+                break;
+            }
+            // A real internal pair separates consecutive runs. Moving to
+            // the next leaf replaces both slot bounds of the exhausted run.
+            let pair = self.front.separator::<false>().expect("next separator");
+            acc = f(acc, Self::item(pair));
+            self.remaining -= 1;
+        }
+        acc
+    }
+
     fn count(self) -> usize {
         self.remaining
     }
@@ -628,6 +653,20 @@ impl<'a, K, V> Iterator for Range<'a, K, V> {
     #[inline]
     fn nth(&mut self, n: usize) -> Option<Self::Item> {
         self.state.nth::<false>(n).map(Iter::item)
+    }
+
+    fn count(mut self) -> usize {
+        let state = &mut self.state;
+        let mut total = 0;
+        while !state.joined {
+            // Each crossing skips a leaf run and exactly one internal pair,
+            // even when the run is empty. Joining clips the final run to
+            // the back cursor, which may already have yielded some slots.
+            total += state.front.available() + 1;
+            state.front.separator::<false>().expect("next separator");
+            state.join_if_same_leaf();
+        }
+        total + state.front.available()
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

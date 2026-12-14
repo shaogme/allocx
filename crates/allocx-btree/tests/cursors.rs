@@ -357,6 +357,97 @@ fn leaf_runs_and_separator_skips_match_all_bound_kinds() {
 }
 
 #[test]
+fn shared_folds_clip_leaf_runs_after_skips_from_both_ends() {
+    let sizes: &[usize] = if cfg!(miri) {
+        &[0, 16]
+    } else {
+        &[0, 1, 15, 16, 136, 257]
+    };
+    for &len in sizes {
+        let mut map = BTreeMap::new_in(allocator());
+        let mut set = BTreeSet::new_in(allocator());
+        for i in 0..len {
+            map.try_insert(i, i + 1).expect("ascending");
+            set.try_insert(i * 73 % len).expect("permuted");
+        }
+        for start in 0..=len {
+            let left = len - start;
+            for trim in [0, 1, 7, 8, 15, 16, left.saturating_sub(1), left] {
+                if trim > left {
+                    continue;
+                }
+                let end = len - trim;
+                let mut pairs = map.iter();
+                let mut keys = set.iter();
+                if start != 0 {
+                    pairs.nth(start - 1);
+                    keys.nth(start - 1);
+                }
+                if trim != 0 {
+                    pairs.nth_back(trim - 1);
+                    keys.nth_back(trim - 1);
+                }
+                let mut expected = pairs.clone();
+                let visited = pairs.fold(start, |index, pair| {
+                    assert_eq!(expected.next(), Some(pair));
+                    assert_eq!((*pair.0, *pair.1), (index, index + 1));
+                    index + 1
+                });
+                assert_eq!(visited, end);
+                assert_eq!(expected.next(), None);
+                assert_eq!(
+                    keys.fold(start, |index, &key| {
+                        assert_eq!(key, index);
+                        index + 1
+                    }),
+                    end
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_fold_unwind_leaves_pairs_owned_by_the_map() {
+    #[derive(Debug)]
+    struct Tracked<'a>(&'a Cell<usize>);
+
+    impl Drop for Tracked<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    let drops = Cell::new(0);
+    let mut map = BTreeMap::new_in(allocator());
+    for key in 0..24 {
+        map.try_insert(key, Tracked(&drops)).expect("insert");
+    }
+    for stop in [7, 8] {
+        let mut it = map.iter();
+        it.next_back();
+        it.next();
+        let mut seen = Vec::new();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            it.fold(1, |index, (&key, value)| {
+                seen.push((key, value));
+                assert_ne!(key, stop, "callback");
+                index + 1
+            })
+        }));
+        assert!(result.is_err());
+        assert!(seen.iter().map(|pair| pair.0).eq(1..=stop));
+        for (key, value) in seen {
+            assert!(eq(value, map.get(&key).expect("stored value")));
+        }
+        assert_eq!(drops.get(), 0);
+        assert!(map.keys().copied().eq(0..24));
+    }
+    drop(map);
+    assert_eq!(drops.get(), 24);
+}
+
+#[test]
 fn skipped_mutable_runs_never_reborrow_an_issued_slot() {
     #[derive(Debug)]
     #[repr(align(64))]

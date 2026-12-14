@@ -1,6 +1,6 @@
 use core::{borrow::Borrow, cmp::Ordering, mem::MaybeUninit};
 
-use crate::node::{MAX_HEIGHT, MAX_KEYS, NodePtr};
+use crate::node::{MAX_HEIGHT, MAX_KEYS, MIN_KEYS, NodePtr};
 
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics::BTreeSearchStep;
@@ -125,6 +125,32 @@ impl TreeSearch {
         let keys = node.keys_pointer();
         let mut low = 0;
         let mut len = node.len();
+        // A monotone build leaves many siblings at the minimum occupancy.
+        // For wide keys, fixed strides avoid recomputing a scaled address
+        // from a data-dependent half-length on each probe. Only use this
+        // when both halves are perfect at every step; other lengths and
+        // one-word keys retain the general search below.
+        if size_of::<K>() > size_of::<usize>()
+            && (MIN_KEYS + 1).is_power_of_two()
+            && len == MIN_KEYS
+        {
+            // SAFETY: the initialized key prefix has exactly MIN_KEYS elements.
+            let prefix = unsafe { &*keys.cast::<[K; MIN_KEYS]>() };
+            let mut step = MIN_KEYS.div_ceil(2);
+            while step != 0 {
+                // The current interval contains 2 * step - 1 keys.
+                let middle = low + step - 1;
+                let order = prefix[middle].borrow().cmp(query);
+                if order == Ordering::Equal {
+                    return NodeSearchResult::Found(middle);
+                }
+                // Only a hit needs an early exit. The direction bit adds
+                // one whole half-stride without a data-dependent jump.
+                low += usize::from(order == Ordering::Less) * step;
+                step /= 2;
+            }
+            return NodeSearchResult::Vacant(low);
+        }
         for _ in 0..MAX_KEYS.ilog2() {
             if len <= 1 {
                 break;

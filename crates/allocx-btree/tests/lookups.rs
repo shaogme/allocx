@@ -26,6 +26,7 @@ fn domain() -> Domain {
 #[derive(Default, Debug)]
 struct Trace {
     compared: RefCell<Vec<(i32, i32)>>,
+    projected: RefCell<Vec<i32>>,
     fail_at: Cell<Option<usize>>,
     dropped: Cell<usize>,
 }
@@ -149,6 +150,100 @@ fn every_node_size_hit_gap_and_comparison_panic() {
     assert_eq!(cases, 256);
     drop(map);
     assert_eq!(trace.dropped.get(), cases + 15);
+}
+
+#[test]
+fn wide_probes_borrow_once_per_midpoint_and_stop_on_equality() {
+    #[repr(align(32))]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct Wide<'a>(Key<'a>);
+
+    impl<'a> std::borrow::Borrow<Key<'a>> for Wide<'a> {
+        fn borrow(&self) -> &Key<'a> {
+            let key = &self.0;
+            key.1.projected.borrow_mut().push(key.0);
+            key
+        }
+    }
+
+    let trace = Trace::default();
+    let wide = |k| Wide(Key(k, &trace));
+    let mut map = BTreeMap::new_in(domain());
+    for len in [6, 7, 8, 15, 16, 160] {
+        for i in map.len() as i32..len {
+            map.try_insert(wide(2 * i + 1), i).expect("insert");
+        }
+        let requests = map.allocator().requests_seen();
+        for rank in 0..=2 * len {
+            // The editor still uses ordinary midpoint search. Check the full
+            // trajectory, including the handoff between both node shapes.
+            trace.compared.borrow_mut().clear();
+            let hit = matches!(
+                map.try_entry(wide(rank)).expect("preflight"),
+                Entry::Occupied(_)
+            );
+            assert_eq!(hit, rank % 2 == 1);
+            let expected = trace.compared.take();
+            let query = Key(rank, &trace);
+            assert_eq!(
+                map.get(&query).copied(),
+                (rank % 2 == 1).then_some(rank / 2)
+            );
+            assert_eq!(trace.compared.take(), expected);
+            assert!(
+                trace
+                    .projected
+                    .take()
+                    .into_iter()
+                    .eq(expected.iter().map(|pair| pair.0))
+            );
+            // A panic at any of the fixed-stride probes must not cause
+            // a speculative projection or expose a mutable value.
+            if len == 7 {
+                for fail in 1..=expected.len() {
+                    trace.fail_at.set(Some(fail));
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        if let Some(value) = map.get_mut(&query) {
+                            *value = -1;
+                        }
+                    }));
+                    trace.fail_at.set(None);
+                    assert!(result.is_err());
+                    assert_eq!(trace.compared.take(), &expected[..fail]);
+                    assert!(
+                        trace
+                            .projected
+                            .take()
+                            .into_iter()
+                            .eq(expected[..fail].iter().map(|pair| pair.0))
+                    );
+                    assert!(map.values().copied().eq(0..len));
+                }
+            }
+        }
+        assert_eq!(map.allocator().requests_seen(), requests);
+    }
+}
+
+#[test]
+fn wide_probes_use_the_entire_borrowed_slice_across_splits() {
+    let mut map = BTreeMap::new_in(domain());
+    let mut set = BTreeSet::new_in(domain());
+    let key = |i| [42_u64, 42, 42, i];
+    for i in 0..160 {
+        map.try_insert(key(2 * i), i).expect("map insert");
+        set.try_insert(key(2 * i)).expect("set insert");
+    }
+    for i in 0..=320 {
+        let q = key(i);
+        let hit = i < 320 && i % 2 == 0;
+        assert_eq!(map.get_mut(&q[..]).copied(), hit.then_some(i / 2));
+        assert_eq!(map.contains_key(&q[..]), hit);
+        assert_eq!(set.get(&q[..]), hit.then_some(&q));
+        assert_eq!(map.get_key_value(&q[..]).map(|p| p.0), hit.then_some(&q));
+    }
+    assert!(!set.contains(&key(0)[..3]));
+    assert!(!map.contains_key(&[42_u64, 42, 42, 0, 0][..]));
 }
 
 #[test]
