@@ -2,10 +2,10 @@ use std::{
     cell::Cell,
     cmp::Ordering,
     collections::BTreeMap as Oracle,
-    ops::Bound::{Excluded, Included},
+    ops::Bound::{Excluded, Included, Unbounded},
 };
 
-use allocx_btree::{BTreeMap, RangeError};
+use allocx_btree::{BTreeMap, BTreeSet, RangeError};
 use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
 
 type Domain = FaultInjectingAllocator<ModelAllocator>;
@@ -52,11 +52,62 @@ fn equal_bounds_at_each_height_before_and_after_collapse() {
         }
     }
     let mut zst = BTreeMap::new_in(domain());
+    assert_eq!(zst.try_range(..).expect("empty").count(), 0);
     zst.try_insert((), ()).expect("ZST key and value");
+    assert_eq!(zst.try_range(..).expect("singleton").count(), 1);
     let mut view = zst.try_range_mut(()..=()).expect("equal bounds");
     let (_, value) = view.next_back().expect("present");
     assert!(view.next().is_none());
     *value = ();
+}
+
+#[test]
+fn shared_count_matches_std_after_consuming_both_ends() {
+    fn consume<I: DoubleEndedIterator>(iter: &mut I, step: usize) -> Option<I::Item> {
+        match step % 4 {
+            0 => iter.next(),
+            1 => iter.next_back(),
+            2 => iter.nth(step % 9),
+            _ => iter.nth_back(step % 9),
+        }
+    }
+
+    let mut map = BTreeMap::new_in(domain());
+    let mut set = BTreeSet::new_in(domain());
+    let mut oracle = Oracle::new();
+    for i in 0..160_u16 {
+        let key = [i; 32];
+        map.try_insert(key, ()).expect("map");
+        set.try_insert(key).expect("set");
+        oracle.insert(key, ());
+    }
+    let requests = map.allocator().requests_seen();
+    for bounds in [
+        (Unbounded, Unbounded),
+        (Unbounded, Excluded([63; 32])),
+        (Included([127; 32]), Unbounded),
+        (Included([7; 32]), Included([7; 32])),
+        (Excluded([7; 32]), Excluded([8; 32])),
+        (Included([6; 32]), Included([8; 32])),
+        (Excluded([2; 32]), Included([141; 32])),
+        (Included([160; 32]), Unbounded),
+    ] {
+        let mut pairs = map.try_range(bounds).expect("map bounds");
+        let mut keys = set.try_range(bounds).expect("set bounds");
+        let mut expected = oracle.range(bounds);
+        for step in 0.. {
+            let len = expected.clone().count();
+            assert_eq!(pairs.clone().count(), len);
+            assert_eq!(keys.clone().count(), len);
+            if len == 0 {
+                break;
+            }
+            let want = consume(&mut expected, step);
+            assert_eq!(consume(&mut pairs, step), want);
+            assert_eq!(consume(&mut keys, step), want.map(|p| p.0));
+        }
+    }
+    assert_eq!(requests, map.allocator().requests_seen());
 }
 
 #[test]

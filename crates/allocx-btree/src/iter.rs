@@ -655,6 +655,20 @@ impl<'a, K, V> Iterator for Range<'a, K, V> {
         self.state.nth::<false>(n).map(Iter::item)
     }
 
+    fn count(mut self) -> usize {
+        let state = &mut self.state;
+        let mut total = 0;
+        while !state.joined {
+            // Each crossing skips a leaf run and exactly one internal pair,
+            // even when the run is empty. Joining clips the final run to
+            // the back cursor, which may already have yielded some slots.
+            total += state.front.available() + 1;
+            state.front.separator::<false>().expect("next separator");
+            state.join_if_same_leaf();
+        }
+        total + state.front.available()
+    }
+
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.state.size_hint()
     }
