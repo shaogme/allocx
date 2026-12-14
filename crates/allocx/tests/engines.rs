@@ -12,10 +12,12 @@ use core::{
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use allocx::{
-    arena::{Arena, ArenaResetError, ScopeOutcome},
+    arena::{Arena, ArenaResetError, Bump, ScopeOutcome, TailReclaim},
     buddy::{Buddy, BuddyOptions, Geometry, Inline},
     buffer::BufferSource,
-    core::{AllocError, AllocRequest, Allocate, Release, Trim, TrimReport},
+    core::{
+        AllocError, AllocRequest, Allocate, InspectOutput, Release, ResizeRange, Trim, TrimReport,
+    },
     slab::{Inline as SlabInline, SlabOptions, WindowSlab},
     source::{Extent, ExtentSource, SourceError, SourceOutcome},
     vec::Vec as DomainVec,
@@ -183,7 +185,9 @@ fn arena_trims_a_hole_and_preserves_both_neighbors() {
     let released = Cell::new(0);
     let mut source = Pool::new(&mut storage, &released);
     source.fail_at = Some(2);
-    let mut arena = Arena::<_, 3>::try_chunked_in(source, 7).ok().expect("pool");
+    let mut arena = Arena::<_, Bump, 3>::try_chunked_in(source, 7, Bump)
+        .ok()
+        .expect("pool");
     let r = request(96);
     let a = arena.try_allocate(r).expect("first");
     assert_eq!(arena.try_allocate(r), Err(AllocError::exhausted()));
@@ -235,9 +239,10 @@ fn nested_scopes_rewind_spanning_chunks_and_run_only_typed_destructors() {
     let mut storage = Memory([MaybeUninit::uninit(); 1024]);
     let released = Cell::new(0);
     let drops = Cell::new(0);
-    let mut arena = Arena::<_, 4>::try_chunked_in(Pool::new(&mut storage, &released), 7)
-        .ok()
-        .expect("pool");
+    let mut arena =
+        Arena::<_, Bump, 4>::try_chunked_in(Pool::new(&mut storage, &released), 7, Bump)
+            .ok()
+            .expect("pool");
     let r = request(96);
     let base = arena.try_allocate(request(16)).expect("prior block");
     for _ in 0..6 {
@@ -288,7 +293,7 @@ fn nested_scopes_rewind_spanning_chunks_and_run_only_typed_destructors() {
 #[test]
 fn child_leak_cannot_be_cancelled_by_releasing_a_parent_block() {
     let mut storage = Memory([MaybeUninit::uninit(); 1024]);
-    let mut arena = Arena::try_new_in(BufferSource::new(&mut storage.0), request(512))
+    let mut arena = Arena::try_new_in(BufferSource::new(&mut storage.0), request(512), Bump)
         .ok()
         .expect("arena");
     let result = arena.try_scope(|outer| {
@@ -319,7 +324,7 @@ fn child_leak_cannot_be_cancelled_by_releasing_a_parent_block() {
 fn panic_unwinds_frames_without_replaying_or_losing_the_parent() {
     let mut storage = Memory([MaybeUninit::uninit(); 1024]);
     let drops = Cell::new(0);
-    let mut arena = Arena::try_new_in(BufferSource::new(&mut storage.0), request(512))
+    let mut arena = Arena::try_new_in(BufferSource::new(&mut storage.0), request(512), Bump)
         .ok()
         .expect("arena");
     let result = arena.try_scope(|parent| {
@@ -460,7 +465,7 @@ fn vm_reclaims_only_after_whole_lease_return_and_closes_explicitly() {
     let SourceOutcome::Released((source, _)) = buddy.try_into_parts() else {
         panic!("return")
     };
-    let mut arena = Arena::<_, 2>::try_chunked_in(source, order)
+    let mut arena = Arena::<_, Bump, 2>::try_chunked_in(source, order, Bump)
         .ok()
         .expect("arena");
     assert_eq!(arena.try_trim(1), Ok(TrimReport::new(1 << order, 1)));
@@ -475,4 +480,68 @@ fn vm_reclaims_only_after_whole_lease_return_and_closes_explicitly() {
         panic!("return")
     };
     source.try_close().expect("no leases");
+}
+
+#[test]
+fn tail_growth_after_a_middle_trim_uses_managed_bytes_not_the_long_lease() {
+    let mut storage = Memory([MaybeUninit::uninit(); 1024]);
+    let released = Cell::new(0);
+    let mut arena =
+        Arena::<_, _, 2>::try_chunked_in(Pool::new(&mut storage, &released), 7, TailReclaim)
+            .ok()
+            .expect("pool");
+    let a = arena.try_allocate(request(96)).expect("first");
+    let b = arena.try_allocate(request(40)).expect("second");
+    // SAFETY: Distinct live allocations. The second is retained across trim.
+    unsafe {
+        b.write(42);
+        arena.release(a, request(96))
+    };
+    assert_eq!((arena.used(), arena.capacity()), (136, 256));
+    let mut nodes = [None; 1];
+    let mut counters = [];
+    let mut output = InspectOutput::new(&mut nodes, &mut counters).expect("inspect");
+    output.capture(&arena);
+    assert_eq!(
+        output.nodes()[0].expect("arena").stats().retained_bytes(),
+        Some(512)
+    );
+    assert_eq!(arena.try_trim(1), Ok(TrimReport::new(256, 1)));
+    assert_eq!((arena.used(), arena.capacity()), (40, 128));
+    let ranges = [ResizeRange {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 1,
+    }];
+    // SAFETY: Transfer only the initialized byte using exact current requests.
+    unsafe {
+        assert_eq!(
+            arena.try_resize(b, request(40), request(129), &ranges),
+            Err(AllocError::unsupported_layout())
+        );
+        let grown = arena
+            .try_resize(b, request(40), request(128), &ranges)
+            .expect("whole managed chunk");
+        assert_eq!(grown.addr(), b.addr());
+        assert_eq!(grown.read(), 42);
+        arena.release(grown, request(128));
+    }
+    assert_eq!(arena.used(), 0);
+    assert_eq!(arena.try_trim(1), Ok(TrimReport::new(256, 1)));
+    assert_eq!(released.get(), 2);
+    let result = arena.try_scope(|frame| {
+        let prefix = frame.try_allocate(request(80)).expect("first");
+        let mut v = DomainVec::new_in(frame);
+        for i in 0..32_u32 {
+            v.try_push(i).expect("cross chunk");
+        }
+        assert!(v.iter().copied().eq(0..32));
+        assert_eq!(v.try_push(32).expect_err("too large").into_value(), 32);
+        // SAFETY: The vector never overwrote this separate prefix.
+        unsafe { frame.release(prefix, request(80)) };
+    });
+    assert_eq!(result, Ok(ScopeOutcome::Rewound(())));
+    assert_eq!((arena.used(), arena.chunk_count()), (0, 2));
+    assert_eq!(arena.try_trim(usize::MAX), Ok(TrimReport::new(512, 2)));
+    assert_eq!(released.get(), 4);
 }

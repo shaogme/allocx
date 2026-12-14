@@ -108,7 +108,7 @@ allocx-buffer = { version = "0.2", default-features = false }
 ```rust
 use core::{alloc::Layout, mem::MaybeUninit};
 use allocx_buffer::BufferSource;
-use allocx_arena::Arena;
+use allocx_arena::{Arena, Bump};
 use allocx_core::AllocRequest;
 use allocx_vec::Vec;
 use allocx_btree::BTreeMap;
@@ -116,7 +116,7 @@ use allocx_btree::BTreeMap;
 let mut memory = [MaybeUninit::<u8>::uninit(); 8192];
 let source = BufferSource::new(&mut memory);
 let request = AllocRequest::try_new(Layout::from_size_align(8192, 1)?)?;
-let mut arena = Arena::try_new_in(source, request).map_err(|error| error.error())?;
+let mut arena = Arena::try_new_in(source, request, Bump).map_err(|error| error.error())?;
 {
     let mut values = Vec::new_in(&arena);
     let mut index = BTreeMap::new_in(&arena);
@@ -185,11 +185,11 @@ Vec<T, &Arena<BufferSource<'buffer>>>
 
 | Crate | 职责 | 生产依赖（直接） | 阶段 |
 | --- | --- | --- | --- |
-| `allocx` | 仅 re-export、feature 转发、文档 | core + 显式选择的 crate | 1 |
+| `allocx` | re-export、feature 转发和完全安全的组合适配器 | core + 显式选择的 crate | 1 |
 | `allocx-core` | `AllocRequest`、错误、能力 trait、安全契约，以及 `RawBuffer`、`BlockGuard`、`InitGuard` 所有权原语；复用 `core::alloc::Layout` | Rust `core` | 0–1 |
 | `allocx-source` | `Extent`、`ExtentSource`、source 错误和契约；extent 是粗粒度连续范围，不是可逐块释放的 allocator block | allocx-core | 1 |
 | `allocx-buffer` | 从调用方独占借用的字节区提供 extent；本身不实现 `Allocate` | allocx-source | 1 |
-| `allocx-arena` | 在 source 提供的 extent 上执行 bump/region 分配；实现 `Allocate + Release`，单块 release 不回退，reset 要求独占借用且活块数为零 | allocx-core, allocx-source | 1 |
+| `allocx-arena` | 在稳定租约上分配；显式选择尾策略，reset 要求独占借用且活块数为零 | allocx-core, allocx-index, allocx-source | 1 |
 | `allocx-vec` | Vec、拥有型迭代器；经 Core raw-storage helpers 管理 backing block | allocx-core | 1 |
 | `allocx-btree` | 自有 BTreeMap、BTreeSet、节点算法 | allocx-core | 2 |
 | `allocx-box` | 独占拥有对象 | allocx-core | 2 |
@@ -610,12 +610,12 @@ pub unsafe trait ExtentSource {
 
 - 初始化：从 `ExtentSource` 取得并持有一个 extent 及 bump offset，metadata 不需堆；M1 的 caller-buffer 路径为 `BufferSource<'buf>`（见 [RFC 0002](RFC-0002-bootstrap.md)）。空缓冲区合法但不能满足非零 extent request。
 - 分配：计算当前真实地址的对齐 padding 和末端，检查溢出及边界，成功才更新 offset；从原 buffer pointer 派生结果。
-- release：逻辑失效，v1 不退回 offset；禁止用普通 release 推断可栈式回滚。
+- resize / release：构造时显式传 `Bump` 保留原逻辑释放语义；`TailResize` 在最后一个候选块上尝试同偏移伸缩；`TailReclaim` 另在该块释放时撤销它及前置 padding。不承诺多级栈式回滚。完整规则与迁移见 [RFC 0006](RFC-0006-indexed-engines.md#arena尾策略和完整-resize)。
 - reset：使用 `try_reset(&mut self)`，仅当活 byte block 计数为零时把 offset 归零；不调用未记录类型的析构函数。活集合借用由 Rust 拒绝，活块计数会拦截 `mem::forget` 遗留的 owner。非零计数时返回错误且状态不变，避免重叠发放仍活的块。
 - 析构：无活块时先将 extent 归还 source，再销毁 source owner；仍有活块时不得调用要求无活派生块的 `release_extent`，而由 source owner 销毁结束分配域，其 backing resource 可按 source 契约回收或泄漏。
-- Arena 以 `Cell` 维护 bump offset 和活块计数，默认 `!Sync`；不得将它直接视为跨线程共享 allocator。
+- Arena 以 `RefCell` 和 `Cell` 维护游标、活动帧和活块计数，默认 `!Sync`；不得将它直接视为跨线程共享 allocator。
 - 可选 checkpoint 必须绑定独占 scope/代数与真实 owner；不提供可凭裸 offset 安全回滚的接口。
-- M1 使用单 extent；后续可从显式 `ExtentSource` 取得新 chunk。每个 chunk 的 metadata 使用内联/内存内记录，获取失败保持已分配对象有效。
+- 单段为 M1 语义；`Arena::<_, _, N>::try_chunked_in(source, order, policy)` 可以取得新 chunk。每个 chunk 的 metadata 使用内联/内存内记录，获取失败保持已分配对象有效。
 
 ### 8.3 Buddy
 
@@ -1156,7 +1156,7 @@ unsafe impl<K: Sync, V: Sync, A: Release + Sync> Sync for BTreeMap<K,V,A> {}
 
 建议具体 backend 用 typestate 编码初始化状态，例如 `Buddy<Uninitialized,S>` 经 `try_init` 产生 `Buddy<Ready,S>`，只有 Ready 实现 allocation traits；失败返回 source 与错误或保留初始化 owner，可重试。状态转换不得隐式搬迁现有块。
 
-Region 的 M1 借用模型：`Arena<S>` 持有 source owner 与唯一 extent；当 `S = BufferSource<'buf>` 时，buffer 独占借用由 source 保持。集合保存 `&'arena Arena<S>`，因而不能越过 arena 或其底层缓冲区。`try_reset(&mut self)` 不能与活集合借用共存，并在运行时确认活块计数为零，以阻止 `mem::forget` 后错误复用块。可选 scoped API 使用高阶生命周期 closure（`for<'scope>`）及固定的输出类型，禁止返回借用该 scope 的安全对象；raw pointer 可以逃逸但之后解引用仍是 unsafe。生命周期不自动保证析构运行。
+Region 的 M1 借用模型：`Arena<S>` 持有 source owner 与唯一 extent；当 `S = BufferSource<'buf>` 时，buffer 独占借用由 source 保持。集合保存 `&'arena Arena<S>`，因而不能越过 arena 或其底层缓冲区。`try_reset(&mut self)` 不能与活集合借用共存，并在运行时确认活块计数为零，以阻止 `mem::forget` 后错误复用块。可选 scoped API 使用高阶生命周期 closure（`for<'scope>`）及固定的输出类型，禁止返回借用该 scope 的安全对象；raw pointer 可以逃逸但之后解引用仍是 unsafe。生命周期不自动保证析构运行。启用 `arena` 与 `vec` 的 facade 提供 `scratch::try_with_vec`：只借出受限操作视图，由库拥有并清理临时 Vec，最后照常核验帧计数。
 
 独占重置、物理回收、线程迁移、NUMA strict、实时限时等是不同能力；不能因为某组件实现了 `Release` 或 `Send` 就假定其他能力。可选 marker 只有存在可审核的语义及实际 consumer 时才引入。
 

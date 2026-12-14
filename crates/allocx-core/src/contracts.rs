@@ -1,5 +1,7 @@
 mod error;
 
+use crate::validate_resize_ranges;
+
 pub use error::{
     AllocError, AllocErrorKind, AllocRequestError, BackendDomain, BackendError, ErrorCause,
     ErrorFlags, ReserveError,
@@ -95,43 +97,6 @@ pub struct ResizeRange {
     pub len: usize,
 }
 
-fn resize_ranges_valid(old: AllocRequest, new: AllocRequest, ranges: &[ResizeRange]) -> bool {
-    for (index, range) in ranges.iter().enumerate() {
-        let Some(source_end) = range.source_offset.checked_add(range.len) else {
-            return false;
-        };
-        let Some(destination_end) = range.destination_offset.checked_add(range.len) else {
-            return false;
-        };
-        if source_end > old.layout().size() || destination_end > new.layout().size() {
-            return false;
-        }
-        if range.len == 0 {
-            continue;
-        }
-        for other in ranges.iter().take(index) {
-            if other.len == 0 {
-                continue;
-            }
-            let Some(other_source_end) = other.source_offset.checked_add(other.len) else {
-                return false;
-            };
-            let Some(other_destination_end) = other.destination_offset.checked_add(other.len)
-            else {
-                return false;
-            };
-            let sources_overlap =
-                range.source_offset < other_source_end && other.source_offset < source_end;
-            let destinations_overlap = range.destination_offset < other_destination_end
-                && other.destination_offset < destination_end;
-            if sources_overlap || destinations_overlap {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 /// # Safety
 /// Implementations must preserve allocation-domain identity and uphold C5–C6 for every block
 /// returned by this allocation domain. Safe operations through any shared
@@ -199,9 +164,7 @@ pub unsafe trait Release: Allocate {
         new: AllocRequest,
         ranges: &[ResizeRange],
     ) -> Result<NonNull<u8>, AllocError> {
-        if !resize_ranges_valid(old, new, ranges) {
-            return Err(AllocError::corrupt_state());
-        }
+        validate_resize_ranges(old, new, ranges)?;
 
         let replacement = self.try_allocate(new)?;
         for range in ranges {

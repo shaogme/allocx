@@ -15,7 +15,7 @@ use core::{
 
 use allocx::{
     arc::Arc,
-    arena::{Arena, ScopeOutcome},
+    arena::{Arena, Bump, ScopeOutcome, TailReclaim},
     binary_heap::BinaryHeap,
     boxed::Box,
     bplus::{BPlusTreeMap, BPlusTreeSet},
@@ -35,6 +35,7 @@ use allocx::{
     quota::{Quota, QuotaLimits, ShardedQuota, Watermarks},
     rc::Rc,
     route::{Fallback, FallbackPolicy},
+    scratch::try_with_vec,
     slab::{Borrowed as SlabBorrowed, Slab, SlabOptions, WindowSlab},
     source::ExtentSource,
     stats::{AtomicStats, PeakMode, Stats},
@@ -45,6 +46,9 @@ use allocx::{
     vm::{PageState, VmSource},
 };
 use allocx_lock::RawMutex;
+
+#[repr(align(4))]
+struct ScratchBytes([MaybeUninit<u8>; 64]);
 
 #[derive(Default)]
 struct FixtureHash(u64);
@@ -344,7 +348,41 @@ pub extern "C" fn main() -> i32 {
         Ok(request) => request,
         Err(_) => return -2,
     };
-    let mut arena = match Arena::try_new_in(BufferSource::new(storage), request) {
+    let mut temporary = ScratchBytes([MaybeUninit::uninit(); 64]);
+    let Ok(layout) = Layout::from_size_align(64, 4) else {
+        return -103;
+    };
+    let Ok(tail_request) = AllocRequest::try_new(layout) else {
+        return -104;
+    };
+    let Ok(mut tail) = Arena::try_new_in(
+        BufferSource::new(&mut temporary.0),
+        tail_request,
+        TailReclaim,
+    ) else {
+        return -105;
+    };
+    let result = try_with_vec(&mut tail, |v| {
+        for value in 0..16_u32 {
+            if v.try_push(value).is_err() {
+                return false;
+            }
+        }
+        v.pop() == Some(15)
+    });
+    if !matches!(result, Ok(ScopeOutcome::Rewound(true))) || tail.used() != 0 {
+        return -106;
+    }
+
+    let Ok(root) = Vec::<u32, _>::try_with_capacity_in(16, &tail) else {
+        return -107;
+    };
+    drop(root);
+    if tail.used() != 0 {
+        return -108;
+    }
+
+    let mut arena = match Arena::try_new_in(BufferSource::new(storage), request, Bump) {
         Ok(arena) => arena,
         Err(_) => return -3,
     };

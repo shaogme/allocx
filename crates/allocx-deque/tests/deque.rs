@@ -11,7 +11,7 @@ use std::{
     vec::Vec,
 };
 
-use allocx_arena::Arena;
+use allocx_arena::{Arena, Bump};
 use allocx_buffer::BufferSource;
 use allocx_core::{AllocError, AllocRequest, Allocate, Release, ReserveError};
 use allocx_deque::{InsertErrorKind, LinkedList, VecDeque};
@@ -67,7 +67,7 @@ fn request(size: usize) -> AllocRequest {
 
 fn arena(storage: &mut [MaybeUninit<u8>]) -> Arena<BufferSource<'_>> {
     let capacity = storage.len();
-    match Arena::try_new_in(BufferSource::new(storage), request(capacity)) {
+    match Arena::try_new_in(BufferSource::new(storage), request(capacity), Bump) {
         Ok(arena) => arena,
         Err(_) => panic!("test buffer must create an arena"),
     }

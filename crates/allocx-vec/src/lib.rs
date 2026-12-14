@@ -280,17 +280,25 @@ impl<T, A: Release> Vec<T, A> {
 
     fn resize_storage(&mut self, capacity: usize) -> Result<(), ReserveError> {
         // SAFETY: `self.len` describes the initialized prefix exclusively owned by this Vec; raw
-        // storage performs an allocate-move-release transaction and preserves it on failure.
+        // storage forwards the full mapping and only adopts the returned owner on success.
         unsafe { self.buffer.try_set_capacity(capacity, self.len) }
     }
 
+    // Keep the allocator-specific resize transaction out of the per-item loop.
+    #[cold]
+    #[inline(never)]
+    fn grow_for_push(&mut self) -> Result<(), ReserveError> {
+        self.try_reserve(1)
+    }
+
     /// Appends `value`, returning it with the error if capacity growth fails.
+    #[inline]
     pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
         let Some(new_len) = self.len.checked_add(1) else {
             return Err(PushError::new(ReserveError::CapacityOverflow, value));
         };
         if new_len > self.capacity()
-            && let Err(error) = self.try_reserve(1)
+            && let Err(error) = self.grow_for_push()
         {
             return Err(PushError::new(error, value));
         }

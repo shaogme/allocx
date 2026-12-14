@@ -6,7 +6,7 @@ use std::{
     num::NonZeroUsize,
 };
 
-use allocx_arena::Arena;
+use allocx_arena::{Arena, Bump};
 use allocx_buffer::BufferSource;
 use allocx_core::{
     AllocRequest, Release, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryReserve,
@@ -278,7 +278,7 @@ fn arena_backed_set_operations() {
     let mut buf = [MaybeUninit::uninit(); 16384];
     let req =
         AllocRequest::try_new(Layout::from_size_align(8192, 8).expect("layout")).expect("request");
-    let arena = Arena::try_new_in(BufferSource::new(&mut buf), req)
+    let arena = Arena::try_new_in(BufferSource::new(&mut buf), req, Bump)
         .ok()
         .expect("arena");
     let b = allocator();

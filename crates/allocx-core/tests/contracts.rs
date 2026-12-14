@@ -10,7 +10,7 @@ use allocx_core::{
     AllocError, AllocErrorKind, AllocRequest, AllocRequestError, Allocate, BackendDomain,
     BackendError, ErrorFlags, InPlaceResize, Inspect, InspectCounter, InspectNodeIndex,
     InspectOutput, InspectOutputError, MemoryStats, MemoryStatsParts, Release, ReserveError,
-    ResizeRange, Trim, TrimError, TrimReport, Zeroed,
+    ResizeRange, Trim, TrimError, TrimReport, Zeroed, validate_resize_ranges,
 };
 
 const BUFFER_ALIGNMENT: usize = 16;
@@ -530,4 +530,38 @@ fn inspect_output_keeps_valid_prefixes_and_reports_each_capacity() {
         InspectOutput::new(&mut nodes, &mut counters).err(),
         Some(InspectOutputError::NodesNotEmpty)
     );
+}
+
+#[test]
+fn checked_resize_mappings_accept_only_two_disjoint_sets_within_bounds() {
+    let request =
+        |n| AllocRequest::try_new(Layout::from_size_align(n, 1).expect("layout")).expect("nonzero");
+    let range = |source_offset, destination_offset, len| ResizeRange {
+        source_offset,
+        destination_offset,
+        len,
+    };
+    let validate = |ranges: &[ResizeRange]| validate_resize_ranges(request(8), request(10), ranges);
+    assert_eq!(validate(&[]), Ok(()));
+    assert_eq!(
+        validate(&[range(8, 10, 0), range(0, 4, 4), range(4, 0, 4)]),
+        Ok(())
+    );
+    assert_eq!(validate(&[range(0, 2, 8), range(1, 1, 0)]), Ok(()));
+    for bad in [
+        range(9, 0, 0),
+        range(0, 11, 0),
+        range(8, 0, 1),
+        range(0, 10, 1),
+        range(usize::MAX, 0, 1),
+        range(0, usize::MAX, 1),
+    ] {
+        assert_eq!(validate(&[bad]), Err(AllocError::corrupt_state()));
+    }
+    for overlapping in [range(3, 6, 2), range(4, 5, 2)] {
+        assert_eq!(
+            validate(&[range(0, 2, 4), range(4, 6, 0), overlapping]),
+            Err(AllocError::corrupt_state())
+        );
+    }
 }

@@ -56,9 +56,11 @@ then allocates a disjoint replacement through the same wrapper, copies the range
 old block. A fast override must preserve the same mappings as if all sources were read before any
 destination was written; same-address implementations must account for physical source/destination
 overlap. The old owner remains live until a successful result, and every error leaves it intact.
-An in-place capability additionally keeps the address and provenance unchanged and retains only a
-prefix. A trim implementation may return fewer bytes than requested, but never reclaims storage
-containing a live allocation.
+`validate_resize_ranges` is the safe arithmetic check shared with optimized paths. Empty ranges
+still need valid offsets. It does not authorize any pointer access or establish full, initialized,
+properly aligned value mappings. An in-place capability additionally keeps the address and
+provenance unchanged and retains only a prefix. A trim implementation may return fewer bytes than
+requested, but never reclaims storage containing a live allocation.
 
 `Inspect` writes a caller-buffered component tree without allocation. Each node reports one
 component's coherent snapshot; separate nodes may be sampled at different instants unless a

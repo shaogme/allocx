@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "allocx"
+version = "0.3.0"
+dependencies = [
+ "allocx-arena",
+ "allocx-buffer",
+ "allocx-core",
+ "allocx-source",
+ "allocx-vec",
+]
+
+[[package]]
 name = "allocx-arena"
 version = "0.3.0"
 dependencies = [
@@ -15,6 +26,7 @@ dependencies = [
 name = "allocx-arena-reset-compile-fail"
 version = "0.3.0"
 dependencies = [
+ "allocx",
  "allocx-arena",
  "allocx-buffer",
  "allocx-core",

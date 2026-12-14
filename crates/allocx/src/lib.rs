@@ -8,6 +8,17 @@ pub use allocx_core::{self as core, ViaClone};
 #[cfg(feature = "panic-api")]
 use allocx_core::TryClone;
 
+#[cfg(all(feature = "arena", feature = "vec"))]
+use ::core::marker::PhantomData;
+#[cfg(all(feature = "arena", feature = "vec"))]
+use allocx_arena::{Arena, Scope, ScopeOutcome, TailPolicy};
+#[cfg(all(feature = "arena", feature = "vec"))]
+use allocx_core::{AllocError, PushError, ReserveError};
+#[cfg(all(feature = "arena", feature = "vec"))]
+use allocx_source::ExtentSource;
+#[cfg(all(feature = "arena", feature = "vec"))]
+use allocx_vec::Vec;
+
 #[cfg(feature = "source")]
 pub use allocx_source as source;
 
@@ -116,4 +127,101 @@ impl<T: TryClone> Clone for PanicClone<T> {
             Err(_) => panic!("allocx: fallible clone failed"),
         }
     }
+}
+
+/// Restricted temporary collections. Requires both the `arena` and `vec` features.
+#[cfg(all(feature = "arena", feature = "vec"))]
+pub mod scratch {
+    pub use crate::{ScratchVec, try_with_vec};
+}
+
+/// Operations on a temporary vector. Only a short mutable borrow is lent
+/// to the callback; neither the frame, allocator nor owner is exposed.
+#[cfg(all(feature = "arena", feature = "vec"))]
+pub struct ScratchVec<'s, 'a, T, S: ExtentSource, P: TailPolicy, const N: usize> {
+    owner: Vec<T, &'s Scope<'a, S, P, N>>,
+    brand: PhantomData<fn(&'s ()) -> &'s ()>,
+}
+
+#[cfg(all(feature = "arena", feature = "vec"))]
+impl<T, S: ExtentSource, P: TailPolicy, const N: usize> ScratchVec<'_, '_, T, S, P, N> {
+    /// Returns the number of initialized elements.
+    pub const fn len(&self) -> usize {
+        self.owner.len()
+    }
+
+    /// Returns whether the sequence is empty.
+    pub const fn is_empty(&self) -> bool {
+        self.owner.is_empty()
+    }
+
+    /// Returns the current capacity, independent of length.
+    pub const fn capacity(&self) -> usize {
+        self.owner.capacity()
+    }
+
+    /// Ensures room for at least this many additional elements.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
+        self.owner.try_reserve(additional)
+    }
+
+    /// Appends an element, recovering it on allocation failure.
+    pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
+        self.owner.try_push(value)
+    }
+
+    /// Transfers the last element to the caller.
+    pub fn pop(&mut self) -> Option<T> {
+        self.owner.pop()
+    }
+
+    /// Borrows initialized elements for the duration of this borrow.
+    pub fn as_slice(&self) -> &[T] {
+        self.owner.as_slice()
+    }
+
+    /// Borrows initialized elements exclusively.
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        self.owner.as_mut_slice()
+    }
+
+    /// Drops the elements, retaining capacity until the owner is dropped.
+    pub fn clear(&mut self) {
+        self.owner.clear();
+    }
+}
+
+/// Lends operations on one library-owned temporary vector. Results can
+/// include popped elements but cannot borrow the view or its elements.
+///
+/// The owner drops before the ordinary scope guard checks its live count,
+/// even on early return or unwind. Forgetting a borrow does not forget the
+/// owner. This is not a guarantee that an arbitrary element runs its
+/// destructor: user code can forget popped values and destructors may panic.
+/// Raw addresses do not convey permission to access storage after return.
+///
+/// ```
+/// use allocx::{arena::{Arena, ScopeOutcome, TailReclaim}, scratch, source::ExtentSource};
+///
+/// fn sum<S: ExtentSource>(arena: &mut Arena<S, TailReclaim>) {
+///     let result = scratch::try_with_vec(arena, |values| {
+///         values.try_push(4_u32)?;
+///         values.try_push(9)?;
+///         Ok::<_, allocx::core::PushError<u32>>(values.as_slice().iter().sum::<u32>())
+///     });
+///     assert!(matches!(result, Ok(ScopeOutcome::Rewound(Ok(13)))));
+/// }
+/// ```
+#[cfg(all(feature = "arena", feature = "vec"))]
+pub fn try_with_vec<T, R, S: ExtentSource, P: TailPolicy, const N: usize>(
+    arena: &mut Arena<S, P, N>,
+    f: impl for<'v, 's, 'a> FnOnce(&'v mut ScratchVec<'s, 'a, T, S, P, N>) -> R,
+) -> Result<ScopeOutcome<R>, AllocError> {
+    arena.try_scope(|scope| {
+        let mut view = ScratchVec {
+            owner: Vec::new_in(scope),
+            brand: PhantomData,
+        };
+        f(&mut view)
+    })
 }
