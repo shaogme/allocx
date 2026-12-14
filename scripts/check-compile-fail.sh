@@ -78,7 +78,8 @@ fi
 arena_fixture=tests/compile-fail/arena-reset/Cargo.toml
 cargo check --quiet --locked --manifest-path "$arena_fixture" --bin scratch
 for case in view element save-slice expose-allocator extract replace swap reset trim; do
-    if cargo check --quiet --locked --manifest-path "$arena_fixture" --bin scratch --features "$case" 2>"$diagnostic_file"; then
+    # GitHub Actions forces color globally; keep captured diagnostics plain for literal checks.
+    if cargo check --quiet --color never --locked --manifest-path "$arena_fixture" --bin scratch --features "$case" 2>"$diagnostic_file"; then
         echo "scratch unexpectedly accepted $case" >&2
         exit 1
     fi
