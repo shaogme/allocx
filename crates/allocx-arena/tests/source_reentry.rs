@@ -1,0 +1,168 @@
+use allocx_arena::{Arena, ScopeOutcome, TailReclaim};
+use allocx_buffer::BufferSource;
+use allocx_core::{AllocError, AllocRequest, Allocate, BackendDomain, Release, Trim, TrimReport};
+use allocx_source::{Extent, ExtentSource, SourceError};
+use core::{alloc::Layout, cell::Cell, mem::MaybeUninit, ptr::NonNull};
+
+struct Callback {
+    data: NonNull<()>,
+    call: unsafe fn(NonNull<()>),
+}
+
+struct Hooks(Cell<Option<Callback>>);
+
+struct Clear<'a>(&'a Hooks);
+
+impl Drop for Clear<'_> {
+    fn drop(&mut self) {
+        self.0.0.set(None);
+    }
+}
+
+impl Hooks {
+    fn during<F: Fn(), R>(&self, f: F, operation: impl FnOnce() -> R) -> R {
+        unsafe fn invoke<F: Fn()>(data: NonNull<()>) {
+            // SAFETY: during installs this trampoline for exactly &f and
+            // clears the slot before f is dropped even during unwinding.
+            let callback = unsafe { data.cast::<F>().as_ref() };
+            callback();
+        }
+        let _guard = Clear(self);
+        self.0.set(Some(Callback {
+            data: NonNull::from(&f).cast(),
+            call: invoke::<F>,
+        }));
+        operation()
+    }
+
+    fn fire(&self) {
+        if let Some(callback) = self.0.take() {
+            // SAFETY: Only during installs a hook; the synchronous source
+            // consumes it once while the closure and its frame are live.
+            unsafe { (callback.call)(callback.data) };
+        }
+    }
+}
+
+#[repr(align(128))]
+struct Region([MaybeUninit<u8>; 256]);
+
+struct Reentrant<'a> {
+    first: BufferSource<'a>,
+    second: BufferSource<'a>,
+    base: usize,
+    hooks: &'a Hooks,
+    returns: &'a Cell<usize>,
+    fail: bool,
+}
+
+// SAFETY: Two disjoint single-use leases. A callback can release blocks,
+// never detach any lease while this source is borrowed.
+unsafe impl ExtentSource for Reentrant<'_> {
+    fn try_acquire(&mut self, request: AllocRequest) -> Result<Extent, SourceError> {
+        if !self.first.is_leased() {
+            return self.first.try_acquire(request);
+        }
+        self.hooks.fire();
+        if self.fail {
+            return Err(SourceError::Backend {
+                domain: BackendDomain::POSIX_ERRNO,
+                code: 5,
+            });
+        }
+        self.second.try_acquire(request)
+    }
+
+    unsafe fn release_extent(&mut self, extent: Extent) {
+        let original = if extent.base().addr().get() < self.base + 128 {
+            &mut self.first
+        } else {
+            &mut self.second
+        };
+        // SAFETY: The numeric address selects the original issuing source.
+        unsafe { original.release_extent(extent) };
+        self.returns.set(self.returns.get() + 1);
+    }
+}
+
+fn request(bytes: usize) -> AllocRequest {
+    AllocRequest::try_new(Layout::from_size_align(bytes, 8).expect("layout")).expect("size")
+}
+
+#[test]
+fn a_source_callback_can_free_its_tail_but_not_resize_or_open_a_frame() {
+    for fail in [false, true] {
+        let mut region = Region([MaybeUninit::uninit(); 256]);
+        let base = region.0.as_ptr().addr();
+        let (a, b) = region.0.split_at_mut(128);
+        let hooks = Hooks(Cell::new(None));
+        let returns = Cell::new(0);
+        let source = Reentrant {
+            first: BufferSource::new(a),
+            second: BufferSource::new(b),
+            base,
+            hooks: &hooks,
+            returns: &returns,
+            fail,
+        };
+        let mut arena = Arena::<_, _, 2>::try_chunked_in(source, 7, TailReclaim)
+            .ok()
+            .expect("arena");
+        let outcome = arena.try_scope(|frame| {
+            let prefix = frame.try_allocate(request(32)).expect("prefix");
+            let last = frame.try_allocate(request(80)).expect("tail");
+            let result = hooks.during(
+                || {
+                    assert_eq!(
+                        frame.try_allocate(request(1)),
+                        Err(AllocError::would_block())
+                    );
+                    assert_eq!(frame.try_scope(|_| {}), Err(AllocError::would_block()));
+                    // SAFETY: The independent owner is not being resized by
+                    // the outer allocation. Reentrancy rejects even a shrink.
+                    unsafe {
+                        assert_eq!(
+                            frame.try_resize(last, request(80), request(8), &[]),
+                            Err(AllocError::would_block())
+                        );
+                        assert_eq!(
+                            frame.try_resize(last, request(80), request(129), &[]),
+                            Err(AllocError::would_block())
+                        );
+                        frame.release(last, request(80));
+                    }
+                },
+                || frame.try_allocate(request(64)),
+            );
+            let fresh = if fail {
+                assert_eq!(
+                    result,
+                    Err(AllocError::backend(BackendDomain::POSIX_ERRNO, 5))
+                );
+                assert_eq!(returns.get(), 0);
+                frame
+                    .try_allocate(request(64))
+                    .expect("callback release not undone")
+            } else {
+                assert_eq!(returns.get(), 1);
+                result.expect("spurious second lease was returned")
+            };
+            assert_eq!(fresh.addr(), last.addr());
+            // SAFETY: No previous references survive the callback. Reusing
+            // the address is valid only through the fresh owner.
+            unsafe {
+                frame.release(prefix, request(32));
+                let full = frame
+                    .try_resize(fresh, request(64), request(96), &[])
+                    .expect("new tail");
+                assert_eq!(full.addr(), fresh.addr());
+                frame.release(full, request(96));
+            }
+        });
+        assert_eq!(outcome, Ok(ScopeOutcome::Rewound(())));
+        assert_eq!((arena.used(), arena.live_blocks()), (0, 0));
+        assert_eq!(arena.chunk_count(), 1);
+        assert_eq!(arena.try_trim(1), Ok(TrimReport::new(128, 1)));
+        assert_eq!(returns.get(), if fail { 1 } else { 2 });
+    }
+}

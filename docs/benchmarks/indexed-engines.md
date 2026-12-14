@@ -2,6 +2,7 @@
 
 > Historical indexed-engine snapshot. For the current Slab layout, bounded
 > search and paired measurements, see [Slab directory and summary](slab-summary.md).
+> For the explicit Arena policies and scoped vector probe, see [Arena tail policies](arena-tail.md).
 
 Linux x86_64 cloud VM, reported Intel Xeon Platinum 8573C, rustc 1.100.1, optimized Cargo bench profile. Five same-environment runs per revision; no CPU pinning. These are local exploratory timings, not worst-case bounds. The old run used revision 407c100. Reproduce the new run with:
 

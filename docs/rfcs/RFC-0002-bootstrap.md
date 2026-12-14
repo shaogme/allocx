@@ -51,7 +51,7 @@
 3. M1 的 `Arena<S>` 取得并持有一个 extent，在其中执行 bump 分配。它实现 Core 的 `Allocate + Release`，但单块 `release` 不回退 bump 指针；只有独占借用且活块计数为零时，`try_reset` 才重用整个 region。
 4. `allocx-core` 为 `Vec` 等消费者提供带正式安全契约的块所有权和初始化清理工具。它们不选择内存来源、不定义分配策略，也不由 facade 导出。
 5. `Vec<T, A>` 按值持有一个满足 `Release` 的 allocator handle；`A = &Arena<_>` 是借用 arena 的通常形式。为支持该形式，Core 提供并测试对 `&A` 的 `Allocate` 和 `Release` forwarding impl。Core 还按独立 capability bound 为引用句柄提供 optional trait 转发；`Trim` 仅由 `&mut A` 转发，这些扩展不改变 Vec 的 `Release` bound。
-6. `allocx` facade 的默认 feature 集为空；它只 re-export 显式选定的模块，永不创建默认 allocator、全局状态或 fallback 堆。
+6. `allocx` facade 的默认 feature 集为空；它 re-export 显式选定的模块，组合适配器不引入额外后端，永不创建默认 allocator、全局状态或 fallback 堆。
 7. M1 所有生产 crate 默认 `no_std`，不依赖 Rust `alloc` 或 `std`。集合使用自身请求到的内存作为 backing storage；测试包的 `std` 不进入生产依赖闭包。
 8. Arena 记录尚未逻辑释放的 byte block 数。安全重置使用 `try_reset(&mut self)`；只有计数为零时才清零 bump cursor，忘记集合或 raw block 会使重置返回 `OutstandingAllocations`，不会静默复用仍活的块。
 9. M1 不增加公开 extent generation/token。非 `Clone` 的 `Extent` 负责线性转交；来源实现可以保留私有标识，正确归属仍由 `ExtentSource` 的 unsafe 契约保证。
@@ -296,11 +296,13 @@ M1 不添加拥有型静态 buffer 宏、`'static mut` 全局存储、任意 sub
 
 ### 8.1 角色与表示
 
+这里的 M1 基线对应显式的 `Bump` 策略。当前 API 的尾策略、分段和作用域是独立选项，详见 [RFC 0006](RFC-0006-indexed-engines.md)。下列签名只展示单段部分。
+
 `Arena<S>` 是从 `S: ExtentSource` 获取一个 extent 的 bump allocator。它持有 source owner 和 extent，内部用 bump cursor 分配不重叠的 byte block。M1 只有一个固定 extent，不在耗尽时向 source 申请新 chunk。
 
 ```rust
-pub struct Arena<S: ExtentSource> {
-    // 私有：source owner、唯一 extent、Cell<usize> cursor 与活块计数
+pub struct Arena<S: ExtentSource, P: TailPolicy = Bump, const N: usize = 1> {
+    // 私有：source owner、段目录、游标、P 的候选槽与活块计数
 }
 
 pub struct ArenaInitError<S> {
@@ -318,10 +320,11 @@ pub enum ArenaResetError {
     OutstandingAllocations,
 }
 
-impl<S: ExtentSource> Arena<S> {
+impl<S: ExtentSource, P: TailPolicy> Arena<S, P> {
     pub fn try_new_in(
         source: S,
         request: AllocRequest,
+        policy: P,
     ) -> Result<Self, ArenaInitError<S>>;
 
     pub fn capacity(&self) -> usize;
@@ -355,7 +358,7 @@ Arena 可以使用 `Cell<usize>` 保存 cursor 与活块计数，以支持通过
 ### 8.3 与 Vec 组合
 
 ```rust
-use allocx_arena::Arena;
+use allocx_arena::{Arena, Bump};
 use allocx_buffer::BufferSource;
 use allocx_core::AllocRequest;
 use allocx_vec::Vec;
@@ -364,12 +367,12 @@ use core::{alloc::Layout, mem::MaybeUninit};
 let mut storage = [const { MaybeUninit::uninit() }; 4096];
 let source = BufferSource::new(&mut storage);
 let request = AllocRequest::try_new(Layout::from_size_align(4096, 1)?)?;
-let arena = Arena::try_new_in(source, request).map_err(|error| error.error())?;
+let arena = Arena::try_new_in(source, request, Bump).map_err(|error| error.error())?;
 let mut values = Vec::new_in(&arena);
 values.try_push(42_u32)?;
 ```
 
-示例中的 `?` 错误映射由应用定义。Vec 销毁时会释放它逻辑持有的 raw block；对 arena 而言，这不移动 cursor，但会减少活块计数。Arena 必须晚于使用它的集合销毁；借用关系静态保证该顺序。具体数组初始化语法和最终错误 accessor 属于实现 API review，不影响上述所有权契约。
+示例中的 `?` 错误映射由应用定义。Vec 销毁时会释放它逻辑持有的 raw block；对这里的 `Bump` 而言，这不移动 cursor，但会减少活块计数。要允许最后一块就地增长可传 `TailResize`；希望最后一块释放即回收则传 `TailReclaim`。Vec 仍使用同一个 `Release::try_resize`，不探测具体 allocator。Arena 必须晚于使用它的集合销毁；借用关系静态保证该顺序。具体数组初始化语法和最终错误 accessor 属于实现 API review，不影响上述所有权契约。
 
 ## 9. `allocx-vec`：拥有型连续集合
 
@@ -606,7 +609,7 @@ no_std 只表示 crate 的运行时依赖边界，不等于整个应用没有标
 - [x] Arena 覆盖 padding/边界、checked arithmetic、失败不推进 cursor、release 不回收 offset、活块计数 checked 更新、活块存在时 reset 失败、遗忘 owner 后 reset 失败、extent 只在无活块时显式归还一次；reset 不运行析构。
 - [x] Vec 覆盖不同 Release 实现、非 ZST/ZST、对齐、容量溢出、OOM 后原内容和输入所有权、增长、insert/remove、clone unwind、Drop panic 路径、拥有迭代器及 shrink 失败。
 - [x] Vec 默认增长仅要求 `Release`，并通过 range-based 默认 resize；bootstrap no-alloc 链接检查通过，未调用全局 allocator。
-- [x] Facade 默认没有集合模块；各 feature 与 `bootstrap` 只 re-export 声明组件；没有 raw re-export、隐式 backend 或 `std` feature。
+- [x] Facade 默认没有集合模块；各 feature 与 `bootstrap` 启用声明组件；没有 raw re-export、隐式 backend 或 `std` feature。
 - [x] 各 crate 在 MSRV/no_std 下编译；`no-alloc-link` 检查生产依赖闭包；compile-fail 覆盖 reset 与活集合借用冲突，运行时测试覆盖遗忘 owner 后 reset 返回错误。
 - [x] unsafe contracts、source owner、Vec 初始化前缀和回收顺序已审阅；Clippy/rustc warnings 检查通过，未使用 lint bypass。
 

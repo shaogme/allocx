@@ -27,7 +27,7 @@ use std::{boxed::Box, hint::black_box, thread, time::Instant, vec::Vec};
     target_arch = "x86_64"
 ))]
 use allocx::{
-    arena::{Arena, ScopeOutcome},
+    arena::{Arena, Bump, ScopeOutcome},
     core::Trim,
     vm::{PageState, VmSource},
 };
@@ -409,13 +409,13 @@ fn measure_scoped_growth() {
     let mut metadata = [PageState::ReservedFree; 128];
     let source = VmSource::try_new(128 * 4096, &mut metadata).expect("VM reservation");
     let bytes = source.page_size();
-    let mut arena = Arena::<_, 64>::try_chunked_in(source, bytes.trailing_zeros())
+    let mut arena = Arena::<_, Bump, 64>::try_chunked_in(source, bytes.trailing_zeros(), Bump)
         .ok()
         .expect("arena");
     let full_page = request(bytes, bytes);
     for pages in [1, 8, 64] {
         arena.try_trim(usize::MAX).expect("start from zero");
-        let run = |arena: &mut Arena<VmSource<'_>, 64>| {
+        let run = |arena: &mut Arena<VmSource<'_>, Bump, 64>| {
             let outcome = arena.try_scope(|scope| {
                 for _ in 0..pages {
                     let block = scope.try_allocate(full_page).expect("new or spare chunk");

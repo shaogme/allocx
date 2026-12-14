@@ -4,7 +4,19 @@ version = "0.3.0"
 edition = "2024"
 publish = false
 
+[features]
+view = []
+element = []
+save-slice = []
+expose-allocator = []
+extract = []
+replace = []
+swap = []
+reset = []
+trim = []
+
 [dependencies]
+allocx = { path = "../../../crates/allocx", default-features = false, features = ["bootstrap"] }
 allocx-core = { path = "../../../crates/allocx-core", default-features = false }
 allocx-source = { path = "../../../crates/allocx-source", default-features = false }
 allocx-buffer = { path = "../../../crates/allocx-buffer", default-features = false }

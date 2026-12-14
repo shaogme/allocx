@@ -15,7 +15,7 @@ use allocx_core::{
 
 #[cfg(test)]
 use {
-    allocx_arena::Arena,
+    allocx_arena::{Arena, Bump},
     allocx_buffer::BufferSource,
     allocx_core::Domain,
     allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig, TracingAllocator},
@@ -930,7 +930,7 @@ fn whole_list_work_is_constant_and_only_interior_gap_traversal_scales() {
         let mut storage = vec![MaybeUninit::uninit(); size];
         let request =
             AllocRequest::try_new(Layout::array::<u8>(size).expect("layout")).expect("request");
-        let arena = Arena::try_new_in(BufferSource::new(&mut storage), request)
+        let arena = Arena::try_new_in(BufferSource::new(&mut storage), request, Bump)
             .unwrap_or_else(|_| panic!("arena"));
         let trace = TracingAllocator::new(&arena, 4 * len).expect("trace");
         let root = Domain::new(&trace);

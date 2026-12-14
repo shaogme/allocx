@@ -11,8 +11,8 @@
 | `Buddy::try_new_in(source, geometry, Allocated::<_, Native>::new(a))` | 在独立的显式 `Release` 分配域一次申请整个表区。扩根、归还和重新增长都不再申请元数据。 |
 | `Slab::try_new_in(upstream, options)` | 仍接受 Release，默认 `Inline<16>`。改用 `Slab::try_indexed_in(upstream, options, policy)` 可显式更换预算或借用表区。 |
 | `WindowSlab::try_in_window(source, start, options, policy)` | 需要 facade 的 `slab-window` 或单 crate 的 `window`。编号窗口为从 start 开始的 N 个页位；start 按页长 P 对齐，窗口末端必须可表示。 |
-| `Arena::try_new_in(source, request)` | 单段仍支持非自然对齐的 caller buffer，使用实际租约长度。 |
-| `Arena::<_, N>::try_chunked_in(source, order)` | 初始一段，最多 N 段。每段申请大小和对齐均为 2^order；超出单段大小或对齐上限报 UnsupportedLayout，请显式路由大对象。 |
+| `Arena::try_new_in(source, request, policy)` | 单段仍支持非自然对齐的 caller buffer，使用实际租约长度。 |
+| `Arena::<_, _, N>::try_chunked_in(source, order, policy)` | 初始一段，最多 N 段。每段申请大小和对齐均为 2^order；超出单段大小或对齐上限报 UnsupportedLayout，请显式路由大对象。 |
 
 Arena 仍使用内联数组。BufferSource 同时只发一个租约，不能以第二次申请拆分已借出的尾部。后端可选 VmSource、NumaVmSource 或自有多租约来源，均无全局堆回退。
 
@@ -60,13 +60,54 @@ assert_eq!(a.metadata_usage().reserved_bytes, plan.layout.size());
 - 各引擎将来源与状态分开借用。调用上游时不持有引擎状态借用；嵌套分配在状态改变前得到 WouldBlock。重入释放仍可完成，获取返回后重新判断旧空间是否可用，未发布的新租约在不再需要或校验失败时原样归还。外层非重入锁不支持递归取锁。Release 不执行上游调用，无动态分配。默认 resize 仍按新申请、复制、旧释放处理。
 - Buddy 的全域非空阶掩码选最小可用阶，每阶为跨根双链。根内偏移 o 在阶 j 的位号为 `2^(H−j)−1+(o>>j)`。置位当且仅当完整空闲块已入链；只有伙伴位置位才读取其链接。单层判定与移除 O(1)，全次分配/释放 O(D + H−m)。H 阶链也是空根队列，绝不跨租约合并。回收时清根位，所有子位已在合并中清掉。
 - Slab 的空、部分、满三队列互斥。通用释放查 radix；窗口释放用 `((a & !(P−1))−start)/P` 直接查一个表项，核对保存的页基址和槽偏移。窗口可以有洞，不假定洞可访问。超窗租约按完整原值立即归还，失败不发布。
-- Arena 栈顶 bump O(1)，分段释放 O(D)。单块 release 只减计数，不退游标。无作用域时，分段模式尾部不够可在下一次分配时复用已全空的段；单段模式仍须显式 reset 才重用旧位置。trim 可摘除空中段，reset 要求全局零活块，保留备用租约。used 为所有在用段游标之和，含 padding。capacity 不含超长尾部；Inspect.retained_bytes 和 Trim 报告包含实际持有、归还的整份租约。
+- Arena 栈顶 bump O(1)，分段释放 O(D)。只有满足下节条件的 `TailReclaim` 允许单块 release 退游标。无作用域时，分段模式尾部不够可在下一次分配时复用已全空的段；单段不因 live 归零自动整体重置。trim 可摘除空中段，reset 要求全局零活块，保留备用租约。used 为所有在用段游标之和，含 padding。capacity 不含超长尾部；Inspect.retained_bytes 和 Trim 报告包含实际持有、归还的整份租约。
+
+## Arena：尾策略和完整 resize
+
+依据《allocx Arena：让最后一块连续增长，让作用域只回收已归还的存储》。迁移有两处源代码变更：构造器末尾必传策略值；段数之前插入策略类型参数。原 `Arena<S, 4>` 改为 `Arena<S, Bump, 4>`，原 `Scope<'a, S, 4>` 改为 `Scope<'a, S, Bump, 4>`。只写 `Arena<S>` 仍表示单段 Bump。构造失败保留 source。没有运行期切换模式或默认升级为尾回收。
+
+```rust
+use allocx::arena::{Arena, Bump, TailResize, TailReclaim};
+
+let simple = Arena::try_new_in(source_a, request, Bump)?;
+let mut scratch = Arena::try_new_in(source_b, request, TailReclaim)?;
+let parts = Arena::<_, _, 4>::try_chunked_in(pool, 12, TailResize)?;
+```
+
+| 尾策略 | resize | 单块 release |
+| --- | --- | --- |
+| `Bump` | 一律分配、复制指定范围、释放原块 | 只结束逻辑所有权；候选槽为 `()` |
+| `TailResize` | 满足条件时同址伸缩，未命中才搬移 | 只减 live，撤销命中的候选 |
+| `TailReclaim` | 同上 | 命中时额外回到分配前游标，含前置 padding |
+
+- **只记一次。** 两种尾策略在整个 Arena 只存一个 `(slot, depth, before, start, request)` 候选，不在块前写头。成功分配覆盖它，命中 resize 只替换精确请求。必须是当前活动域、栈顶同槽、同地址、同请求且 `floor ≤ before ≤ start < start + size == cursor ≤ capacity`。这只是 C5 下的优化判断，不是所有权证明。若先分配 A、B 再释放 B，A 不再成为候选。先释放 A 也不会清掉 B 或让 B 退过自己的 before。
+- **提交条件。** `Arena` 和 `Scope` 都覆盖 `Release::try_resize`。先检查挂起/来源重入门，分段请求再检查 `max(size, align) ≤ 2^order`。Core 的安全函数 `validate_resize_ranges` 检查两端、溢出和两组内部不相交；空区间可在界上。它不证明类型有效性。非空区间须全部同偏移，真实地址满足新对齐，新末端在本段内，`used - cursor + new_end` 可表示。指针从所持整份 extent 的基址重新派生，不扩大调用者的窄重借，也不创建覆盖整段的引用。因此不声明要求保留原 provenance 的 `InPlaceResize`。未映射字节不保证初始化。
+- **未命中不是错误重试。** 地址不满足更严对齐、不是候选、本段放不下或发生重排（即使新旧尺寸相同），结束内部借用后，只通过原调用端点的 disjoint helper 完成完整映射。两段互换不能逐次 memmove；没有第二块时失败并保留旧值。帧内搬移不能绕过帧计数；成功时新请求成为唯一凭据，旧块释放不会删掉新候选。上游拒绝或账目矛盾直接返回错误，绝不改换域或缩小请求再试。尾判断之外，r 段映射校验一般 O(r²)，Vec 的单区间为 O(1)。
+- **分段记账。** 每段 `0 ≤ cursor ≤ managed ≤ lease.len()`；used 是游标之和，含未退的洞；capacity 是 managed 之和，retained 为所有完整租约长度之和。先用栈顶后缀，再 SPARE；仅根分段模式可整段复用栈内 EMPTY，从 0 试 fit，成功才扣旧游标。来源回调期间不借用状态，禁止递归分配、resize、开帧，可独立释放。成功取段后必须重试原空间，若已够用则归还多取的完整租约。重新获取单段还须按新长度和地址计算。空段脱链不能影响另一段的活候选。尾回退不等于 trim，更不代表减少 RSS。
 
 ## 作用域
 
-`arena.try_scope(|frame| …)` 独占真实 Arena；在回调内可用 `Vec::new_in(frame)`，并通过 `frame.try_scope` 嵌套。回调输出不依赖借用帧的生命周期。子帧活跃时，父域仍能 release，分配或开启兄弟帧会被拒绝。只允许从当前尾部或追加的备用/新段分配，禁止重用已有栈段。父计数变化不被撤销。
+`arena.try_scope(|frame| …)` 独占真实 Arena；在回调内可用 `Vec::new_in(frame)`，并通过 `frame.try_scope` 嵌套。回调输出不依赖借用帧的生命周期。子帧活跃时，父域仍能逻辑 release，分配、resize（包括原尺寸）或开启兄弟帧返回 WouldBlock。只允许从当前尾部或追加的备用/新段分配，禁止重用已有栈段。父计数变化不被撤销。
 
 隐藏的栈帧 guard 在正常返回和 unwind 时都检查独立活块计数及子帧阻断位。成功时只弹出本帧新增的段，恢复原游标及 used；工作量随新增段数增长。忘记带块的 owner 或漏还 raw block 时不回退，并向所有祖先传播阻断。返回 `ScopeOutcome::Rewound(value)` 或 `OutstandingAllocations(value)`，两者保留回调值。后者可能永久钉住相应段，不能用另一域补 release；`blocked_scopes()` 统计被阻断的帧数。高阶借用不阻止裸指针数值逃逸，不赋予越过其有效期的访问权。只有 typed owner 调用析构；reset、trim 和 guard 不猜测 T，不重放析构。没有可外传的 mark、提交或对象提升接口。
+
+帧入口只存 `mark = (top, cursor, used)`。成功进入、退出（含 unwind、阻断）、reset 都清除候选，绝不从 mark 恢复候选或 live。入口段下界为 mark.cursor，新加段下界为 0；禁止帧内重排栈和原地复用旧空段，故无需扫描栈证明该下界。父帧在 0..32 的块即使在子帧第一次分配前归还，后者仍从 32 之后开始。若子帧忘记 Vec，父、子各记一次阻断，不能按总 live 差额抵消。阻断后可在保留的实际高水位之后继续分配或进入新帧，新帧只能退回自己的边界。
+
+### 受限临时 Vec
+
+`allocx` 同时开启 `arena` 和 `vec` 时（包括 `bootstrap`）可用以下完全安全的组合。不改变 Arena 或 Vec 的依赖关系。只开 `arena` 不会拉入集合。
+
+```rust
+let outcome = allocx::scratch::try_with_vec(&mut scratch, |v| {
+    v.try_push(7_u32)?;
+    v.try_push(11)?;
+    Ok::<_, allocx::core::PushError<u32>>(v.as_slice().iter().sum::<u32>())
+})?;
+```
+
+局部 owner 在库内，回调只能短借用带不变帧品牌的 `ScratchVec` 来预留、增删、清空或借用切片。没有 allocator、真实 Vec、裸块转交或提取迭代器。正常返回、业务错误与 unwind 都先销毁 owner，再由普通 guard 检查是否能回退。忘记操作视图只会忘掉借用；可带出 `pop` 得到的独立值，不能带出内部借用。不能承诺用户不会忘掉元素或析构必然全部完成。单次析构 panic 时 Vec 已先减长度，RawBuffer 仍释放 backing，不重试析构；双重 panic 和 abort 不保证继续清理。
+
+实测成本与复现命令见 [Arena 尾策略](../benchmarks/arena-tail.md)。
 
 ## 回收协议
 

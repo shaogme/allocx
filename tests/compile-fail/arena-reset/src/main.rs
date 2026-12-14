@@ -1,6 +1,6 @@
 use core::{alloc::Layout, mem::MaybeUninit};
 
-use allocx_arena::Arena;
+use allocx_arena::{Arena, Bump};
 use allocx_buffer::BufferSource;
 use allocx_core::AllocRequest;
 use allocx_vec::Vec;
@@ -15,7 +15,7 @@ fn main() {
         Ok(request) => request,
         Err(_) => return,
     };
-    let mut arena = match Arena::try_new_in(BufferSource::new(&mut storage), request) {
+    let mut arena = match Arena::try_new_in(BufferSource::new(&mut storage), request, Bump) {
         Ok(arena) => arena,
         Err(_) => return,
     };

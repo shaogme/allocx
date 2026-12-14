@@ -75,7 +75,29 @@ if ! rg -q 'call to unsafe function .*SizeClasses.*::try_new.*is unsafe' "$diagn
     exit 1
 fi
 
-if cargo check --quiet --manifest-path tests/compile-fail/arena-reset/Cargo.toml 2>"$diagnostic_file"; then
+arena_fixture=tests/compile-fail/arena-reset/Cargo.toml
+cargo check --quiet --locked --manifest-path "$arena_fixture" --bin scratch
+for case in view element save-slice expose-allocator extract replace swap reset trim; do
+    if cargo check --quiet --locked --manifest-path "$arena_fixture" --bin scratch --features "$case" 2>"$diagnostic_file"; then
+        echo "scratch unexpectedly accepted $case" >&2
+        exit 1
+    fi
+    case "$case" in
+        view|element) diagnostic='lifetime may not live long enough' ;;
+        save-slice|swap) diagnostic='borrowed data escapes outside of closure' ;;
+        expose-allocator) diagnostic='no method named `allocator`' ;;
+        extract) diagnostic='field `owner` of struct `ScratchVec` is private' ;;
+        replace) diagnostic='found mutable reference `&mut ScratchVec' ;;
+        reset|trim) diagnostic='cannot borrow `arena` as mutable more than once at a time' ;;
+    esac
+    if ! rg -qF "$diagnostic" "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "unexpected scratch diagnostic for $case" >&2
+        exit 1
+    fi
+done
+
+if cargo check --quiet --manifest-path "$arena_fixture" --bin allocx-arena-reset-compile-fail 2>"$diagnostic_file"; then
     echo "arena reset while a collection borrows it unexpectedly compiled" >&2
     exit 1
 fi

@@ -1,7 +1,14 @@
 //! A bounded, segmented bump allocator with checked, nested scope rollback.
-//! Individual blocks can be released logically; reset requires that no blocks remain live.
+//!
+//! Choose [`Bump`] for logical release only, [`TailResize`] for continuous
+//! growth or [`TailReclaim`] to additionally reuse the latest block on release.
+//! Only a single candidate is remembered, never restored across a scope
+//! boundary. A missed resize uses a disjoint replacement, not an error retry.
+//! Reset requires that no blocks remain live, including forgotten owners.
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
+
+mod policy;
 
 use core::{
     alloc::Layout,
@@ -11,10 +18,13 @@ use core::{
 
 use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    MemoryStatsParts, Release, Trim, TrimError, TrimReport,
+    MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport, validate_resize_ranges,
 };
 use allocx_index::{Queues, Radix};
 use allocx_source::{Extent, ExtentSource, ReclaimFree, SourceError, SourceOutcome};
+
+pub use policy::{Bump, TailPolicy, TailReclaim, TailResize};
+use policy::{Candidate, Frame, Mark, Slot};
 
 /// An error returned while creating an arena, preserving the source for another attempt.
 pub struct ArenaInitError<S> {
@@ -63,12 +73,12 @@ struct Chunk {
 }
 
 impl Chunk {
-    fn fit(&self, request: AllocRequest) -> Option<(NonNull<u8>, usize)> {
+    fn fit(&self, cursor: usize, request: AllocRequest) -> Option<(NonNull<u8>, usize)> {
         // SAFETY: cursor stays within or one past the lease. Alignment is
         // computed from the real address, including unaligned caller slices.
-        let current = unsafe { self.extent.base().add(self.cursor) };
+        let current = unsafe { self.extent.base().add(cursor) };
         let padding = current.as_ptr().align_offset(request.layout().align());
-        let offset = self.cursor.checked_add(padding)?;
+        let offset = cursor.checked_add(padding)?;
         let end = offset.checked_add(request.layout().size())?;
         if end > self.capacity {
             return None;
@@ -78,13 +88,14 @@ impl Chunk {
     }
 }
 
-struct Mark {
-    top: Option<usize>,
-    cursor: usize,
-    used: usize,
+#[derive(Clone, Copy)]
+struct Block {
+    pointer: NonNull<u8>,
+    request: AllocRequest,
 }
 
-struct State<const N: usize> {
+struct State<P: TailPolicy, const N: usize> {
+    tail: P::Storage,
     chunks: [Option<Chunk>; N],
     index: Radix<N>,
     stack: Queues<N, 1>,
@@ -95,9 +106,10 @@ struct State<const N: usize> {
     live: usize,
 }
 
-impl<const N: usize> State<N> {
+impl<P: TailPolicy, const N: usize> State<P, N> {
     fn empty() -> Self {
         Self {
+            tail: P::Storage::default(),
             chunks: [const { None }; N],
             index: Radix::empty(),
             stack: Queues::empty(),
@@ -135,10 +147,17 @@ impl<const N: usize> State<N> {
         Ok(())
     }
 
-    fn allocate(&mut self, request: AllocRequest, recycle: bool) -> Option<NonNull<u8>> {
-        let top = self.stack.front(0);
-        let candidate = top.and_then(|i| self.chunks[i].as_ref()?.fit(request).map(|fit| (i, fit)));
-        let (i, (pointer, end)) = if let Some(found) = candidate {
+    fn allocate(
+        &mut self,
+        request: AllocRequest,
+        recycle: bool,
+        depth: usize,
+    ) -> Option<NonNull<u8>> {
+        let top = self.stack.front(0).and_then(|i| {
+            let chunk = self.chunks[i].as_ref()?;
+            chunk.fit(chunk.cursor, request).map(|fit| (i, fit))
+        });
+        let (i, (pointer, end)) = if let Some(found) = top {
             found
         } else {
             let i = self.empty.front(SPARE).or_else(|| {
@@ -149,13 +168,9 @@ impl<const N: usize> State<N> {
                 }
             })?;
             let chunk = self.chunks[i].as_mut()?;
-            let saved = chunk.cursor;
+            let fit = chunk.fit(0, request)?;
+            self.used -= chunk.cursor;
             chunk.cursor = 0;
-            let Some(fit) = chunk.fit(request) else {
-                chunk.cursor = saved;
-                return None;
-            };
-            self.used -= saved;
             self.stack.push(0, i);
             (i, fit)
         };
@@ -163,6 +178,13 @@ impl<const N: usize> State<N> {
         self.empty.detach(i);
         // Each allocation consumes at least one byte. All sums and counts
         // are bounded by the checked sum of retained lease lengths.
+        self.tail.set(Some(Candidate {
+            slot: i,
+            depth,
+            before: chunk.cursor,
+            start: end - request.layout().size(),
+            request,
+        }));
         self.used += end - chunk.cursor;
         chunk.cursor = end;
         chunk.live += 1;
@@ -170,10 +192,100 @@ impl<const N: usize> State<N> {
         Some(pointer)
     }
 
-    fn release(&mut self, key: usize) {
+    // C5 supplies ownership. Equality here is only an eligibility check.
+    // No scope can reorder the stack or recycle an old empty chunk. Because
+    // entry and exit invalidate the candidate, a different top from the
+    // entry mark must have been pushed in this frame.
+    #[inline]
+    fn matching_tail(
+        &self,
+        frame: Frame<'_>,
+        block: Block,
+    ) -> Result<Option<Candidate>, AllocError> {
+        let Some(tail) = self.tail.get() else {
+            return Ok(None);
+        };
+        if tail.depth != frame.depth() || tail.request != block.request {
+            return Ok(None);
+        }
+        let chunk = self.chunks[tail.slot]
+            .as_ref()
+            .ok_or(AllocError::corrupt_state())?;
+        if chunk.extent.base().addr().get().checked_add(tail.start)
+            != Some(block.pointer.addr().get())
+        {
+            return Ok(None);
+        }
+        if self.stack.front(0) != Some(tail.slot)
+            || tail.before < frame.floor(tail.slot)
+            || tail.before > tail.start
+            || tail.start.checked_add(tail.request.layout().size()) != Some(chunk.cursor)
+            || chunk.cursor > chunk.capacity
+            || chunk.live == 0
+            || self.used < chunk.cursor
+        {
+            return Err(AllocError::corrupt_state());
+        }
+        Ok(Some(tail))
+    }
+
+    fn resize_tail(
+        &mut self,
+        frame: Frame<'_>,
+        block: Block,
+        new: AllocRequest,
+    ) -> Result<Option<NonNull<u8>>, AllocError> {
+        let Some(tail) = self.matching_tail(frame, block)? else {
+            return Ok(None);
+        };
+        let chunk = self.chunks[tail.slot]
+            .as_mut()
+            .ok_or(AllocError::corrupt_state())?;
+        let Some(end) = tail.start.checked_add(new.layout().size()) else {
+            return Ok(None);
+        };
+        if end > chunk.capacity
+            || !block
+                .pointer
+                .addr()
+                .get()
+                .is_multiple_of(new.layout().align())
+        {
+            return Ok(None);
+        }
+        let used = self
+            .used
+            .checked_sub(chunk.cursor)
+            .and_then(|rest| rest.checked_add(end))
+            .ok_or(AllocError::corrupt_state())?;
+        // SAFETY: Derive the whole new allocation from the retained lease,
+        // not from a possible reborrow covering only the old range. The
+        // same-offset mappings remain in place without reading padding (C8).
+        let pointer = unsafe { chunk.extent.base().add(tail.start) };
+        self.tail.set(Some(Candidate {
+            request: new,
+            ..tail
+        }));
+        chunk.cursor = end;
+        self.used = used;
+        Ok(Some(pointer))
+    }
+
+    fn release(&mut self, key: usize, block: Block, frame: Frame<'_>) {
         let Some(i) = self.index.find(key) else {
             return;
         };
+        if let Ok(Some(tail)) = self.matching_tail(frame, block)
+            && tail.slot == i
+        {
+            self.tail.set(None);
+            if P::RECLAIM
+                && let Some(chunk) = self.chunks[i].as_mut()
+            {
+                self.used -= chunk.cursor - tail.before;
+                chunk.cursor = tail.before;
+            }
+        }
         let Some(chunk) = self.chunks[i].as_mut() else {
             return;
         };
@@ -187,7 +299,8 @@ impl<const N: usize> State<N> {
         }
     }
 
-    fn mark(&self) -> Mark {
+    fn mark(&mut self) -> Mark {
+        self.tail.set(None);
         let top = self.stack.front(0);
         let cursor = top
             .and_then(|i| self.chunks[i].as_ref())
@@ -200,6 +313,7 @@ impl<const N: usize> State<N> {
     }
 
     fn rewind(&mut self, mark: &Mark) {
+        self.tail.set(None);
         // Active scopes cannot trim, reset or recycle anything on the stack.
         // Earlier frames can release blocks, so never restore old live counts.
         while let Some(i) = self.stack.front(0) {
@@ -226,7 +340,10 @@ impl<const N: usize> State<N> {
         };
         let chunk = self.chunks[i].as_ref().ok_or(AllocError::corrupt_state())?;
         let key = shift.map_or(0, |k| chunk.extent.base().addr().get() >> k);
-        if chunk.live != 0 || self.index.find(key) != Some(i) {
+        if chunk.live != 0
+            || self.index.find(key) != Some(i)
+            || self.tail.get().is_some_and(|tail| tail.slot == i)
+        {
             return Err(AllocError::corrupt_state());
         }
         self.used -= chunk.cursor;
@@ -241,11 +358,11 @@ impl<const N: usize> State<N> {
 
 /// A bump domain with at most N independent, stable leases. Single-buffer
 /// construction retains arbitrary alignment and uses the full lease length.
-pub struct Arena<S: ExtentSource, const N: usize = 1> {
+pub struct Arena<S: ExtentSource, P: TailPolicy = Bump, const N: usize = 1> {
     source: RefCell<Option<S>>,
     request: AllocRequest,
     shift: Option<u32>,
-    state: RefCell<State<N>>,
+    state: RefCell<State<P, N>>,
     depth: Cell<usize>,
     blocked: Cell<usize>,
 }
@@ -253,8 +370,8 @@ pub struct Arena<S: ExtentSource, const N: usize = 1> {
 /// A borrowed allocation domain for one stack frame. Its owner and checkpoint
 /// are private. Returning raw pointers is possible, but unpaired allocations
 /// block rollback instead of being silently reused.
-pub struct Scope<'a, S: ExtentSource, const N: usize = 1> {
-    arena: &'a Arena<S, N>,
+pub struct Scope<'a, S: ExtentSource, P: TailPolicy = Bump, const N: usize = 1> {
+    arena: &'a Arena<S, P, N>,
     parent: Option<&'a Cell<bool>>,
     mark: Mark,
     depth: usize,
@@ -273,17 +390,25 @@ pub enum ScopeOutcome<R> {
     OutstandingAllocations(R),
 }
 
-impl<S: ExtentSource> Arena<S> {
+impl<S: ExtentSource, P: TailPolicy> Arena<S, P> {
     /// Acquires a single extent, using all bytes actually granted by the source.
-    pub fn try_new_in(source: S, request: AllocRequest) -> Result<Self, ArenaInitError<S>> {
+    pub fn try_new_in(
+        source: S,
+        request: AllocRequest,
+        _policy: P,
+    ) -> Result<Self, ArenaInitError<S>> {
         Self::init(source, request, None)
     }
 }
 
-impl<S: ExtentSource, const N: usize> Arena<S, N> {
+impl<S: ExtentSource, P: TailPolicy, const N: usize> Arena<S, P, N> {
     /// Uses one initial chunk and grows up to N. Each managed chunk is
     /// 2^chunk_order bytes with matching alignment, independent of lease tails.
-    pub fn try_chunked_in(source: S, chunk_order: u32) -> Result<Self, ArenaInitError<S>> {
+    pub fn try_chunked_in(
+        source: S,
+        chunk_order: u32,
+        _policy: P,
+    ) -> Result<Self, ArenaInitError<S>> {
         let request = 1usize
             .checked_shl(chunk_order)
             .and_then(|bytes| Layout::from_size_align(bytes, bytes).ok())
@@ -327,7 +452,7 @@ impl<S: ExtentSource, const N: usize> Arena<S, N> {
 
     /// Returns the inline bookkeeping layout, excluding the source handle.
     pub const fn metadata_layout() -> Layout {
-        Layout::new::<State<N>>()
+        Layout::new::<State<P, N>>()
     }
 
     /// Managed capacity across all chunks (excluding unused oversized tails).
@@ -335,7 +460,7 @@ impl<S: ExtentSource, const N: usize> Arena<S, N> {
         self.state.borrow().capacity
     }
 
-    /// Sum of active bump cursors, including padding but not abandoned tails.
+    /// Sum of cursors, including padding and non-reusable holes, but not unused suffixes.
     pub fn used(&self) -> usize {
         self.state.borrow().used
     }
@@ -373,7 +498,7 @@ impl<S: ExtentSource, const N: usize> Arena<S, N> {
     /// Local typed owners run their own destructors; the arena never guesses T.
     pub fn try_scope<R>(
         &mut self,
-        f: impl for<'s> FnOnce(&'s Scope<'_, S, N>) -> R,
+        f: impl for<'s> FnOnce(&'s Scope<'_, S, P, N>) -> R,
     ) -> Result<ScopeOutcome<R>, AllocError> {
         self.enter(None, f)
     }
@@ -381,7 +506,7 @@ impl<S: ExtentSource, const N: usize> Arena<S, N> {
     fn enter<R>(
         &self,
         parent: Option<&Cell<bool>>,
-        f: impl for<'s> FnOnce(&'s Scope<'_, S, N>) -> R,
+        f: impl for<'s> FnOnce(&'s Scope<'_, S, P, N>) -> R,
     ) -> Result<ScopeOutcome<R>, AllocError> {
         if self.source.try_borrow().is_err() {
             return Err(AllocError::would_block());
@@ -394,7 +519,7 @@ impl<S: ExtentSource, const N: usize> Arena<S, N> {
         let frame = Scope {
             arena: self,
             parent,
-            mark: self.state.borrow().mark(),
+            mark: self.state.borrow_mut().mark(),
             depth,
             live: Cell::new(0),
             blocked: Cell::new(false),
@@ -408,18 +533,24 @@ impl<S: ExtentSource, const N: usize> Arena<S, N> {
         }
     }
 
-    fn allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn check_layout(&self, request: AllocRequest) -> Result<(), AllocError> {
         if self.shift.is_some()
             && request.layout().size().max(request.layout().align()) > self.request.layout().size()
         {
             return Err(AllocError::unsupported_layout());
         }
+        Ok(())
+    }
+
+    fn allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
         let mut source = self
             .source
             .try_borrow_mut()
             .map_err(|_| AllocError::would_block())?;
-        let recycle = self.depth.get() == 0 && self.shift.is_some();
-        if let Some(block) = self.state.borrow_mut().allocate(request, recycle) {
+        self.check_layout(request)?;
+        let depth = self.depth.get();
+        let recycle = depth == 0 && self.shift.is_some();
+        if let Some(block) = self.state.borrow_mut().allocate(request, recycle, depth) {
             return Ok(block);
         }
         if self.chunk_count() == N {
@@ -430,7 +561,7 @@ impl<S: ExtentSource, const N: usize> Arena<S, N> {
             .try_acquire(self.request)
             .map_err(SourceError::alloc_error)?;
         let mut state = self.state.borrow_mut();
-        if let Some(block) = state.allocate(request, recycle) {
+        if let Some(block) = state.allocate(request, recycle, depth) {
             drop(state);
             // SAFETY: An older chunk became reusable while acquiring the new one.
             unsafe { source.release_extent(extent) };
@@ -442,7 +573,7 @@ impl<S: ExtentSource, const N: usize> Arena<S, N> {
             unsafe { source.release_extent(extent) };
             return Err(AllocError::corrupt_state());
         }
-        if let Some(block) = state.allocate(request, recycle) {
+        if let Some(block) = state.allocate(request, recycle, depth) {
             return Ok(block);
         }
         // A reacquired single-buffer lease can have a different alignment or
@@ -456,9 +587,40 @@ impl<S: ExtentSource, const N: usize> Arena<S, N> {
         Err(AllocError::exhausted())
     }
 
-    fn release_block(&self, pointer: NonNull<u8>) {
+    fn try_tail_resize(
+        &self,
+        frame: Frame<'_>,
+        block: Block,
+        new: AllocRequest,
+        ranges: &[ResizeRange],
+    ) -> Result<Option<NonNull<u8>>, AllocError> {
+        if frame.depth() != self.depth.get() {
+            return Err(AllocError::would_block());
+        }
+        // Release is the only mutator permitted in a source callback. Drop
+        // both borrows before any miss re-enters the *original* endpoint.
+        let _gate = self
+            .source
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        self.check_layout(new)?;
+        if ranges
+            .iter()
+            .any(|r| r.len != 0 && r.source_offset != r.destination_offset)
+        {
+            // The disjoint helper will validate before allocating, even for
+            // equal sizes. Individual memmoves cannot implement a swap.
+            return Ok(None);
+        }
+        validate_resize_ranges(block.request, new, ranges)?;
+        self.state.borrow_mut().resize_tail(frame, block, new)
+    }
+
+    fn release_block(&self, pointer: NonNull<u8>, request: AllocRequest, frame: Frame<'_>) {
         let key = self.shift.map_or(0, |k| pointer.addr().get() >> k);
-        self.state.borrow_mut().release(key);
+        self.state
+            .borrow_mut()
+            .release(key, Block { pointer, request }, frame);
     }
 
     /// Requests backend reclamation independently of chunk trimming.
@@ -485,12 +647,16 @@ impl<S: ExtentSource, const N: usize> Arena<S, N> {
     }
 }
 
-impl<S: ExtentSource, const N: usize> Scope<'_, S, N> {
+impl<S: ExtentSource, P: TailPolicy, const N: usize> Scope<'_, S, P, N> {
+    fn frame(&self) -> Frame<'_> {
+        Frame::scoped(self.depth, &self.mark)
+    }
+
     /// Borrows a child frame. Suspended parents can still free existing blocks
     /// but cannot allocate or create siblings until this callback exits.
     pub fn try_scope<R>(
         &self,
-        f: impl for<'s> FnOnce(&'s Scope<'_, S, N>) -> R,
+        f: impl for<'s> FnOnce(&'s Scope<'_, S, P, N>) -> R,
     ) -> Result<ScopeOutcome<R>, AllocError> {
         if self.depth != self.arena.depth.get() {
             return Err(AllocError::would_block());
@@ -503,11 +669,12 @@ impl<S: ExtentSource, const N: usize> Scope<'_, S, N> {
     }
 }
 
-impl<S: ExtentSource, const N: usize> Drop for Scope<'_, S, N> {
+impl<S: ExtentSource, P: TailPolicy, const N: usize> Drop for Scope<'_, S, P, N> {
     fn drop(&mut self) {
         if self.can_rewind() {
             self.arena.state.borrow_mut().rewind(&self.mark);
         } else {
+            self.arena.state.borrow_mut().tail.set(None);
             self.arena
                 .blocked
                 .set(self.arena.blocked.get().saturating_add(1));
@@ -521,7 +688,7 @@ impl<S: ExtentSource, const N: usize> Drop for Scope<'_, S, N> {
 
 // SAFETY: Each frame has its own logical domain. Only its stack-top lifetime
 // can advance the arena; the per-frame count protects forgotten owners (C2–C4).
-unsafe impl<S: ExtentSource, const N: usize> Allocate for Scope<'_, S, N> {
+unsafe impl<S: ExtentSource, P: TailPolicy, const N: usize> Allocate for Scope<'_, S, P, N> {
     fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
         if self.depth != self.arena.depth.get() {
             return Err(AllocError::would_block());
@@ -533,38 +700,86 @@ unsafe impl<S: ExtentSource, const N: usize> Allocate for Scope<'_, S, N> {
 }
 
 // SAFETY: The caller returns a unique block to the same frame (C5–C6).
-unsafe impl<S: ExtentSource, const N: usize> Release for Scope<'_, S, N> {
-    unsafe fn release(&self, pointer: NonNull<u8>, _request: AllocRequest) {
-        self.arena.release_block(pointer);
+unsafe impl<S: ExtentSource, P: TailPolicy, const N: usize> Release for Scope<'_, S, P, N> {
+    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        self.arena.release_block(pointer, request, self.frame());
         self.live.set(self.live.get() - 1);
+    }
+
+    unsafe fn try_resize(
+        &self,
+        pointer: NonNull<u8>,
+        old: AllocRequest,
+        new: AllocRequest,
+        ranges: &[ResizeRange],
+    ) -> Result<NonNull<u8>, AllocError> {
+        if P::TRACK
+            && let Some(resized) = self.arena.try_tail_resize(
+                self.frame(),
+                Block {
+                    pointer,
+                    request: old,
+                },
+                new,
+                ranges,
+            )?
+        {
+            return Ok(resized);
+        }
+        // SAFETY: The same unique owner and mappings are still unmodified.
+        unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) }
     }
 }
 
-impl<S: ExtentSource, const N: usize> Drop for Arena<S, N> {
+impl<S: ExtentSource, P: TailPolicy, const N: usize> Drop for Arena<S, P, N> {
     fn drop(&mut self) {
         let _ = self.try_trim(usize::MAX);
     }
 }
 
 // SAFETY: Every range is derived from a stable lease, with checked bounds and
-// unique monotonically advanced cursors until an exclusive rewind (C1–C4,C11).
-unsafe impl<S: ExtentSource, const N: usize> Allocate for Arena<S, N> {
+// a cursor above every live block. Only dead suffixes are reused (C1–C4,C11).
+unsafe impl<S: ExtentSource, P: TailPolicy, const N: usize> Allocate for Arena<S, P, N> {
     fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
         self.allocate(request)
     }
 }
 
-// SAFETY: C5 supplies a matching owner and request. No release rewinds a
-// cursor or invokes the source (C6).
-unsafe impl<S: ExtentSource, const N: usize> Release for Arena<S, N> {
-    unsafe fn release(&self, pointer: NonNull<u8>, _request: AllocRequest) {
-        self.release_block(pointer);
+// SAFETY: C5 supplies a matching owner and request. Only a proven last
+// allocation may retreat its cursor. Release never invokes the source (C6).
+unsafe impl<S: ExtentSource, P: TailPolicy, const N: usize> Release for Arena<S, P, N> {
+    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        self.release_block(pointer, request, Frame::ROOT);
+    }
+
+    unsafe fn try_resize(
+        &self,
+        pointer: NonNull<u8>,
+        old: AllocRequest,
+        new: AllocRequest,
+        ranges: &[ResizeRange],
+    ) -> Result<NonNull<u8>, AllocError> {
+        if P::TRACK
+            && let Some(resized) = self.try_tail_resize(
+                Frame::ROOT,
+                Block {
+                    pointer,
+                    request: old,
+                },
+                new,
+                ranges,
+            )?
+        {
+            return Ok(resized);
+        }
+        // SAFETY: The same unique owner and mappings are still unmodified.
+        unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) }
     }
 }
 
 // SAFETY: Only detached whole leases with no live derived block are returned.
 // Active frame lifetimes prevent obtaining this exclusive reference (C9).
-unsafe impl<S: ExtentSource, const N: usize> Trim for Arena<S, N> {
+unsafe impl<S: ExtentSource, P: TailPolicy, const N: usize> Trim for Arena<S, P, N> {
     fn try_trim(&mut self, target: usize) -> Result<TrimReport, TrimError> {
         let mut report = TrimReport::default();
         while report.bytes_released() < target {
@@ -590,7 +805,7 @@ unsafe impl<S: ExtentSource, const N: usize> Trim for Arena<S, N> {
     }
 }
 
-impl<S: ExtentSource, const N: usize> Inspect for Arena<S, N> {
+impl<S: ExtentSource, P: TailPolicy, const N: usize> Inspect for Arena<S, P, N> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         let stats = MemoryStats::from_parts(MemoryStatsParts {
             live_blocks: Some(self.live_blocks()),

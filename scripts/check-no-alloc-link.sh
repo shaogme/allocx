@@ -82,6 +82,11 @@ if rg -q '__rust_(alloc|dealloc|realloc|alloc_zeroed|alloc_error_handler)|(^|[[:
 fi
 
 # The native fixture retains demangled names; PE images may discard them.
+if [ -z "$target" ] && ! rg -q 'allocx::try_with_vec' "$symbol_file"; then
+    echo "no-alloc fixture did not link the temporary Arena vector" >&2
+    exit 1
+fi
+
 if [ -z "$target" ] && ! rg -q 'allocx_hash::' "$symbol_file"; then
     echo "no-alloc fixture did not link the hash collection probes" >&2
     exit 1

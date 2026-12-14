@@ -44,3 +44,55 @@ pub fn prove_same_domain<'a, D: DomainMember + ?Sized, S: DomainMember + ?Sized>
 ) -> Option<SameDomain<'a, D, S>> {
     SameDomain::check(destination, source)
 }
+
+/// Checks the arithmetic and disjointness requirements of a resize mapping (C8).
+///
+/// An offset may equal its request size only for an empty range. Nonempty
+/// sources are pairwise disjoint, as are destinations; a destination may
+/// overlap a source. This takes O(r²) time and no allocation. It does **not**
+/// prove ownership, initialization, alignment or complete value transfer.
+///
+/// # Errors
+/// Returns [`AllocError::corrupt_state`] on overflow, out-of-bounds offsets
+/// or overlapping sources or destinations.
+#[inline]
+pub fn validate_resize_ranges(
+    old: AllocRequest,
+    new: AllocRequest,
+    ranges: &[ResizeRange],
+) -> Result<(), AllocError> {
+    for (index, range) in ranges.iter().enumerate() {
+        let Some(source_end) = range.source_offset.checked_add(range.len) else {
+            return Err(AllocError::corrupt_state());
+        };
+        let Some(destination_end) = range.destination_offset.checked_add(range.len) else {
+            return Err(AllocError::corrupt_state());
+        };
+        if source_end > old.layout().size() || destination_end > new.layout().size() {
+            return Err(AllocError::corrupt_state());
+        }
+        if range.len == 0 {
+            continue;
+        }
+        for other in ranges.iter().take(index) {
+            if other.len == 0 {
+                continue;
+            }
+            let Some(other_source_end) = other.source_offset.checked_add(other.len) else {
+                return Err(AllocError::corrupt_state());
+            };
+            let Some(other_destination_end) = other.destination_offset.checked_add(other.len)
+            else {
+                return Err(AllocError::corrupt_state());
+            };
+            let sources_overlap =
+                range.source_offset < other_source_end && other.source_offset < source_end;
+            let destinations_overlap = range.destination_offset < other_destination_end
+                && other.destination_offset < destination_end;
+            if sources_overlap || destinations_overlap {
+                return Err(AllocError::corrupt_state());
+            }
+        }
+    }
+    Ok(())
+}

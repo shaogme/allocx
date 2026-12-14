@@ -3,7 +3,7 @@
 //! and the range transfer that restores the pair are timed as a full round trip.
 use std::{alloc::Layout, hint::black_box, mem::MaybeUninit, time::Instant};
 
-use allocx_arena::Arena;
+use allocx_arena::{Arena, Bump};
 use allocx_buffer::BufferSource;
 use allocx_core::{AllocRequest, Domain, DomainMember};
 use allocx_deque::LinkedList;
@@ -56,7 +56,7 @@ fn measure(n: usize) {
     let size = 2 * n * 4 * size_of::<usize>() + 128;
     let mut region = vec![MaybeUninit::uninit(); size];
     let request = AllocRequest::try_new(Layout::array::<u8>(size).expect("layout")).expect("size");
-    let arena = Arena::try_new_in(BufferSource::new(&mut region), request)
+    let arena = Arena::try_new_in(BufferSource::new(&mut region), request, Bump)
         .unwrap_or_else(|_| panic!("arena"));
     let trace = TracingAllocator::new(&arena, 4 * n).expect("bounded trace");
     let root = Domain::new(&trace);
