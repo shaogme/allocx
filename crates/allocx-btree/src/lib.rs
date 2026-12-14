@@ -51,4 +51,4 @@ pub use self::{
 };
 
 #[cfg(feature = "diagnostics")]
-pub use diagnostics::{BTreeDiagnostics, BTreeMutationCounts, BTreeStructure};
+pub use diagnostics::{BTreeDiagnostics, BTreeMutationCounts, BTreeSearchStep, BTreeStructure};

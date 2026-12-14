@@ -367,7 +367,7 @@ fn window_masks_only_numeric_keys_and_returns_the_original_long_lease() {
         Slab::<_, 7>::try_in_window(source, start, slab_options()).expect("sparse window");
     let r = AllocRequest::try_new(Layout::new::<u8>()).expect("byte");
     let count = slab.slot_capacity_per_page();
-    assert!(count > usize::BITS as usize && count % usize::BITS as usize != 0);
+    assert!(count > usize::BITS as usize && !count.is_multiple_of(usize::BITS as usize));
     let mut slots = Vec::new();
     for _ in 0..4 * count {
         slots.push(slab.try_allocate(r).expect("slot"));

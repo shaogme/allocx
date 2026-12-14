@@ -21,7 +21,7 @@ use crate::{
 };
 
 #[cfg(feature = "diagnostics")]
-use crate::diagnostics::{BTreeDiagnostics, BTreeStructure};
+use crate::diagnostics::{BTreeDiagnostics, BTreeSearchStep, BTreeStructure};
 
 #[cfg(feature = "panic-api")]
 use core::{
@@ -174,6 +174,18 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     #[cfg(feature = "diagnostics")]
     pub fn diagnostic_structure(&self) -> BTreeStructure {
         BTreeDiagnostics::measure_tree(self.root, self.height)
+    }
+
+    /// Reports each lookup step in root-to-terminal order, without retaining a path.
+    ///
+    /// The last step is a hit or a leaf miss. An empty map calls no visitor.
+    /// This is a separate diagnostic traversal, not instrumentation of normal reads.
+    #[cfg(feature = "diagnostics")]
+    pub fn diagnostic_search<Q: Ord + ?Sized>(&self, query: &Q, visit: impl FnMut(BTreeSearchStep))
+    where
+        K: Borrow<Q>,
+    {
+        TreeSearch::inspect(self.root, query, visit);
     }
 
     /// Builds a map from an iterator using a fresh default allocator handle.

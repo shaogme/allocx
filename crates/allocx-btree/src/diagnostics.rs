@@ -6,6 +6,21 @@ static SPLITS: AtomicUsize = AtomicUsize::new(0);
 static BORROWS: AtomicUsize = AtomicUsize::new(0);
 static MERGES: AtomicUsize = AtomicUsize::new(0);
 
+/// One physical node visited by a diagnostic point lookup. The root has depth zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BTreeSearchStep {
+    /// Edge distance from the root.
+    pub depth: usize,
+    /// Initialized key count in this node.
+    pub entries: usize,
+    /// Matching key index, or lower-bound gap (a child edge on internal misses).
+    pub slot: usize,
+    /// Whether this node is a leaf.
+    pub leaf: bool,
+    /// Whether comparison stopped on an equal key.
+    pub found: bool,
+}
+
 /// A snapshot of structural changes made by allocator-aware B-tree mutations.
 pub struct BTreeMutationCounts {
     /// Number of node split operations.
