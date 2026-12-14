@@ -292,6 +292,31 @@ impl<'a, K, V> Iterator for Iter<'a, K, V> {
         self.front.nth::<false>(n).map(Self::item)
     }
 
+    fn fold<B, F>(mut self, mut acc: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        while self.remaining != 0 {
+            // The back cursor may already have consumed part of this leaf.
+            // Clip the entire run once, rather than checking each slot.
+            let node = self.front.leaf.expect("nonempty iterator has a leaf");
+            let run = self.front.available().min(self.remaining);
+            for index in self.front.lo..self.front.lo + run {
+                acc = f(acc, Self::item(EntryPointer { node, index }));
+            }
+            self.remaining -= run;
+            if self.remaining == 0 {
+                break;
+            }
+            // A real internal pair separates consecutive runs. Moving to
+            // the next leaf replaces both slot bounds of the exhausted run.
+            let pair = self.front.separator::<false>().expect("next separator");
+            acc = f(acc, Self::item(pair));
+            self.remaining -= 1;
+        }
+        acc
+    }
+
     fn count(self) -> usize {
         self.remaining
     }

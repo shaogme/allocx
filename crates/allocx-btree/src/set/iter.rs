@@ -181,6 +181,13 @@ impl<'a, K> Iterator for SetIter<'a, K> {
         self.inner.nth(n).map(|pair| pair.0)
     }
 
+    fn fold<B, F>(self, init: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        self.inner.fold(init, |acc, (key, _)| f(acc, key))
+    }
+
     fn count(self) -> usize {
         self.inner.count()
     }
