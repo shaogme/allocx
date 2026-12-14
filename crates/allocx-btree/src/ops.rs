@@ -2,7 +2,7 @@ mod storage;
 
 pub(crate) use self::storage::TreeStorage;
 
-use core::{array::from_fn, borrow::Borrow};
+use core::{borrow::Borrow, mem::MaybeUninit};
 
 use allocx_core::{Release, ReserveError};
 
@@ -36,34 +36,53 @@ pub(crate) struct InsertionLocation<K, V> {
     reservations: usize,
 }
 
+// Split preflight creates guards in exactly their consumption order: leaf,
+// then internal siblings, then a possible root. Only [next, end) is live.
+// A shallow split must not initialize or visit MAX_RESERVATIONS empty slots.
 struct ReservationPool<'a, K, V, A: Release> {
-    nodes: [Option<ReservedNode<'a, K, V, A>>; MAX_RESERVATIONS],
-    len: usize,
+    nodes: [MaybeUninit<ReservedNode<'a, K, V, A>>; MAX_RESERVATIONS],
+    next: usize,
+    end: usize,
 }
 
 impl<'a, K, V, A: Release> ReservationPool<'a, K, V, A> {
     fn new() -> Self {
         Self {
-            nodes: from_fn(|_| None),
-            len: 0,
+            nodes: [const { MaybeUninit::uninit() }; MAX_RESERVATIONS],
+            next: 0,
+            end: 0,
         }
     }
 
     fn reserve(&mut self, allocator: &'a A, kind: NodeKind) -> Result<(), ReserveError> {
-        if self.len >= MAX_RESERVATIONS {
-            return Err(ReserveError::CapacityOverflow);
-        }
-        let node = ReservedNode::try_new(allocator, kind)?;
-        let Some(slot) = self.nodes.get_mut(self.len) else {
-            return Err(ReserveError::CapacityOverflow);
-        };
-        *slot = Some(node);
-        self.len += 1;
+        let slot = self
+            .nodes
+            .get_mut(self.end)
+            .ok_or(ReserveError::CapacityOverflow)?;
+        slot.write(ReservedNode::try_new(allocator, kind)?);
+        self.end += 1;
         Ok(())
     }
 
-    fn take(&mut self, index: usize) -> Option<ReservedNode<'a, K, V, A>> {
-        self.nodes.get_mut(index).and_then(Option::take)
+    fn take(&mut self) -> Option<ReservedNode<'a, K, V, A>> {
+        if self.next == self.end {
+            return None;
+        }
+        let slot = &self.nodes[self.next];
+        self.next += 1;
+        // SAFETY: reserve initialized this slot before advancing end. It is
+        // now outside the live interval, so no second read or drop is possible.
+        Some(unsafe { slot.assume_init_read() })
+    }
+}
+
+impl<K, V, A: Release> Drop for ReservationPool<'_, K, V, A> {
+    fn drop(&mut self) {
+        // SAFETY: only successfully reserved, unconsumed guards remain here.
+        // Release cannot unwind; MaybeUninit itself does not drop its payload.
+        for slot in &mut self.nodes[self.next..self.end] {
+            unsafe { slot.assume_init_drop() };
+        }
     }
 }
 
@@ -230,7 +249,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             }
         }
         if node.is_none() {
-            let Some(reserved) = reservations.take(0) else {
+            let Some(reserved) = reservations.take() else {
                 return Err(TreeInsertError::new(
                     ReserveError::CapacityOverflow,
                     key,
@@ -256,7 +275,6 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         // The incoming pair can itself be promoted, even through several ancestors.
         // Once it lands below the promoted median, later splits only move child edges.
         let mut destination = None;
-        let mut reservation_index = 0;
         let Some(mut node) = node else {
             return Err(TreeInsertError::new(
                 ReserveError::CapacityOverflow,
@@ -269,7 +287,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 Self::insert_at(node, index, pending);
                 break destination.unwrap_or_else(|| node.value_pointer(index));
             }
-            let Some(reserved) = reservations.take(reservation_index) else {
+            let Some(reserved) = reservations.take() else {
                 return Err(TreeInsertError::new(
                     ReserveError::CapacityOverflow,
                     pending.key,
@@ -286,7 +304,6 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             }
             let promoted = Self::split_insert(node, index, pending, sibling);
             let _linked_sibling = reserved.into_node();
-            reservation_index += 1;
             match path.pop() {
                 Some(frame) => {
                     node = frame.node();
@@ -294,7 +311,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                     pending = promoted;
                 }
                 None => {
-                    let Some(root_guard) = reservations.take(reservation_index) else {
+                    let Some(root_guard) = reservations.take() else {
                         return Err(TreeInsertError::new(
                             ReserveError::CapacityOverflow,
                             promoted.key,
