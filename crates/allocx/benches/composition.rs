@@ -471,6 +471,15 @@ fn main() {
     let mut slab_storage = Box::new(AlignedBuffer([const { MaybeUninit::uninit() }; ROOT_BYTES]));
     let slab = create_slab(create_buddy(&mut slab_storage));
     report("slab", measure_pairs(&slab, allocation, ITERATIONS));
+    let usage = slab.metadata_usage();
+    println!(
+        "slab_storage: directory_bytes={} handle_bytes={} external_bytes={} summary_levels={} bitmap_words={}",
+        usage.directory.size(),
+        usage.handle_bytes,
+        usage.external_bytes,
+        usage.page.summary_levels(),
+        usage.page.bitmap_words(),
+    );
     println!(
         "slab_layout: page_bytes={} slot_bytes={} slots_per_page={} metadata_and_padding_bytes={}",
         SLAB_BYTES,

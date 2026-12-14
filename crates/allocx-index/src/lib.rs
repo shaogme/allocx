@@ -3,8 +3,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod chains;
 mod compact;
 
+pub use chains::{Heads, Links};
 pub use compact::{Columns, Directory, Fork};
 
 #[derive(Clone, Copy)]

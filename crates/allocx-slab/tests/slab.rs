@@ -403,19 +403,21 @@ fn inspect_reports_page_retention_live_slots_and_page_counter() {
 #[cfg(all(feature = "diagnostics", not(miri)))]
 #[test]
 fn indexed_free_work_is_bounded_by_key_width_at_all_occupancies() {
+    use allocx_slab::Inline as SlabInline;
     use std::thread::Builder;
 
     // The largest case intentionally reserves a large inline metadata budget.
     Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {
-            let mut slab = Slab::<_, 1024>::try_indexed_in(
+            let mut slab = Slab::try_indexed_in(
                 SystemPages,
                 SlabOptions {
                     slot_size: 80,
                     slot_align: 16,
                     slab_size: 128,
                 },
+                SlabInline::<1024>::new(),
             )
             .expect("single slot pages");
             let layout = request(64, 16);
@@ -475,6 +477,9 @@ unsafe impl Allocate for Reentrant<'_> {
 unsafe impl Release for Reentrant<'_> {
     unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
         self.returns.set(self.returns.get() + 1);
+        if let Some(callback) = self.callback.take() {
+            callback();
+        }
         // SAFETY: The exact page owner and original request are preserved.
         unsafe { SystemPages.release(pointer, request) };
     }
@@ -517,4 +522,134 @@ fn reentrant_free_during_acquisition_reuses_the_old_page() {
     unsafe { slab.release(reused, r) };
     drop(slab);
     assert_eq!(returns.get(), 2);
+}
+
+#[test]
+fn recheck_lowest_hole_after_both_acquire_and_spare_return_callbacks() {
+    use allocx_slab::Borrowed;
+
+    let callback = Cell::new(None);
+    let returns = Cell::new(0);
+    let mut table = AlignedStorage([MaybeUninit::uninit(); 1024]);
+    let on_return;
+    let on_acquire;
+    let slab = Rc::new(
+        Slab::try_indexed_in(
+            Reentrant {
+                callback: &callback,
+                returns: &returns,
+            },
+            SlabOptions {
+                slot_size: 1,
+                slot_align: 1,
+                slab_size: if cfg!(miri) { 256 } else { 8192 },
+            },
+            Borrowed::new(2, &mut table.0),
+        )
+        .expect("two positions"),
+    );
+    let r = request(1, 1);
+    let mut live = (0..slab.slot_capacity_per_page())
+        .map(|_| slab.try_allocate(r).expect("one page"))
+        .collect::<Vec<_>>();
+    let last = live.pop().expect("last");
+    let first = live.remove(0);
+    let weak = Rc::downgrade(&slab);
+    on_return = move || {
+        let slab = weak.upgrade().expect("live domain");
+        assert_eq!(slab.try_allocate(r), Err(AllocError::would_block()));
+        // SAFETY: The spare page return consumes this one-shot first-slot owner.
+        unsafe { slab.release(first, r) };
+    };
+    let weak = Rc::downgrade(&slab);
+    let next = &callback;
+    let hook = &on_return;
+    on_acquire = move || {
+        let slab = weak.upgrade().expect("live domain");
+        assert_eq!(slab.try_allocate(r), Err(AllocError::would_block()));
+        // SAFETY: Only this callback releases the last slot.
+        unsafe { slab.release(last, r) };
+        next.set(Some(hook));
+    };
+    callback.set(Some(&on_acquire));
+    let a = slab.try_allocate(r).expect("lowest of both holes");
+    assert_eq!(returns.get(), 1);
+    assert_eq!(a, first);
+    let b = slab.try_allocate(r).expect("late hole");
+    assert_eq!(b, last);
+    assert_eq!(slab.page_count(), 1);
+    for p in live.into_iter().chain([a, b]) {
+        // SAFETY: Untouched middle slots and the two new owners, once each.
+        unsafe { slab.release(p, r) };
+    }
+    drop(slab);
+    assert_eq!(returns.get(), 2);
+}
+
+#[cfg(feature = "diagnostics")]
+#[test]
+fn real_pages_bound_tail_search_and_propagation_and_preserve_payload() {
+    use allocx_slab::Inline as Slots;
+    let geometries: &[(usize, usize)] = if cfg!(miri) {
+        &[(128, 1), (256, 1)]
+    } else {
+        &[
+            (128, 1),
+            (4096, 64),
+            (4096, 16),
+            (4096, 8),
+            (4096, 1),
+            (65536, 8),
+            (65536, 1),
+        ]
+    };
+    for &(size, stride) in geometries {
+        let o = SlabOptions {
+            slot_size: stride,
+            slot_align: stride.min(16),
+            slab_size: size,
+        };
+        let mut slab = Slab::try_indexed_in(SystemPages, o, Slots::<1>::new()).expect("one page");
+        let r = request(stride, o.slot_align);
+        let page = slab.metadata_usage().page;
+        let h = page.summary_levels() as usize;
+        let mut live = Vec::new();
+        for i in 0..page.slots() {
+            let p = slab.try_allocate(r).expect("next slot");
+            assert_eq!(p.addr().get() % size, page.data_offset() + stride * i);
+            // SAFETY: Initialize every byte of a unique live slot.
+            unsafe { p.as_ptr().write_bytes(i as u8, stride) };
+            live.push(p);
+        }
+        assert_eq!(slab.try_allocate(r), Err(AllocError::metadata_exhausted()));
+        assert_eq!(slab.diagnostics().acquired, 1);
+        assert_eq!(slab.diagnostics().initialized_words, page.bitmap_words());
+        for i in [page.slots() - 1, page.slots() / 2, 0, page.slots() - 1] {
+            let before = slab.diagnostics();
+            // SAFETY: One unique full-page slot, immediately replaced.
+            unsafe { slab.release(live[i], r) };
+            let p = slab.try_allocate(r).expect("only hole");
+            assert_eq!(p, live[i]);
+            // SAFETY: Reinitialize the new owner, independent of stale data.
+            unsafe { p.as_ptr().write_bytes(i as u8, stride) };
+            live[i] = p;
+            let after = slab.diagnostics();
+            let direct = if h == 0 { i / usize::BITS as usize } else { 0 };
+            assert_eq!(after.leaf_reads - before.leaf_reads, 1 + direct);
+            assert_eq!(after.summary_reads - before.summary_reads, h);
+            assert_eq!(after.update_reads - before.update_reads, 2 * h);
+            assert_eq!(after.update_writes - before.update_writes, 2 * h);
+            assert_eq!(after.max_propagation, h);
+        }
+        for (i, p) in live.into_iter().enumerate() {
+            // SAFETY: All initialized payloads remain live before release.
+            unsafe {
+                assert_eq!(p.read(), i as u8);
+                assert_eq!(p.add(stride - 1).read(), i as u8);
+                slab.release(p, r);
+            }
+        }
+        assert_eq!(slab.try_trim(1), Ok(TrimReport::new(size, 1)));
+        assert_eq!(slab.diagnostics().returned, 1);
+    }
 }

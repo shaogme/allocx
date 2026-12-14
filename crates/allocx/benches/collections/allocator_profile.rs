@@ -14,6 +14,8 @@ struct AllocatorSensitivityMetrics {
     allocations: usize,
     pages: usize,
     slots_per_page: usize,
+    summary_levels: u32,
+    directory_bytes: usize,
     page_bytes: usize,
     payload_bytes: usize,
     slot_slack_bytes: usize,
@@ -43,7 +45,8 @@ impl AllocatorProfile {
                     },
                 )
                 .unwrap_or_else(|_| panic!("Slab benchmark setup failed"));
-                let slots_per_page = slab.slot_capacity_per_page();
+                let usage = slab.metadata_usage();
+                let slots_per_page = usage.page.slots();
                 let pages = count.div_ceil(slots_per_page);
                 let page_bytes = pages.saturating_mul(PAGE_BYTES);
                 let payload_bytes = count.saturating_mul(size_of::<u32>());
@@ -73,16 +76,18 @@ impl AllocatorProfile {
                     }
                     drop(values);
                 }
-                let retained_bytes_after_release = slab.page_count().saturating_mul(PAGE_BYTES);
+                let retained_bytes_after_release = slab.metadata_usage().retained_bytes;
                 let bytes_released_by_trim = match slab.try_trim(usize::MAX) {
                     Ok(report) => report.bytes_released(),
                     Err(_) => panic!("Slab trim benchmark failed"),
                 };
-                let retained_bytes_after_trim = slab.page_count().saturating_mul(PAGE_BYTES);
+                let retained_bytes_after_trim = slab.metadata_usage().retained_bytes;
                 AllocatorSensitivityMetrics {
                     allocations: count,
                     pages,
                     slots_per_page,
+                    summary_levels: usage.page.summary_levels(),
+                    directory_bytes: usage.directory.size(),
                     page_bytes,
                     payload_bytes,
                     slot_slack_bytes: count.saturating_mul(SLOT_BYTES - size_of::<u32>()),
@@ -95,7 +100,7 @@ impl AllocatorProfile {
                 }
             });
         println!(
-            "profile-allocator,slab-classes-box-u32,allocator=Slab+SizeClasses,boxed_values={},page_count={},slots_per_page={},page_bytes={},class_requested_bytes={},slot_slack_bytes={},unused_slot_bytes={},page_metadata_padding_bytes={},retained_page_bytes_after_release={},bytes_returned_by_trim={},retained_page_bytes_after_trim={},{}",
+            "profile-allocator,slab-classes-box-u32,allocator=Slab+SizeClasses,boxed_values={},page_count={},slots_per_page={},page_bytes={},class_requested_bytes={},slot_slack_bytes={},unused_slot_bytes={},page_metadata_padding_bytes={},retained_page_bytes_after_release={},bytes_returned_by_trim={},retained_page_bytes_after_trim={},summary_levels={},directory_bytes={},{}",
             metrics.allocations,
             metrics.pages,
             metrics.slots_per_page,
@@ -107,6 +112,8 @@ impl AllocatorProfile {
             metrics.retained_bytes_after_release,
             metrics.bytes_released_by_trim,
             metrics.retained_bytes_after_trim,
+            metrics.summary_levels,
+            metrics.directory_bytes,
             allocations.describe()
         );
     }

@@ -58,6 +58,11 @@ fn collections_use_m3_composition_and_release_all_live_requests() {
         },
     )
     .unwrap_or_else(|error| panic!("class slab must initialize: {}", error.alloc_error()));
+    let usage = slab.metadata_usage();
+    assert_eq!(usage.external_bytes, 0);
+    assert_eq!(usage.limit, 16);
+    assert_eq!(usage.page.summary_levels(), 0);
+    assert_eq!(usage.page.slots(), 3);
     let mut large_buddy = Buddy::try_new_in(
         BufferSource::new(&mut large_storage.0),
         Geometry::try_new(
