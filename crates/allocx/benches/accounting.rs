@@ -21,7 +21,7 @@ use allocx::{
 };
 
 #[cfg(all(feature = "thread-cache", not(target_arch = "x86")))]
-use allocx::cache::{ThreadCacheClass, ThreadCacheStorage};
+use allocx::cache::{OwnerRegistry, ThreadCacheClass, ThreadCacheStorage};
 
 const LANES: usize = 8;
 const ROUNDS: usize = 7;
@@ -94,6 +94,15 @@ impl Trial {
     }
 
     fn measure<A: Release + Send>(&self, label: &str, select: impl Fn(usize) -> A) {
+        self.measure_with(label, select, || {});
+    }
+
+    fn measure_with<A: Release + Send>(
+        &self,
+        label: &str,
+        select: impl Fn(usize) -> A,
+        setup: impl Fn() + Sync,
+    ) {
         let cpu = env::var_os("ALLOCX_CPU").is_some();
         let barrier = Barrier::new(self.workers);
         let mut results = thread::scope(|scope| {
@@ -101,7 +110,9 @@ impl Trial {
             for worker in 0..self.workers {
                 let lane = select(worker % LANES);
                 let start = &barrier;
+                let setup = &setup;
                 handles.push(scope.spawn(move || {
+                    setup();
                     let mut samples = Vec::with_capacity(self.pairs);
                     for _ in 0..WARMUP {
                         black_box(self.pair(&lane));
@@ -252,24 +263,30 @@ impl Trial {
 
     #[cfg(all(feature = "thread-cache", not(target_arch = "x86")))]
     fn cache(&self, index: usize, limits: QuotaLimits, marks: Watermarks) {
+        static OWNERS: OwnerRegistry<Heap, 1, 1, 64> = OwnerRegistry::new();
         static STORAGE: ThreadCacheStorage<Heap, 1, 1> = ThreadCacheStorage::new();
         let cache = STORAGE.get().unwrap_or_else(|| {
             let class = ThreadCacheClass::try_new(Layout::from_size_align(64, 16).expect("layout"))
                 .expect("class");
             STORAGE
-                .try_init_in(&Heap, [class])
+                .try_init_in(&Heap, [class], &OWNERS, None, Default::default())
                 .unwrap_or_else(|_| panic!("cache init"))
         });
+        let setup = || {
+            cache
+                .try_register_current_thread()
+                .expect("worker registration");
+        };
         match index {
-            0 => self.measure("cache", |_| cache),
+            0 => self.measure_with("cache", |_| cache, setup),
             1 => {
                 let a = AllocMutex::new(Stats::new(Quota::new(cache, limits)));
-                self.measure("cache-mutex", |_| &a);
+                self.measure_with("cache-mutex", |_| &a, setup);
             }
             _ => {
                 let q = ShardedQuota::<_, LANES>::try_new(cache, limits, marks).expect("quota");
                 let a = AtomicStats::<_, LANES>::try_new(q, PeakMode::Off).expect("stats");
-                self.measure("cache-combined", |i| a.quota_lane(i).expect("lane"));
+                self.measure_with("cache-combined", |i| a.quota_lane(i).expect("lane"), setup);
                 assert_eq!(
                     a.try_snapshot().expect("idle").stats().live_blocks(),
                     Some(0)

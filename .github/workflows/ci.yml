@@ -218,5 +218,7 @@ jobs:
       - run: cargo miri test -p allocx-btree
       - run: cargo miri test -p allocx-lock --lib tagged_pointer_helpers_preserve_waiter_provenance
       - run: cargo miri test -p allocx-lock --lib miri_checks_pinned_fifo_waiter_pointer_lifetimes
-      - run: cargo miri test -p allocx-cache --no-default-features --features thread-local,remote-free --lib fixed_slots_publish_consume_and_reuse_records
-      - run: cargo miri test -p allocx-cache --no-default-features --features thread-local,remote-free --lib class_header_detects_owner_pointer_corruption_before_use
+      - run: cargo miri test -p allocx-tls
+      - run: cargo miri test -p allocx-cache --no-default-features --features managed-retire --lib
+      - run: cargo miri test -p allocx-cache --no-default-features --features managed-retire --test thread_cache
+      - run: cargo miri test -p allocx-cache --no-default-features --features managed-retire --test retention

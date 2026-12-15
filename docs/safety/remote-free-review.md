@@ -1,4 +1,6 @@
-# Remote-free review
+# Remote-free review (historical, `48fbed3`)
+
+> The queue, feature and descriptor described here have been removed. This is not a safety review of current ThreadCache. See [RFC 0005](../rfcs/RFC-0005-advanced.md) for the replacement.
 
 This review covers the fixed-slot queue and its `ThreadCache` integration in
 `allocx-cache/src/thread_cache/remote.rs` and `thread_cache.rs`. It records two separate reviews:

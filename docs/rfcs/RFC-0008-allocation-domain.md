@@ -57,7 +57,7 @@ fn example(a: &dyn Release) {
 | Arena、Scope、Buddy、Slab | 以一个具体端点为根。父子作用域不可互认；根不延长 scope，不绕过 reset、回收和活块条件。忘记容器并非释放。 |
 | ByLayout、SizeClasses、Fallback | 锚定整个路由。固定规则、header、上游基址和请求仍由原路由解释。多后端构造的互不重叠义务不变。 |
 | Quota、Stats、分片预算和原子统计 | 相同上游的不同账本、不同 lane 不能直接互认。锚定一个完整端点后，转接不作借记或贷记，最终释放恰好扣回一次。 |
-| Cache、ThreadCache | 不把客户请求换成 class 请求；保留原缓存与 TLS owner/remote-free 协议。此设计不修复异常取消，不扩大跨线程权限。 |
+| Cache、ThreadCache | 同域容器转接保持客户精确 request，不跳过原 cache。仅同代归还能缓存；跨 context 和迟到块由该 cache 重建原 class request 直还同一上游。不得混用实例、强制接管活跃表或据此允许异步取消。 |
 | 共享别名、第三方实现 | `Stats::inner()`、`Cache::upstream()`、外部已有的 `&A` 仍是共享借用，不能用来为外层签发凭证。任何安全共享操作都不得破坏已有块或改变其释放路径；这仍是底层 unsafe 实现的义务，不是标记能检测的性质。 |
 
 根和句柄使用自然 auto trait，未手写扩大线程能力。`A: Send + !Sync` 可以随拥有型根移动，不代表借用句柄可跨线程。跨线程持有句柄需要 `A: Sync`；链表和动态对象仍受实际 T、句柄及对象 auto trait 约束。

@@ -22,9 +22,9 @@ loom = "0.7.3"
 [features]
 default = []
 thread-local = ["dep:allocx-tls"]
-remote-free = ["thread-local"]
+managed-retire = ["thread-local"]
 
 [[bench]]
 name = "thread_cache"
 harness = false
-required-features = ["remote-free"]
+required-features = ["thread-local"]
