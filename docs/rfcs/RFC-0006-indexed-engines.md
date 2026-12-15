@@ -119,6 +119,9 @@ let outcome = allocx::scratch::try_with_vec(&mut scratch, |v| {
 
 1. `try_trim(&mut self, target)` 返回下一层实际接收的完整单位。零目标无操作，允许最后一个完整单位超过目标。Buddy、Arena 可以退至零段，之后按原请求重取。Drop 仅归还无活块的单位，不尝试销毁未知 payload。
 2. 对 `S: ReclaimFree`，Buddy/Arena 的 `try_reclaim_free` 仅转发到来源的显式维护操作。VmSource、NumaVmSource 的错误保留已完成进展；只处理 CommittedFree，绝不主动 decommit 活租约中的空洞。结果表示后端接受，不保证降低等量 RSS，不与上一层报告相加。
-3. Buddy 按上节用 `try_into_parts`。Arena 的 `try_into_source` 消费引擎；`SourceOutcome::Busy(engine)` 保留仍有活块的域，`Released(source)` 返回已归还所有租约的来源。VM 调用者随后可显式 try_close，在失败时取回来源重试。ExtentSource 的 release_extent 仍须无分配、不失败、不 unwind。
+3. Buddy 按上节用 `try_into_parts`。Arena 的 `try_into_source` 消费引擎；`SourceOutcome::Busy(engine)` 保留仍有活块的域，`Released(source)` 返回已归还所有租约的来源。VM 调用者随后可原地 try_close；仅确认仍持有时可重试，所有权未知时来源封锁。ExtentSource 的 release_extent 仍须无分配、不失败、不 unwind。
 
-测试入口见 `crates/allocx/tests/engines.rs`、三引擎和索引 crate 测试、`tests/compile-fail/arena-reset`。性能和验收数据见[基准记录](../benchmarks/indexed-engines.md)。
+4. 对 `S: PurgeStep`，Buddy/Arena 只在独占访问中转发 `try_purge_step`，不暴露任意可变的来源。NUMA 同样转发。引擎不自行提交、修复或触碰来源的隔离页。
+5. 分根按 `metadata_plan` 预留全部目录、位图及索引，VM 另计最多根长减一页的对齐余量。16 MiB 总容量、16 B 最小块，单根/16×1 MiB/256×64 KiB 在仅一根存活时分别可交还 0/15/15.9375 MiB；每根都被钉住时均为 0。大于根的对象独立取得完整租约，绝不拼接。三种链接编码的空闲节点都可能驻留在租约内，单靠空闲位图不能证明可打洞。见 [VM 复核](../benchmarks/vm-range.md)。
+
+测试入口见 `crates/allocx/tests/vm_retention.rs`、`crates/allocx/tests/engines.rs`、三引擎和索引 crate 测试、`tests/compile-fail/arena-reset`。性能和验收数据见[基准记录](../benchmarks/indexed-engines.md)。

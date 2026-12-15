@@ -34,7 +34,7 @@ use allocx::{
     cow::Cow,
     deque::{LinkedList, VecDeque},
     hash::{Backend, HashMap, HashSet, Swiss, TphtChained},
-    numa::{Enforcement, NumaPolicy, NumaVmSource, PlacementPolicy, PlacementResult},
+    numa::{Enforcement, NumaPolicy, NumaSetup, NumaVmSource, PlacementPolicy, PlacementResult},
     quota::{Quota, QuotaLimits, ShardedQuota, Watermarks},
     rc::Rc,
     route::{Fallback, FallbackPolicy},
@@ -47,7 +47,7 @@ use allocx::{
     sync::{AllocMutex, FairAllocMutex, Mutex, SpinLock},
     tls::LocalKey,
     vec::Vec,
-    vm::{PageState, VmSource},
+    vm::{PageState, PurgeLimits, VmMode, VmOptions, VmPlan, VmSource},
 };
 use allocx_lock::RawMutex;
 
@@ -415,8 +415,8 @@ pub extern "C" fn main() -> i32 {
         vm_source,
         PlacementPolicy::new(NumaPolicy::Default, Enforcement::Strict),
     ) {
-        Ok(source) => source,
-        Err(_) => return -59,
+        NumaSetup::Configured(source) => source,
+        NumaSetup::Rejected(_) => return -59,
     };
     let vm_layout = match Layout::from_size_align(1, 1) {
         Ok(layout) => layout,
@@ -437,6 +437,37 @@ pub extern "C" fn main() -> i32 {
     unsafe { numa_source.release_extent(vm_outcome.extent) };
     if numa_source.try_close().is_err() {
         return -54;
+    }
+
+    #[repr(align(8))]
+    struct VmStorage([MaybeUninit<u8>; 128]);
+
+    let mut storage = VmStorage([MaybeUninit::uninit(); 128]);
+    for mode in [VmMode::Bitmap, VmMode::Runs] {
+        let Ok(plan) = VmPlan::try_new(1, mode, VmOptions::default()) else {
+            return -55;
+        };
+        let Ok(mut indexed) = VmSource::try_indexed_in(plan, &mut storage.0) else {
+            return -53;
+        };
+        let Ok(extent) = indexed.try_acquire(vm_request) else {
+            return -57;
+        };
+        // SAFETY: No block was derived from this exact live lease.
+        unsafe { indexed.release_extent(extent) };
+        let limits = PurgeLimits {
+            max_pages: 1,
+            max_calls: 1,
+            max_checks: 1,
+        };
+        if indexed
+            .try_purge_step(limits)
+            .map(|report| report.completed_pages)
+            != Ok(1)
+            || indexed.try_close().is_err()
+        {
+            return -54;
+        }
     }
 
     if TLS_KEY.try_with_or_init(|| 53, |value| *value).ok() != Some(53) {

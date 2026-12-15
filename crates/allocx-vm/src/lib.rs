@@ -18,7 +18,7 @@ mod backend;
     ),
     all(target_os = "windows", target_arch = "x86_64")
 ))]
-mod vm_source;
+mod pages;
 
 #[cfg(any(
     all(
@@ -27,7 +27,60 @@ mod vm_source;
     ),
     all(target_os = "windows", target_arch = "x86_64")
 ))]
-pub use vm_source::{
-    PageState, ReclaimError, ReclaimReport, VM_BACKEND_DOMAIN, VmCloseError, VmError, VmInitError,
-    VmOperation, VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError, VmSource,
+mod protocol;
+
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+mod reservation;
+
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+mod vm_source;
+
+#[cfg(test)]
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+mod recovery;
+
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+pub use crate::{
+    pages::{PageLayout, PageLayoutError, PageOffsets, PageState, PageStates, VmMetadata, VmMode},
+    protocol::{
+        BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport, PurgeLimits, PurgePolicy,
+        ReclaimError, ReclaimReport, StepStop, VM_BACKEND_DOMAIN, VmError, VmOperation, VmOptions,
+        VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError, VmPlan,
+    },
+    reservation::{MappingState, VmInitError},
+    vm_source::{VmFinish, VmSource},
 };
+
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+#[cfg(feature = "diagnostics")]
+pub use crate::{pages::PageIndexStats, protocol::VmActivity};

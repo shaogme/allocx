@@ -603,11 +603,13 @@ pub unsafe trait ExtentSource {
 
 `ExtentSource` 的 unsafe 实现必须保证：`try_acquire` 成功时返回的 extent 至少满足请求的大小与对齐，并指向有效 provenance 的稳定、可写虚拟地址范围；额外长度可以用于 engine metadata，extent 长度不超过 `isize::MAX`。失败时不转移 extent 所有权，不使已有 extent 失效。`Extent` 非 `Copy`/`Clone`，由 `ExtentSource` 实现通过 unsafe 构造器创建，并提供只读的 base、length、alignment 访问器；extent 本身不自动归还，owner 须跟踪来源归属，并在初始化失败时归还。
 
-来源必须在所有派生块结束前维持有效映射，不能移动/回收活 extent；`release_extent` 只能接收本来源创建且没有活派生块的 extent，不可 unwind、不可获取新内存。OS 释放失败可能保留资源，必须在预置记录中保留重试状态并可经显式诊断报告，不能让错误导致 Rust 可访问的活块失效。缓冲区后端必须借用 `&mut [MaybeUninit<u8>]` 或等价独占存储，不从 shared slice 直接派生可写块。
+来源必须在所有派生块结束前维持有效映射，不能移动/回收活 extent；`release_extent` 只能接收本来源创建且没有活派生块的 extent，不可 unwind、不可获取新内存。OS 释放失败可能保留资源，必须区分“证实仍持有，可重试”和“所有权不明，封锁且不得再用旧址”，并提供诊断，不能让错误导致 Rust 可访问的活块失效。缓冲区后端必须借用 `&mut [MaybeUninit<u8>]` 或等价独占存储，不从 shared slice 直接派生可写块。
 
 `Allocate` 通过 `&self` 分配，而 `ExtentSource` 用 `&mut self` 管理来源。需要按需获取 extent 的 engine 必须通过经过审计的内部可变性或锁来串行化来源调用，不能把锁冲突变成 panic；如果不能立即取得访问权，应在尚未修改分配状态时返回 `WouldBlock`。只在独占初始化阶段一次性取 extent 的 backend 不需要为后续分配保留 source handle。
 
 `Extent` 提供 `base() -> NonNull<u8>`、`len() -> usize` 和 `align() -> usize` 只读访问器，并提供 `unsafe fn from_raw_parts(base: NonNull<u8>, len: usize, align: usize) -> Self` 构造器，以允许第三方 source 实现创建它。构造时须保证 `0 < len <= isize::MAX`、`align` 为 2 的幂、base 满足该对齐，且范围属于有效、稳定、可写的来源内存；在 extent 归还前不得失效。`release_extent` 的调用者须保证 extent 由同一来源实例产生、尚未归还且没有仍可访问的派生块。该构造器形状及 buffer/arena 的 M1 关系见 [RFC 0002](RFC-0002-bootstrap.md)。
+
+来源维护只处理当前由来源独占且符合对应条件的页。虚拟地址预留、已确认可写、已隔离及普通租约分别计量；页索引是定位工具，不是改变活租约的授权。VM 来源的 `ReclaimFree`（显式字节目标）、`PurgeStep`（有限步进）及修复的证据与失败语义见 [RFC 0005 §11](RFC-0005-advanced.md#11-allocx-vm虚拟地址commit-与回收)。
 
 虚拟内存 reserve/commit/decommit 与普通 `ExtentSource` 分离；reserve 尚未 commit 的内存不可作为 `Allocate` 成功结果。平台适配直接使用经过审核的 FFI/syscall 绑定，不使用 `std` 或标准 allocator；未支持平台不能隐式 fallback 到标准堆。NUMA 策略通过实际后端能力实现；不支持时可返回错误或经显式 best-effort 策略报告退化。
 
@@ -626,7 +628,7 @@ pub unsafe trait ExtentSource {
 
 最小 block `2^m`，管理对齐的 `2^M` extent；请求 class 由 `max(size, align, minimum_block)` 的 checked next power of two 得到。空闲链表/位图 metadata 不依赖内部堆。取最小可用 order；较大块逐次二分，将另一半放回对应 order；释放使用相对于同一 extent 起点的 offset XOR block size 查找 buddy，且验证它属于相同 order 且空闲，才能合并。合并至根或无法继续。绝不能用地址 XOR 的整数结果直接制造可解引用指针；从保留的 extent base 派生。
 
-复杂度与 order 数有关；初版不宣称硬实时。高对齐要求超过该 extent 时返回 `UnsupportedLayout`。初始化前预留完整 metadata，释放不分配。只将完整空闲的来源 extent 交还，或使用后端明确支持的子页 decommit。
+复杂度与 order 数有关；初版不宣称硬实时。高对齐要求超过该 extent 时返回 `UnsupportedLayout`。初始化前预留完整 metadata，释放不分配。只归还完整空闲根。即使平台能对子区间 decommit，也不得对普通活租约打洞：空闲块本身仍承载链接。更细粒度的撤销必须有独立租约类型、所有权及重新激活证明和专用引擎。
 
 ### 8.4 Slab / Pool
 
@@ -635,6 +637,8 @@ pub unsafe trait ExtentSource {
 ### 8.5 Size classes / Large objects / NUMA
 
 大小分类同时考虑大小和对齐。典型尺寸可采用 16、32、64、128、256、512、1024、2048 字节，非规范性默认值；实际由工作负载与页大小决定。大对象直接进入 extent/buddy 分支；不以标准堆作为逃生路径。路由元数据固定、可复现；fallback 另循 owner tag 契约。
+
+以更小的独立根限制稀疏存活造成的滞留时，超根尺寸或对齐的请求经另一已知域取得独立完整租约；不将相邻但独立的租约拼成单一对象。普通大对齐并不保证使用显式大页。
 
 NUMA v1 仅定义显式 placement policy（local-at-fault、preferred node、bind、interleave）及 strict/best-effort 反馈；当前 Linux x86_64/aarch64 通过 `mbind` 支持五种 policy，Android 与 Windows 仅报告 Default 支持。Linux x86_64 的真实硬件 placement 与 first-touch 测量见 [NUMA baseline](../benchmarks/numa-baseline.md)；该单节点结果不包含远端访问。物理回收属于 source/engine，不由 Vec/B-tree 指令式管理。可选 DMA、物理连续、锁页能力采用不同类型而非普通字节分配成功的隐式含义。
 
@@ -1340,6 +1344,8 @@ managed-retire = ["thread-local"]
 
 ### 15.2 Guarantees and limits
 
+VM 页状态未知时仅报告激活上下界，隔离页既不租出也不普通回收；映射整体所有权未知时不得对旧址重试。元数据布局、批长和调度预算都是显式成本。
+
 逻辑释放不保证归还 OS；物理碎片、NUMA placement、RSS、overcommit 与 kernel failure 是平台性质。`Release` 不能报告资源错误；可能失败的 OS 返还由独立 trim/诊断处理，必要时保留资源而不是破坏内存安全。Allocator handle 的 `Drop` 也须由实现保证不因常规释放失败 panic；用户 T 的析构无法强制这一点。不得承诺在全部用户代码 panic、双重 panic 或系统终止场景无泄漏。
 
 所有 `no_std` 最终 binary 仍需自己的入口、panic handler 和链接环境；库不提供应用的 panic handler。即使关闭 panic API，编译器、core 或用户代码仍可能包含 panic 路径；“默认无 panic API”不是机器码零 panic 符号或形式化 panic-freedom 保证。
@@ -1395,6 +1401,7 @@ cargo +nightly miri test -p allocx-btree
 
 | Benchmark | 主要指标 |
 | --- | --- |
+| VM 映射 / 维护 | 元数据、查段工作、调用批长、隔离量、激活与首次触写、逻辑交还、后端接受量、再次激活与二次触写分列；不相加为 RSS |
 | Vec push/reserve/insert/remove | throughput、分配次数、复制字节、峰值活内存 |
 | B-tree random/sequential insert/get/remove | p50/p95/p99 latency、比较次数、分裂/合并次数、节点占用率 |
 | Range iteration | 元素吞吐、游标栈成本、cache misses |

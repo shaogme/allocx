@@ -21,7 +21,7 @@ use allocx_core::{
     MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport, validate_resize_ranges,
 };
 use allocx_index::{Queues, Radix};
-use allocx_source::{Extent, ExtentSource, ReclaimFree, SourceError, SourceOutcome};
+use allocx_source::{Extent, ExtentSource, PurgeStep, ReclaimFree, SourceError, SourceOutcome};
 
 pub use policy::{Bump, TailPolicy, TailReclaim, TailResize};
 use policy::{Candidate, Frame, Mark, Slot};
@@ -633,6 +633,18 @@ impl<S: ExtentSource, P: TailPolicy, const N: usize> Arena<S, P, N> {
             .as_mut()
             .expect("source is present until consumption")
             .try_reclaim_free(target)
+    }
+
+    /// Runs a bounded source maintenance step without returning any leases.
+    pub fn try_purge_step(&mut self, limits: S::Limits) -> Result<S::Report, S::Error>
+    where
+        S: PurgeStep,
+    {
+        self.source
+            .get_mut()
+            .as_mut()
+            .expect("source is present until consumption")
+            .try_purge_step(limits)
     }
 
     /// Returns all leases and the source if there are no outstanding blocks.

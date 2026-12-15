@@ -8,6 +8,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+diagnostics = []
+
 [dependencies]
 allocx-core.workspace = true
 allocx-source.workspace = true
