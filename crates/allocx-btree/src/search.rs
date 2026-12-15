@@ -126,14 +126,10 @@ impl TreeSearch {
         let mut low = 0;
         let mut len = node.len();
         // A monotone build leaves many siblings at the minimum occupancy.
-        // For wide keys, fixed strides avoid recomputing a scaled address
-        // from a data-dependent half-length on each probe. Only use this
-        // when both halves are perfect at every step; other lengths and
-        // one-word keys retain the general search below.
-        if size_of::<K>() > size_of::<usize>()
-            && (MIN_KEYS + 1).is_power_of_two()
-            && len == MIN_KEYS
-        {
+        // For a perfect interval the halves are equal, so every step is
+        // known without a query-dependent length, regardless of key size.
+        // Preserve the general midpoint search at all other occupancies.
+        if (MIN_KEYS + 1).is_power_of_two() && len == MIN_KEYS {
             // SAFETY: the initialized key prefix has exactly MIN_KEYS elements.
             let prefix = unsafe { &*keys.cast::<[K; MIN_KEYS]>() };
             let mut step = MIN_KEYS.div_ceil(2);

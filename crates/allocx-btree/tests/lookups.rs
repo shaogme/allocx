@@ -153,6 +153,52 @@ fn every_node_size_hit_gap_and_comparison_panic() {
 }
 
 #[test]
+fn word_sized_keys_follow_the_editor_midpoints_for_borrowed_queries() {
+    #[repr(transparent)]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct Indirect<'a>(&'a Key<'a>);
+
+    impl<'a> std::borrow::Borrow<Key<'a>> for Indirect<'a> {
+        fn borrow(&self) -> &Key<'a> {
+            self.0.1.projected.borrow_mut().push(self.0.0);
+            self.0
+        }
+    }
+
+    let trace = Trace::default();
+    // Keys are stored in reverse address order: the probe must still use Ord.
+    let keys: Vec<_> = (0..=320).rev().map(|n| Key(n, &trace)).collect();
+    let key = |n| &keys[320 - n];
+    let mut map = BTreeMap::new_in(domain());
+    for len in [6, 7, 8, 16, 160] {
+        for i in map.len()..len {
+            map.try_insert(Indirect(key(2 * i + 1)), i).expect("insert");
+        }
+        let requests = map.allocator().requests_seen();
+        for rank in 0..=2 * len {
+            let q = key(rank);
+            trace.compared.borrow_mut().clear();
+            let hit = matches!(
+                map.try_entry(Indirect(q)).expect("entry"),
+                Entry::Occupied(_)
+            );
+            let expected = trace.compared.take();
+            assert_eq!(hit, rank % 2 == 1);
+            assert_eq!(map.get_mut(q).copied(), hit.then_some(rank / 2));
+            assert_eq!(trace.compared.take(), expected);
+            assert!(
+                trace
+                    .projected
+                    .take()
+                    .into_iter()
+                    .eq(expected.iter().map(|pair| pair.0))
+            );
+        }
+        assert_eq!(map.allocator().requests_seen(), requests);
+    }
+}
+
+#[test]
 fn wide_probes_borrow_once_per_midpoint_and_stop_on_equality() {
     #[repr(align(32))]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
