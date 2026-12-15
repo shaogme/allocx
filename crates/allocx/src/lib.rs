@@ -52,6 +52,9 @@ pub use allocx_sync as sync;
 #[cfg(feature = "tls")]
 pub use allocx_tls as tls;
 
+#[cfg(feature = "sharded-allocator")]
+pub use allocx_shard as shard;
+
 #[cfg(feature = "route")]
 pub use allocx_route as route;
 

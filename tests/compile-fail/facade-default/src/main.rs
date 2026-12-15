@@ -1,4 +1,4 @@
-use allocx::{composition, raw, tls, vec};
+use allocx::{composition, raw, shard, tls, vec};
 
 fn main() {
     let _ = (raw, tls, vec);

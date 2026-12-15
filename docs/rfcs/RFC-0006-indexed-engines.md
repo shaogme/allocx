@@ -53,6 +53,12 @@ assert_eq!(a.metadata_usage().reserved_bytes, plan.layout.size());
 - **错误与归还。** `BuddyInitError<S, M>` 的 `stage()` 区分元数据申请和数据租约失败，`alloc_error()` 保留后端命名空间；`budget()` 给出不匹配的数量、长度或对齐。`into_parts()` 取回两份输入。合法根数用尽且无适合的块才报 Exhausted。根发布失败先返还原租约，表区跟随其独立 owner 清理。Trim 到零保留表区。关闭用 `try_into_parts()`，成功得到 `SourceOutcome::Released((source, policy))`，再由 `into_buffer()` 或 `into_allocator()` 取回原物；有活块返回 `Busy(engine)`。Drop 只归还空根，不猜测 payload，也不因有活块漏还独立表区。改变根数、几何或编码需在无活块时关闭再重建。
 - **计量。** `metadata_usage()` 分列策略、最小计划、实际预留、控制区、完整 handle、外部表字节、当前根数与数据租约字节。总逻辑占用为 handle + external + retained，控制区与内联表不重复累加。不把上游取整、物理提交或 RSS 当作已知。`diagnostics` 另有合并成员测试与显式查找分支计数。实测见[布局、栈与延迟](../benchmarks/buddy-metadata.md)。
 
+## 固定分片使用受控来源
+
+启用 `allocx-shard/pools`（门面 `sharded-pools`）后，`FixedPools::<N>::try_buddy` 独占借入一段未初始化字节，跳过对齐前缀，检查 `65536 × N`、总跨度、缓冲长度和末地址。每片独占一个恰好 64 KiB、对齐 64 KiB 的切片，封闭构造 `BufferSource → Buddy<_, Inline64K> → AllocMutex`；根阶 16、最小阶 4、根数 1。请求 `try_slab` 则在 Buddy 和锁之间插入私有 `Slab`，默认目录最多 16 页。两者均不把一个尾段重复租给多个来源。工厂不接受调用方闭包或可替换的来源；构造中途失败只逆序销毁已建部分。
+
+调用方预留 N × 65536 字节，首址未知时再留最多 65535 字节；不用的前后缀不交给引擎，整个缓冲区保持借用。窗口表、锁、引擎与内联元数据另计（栈上构造还要留出临时空间）。各片可按自己的地址范围归还或再取得根；单根配置不代表多根容量。Slab trim 的归还对象是片内 Buddy，不应同时累计页和其所属根，也不代表释放给 OS。详见 [RFC 0004 §9.5](RFC-0004-composition.md#95-allocx-shard选片与归属分离)。
+
 ## 索引与安全边界
 
 - 新的 `allocx-index` 只用 core，不含 unsafe。Patricia 路径依分歧位严格下降，查找比较完整叶键，删除折叠父节点。键为地址右移 k，至多访问 D = usize::BITS − k 个分支和一个叶。三个引擎不把槽号交给客户；trim 独占且先摘掉索引和队列再复用槽，作用域期间不摘除入口段。没有跨回收周期的可用句柄，因此不需要可回绕的世代计数。若将来导出可缓存的槽号，必须重新设计世代协议。

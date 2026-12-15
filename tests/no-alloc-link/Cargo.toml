@@ -6,7 +6,7 @@ publish = false
 
 [features]
 panic-api = ["allocx/panic-api"]
-default = ["allocx/hash-tpht", "allocx/hash-simd"]
+default = ["allocx/hash-tpht", "allocx/hash-simd", "allocx/sharded-pools", "allocx/shard-owner-table"]
 
 [dependencies]
 allocx = { path = "../../crates/allocx", default-features = false, features = ["bootstrap", "composition", "slab-window", "sync", "blocking-mutex", "tls", "stats", "quota-stats-lanes", "cache", "remote-free", "btree", "bplus", "box", "string", "deque", "binary-heap", "cow", "rc", "arc", "numa"] }

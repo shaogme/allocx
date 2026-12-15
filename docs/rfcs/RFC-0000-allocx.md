@@ -205,6 +205,7 @@ Vec<T, &Arena<BufferSource<'buffer>>>
 | `allocx-observe` | 并发记账的单次精确采样与分片隔离 | Rust `core` | 4 |
 | `allocx-quota` | 字节/块预算及回滚；可选分片硬限额 | allocx-core；sharded 可选依赖 allocx-observe | 3–4 |
 | `allocx-sync` | 高层锁与 allocator 访问适配；M3 提供 `SpinLock`，M4 增加基于平台原始锁的非自旋通用锁与 RAII guard、专用 `AllocMutex` / `FairAllocMutex` 和 Core trait 转发 | allocx-core；M4 可选依赖 allocx-lock | 3–4 |
+| `allocx-shard` | 同构分片；固定窗口或实验性借用目录证明归属 | 默认 allocx-core；按需引入锁和引擎 | 3/4 |
 | `allocx-route` | deterministic layout route、tagged fallback owner | allocx-core | 3 |
 | `allocx-lock` | 平台原始互斥锁与 park/wake 后端；按目标适配 OS/RTOS，不访问 payload 或 allocator | Rust `core`；目标对应的无 `std` 平台 API | 4 |
 | `allocx-tls` | OS 原生线程本地 key、fallible 初始化、闭包式访问和线程退出清理；每线程状态由显式 allocx allocator 提供存储 | allocx-core；目标对应的无 `std` 平台 API | 4 |
@@ -553,6 +554,10 @@ Core 根导出 `BlockGuard<'a, A: Release + ?Sized>`、`RawBuffer<T, A>` 和 `In
 Fallback v1 采用显式内部 header，记录 backend tag、原始 backend request 和偏移（可由请求重建则省略重复字段）。计算 `header + padding + payload` 使用 checked arithmetic；底层对齐为两者最大值，返回从原始指针派生的 payload 指针。release 由 payload 回退到正确 header，再恢复原始指针和请求。整个底层块必须满足原始 allocator 契约。禁止通过扫描地址范围猜测 owner，除非具有单独已证明的排他区间 ownership 接口及精确分配元数据。
 
 Fallback 默认只对 `Exhausted`、`UnsupportedLayout` 重试；`QuotaExceeded`、`WouldBlock` 可分别显式开启，`MetadataExhausted`、`CorruptState` 和 `Backend` 不提供重试开关。聚合错误只有在 flags 中每个类别都获当前 policy 允许时才可继续路由，避免最终类别掩盖较早的不可重试原因。两次尝试均失败时，Core 固定大小摘要保留最早与最终 cause、出现过的类别位及饱和失败原因数；中间原因未逐项保存时置 `context_truncated`。Fallback 另用固定饱和计数记录实际触发的 retry、secondary 恢复和 secondary 失败。错误值和诊断路径不分配；header 与 owner 规则见 [RFC 0004](RFC-0004-composition.md)。
+
+`ShardedAllocator` 的分片提示只决定**新申请**的第一个候选，不是 release 凭证。通用多端点构造仍为 `unsafe`：同时存活的完整存储（包括隐藏前后缀、元数据和 resize 两侧）必须隔离；端点及全部合法别名必须维持域连续性。可证明每个端点独占固定地址范围时，`try_windows` 校验有序互斥区间，逐次核对成功块的完整范围；否则可显式选用 `try_table`，在调用方独占借出的有界目录中记录实际成功片、原指针和请求。两者均不扩大底层请求。安全的 `FixedPools` 不接受任意端点，它在内部独占切分 backing，封闭构造来源与引擎并承担上述证明。
+
+根与 `lane(i)` 共享归还协议，不暴露可置换的后端。默认不跨片；只有显式配置且整条错误链均为 `Exhausted` 才按环形限次探测。分片与 [ShardedQuota](RFC-0004-composition.md#105-shardedquota) 的额度局部性是不同问题。分片策略、目录满和跨片 resize 见 [RFC 0004 §9.5](RFC-0004-composition.md#95-allocx-shard选片与归属分离)。
 
 ### 7.4 Quota
 
@@ -1247,6 +1252,9 @@ btree = ["dep:allocx-btree"]
 bplus = ["dep:allocx-bplus"]
 arena = ["source", "dep:allocx-arena"]
 bootstrap = ["buffer", "arena", "vec"]
+sharded-allocator = ["dep:allocx-shard"]
+sharded-pools = ["sharded-allocator", "allocx-shard/pools", "slab"]
+shard-owner-table = ["sharded-allocator", "allocx-shard/owner-table"]
 quota = ["dep:allocx-quota"]
 sync = ["dep:allocx-sync"]
 blocking-mutex = ["sync", "allocx-sync/parking-mutex"]
@@ -1264,6 +1272,8 @@ serde = ["allocx-vec?/serde", "allocx-string?/serde"]
 pub use allocx_core as core;
 #[cfg(feature = "source")]
 pub use allocx_source as source;
+#[cfg(feature = "sharded-allocator")]
+pub use allocx_shard as shard;
 #[cfg(feature = "buffer")]
 pub use allocx_buffer as buffer;
 #[cfg(feature = "vec")]

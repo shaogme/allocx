@@ -269,6 +269,8 @@ Linux / Android backend 对 waiter 的 32-bit `park` 字使用 process-private `
 
 两种 mutex wrapper 都不执行用户 closure。不得在持锁时调用比较器、析构器、formatter、hook 或上游回调同一 wrapper。锁顺序必须外层到内层固定，内层不得反向获取外层。
 
+分片端点使用 `AllocMutex`（或可选的其他稳定分配端点），不能把具有替换 guard 的 `Mutex` 直接当分配器。固定池只锁每片最外层引擎；实验性 owner 旁表另以私有 `Mutex` 锁定单桶，仅保护普通数据，绝不持桶锁进入分配、归还或用户回调。两个功能遵循 `parking-mutex` 平台门槛，不扩大底层 `Send` / `Sync`，不提供等待上界或异步终止安全。
+
 ### 6.3 与 SpinLock 的关系
 
 M3 `SpinLock` 保持独立 API、原子 feature gate 和既有无 OS 依赖语义。分配器必须显式选择 `AllocMutex`、FIFO `FairAllocMutex` 或 `SpinLock`。低竞争、短临界区、无阻塞平台可继续使用 `SpinLock`；可能出现长临界区或高竞争的线程 allocator 可使用 `AllocMutex`，需要 FIFO waiter 授予时可使用 `FairAllocMutex`。性能优劣由 benchmark 决定。
@@ -523,6 +525,8 @@ Core `ExtentSource::try_acquire` 成功时只能返回 `Extent`，不能携带�
 报告区分“请求已由 OS 接受”与“placement 已观测”：`PlacementResult::Accepted` 表示平台调用接受了指定 policy，不代表实际物理 placement；Linux 的 `NumaVmSource::observe_placement` 通过 `move_pages` 显式查询单页节点。query 可能因页尚未 resident、权限或 kernel 限制返回 unavailable。请求接受和查询值均不代表永久驻留、物理连续、永不迁移、内存压力下必然成功或管理员改变系统配置后的行为；普通 allocation fast path 不扫描全区域。
 
 NUMA source 不做隐式自动 node selection、热迁移、负载采样、thread pinning 或失败后偷偷换节点。若 wrapper 使用 `BestEffort`，`Inspect` 必须暴露退化计数。Strict policy setup failure 返回固定大小 `NumaInitError`，并保留 source；VM commit/activation 等 acquisition backend failure 继续通过固定 domain/code 的 `SourceError::Backend` 返回。unsupported policy 在 source 构造时由 Strict 拒绝，或由 BestEffort 明确降级到 Default。
+
+`HomeHint` 返回的节点编号只能表达首选片，不是 NUMA 放置策略或归还凭证。严格局部性要求独立来源、正确 first touch 和真实驻留验证；必要时禁用跨片探测。不能仅凭分片测试声称 VM 预留可跨线程，或声称真实 NUMA 加速。
 
 ### 12.3 与 VM 的关系
 

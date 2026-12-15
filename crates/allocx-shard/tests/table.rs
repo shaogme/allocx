@@ -1,0 +1,280 @@
+#![cfg(feature = "owner-table")]
+
+use std::{
+    alloc::{Layout, alloc, dealloc},
+    num::NonZeroUsize,
+    ptr::NonNull,
+    sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
+    thread,
+};
+
+use allocx_core::{AllocError, AllocRequest, Allocate, Release, ResizeRange};
+use allocx_shard::{Bucket, ConfigError, FixedHome, ProbePolicy, ShardedAllocator};
+use allocx_testkit::{
+    FaultInjectingAllocator, ModelAllocator, ModelConfig, TraceEvent, TracingAllocator,
+};
+
+const HOME: FixedHome = FixedHome::new(0);
+const RING: ProbePolicy = ProbePolicy::ProbeExhausted { attempts: 2 };
+
+fn req(size: usize, align: usize) -> AllocRequest {
+    AllocRequest::try_new(Layout::from_size_align(size, align).expect("layout")).expect("nonzero")
+}
+
+fn model() -> ModelAllocator {
+    ModelAllocator::new(ModelConfig {
+        region_bytes: 8192,
+        max_alignment: 128,
+        max_metadata_records: 16,
+    })
+    .expect("fixed test model")
+}
+
+#[test]
+fn rejects_empty_buckets_and_empty_directory() {
+    let mut empty = [];
+    // SAFETY: One private model with no aliases; empty table rejected.
+    let error = unsafe {
+        ShardedAllocator::try_table(
+            [model()],
+            &mut empty as &mut [Bucket<4>],
+            HOME,
+            ProbePolicy::OnlyHome,
+        )
+    }
+    .err()
+    .expect("no buckets");
+    assert_eq!(error.cause(), ConfigError::InvalidTable);
+    let mut buckets = [Bucket::<0>::new()];
+    // SAFETY: The same private model was returned intact.
+    let error = unsafe {
+        ShardedAllocator::try_table(
+            error.into_parts().0,
+            &mut buckets,
+            HOME,
+            ProbePolicy::OnlyHome,
+        )
+    }
+    .err()
+    .expect("no slots");
+    assert_eq!(error.cause(), ConfigError::InvalidTable);
+}
+
+#[test]
+fn full_bucket_rolls_back_once_preserves_earlier_failures_and_blocks_resize() {
+    let first = TracingAllocator::new(
+        FaultInjectingAllocator::new(model(), NonZeroUsize::new(2)),
+        10,
+    )
+    .expect("trace");
+    let second =
+        TracingAllocator::new(FaultInjectingAllocator::new(model(), None), 10).expect("trace");
+    let mut buckets = [Bucket::<1>::new()];
+    let old = req(8, 8);
+    let new = req(32, 32);
+    {
+        // SAFETY: Disjoint private models with immutable forwarding layers.
+        let root =
+            unsafe { ShardedAllocator::try_table([&first, &second], &mut buckets, HOME, RING) }
+                .expect("directory");
+        let ptr = root.try_allocate(old).expect("published");
+        // SAFETY: The unique aligned block holds this u64.
+        unsafe { ptr.cast::<u64>().write(0x1234) };
+        let mapping = [ResizeRange {
+            source_offset: 0,
+            destination_offset: 0,
+            len: 8,
+        }];
+        // SAFETY: Initialized u64 preserved in a properly aligned destination.
+        let failed = unsafe { root.try_resize(ptr, old, new, &mapping) };
+        assert_eq!(
+            failed,
+            Err(AllocError::metadata_exhausted().with_prior(AllocError::exhausted()))
+        );
+        assert_eq!(
+            root.try_allocate(new),
+            Err(AllocError::metadata_exhausted())
+        );
+        // SAFETY: Neither failed publication could invalidate the old entry.
+        unsafe {
+            assert_eq!(ptr.cast::<u64>().read(), 0x1234);
+            root.lane(1).expect("other").release(ptr, old);
+        }
+    }
+    let a = first.try_snapshot().expect("trace");
+    let b = second.try_snapshot().expect("trace");
+    assert!(!a.overflowed && !b.overflowed);
+    assert_eq!(a.events.len(), 5);
+    assert_eq!(b.events.len(), 2);
+    for events in [&a.events[2..4], &b.events[..]] {
+        assert!(
+            matches!(events[0], TraceEvent::Allocate { request, result: Ok(()), .. } if request == new)
+        );
+        assert!(matches!(events[1], TraceEvent::Release { request, .. } if request == new));
+    }
+    assert!(matches!(a.events[4], TraceEvent::Release { request, .. } if request == old));
+    // SAFETY: Both models are quiescent; the directory is empty again.
+    let _next = unsafe { ShardedAllocator::try_table([&first, &second], &mut buckets, HOME, RING) }
+        .expect("all records consumed");
+}
+
+#[derive(Default)]
+struct Dynamic {
+    live: AtomicUsize,
+}
+
+// SAFETY: Independent calls to the system allocator with exact nonzero
+// layouts yield globally disjoint blocks, even across Dynamic instances.
+unsafe impl Allocate for Dynamic {
+    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        // SAFETY: Core validates Layout and rejects zero size.
+        let raw = unsafe { alloc(*request.layout()) };
+        let block = NonNull::new(raw).ok_or_else(AllocError::exhausted)?;
+        self.live.fetch_add(1, Ordering::Relaxed);
+        Ok(block)
+    }
+}
+
+// SAFETY: No deferred ownership, payload aliases or allocator replacement.
+unsafe impl Release for Dynamic {
+    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+        // SAFETY: Same exact request for this unique system allocation.
+        unsafe { dealloc(ptr.as_ptr(), *request.layout()) };
+        self.live.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn dynamic_registration_and_cross_shard_resize_use_real_system_blocks() {
+    let endpoints = [Dynamic::default(), Dynamic::default()];
+    let mut buckets = [const { Bucket::<2>::new() }; 7];
+    // SAFETY: The system allocator provides global separation. The endpoint
+    // references cannot replace or mutate another domain's state.
+    let root =
+        unsafe { ShardedAllocator::try_table(endpoints.each_ref(), &mut buckets, HOME, RING) }
+            .expect("directory");
+    let old = req(33, 64);
+    let new = req(65, 256);
+    for _ in 0..if cfg!(miri) { 4 } else { 128 } {
+        let ptr = root.try_allocate(old).expect("first");
+        // SAFETY: Raw byte write stays in bounds. The payload is then moved
+        // from the sole live source into a distinct initialized range.
+        unsafe {
+            ptr.write_bytes(9, 33);
+            let dst = root
+                .lane(1)
+                .expect("other")
+                .try_resize(
+                    ptr,
+                    old,
+                    new,
+                    &[ResizeRange {
+                        source_offset: 0,
+                        destination_offset: 32,
+                        len: 33,
+                    }],
+                )
+                .expect("relocated");
+            assert_eq!(endpoints[0].live.load(Ordering::Relaxed), 0);
+            assert_eq!(endpoints[1].live.load(Ordering::Relaxed), 1);
+            assert_eq!(dst.add(32).cast::<[u8; 33]>().read(), [9; 33]);
+            root.release(dst, new);
+        }
+        assert_eq!(endpoints[1].live.load(Ordering::Relaxed), 0);
+    }
+}
+
+struct Gate {
+    ptr: AtomicPtr<u8>,
+    active: AtomicUsize,
+    stage: AtomicUsize,
+    failures: AtomicUsize,
+}
+
+struct Reusing<'a> {
+    gate: &'a Gate,
+    id: usize,
+}
+
+// SAFETY: Both endpoints acquire the same exclusive one-byte lease via
+// CAS. The backing stays live for the scoped test and is never accessed
+// without a successful claim.
+unsafe impl Allocate for Reusing<'_> {
+    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        if *request.layout() != Layout::new::<u8>() {
+            return Err(AllocError::unsupported_layout());
+        }
+        self.gate
+            .active
+            .compare_exchange(0, self.id, Ordering::AcqRel, Ordering::Relaxed)
+            .map_err(|_| AllocError::exhausted())?;
+        NonNull::new(self.gate.ptr.load(Ordering::Relaxed)).ok_or_else(AllocError::corrupt_state)
+    }
+}
+
+// SAFETY: Atomically return a claimed slot once. A delayed return never
+// touches that storage again, even if ownership migrated in the meantime.
+unsafe impl Release for Reusing<'_> {
+    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+        if self.gate.ptr.load(Ordering::Relaxed) != ptr.as_ptr()
+            || *request.layout() != Layout::new::<u8>()
+            || self
+                .gate
+                .active
+                .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Relaxed)
+                .is_err()
+        {
+            self.gate.failures.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if self.id == 1 {
+            self.gate.stage.store(1, Ordering::Release);
+            while self.gate.stage.load(Ordering::Acquire) == 1 {
+                thread::yield_now();
+            }
+        }
+    }
+}
+
+#[test]
+fn old_release_returns_after_immediate_reuse_by_a_different_shard() {
+    let mut byte = 0_u8;
+    let gate = Gate {
+        ptr: AtomicPtr::new(&mut byte),
+        active: AtomicUsize::new(0),
+        stage: AtomicUsize::new(0),
+        failures: AtomicUsize::new(0),
+    };
+    let endpoints = [
+        Reusing { gate: &gate, id: 1 },
+        Reusing { gate: &gate, id: 2 },
+    ];
+    let mut buckets = [Bucket::<1>::new()];
+    // SAFETY: CAS enforces global exclusivity; no address is reused until
+    // the original endpoint relinquishes all access to the byte.
+    let root =
+        unsafe { ShardedAllocator::try_table(endpoints, &mut buckets, HOME, RING) }.expect("table");
+    let request = req(1, 1);
+    let first = root.try_allocate(request).expect("first");
+    let transfer = AtomicPtr::new(first.as_ptr());
+    let second = thread::scope(|scope| {
+        let shared = &root;
+        scope.spawn(move || {
+            let owned = NonNull::new(transfer.into_inner()).expect("owner");
+            // SAFETY: The sender handed this allocation over exactly once.
+            unsafe { shared.lane(1).expect("lane").release(owned, request) };
+        });
+        while gate.stage.load(Ordering::Acquire) != 1 {
+            thread::yield_now();
+        }
+        let result = root.lane(1).expect("lane").try_allocate(request);
+        gate.stage.store(2, Ordering::Release);
+        result.expect("publish same address before old release returns")
+    });
+    assert_eq!(second, first);
+    assert_eq!(gate.active.load(Ordering::Acquire), 2);
+    // SAFETY: Only the new pointer is used, and its registration must survive.
+    unsafe { root.release(second, request) };
+    assert_eq!(gate.active.load(Ordering::Acquire), 0);
+    assert_eq!(gate.failures.load(Ordering::Relaxed), 0);
+}
