@@ -45,13 +45,13 @@
 4. `allocx-btree` 的 `BTreeMap`/`BTreeSet` 沿用 RFC 0000 的经典 B-tree、固定最小度 `t = 8`、精确节点所有权及“plan → reserve → commit”插入方案；独立 `allocx-bplus` crate 则提供 §6.5 的 opt-in B+ 树类型。两种结构的类型名、节点表示和 facade feature 分开，后者不替换 `allocx::btree`。
 5. `String` 由 `allocx` 自有 `Vec<u8, A>` 支撑，并始终维持 `UTF-8`；`VecDeque` 由循环连续区间支撑；`LinkedList` 每节点由同一 allocator 域单独分配；`BinaryHeap` 由 `allocx` 自有 `Vec` 支撑。
 6. `Cow` 只在写入时尝试拥有化；它支持 `str` 和 `[T]`，将 allocator 作为外部借用，使拥有化生成的 `String`/`Vec` 持有同一有效 allocator handle，不要求克隆 allocator。
-7. `Rc` 使用非原子计数且始终为单线程类型；`Arc` 使用目标提供的指针宽度原子计数。两者控制块均保存唯一 allocator owner，强计数归零时析构 payload，强弱计数都归零时精确释放控制块。
+7. `Rc` 使用非原子计数且始终为单线程类型；`Arc` 使用目标提供的指针宽度原子计数。两者控制块均保存唯一 allocator owner，正常最后一个强 owner 归零时析构 payload；已被转移的值不再析构，强弱计数都归零时精确释放控制块。
 8. `Rc`/`Arc`/`Weak` 的引用计数增加可以溢出，默认提供 `try_clone`、`try_downgrade` 和 `try_upgrade` 等可失败 API；标准 `Clone` 与可能 panic 的便利入口只可由 `panic-api` 开启。
 9. 深拷贝默认使用显式目标 allocator 的 `try_clone_in`；拥有型集合另可在 `A: Clone` 时提供 fallible `try_clone`，克隆 allocator handle 后执行深拷贝。`Rc`、`Arc` 和对应 `Weak` 的浅拷贝只增加现有控制块计数，作为例外可由 `panic-api` 提供 `Clone`。
 10. `VecDeque` 允许任意容量，不要求最低容量或 2 的幂，按 `Vec` 的 fallible 增长规则扩容；逻辑索引映射必须避免 `head + index` 溢出，扩容通过最多两个 `ResizeRange` 映射环形布局。
-11. `String` v1 不实现 `fmt::Write`，也不提供 `try_write_fmt`；这避免把格式化回调错误与分配错误压进同一错误通道。
+11. `String` 仍不实现 `fmt::Write`。在 v1 之后新增 `try_write_fmt`，将格式化错误、真实的预留失败和本次写入进度分别报告。
 12. `LinkedList` 的跨链表转接由 [RFC 0008](RFC-0008-allocation-domain.md) 定义，仅限持有可验证同域句柄的列表。
-13. `Arc` 仅在 `target_has_atomic = "ptr"` 时提供；更窄原子宽度不构成部分支持。其 Send/Sync 边界要求 `T: Send + Sync`、`A: Send`，因为唯一 allocator handle 只会在最后释放路径被一个线程访问。
+13. `Arc` 仅在 `target_has_atomic = "ptr"` 时提供；更窄原子宽度不构成部分支持。其 Send/Sync 边界要求 `T: Send + Sync`、`A: Send`，仅共享克隆原 allocator 的 `Arc::try_make_mut` 简写另要求 `A: Clone + Sync`。
 14. `panic-api` 为 `Rc`、`Arc`、`Weak` 提供 `Clone`、无错误 `downgrade` 与 `upgrade` 便利入口；计数溢出时 panic。默认 API 仍只提供可失败的计数操作，且 `Cow` 不实现 `Clone`。
 15. B-tree v1 的最小度固定为 `t = 8`，不提供同一类型的可配置 fanout；任何后续 fanout 方案须有基准依据并由新 RFC 定义。
 
@@ -126,6 +126,8 @@ RFC 0000 定义了分配器组合框架和 B-tree 算法；RFC 0002 初版定义
 
 所有集合（`Arc` 除外）适用于本 RFC 的 `no_std` 目标，不要求原子指令。只有指针宽度原子目标支持 `Arc`；更窄原子宽度不构成支持。Facade 的 `default = []` 在有无指针原子的目标上均不启用集合。`allocx-arc` 的测试专用 `allocx-testkit`/`loom` 依赖也只用于指针原子目标；无指针原子目标可构建空的 crate 外壳并验证 facade 不导出 `arc`。
 
+默认可用的算法入口不启用新的生产依赖。只将无前缀的 `Vec::drain` 与两树的 `split_off`、`append` 放在已有 `panic-api` 便利层；这些入口和 fallible 版本使用同一算法。原有树的进程级 `diagnostics` 计数需指针宽原子 RMW，与无原子目标上使用普通集合是不同的构建配置。
+
 ### 3.3 依赖和源码约束
 
 所有新 crate 继承工作区 MSRV、edition、license 和 lint。生产依赖只可使用 `core` 与获批的 `allocx` crate；Vec/String 可在显式开启的 serde feature 下依赖关闭默认 features 的 serde。不得依赖 `alloc`、`std`、第三方集合、系统全局堆或 FFI 容器。集合可使用 `core::alloc::Layout`，不可实现 `core::alloc::Allocator`。
@@ -165,6 +167,12 @@ RFC 0000 定义了分配器组合框架和 B-tree 算法；RFC 0002 初版定义
 | `StringPushError` | `ReserveError`、未追加字符 | `String::try_push`、`String::try_extend` |
 | `StringFromIterError<A, I>` | `ReserveError`、部分 String、可选失败字符、剩余 iterator | `String::try_from_iter_in` |
 | `RefCountError` | `StrongCountOverflow` 或 `WeakCountOverflow` | Rc/Arc/Weak 的 fallible 计数操作 |
+| `WriteFmtError` | `cause()`、`original_len()`、`appended_bytes()`，见 §7.2 | 格式化追加 |
+| `SortedBuildError<A>` | 首个非法槽或 `ReserveError`，并返还 A；输入槽保持原样 | 两树 Map/Set 严格有序批建 |
+| `BuildInError<B>` | `ReserveError` 与目标句柄 B | 两树 Map/Set 显式分裂 |
+| `BatchError` | `CapacityOverflow`、`ScratchTooSmall { required }` 或 `Splice(SpliceError)`；原堆和批次不动 | 堆批次追加 |
+| `CyclicError<F,A,E>` | `Allocate` 返还未调用的 F 和 A；`Init(E)` 仅返还回调错误 | Rc/Arc 弱自引用构造 |
+| `MakeMutError<E>` | `Reserve(ReserveError)` 或 `Payload(E)`；原 owner 不动 | Rc/Arc 写时分离 |
 
 错误类型字段私有；公开固定 accessor 和拥有值的取回方法。`StringIndexError` 使用字节索引；`index == len` 对 `remove` 无效、对 `truncate` 有效，超出 `len` 始终为 `OutOfBounds`。`StringFromUtf8Error` 可取回原 Vec，并暴露 `valid_up_to` 与 `error_len`；不复制或丢弃非法字节。`try_with_capacity_in`、deque/heap 的同类容量构造和 `try_clone_in` 在错误中不返还 allocator，且不得残留活 block。
 
@@ -339,7 +347,7 @@ impl<K: Ord, A: Release> BTreeSet<K, A> {
 }
 ~~~
 
-`first`/`last` 和 `pop_first`/`pop_last` 不调用 `Ord`；`try_range` 沿用 map 的边界验证和 `RangeError` 语义，迭代器只返回 `&K`。`try_clone` 克隆 allocator handle 后执行 Map 的树复制路径。`remove` 若析构已移出的 key 时发生 panic，树的结构已修复且 key 不再归 `set` 所有。Map 与 Set 仍不提供 `try_extend`、`append`、`split_off`、排序批量建树或可变键。最初 v1 暂缓的 Entry、可变范围与持有型迭代器按下节扩展。
+`first`/`last` 和 `pop_first`/`pop_last` 不调用 `Ord`；`try_range` 沿用 map 的边界验证和 `RangeError` 语义，迭代器只返回 `&K`。`try_clone` 克隆 allocator handle 后执行 Map 的树复制路径。`remove` 若析构已移出的 key 时发生 panic，树的结构已修复且 key 不再归 `set` 所有。Map 与 Set 均不提供可变键。有序批建、拆分与合并独立于逐项收集。最初 v1 暂缓的 Entry、可变范围与持有型迭代器按下节扩展。
 
 ### 6.3.1 经典树公开接口扩展
 
@@ -352,6 +360,16 @@ impl<K: Ord, A: Release> BTreeSet<K, A> {
 - **标准 trait 与门面**：提供 `Default`（`A: Default`）、`Debug`、`PartialEq/Eq`、`PartialOrd/Ord`、`Hash`，比较和哈希按有序内容而非树形或 allocator。仅默认关闭的 `panic-api` 启用 Map 的 `Index<&Q>`、`VacantEntry::insert`、`Entry::or_insert`、`or_insert_with`、`or_default` 及 Map/Set 的 `Extend`、`FromIterator`（均需 `K: Ord, A: Default`）。缺键索引或分配失败可 panic，Extend 可留下成功前缀；显式 allocator 使用者优先选择可失败接口。门面采用 `allocx-btree?/panic-api`，不单独启用树。
 - **诊断**：`diagnostics` 保留全局 `BTreeMutationCounts`；新增两种集合的单树 `diagnostic_structure()`，`BTreeStructure.entries` 等于叶与内节点有效项之和。空树及单叶高度为零。
 
+#### 两树的严格批建、分裂与合并
+
+以下操作同时适用于经典树和 §6.5 的 B+ 树。它们不根据迭代器长度提示自动启用，不要求键值可复制，也不要求分配器同域。两 crate 的实现及错误类型各自独立，Set 由同一 crate 的 Map 引擎投影，不能转换不同的 Option 表示。
+
+- `try_from_sorted_slots_in(&mut [Option<(K,V)>], A)`（Set 用 `Option<K>`）需要 `K: Ord`。在首次申请前按下标检查：缺项为 `Missing`，相邻相等为 `Duplicate`，逆序为 `Descending`，后两者定位第二项；申请失败为 `Reserve`。`SortedBuildError::error()` 返回 `SortedBuildCause`，`into_parts()` 取回原因及原 allocator。成功才将全部输入槽置空，空树不申请。构型按 RFC 0000 §§11.9–11.11 一次均分，时间 O(n)，另有调用方提供的 Option 输入和 O(h) 栈。不是任意 iterator 的重复项覆盖协议。
+- `try_split_off_in(&Q, B)` 在 `K: Borrow<Q>, Q: Ord + ?Sized` 下保留小于 pivot 的元素，将大于或等于 pivot 的元素移入 B 域的新树。pivot 不要求存在。右侧为空时直接返回空树，最多查最右路径；否则先确定真实条目数，分别在 A、B 域预留两棵骨架，成功后按有序流填充。错误保留原树，并由 `BuildInError<B>` 返还 B。`try_split_off(&Q)` 只在 `A: Clone` 下克隆目标句柄，错误为 `ReserveError`。这不是对数时间原地分裂，最坏 O(n)，峰值包括旧树及两棵输出树。
+- `try_append(&mut other)` 需要 `K: Ord`，时间 O(n+m)，允许不同 allocator 类型。空源立即成功；否则目标域先为 n+m 个单字节决策预留空间，只读归并并记录每步取左、取右或同时取两项，检查两侧消费计数。再预留 d 对冲突项和 n+m−d 项的新树。比较 panic 或正常申请失败保持双方原内容与形状，不回滚比较器副作用。只有预检结束才摘下两棵原树，由内部游标按序移动，既不逐项平衡也不再调用 `Ord`。
+- 相等时保留左键、右值，Set 保留左元素。成功后发布目标与空源，旧节点分别在原域释放，源句柄仍可复用。最后逐字段移出右键、左旧值再析构；若一个析构 panic，剩余冲突项可泄漏，暂存块仍释放，两棵树均保持已提交状态。不依赖 tuple 自动析构继续运行。峰值包括两棵原树、新树、决策和冲突存储；紧配额或单调 Arena 不应把整树重建当作零成本转接。
+- 仅 `panic-api` 提供 `split_off` 和 `append` 转发。未提供跨域树根转交、隐式排序、预分配迭代器捷径或可变键。
+
 ### 6.4 清理
 
 `clear` 先将容器置为空，再将旧 root 交给固定深度 DFS guard；析构不调用 `Ord`、不申请内存。若 key 和 value 都不需要析构，guard 直接释放叶节点，不逐项扫描 payload；否则只对需要析构的类型逐项调用析构。用户 key/value 析构 panic 时，不在 unwind 过程中继续调用其他用户析构；未处理 payload 可泄漏，但每个节点 block 不得 double-free，所有仍可能访问的活 slot 不得在释放后被读写。
@@ -363,6 +381,8 @@ impl<K: Ord, A: Release> BTreeSet<K, A> {
 当前实现选择内部最大 child 数 `F=63`：叶最多 64 项，非根叶至少 32 项；内部节点最多 63 个 child、非根至少 32 个。64 位平台的内部节点布局为 1024 字节；F=64 的同一布局为 1040 字节，会越过 1024 字节幂次规格。叶节点把排序 key 存于连续的 `keys[0..len]`，把 value 存在独立 payload 槽，并以 `payload_slots[0..len]` 将逻辑 key 索引映射到物理 payload 槽；搜索直接比较 key 区，未命中不读取映射或 payload。叶的 64 个 payload 槽均可使用；满叶分裂先移动已有 key/value，再放入待插入条目，结果为 32/33，不需哨兵或额外 overflow slot。此前未插桩的 8192 项候选运行显示 F=64 的中位数在 77 项里有 71 项低于 F=16、68 项低于 F=32；本轮 F=63 的 85 项筛选与实现前结果相比，B+ / std 中位数比率有 49 项下降、36 项上升，平均变化 +0.08%，通过/失败/未决分类保持 43/40/2。该运行中 Map clear 的比率区间改善，但 Set 顺序删除回退；数据集小于 LLC，因此完整性能 gate 仍待大数据集运行。所有 map entries 只在叶；内部节点保存右 child 子树最左叶 key 区首地址的非拥有 `BoundaryRef`，路由使用 upper-bound 规则。叶 key 区基址在叶生命周期内固定，移动首 key 不会改变引用地址；释放叶前仍先从 owning tree 和父节点摘除引用。叶保存双向非拥有链接用于迭代。owning graph 仅由 root 和 internal child slots 组成，所有节点都按精确 Layout request 在同一 `Release` 域分配和归还；ZST payload 仍按逻辑次数移动和 drop。`NodePtr` 用单机器字地址并借最低位标记节点类型；内部 child slots 以 `Option<NodePtr>` 显式记录空闲和已拥有状态。该表示依赖内部节点至少 2 字节对齐，不是公共 ABI。BoundaryRef 不拥有键或叶，也不延长其生命周期；释放叶前先移除引用，clone 目标必须重建引用，不能复制源树 raw pointer。
 
 本轮结构 profile 覆盖 16/32/64 叶容量与 internal children 的组合；生产 internal fanout 仍为 F=63。此前 SoA/AoS 候选筛选针对的是旧的槽位间接搜索路径，是历史测量而非当前实现的开关或性能证据。叶容量固定为 64、internal fanout 固定为 63；源码不保留布局或 fanout 候选 cfg。此前两轮缓存内 85 项候选筛选的摘要保留在本段；该历史筛选与经典 B-tree 的对照不再作为当前 benchmark 口径。连续 key 布局的实施与验证记录见 [B+ tree crate plan](../plans/bplus-tree-crate.md)。small 工作集结果按 [B+ 性能运行记录](../plans/bplus-tree-crate.md#5-b-性能运行记录) 记录，只作快速筛选，不代表通过超 LLC 正式性能 gate。crate 仍保持 opt-in。
+
+本节的逐项构造以外，§6.3.1 的四个可恢复算法入口同样适用于 B+ 的 Map/Set。有序构造从目标叶的首键重建非拥有分隔引用，直接初始化 payload 目录、空闲位图与叶链。原树清空或释放不会使新树依赖旧的叶地址。
 
 API 对齐 §6.2–§6.4 的所有权语义：`new_in`、借用查找、fallible `try_insert`、移除/首尾操作、双端迭代、只读 `try_range`、fallible clone 与 `clear`；Set 复用 Map 的 `()` value。Map 重复 key 保留树内 key，并返还未使用 key 和旧 value；分配错误返还输入且结构不变。插入在修改前完成全部 Ord 调用和精确 sibling/root 预留，commit 不比较、不分配、不析构。删除先完成比较、再移除叶 payload 并进行借位/合并/root collapse，不分配。`RangeError::InvalidBounds`、`Borrow<Q>` 排序一致性和析构 panic 语义沿用本 RFC 已定义的集合契约。
 
@@ -407,6 +427,7 @@ impl<A: Release> String<A> {
     pub fn try_from_iter_in<I>(input: I, allocator: A)
         -> Result<Self, StringFromIterError<A, I::IntoIter>>
         where I: IntoIterator<Item = char>;
+    pub fn try_write_fmt(&mut self, args: core::fmt::Arguments<'_>) -> Result<(), WriteFmtError>;
     pub fn try_extend<I: Iterator<Item = char>>(&mut self, input: &mut I)
         -> Result<(), StringPushError>;
     pub fn try_clone(&self) -> Result<Self, ReserveError> where A: Clone;
@@ -434,7 +455,9 @@ impl<A: Release> String<A> {
 
 启用可选 `serde` feature 时，`Serialize` 按字符串输出。`StringDeserializeSeed<A>` 消费显式 allocator handle 并通过 visitor 构造 String；分配失败映射为 serde 错误，且不为 `String<A>` 实现需要隐式 allocator 的普通 `Deserialize`。
 
-`fmt::Write` 的错误通道无法区分格式化失败和 allocator 耗尽，因此 v1 不为 `String` 实现该 trait，也不提供 `try_write_fmt` 或格式化宏。未来如要提供 fallible formatting，须由单独 RFC 定义 formatter 错误与 `ReserveError` 的区分、部分写入保证及临时存储策略。`Display` 等只读格式化实现若不分配，可独立提供。
+v1 暂缓的写入现由默认可用的 `String::try_write_fmt(format_args!(...))` 提供。String 本身不实现 `fmt::Write`，也不隐式启用 `write!`。栈上的私有适配器只运行一次 `core::fmt::write`，每个 `write_str` 经 `try_push_str` 整段预留并提交，字符沿用完整 UTF-8 片段路径。不先格式化计长、不分配中间字符串，也不承诺不同格式器会产生同一组片段。
+
+适配器锁存首个真实的 `ReserveError`。失败后不接受任何片段，即使回调吞掉错误并返回成功也报告 `WriteFmtCause::Reserve(first)`，包括容量溢出及 allocator 的原因信息。没有底层资源失败、但格式化返回错误时才是 `WriteFmtCause::Format`。两个原因都可能对应 0 或更多新增字节；`original_len()` 是调用前长度，`appended_bytes()` 是已完整提交的增量，不是字符数或可恢复的格式串偏移。错误后可保留合法前缀，也可按原字节长度截断；截断不退容量，不能从参数中间继续格式化。
 
 ## 8. `VecDeque`
 
@@ -474,6 +497,8 @@ impl<T, A: Release> VecDeque<T, A> {
 ~~~
 
 `try_clone_in` 先克隆到目标 allocator；`try_clone` 克隆 allocator handle 后委托给该方法。源队列保持不变。容量已有空槽时，前后端 push 在检查长度溢出后直接写入；容量不足时沿原增长路径处理。扩容调用 Core `Release::try_resize`，将逻辑环的至多两段源区间映射到新 block 的连续初始化前缀。默认 helper 先申请新 block，再按 ranges 复制，最后释放旧 block；成功后 `head = 0` 并提交新 `capacity`。失败时 `head`、`len`、`cap`、request、逻辑元素次序和输入 value 不变。VecDeque v1 不公开双段切片视图；物理分段由 `head` 和长度决定。range 的 byte offset 与长度、head/长度及元素大小乘法均使用 checked arithmetic；未初始化槽不加入映射。ZST 不生成 ranges，也不调用 allocator；容量不变仍为 no-op，不线性化。`try_insert` 的索引有效性检查先于分配；若需移动两侧元素，重叠区间用正确的 copy 语义处理。`make_contiguous` 不分配，可在 `&mut self` 下原地旋转/移动有效元素；其算法不得创建重叠可变引用。
+
+`make_contiguous` 返回物理前缀，`head=0`。不绕回时将有效区重叠安全地搬至首位；绕回时设布局为 B、空隙、A，逻辑顺序 A B。空隙足够容纳 A 时先把 B 右移至最终位置再搬 A；其余情况通常将 A 移到 B 后，仅旋转已初始化的前缀（满环无需先平移）。若空隙小于 A 且 head 跨度不超过 32 个机器字，则保留短距离旋转 `MaybeUninit` 的稠密特例，此时 capacity < 2×len。空队列及 ZST 规范化 head，不搬动元素；时间上界随 len 而非稀疏 capacity 增长，容量和 request 不变。
 
 标准索引、`drain`、`splice`、`rotate`、零拷贝双段视图、`append` 和 `split_off` 初版延后。借用迭代器双向混用时以剩余元素数防止重复产出。
 
@@ -517,6 +542,8 @@ impl<T, A: Release> LinkedList<T, A> {
 
 当两表的 allocator 都实现 `DomainMember` 时，`try_append(src)`、`try_splice(at, src)` 和 `try_splice_range(at, src, start..end)` 分别转接整表至末尾、整表至指定间隙和半开区间至指定间隙。先检查目标、源，合法空区间无需同根；其余检查长度、精确请求和同域。任何 `TransferError` 均保留两表原状。整表追加 O(1)，其他操作只需从最近端定位各边界，提交均为 O(1)。不提供随机访问、节点裸指针或事后改绑分配器。
 
+`cursor_front_mut`、`cursor_back_mut`、`cursor_at_mut` 产生独占的 `CursorMut`，位置是两节点间的间隙，`index()` 为左侧元素数（0 到 len）。越界定位为 None，越界移动返回 false，不环绕。`peek_next/prev` 及其可变版本只借到本次重借用结束。`try_insert` 出错返还值，成功后停在新元素右侧；`remove_prev` 减一，`remove_next` 不改 index。同域 `try_splice` 复用已定位间隙及 RFC 0008 §4 的检查，成功后停在整段右侧。定位按最近端走，定位后的上述编辑均为 O(1) 链接工作。
+
 ### 9.3 复杂度与代价
 
 双端 `push`/`pop` 为 `O(1)` 次链操作和每次 `push` 一次 allocator 请求；迭代 `O(n)`，索引查找不提供。节点分配与指针元数据使其局部性和开销不如连续容器；实现文档和基准不得宣称其优于 `VecDeque` 的常见队列工作负载。
@@ -551,6 +578,10 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
 `try_clone` 克隆 allocator handle 后复制底层 Vec；该复制保留堆的内部顺序，不调用 `Ord`。
 
 `peek_mut`、`retain`、`append`、迭代中排序、min-heap 包装及 bulk heapify 初版延后。迭代器不承诺有序；`into_sorted_vec` 为 `O(n log n)`，可复用原 `Vec` allocation，不因转换隐式改换 allocator。
+
+**初版之后新增的整批操作（默认可用）**：`BinaryHeap::from_vec(values)` 消费已初始化的同域 Vec，按内部节点逆序执行 Floyd 建堆，O(n) 时间、O(1) 额外空间，无新申请，容量与 allocator 均保留。比较 panic 只清理尚未公开的局部 Vec，不发布半成品。
+
+`try_append_batch(&mut batch, &mut order)` 接受异域 Vec 和调用方的 `&mut [usize]`。空批立即成功；其余检查 N=n+m 及至少 N 个索引。用只读的两段视图在自行重写的索引上执行 Floyd，所有比较完成后才以 `Vec::try_splice(n..n, batch)` 作最后一次可失败的预留与转移。随后按规划的置换环交换，不再分配或比较。成功后 batch 为空并保留原容量；错误或比较 panic 时原堆和批次不变，不承诺 scratch 内容。此操作付出 O(N) 总时间和 N 个字的工作区换取整批提交，小批追加宜按需选择逐项写入。
 
 ## 11. `Cow`
 
@@ -609,7 +640,7 @@ where
 
 每个成功构造请求一个足以容纳私有 control block、allocator handle 和 `T` 的精确布局。控制块包含 strong count、weak count、`ManuallyDrop<A>` 和 `MaybeUninit<T>`。唯一 allocator handle 跟随控制块活到最后一个显式 `Weak` 消失；`Weak` 不持有 `T` 的活引用。
 
-初始 strong count 为 1，weak count 为 1（表示隐式 weak sentinel）。每个 `downgrade` 增一个显式 weak。强 count 到零时，`T` 恰好析构一次，随后释放隐式 weak；显式 `Weak` 可以继续存在，但升级返回 `None`。最后 weak 计数到零时，从控制块取出 allocator handle，精确 `release` 控制块 block，再正常结束该 handle 的生命周期。控制块析构不再访问已释放的内存。
+普通 `try_new_in` 发布时 strong count 为 1、weak count 为 1（隐式 weak sentinel）；循环构造还可能带有显式弱票。每个 `downgrade` 增一个显式 weak。普通最后一个强 owner 退出时，`T` 恰好析构一次（若已取走或分离则不再析构），随后释放隐式 weak；显式 `Weak` 可以继续存在，但升级返回 `None`。最后 weak 计数到零时，从控制块取出 allocator handle，精确 `release` 控制块 block，再正常结束该 handle 的生命周期。控制块析构不再访问已释放的内存。
 
 ### 12.2 fallible API 与计数溢出
 
@@ -635,7 +666,7 @@ impl<T, A: Release> Weak<T, A> {
 }
 ~~~
 
-`Arc` 具有同样形状，返回值分别为 `Arc` 与 `Weak<T, A>`。共享构造的错误返还 value 和 allocator；计数增加使用 checked CAS/checked arithmetic，达到 `usize::MAX` 时不回绕、不丢 handle，原计数不变。`try_upgrade` 的 `Ok(None)` 表示 strong 已到零，`Err(StrongCountOverflow)` 表示对象仍有强 owner 但无法增加计数。
+`Arc` 具有同样形状，返回值分别为 `Arc` 与 `Weak<T, A>`。共享构造的错误返还 value 和 allocator；计数增加使用 checked CAS/checked arithmetic，达到 `usize::MAX` 时不回绕、不丢 handle，原计数不变。`try_upgrade` 的 `Ok(None)` 表示尚未发布或 strong 已到零，`Err(StrongCountOverflow)` 表示对象仍有强 owner 但无法增加计数。
 
 公开 `weak_count` 返回显式 `Weak` handle 数，不包含 control block 保持 `T` 活着时使用的隐式 sentinel；`T` 已析构后仍存活的 `Weak` 数就是 control block 的 weak counter。`strong_count` 和 `weak_count` 是观测快照，不保证在其他线程并发增减时构成同一时刻的组合状态。
 
@@ -647,15 +678,23 @@ impl<T, A: Release> Weak<T, A> {
 
 `Weak::upgrade` 不得在 strong count 已为零后重新创建 owner。最后一个 strong 执行线程负责析构 `T` 和减少隐式 weak；最后一个显式 weak 释放控制块。错误 memory ordering、先释放控制块再销毁 `T`、或通过 raw pointer 检查后再无原子地增加 strong 都违反契约。
 
-`Weak` 的空构造和 dangling 空值优化不属于 v1；`Weak` 只能由成功 `try_downgrade` 产生。`get_mut` 和 `make_mut` 初版不提供，因为它们需要可靠地阻止并发 `Weak` 升级，并定义克隆分离语义。`Rc`/`Arc` 不暴露 raw parts 或通过 pointer address 判断归属。
+除 `try_downgrade` 与已有弱票复制外，构造回调也能取得临时弱票。空 Weak、dangling 入口、裸控制块和无保护 `get_mut` 不在本次范围。新增的以下操作不要求 `panic-api`。
+
+**弱自引用构造。** `try_new_cyclic_in(init, A)` 接受 `FnOnce(&Weak<T,A>) -> Result<T,E>`。布局或申请失败时 `CyclicError::Allocate` 返还未调用的闭包与 allocator。控制字段初始化为 strong=0、weak=1，临时构造票在回调期间按显式 weak 计。可以复制弱票，但此时任何升级只能得到 None。成功时先写 T，临时票直接成为隐式 weak，只有构造者能把 strong 首次发布为 1；Arc 使用 Release，成功升级的 Acquire CAS 同步观察初始化。若初始化报错或 panic，仅归还构造票，不析构未写入的 T。`CyclicError::Init(E)` 不返还 A；即使弱引用逃逸到 E 或外部也再不能升级，最后一票才释放块和 allocator。此 API 不回收强引用环。
+
+**写时分离。** `try_make_mut_in(&mut owner, A)` 要求 `T: TryClone`，返回 `Result<&mut T, MakeMutError<T::Error>>`。显式 A 的类型与原句柄一致，实例可不同，按值消耗，只在必要分离时指定新域。无外部 weak 且独占时直接投影 T，不申请也不复制。简写 `try_make_mut(&mut owner)` 只在分离时才复制原 allocator：Rc 需 `A: Clone`，Arc 需 `A: Clone + Sync`。仅实现标准 Clone 的 T 可用 Core 的 `ViaClone` 显式适配。
+
+否则先预留未发布的新块，**所有申请回调结束后**再尝试把旧 strong 由 1 变成 0。成功即移动 T，不克隆，原弱票（含 T 自身保存的弱边）不能升级；若仍有其他 strong 或升级先胜，则尝试复制 T。申请失败或复制报错只撤销新块，当前 owner 不变；复制 panic 不析构未初始化的 T。先安装新 owner，再退旧票，旧值或旧 allocator 的析构 panic 不使 owner 失效。
 
 ### 12.4 Rc 与 Arc 的线程约束
 
 `Rc` 计数使用 `Cell<usize>` 或等效非原子存储；`Rc` 和其 `Weak` 必须为 `!Send + !Sync`。任何安全路径都不得跨线程访问同一计数。
 
-`Arc` 只在 `target_has_atomic = "ptr"` 时公开，控制计数使用 `AtomicUsize`；不为只有更窄原子的目标提供另一种公开计数宽度。strong/weak 增量使用 checked compare-exchange，成功与失败次序均为 `Relaxed`；`upgrade` 的成功 CAS 使用 `Acquire`，失败使用 `Relaxed`。strong/weak 减少使用 `Release`；观察到最后一个 owner 后执行 `Acquire` fence，再析构 `T` 或释放控制块。每个操作及 panic 清理路径仍须在 unsafe review 中逐项论证。
+`Arc` 仅在 `target_has_atomic = "ptr"` 时公开。普通强/弱票复制用 Relaxed checked CAS，升级和降级的成功 CAS 用 Acquire，失败用 Relaxed；所有计数到顶均报告溢出，`usize::MAX` 仍是合法计数。减少用 Release，末票以 Acquire fence 同步。末强票移动 payload 时用 Acquire CAS(1→0)，不再允许向原块升级。
 
-`Arc<T, A>` 和 `Weak<T, A>` 的 `Send + Sync` 只在 `T: Send + Sync` 且 `A: Release + Send` 时实现。allocator handle 只由最后 weak owner 访问；原子计数保证该访问唯一，因此不要求 `A: Sync`。不满足这些 bounds 时保留非线程安全性质。所有 unsafe auto-trait impl 均须按 `allocx-core` 不变量解释 payload、计数、allocator 与析构线程的合法性。
+**Arc 独占证明**：持有 strong 时以 Acquire CAS 将弱计数 1 临时置 0，仅在没有显式弱票时成功；在锁内 Acquire 读取 strong，只有恰为 1 才独占，随后用 Release 将 weak 恢复为 1。锁内无用户回调和分配，临时 0 不是释放。降级观察到 0（含 CAS 失败后）必须重读，成功 Acquire 与解锁配对；持强票读取 weak 快照时必须防止减一下溢。此协议可能让降级自旋，不是 wait-free，不得从中断重入正在检查独占的同一块。Rc 则在无回调区间以 Cell 检查唯一性。
+
+`Arc<T, A>` 和 `Weak<T, A>` 的 `Send + Sync` 只在 `T: Send + Sync` 且 `A: Release + Send` 时实现。最终取走 allocator handle 的只有最后 weak owner。不带 allocator 参数的 `Arc::try_make_mut` 单独要求 `A: Sync` 才能并发借用并克隆 allocator 字段；`try_make_mut_in` 不读取旧 allocator，不收紧 auto-trait。不满足这些 bounds 时保留非线程安全性质。所有 unsafe auto-trait impl 均须按 `allocx-core` 不变量解释 payload、计数、allocator 与析构线程的合法性。
 
 | 类型 | `Send` 条件 | `Sync` 条件 |
 | --- | --- | --- |
@@ -676,6 +715,7 @@ impl<T, A: Release> Weak<T, A> {
 - allocator 返回 `Err`、布局/长度溢出、无效索引或引用计数到顶时，不允许改变已提交元素、节点链接、长度或 owner 数量。`Release::try_resize` 的任意错误都是最终错误，不按 `UnsupportedLayout` 或聚合 error 重试。
 - 默认 resize helper 在提交前持有新 block；旧 block 只在所有初始化值迁移后释放。容器只在成功返回后提交 pointer、capacity、request 或 `head`，这些更新之间不得再有可失败操作或用户回调。
 - `Release` 不分配且不 unwind，遵守 RFC 0001 `allocx-core` 契约。集合先释放其所有活 block，再结束 allocator handle 的生命周期；allocator handle 自身的 `Drop` 属于用户代码，允许 unwind，但不得导致集合再次访问已释放 block 或重复析构 payload。
+- 上述单操作原子性不等于整条流回滚。`try_write_fmt` 保留完整片段，逐项扩展保留已提交前缀，严格有序构造失败才保留全部输入，整批堆和两树重建在申请前后保持各自的双方错误原子性。
 - `VecDeque`/`String`/`BinaryHeap` 复用 `Vec` 的容量与初始化 guard；B-tree、链表、`Box` 和共享指针使用各自 node/control-block guard。
 
 ### 13.2 用户析构 panic
@@ -688,7 +728,7 @@ impl<T, A: Release> Weak<T, A> {
 
 ### 13.3 用户比较、Clone 与格式化 panic
 
-Map、Set、Heap 在结构修改前做完会调用 `Ord` 的搜索或路径计算。`Cow`/`try_clone_in` 在目标初始化期间使用 guard；源保持不变。String v1 不提供会在容器内调用 formatter 的写入 API，因此不产生格式化 panic 的部分写入状态。
+Map、Set、Heap 在结构修改前做完会调用 `Ord` 的搜索或路径计算。`Cow`/`try_clone_in` 在目标初始化期间使用 guard；源保持不变。`try_write_fmt` 中回调 panic 原样传播，不返回虚构的错误。原文与已提交的 UTF-8 片段有效，不回滚用户副作用。Floyd 新建只操作未发布的输入 Vec；堆追加只在索引工作区比较。两树合并在发布并归还旧壳之后才析构冲突项。
 
 以上只要求在 `panic=unwind` 下安全和内部状态有效；不强制回滚已经调用的用户代码副作用。`panic=abort`、进程终止、双重 panic 不承诺继续清理。
 
@@ -699,6 +739,8 @@ Map、Set、Heap 在结构修改前做完会调用 `Ord` 的搜索或路径计�
 所有新 crate `#![deny(unsafe_op_in_unsafe_fn)]`；不得使用 lint 例外。每个 unsafe block 就地解释 pointer provenance、边界、alignment、初始化状态、唯一所有权边以及适用的 `C1–C11` `allocx-core` invariant。
 
 未初始化槽仅通过 `MaybeUninit<T>` 或等价 raw slot 操作访问；提交逻辑长度前先写入完整值；读取/析构前先撤销对应逻辑 owner。resize ranges 必须用 checked arithmetic 覆盖完整对象表示（包括 padding），源范围和目标范围各自不重叠；不得把 padding 当作已初始化字节读取。helper 的新旧 allocation 必须分离，快速 override 同址时须证明同时映射不会覆盖尚未读取的源字节，否则转用 helper。不从整数地址伪造指针；不通过共享引用写入非 `UnsafeCell` 字段。迭代器的双端游标必须证明不会重复产出同一 slot。
+
+共享指针的计数、allocator、payload 分字段投影，不在已有 `&mut T` 时借用完整控制块。树的预留空壳与已移出条目的旧壳只能走不读键值的 owning-edge 释放路径；叶链和分隔引用不是释放依据。
 
 B-tree 固定深度路径与销毁栈须基于可证明的高度上界，检查每次 `push`/`pop`。链表释放前拆除拥有链接。`Rc`/`Arc` 控制块不得在最后 owner 释放后继续读取 allocator、count 或 `T` 字段。所有 raw-pointer 读写都需覆盖 `ZST`、超对齐类型和用户析构 unwind。
 
@@ -732,6 +774,8 @@ B-tree 固定深度路径与销毁栈须基于可证明的高度上界，检查�
 | `Rc`/`Arc`/`Weak` | 强弱计数转换、强计数归零后 `upgrade` 失败、`Weak` 延长控制块寿命、`try_unwrap`、计数上界注入、恰好一次 `T`/allocator `Drop` |
 
 `Arc` 需 stress test 多线程 `clone`/`drop`/`downgrade`/`upgrade` 竞争，并以 `loom` 或等效模型验证最后 strong 与 `Weak` upgrade 的竞争。无法在真实平台构造最大 `usize` 计数时，计数算法需以窄计数模型或可注入上限测试。
+
+新增验收覆盖每个树形边界和逐申请失败，检查原 root、两域活块、输入槽、B+ 分隔和叶链；用带身份的等键验证取舍，比较与析构 panic 分别落在提交前后。序列检查 Drain 遗忘、双向区间交换、稀疏环、间隙游标借用及同域转接。格式化测试须包含吞错回调。堆验证比较 panic 与 scratch 不足，Rc/Arc 验证逃逸 Weak、旧票抢占、分离、发布可见性和计数锁竞争，生产原子另跑 Miri。
 
 ### 15.3 性能报告
 
@@ -807,15 +851,15 @@ B+ layout 的查找数据还须按 workload 报告硬件计数：命中 key 覆�
 
 | 主题 | M2 v1 决定 | 后续变更条件 |
 | --- | --- | --- |
-| String 格式化写入 | 不实现 `fmt::Write`、`try_write_fmt` 或格式化宏 | 单独 RFC 明确错误区分、部分写入和 staging 行为 |
+| String 格式化写入 | v1 延期，§7.2 已补 `try_write_fmt` | 保留私有适配器与精确错误；暂不公开格式化宏或直接 `fmt::Write` |
 | VecDeque 容量 | 任意容量，不强制 2 的幂 | 只能基于性能/空间基准变更；不得改变错误原子性 |
 | LinkedList 跨链表操作 | [RFC 0008](RFC-0008-allocation-domain.md) 已定义并实现同域转接 | 异域逐项重建与失败语义另议 |
-| B-tree 批量 API | v1 不提供 `try_extend`、`append`、`split_off`、entry、批量建树、可变范围或持有型迭代器 | 单独 RFC 定义 iterator 所有权、失败恢复及新增分配保证 |
+| B-tree 批量 API | 两树已有 Entry、可变范围与持有型迭代器 | 有序建树、拆分与合并独立定义，不改变逐项恢复协议 |
 | Arc 原子目标 | 仅 `target_has_atomic = "ptr"` | 扩展目标前须验证原子计数、工具链 cfg 和并发模型 |
 | 共享指针 Clone | `panic-api` 提供 `Clone`、`downgrade`、`upgrade`；溢出 panic | 不得改变默认 fallible API 或计数不回绕保证 |
 | B-tree fanout | v1 固定 `t = 8` | 调整须基于目标基准并由独立 RFC 决定新策略/API |
 
-范围之外的功能延期不构成未决事项：`try_write_fmt`、跨链表拼接、B-tree 批量 API、窄原子目标的 `Arc`、不同 B-tree fanout 均不属于本 RFC 的 v1 承诺。
+以上保留 M2 v1 历史边界。后续扩展以 §§6–12 及 RFC 0008 为准：严格有序批建、拆分与合并、同域链表转接、可恢复格式化和弱自引用均已定义。更窄原子目标的 `Arc`、跨域裸节点移接和可选树 fanout 不在本次范围。
 
 ## 18. 参考
 

@@ -69,6 +69,7 @@ fn example(a: &dyn Release) {
 | `try_append(src)` | 整表移至末尾 | O(1) |
 | `try_splice(at, src)` | 整表移至间隙 | O(1 + min(at, n−at)) |
 | `try_splice_range(at, src, start..end)` | 移动一段，保留其余节点 | 再加 O(min(start, m−start) + min(end, m−end)) |
+| `CursorMut::try_splice(src)` | 整表移至游标间隙，游标停在移入段右侧 | 已定位后 O(1)，不重新查找 |
 
 **预检**：先验证目标（`DestinationOutOfBounds`），再验证源区间（`InvalidSourceRange`）。合法空区间直接成功，不要求根相同。非空则检查长度相加（`CapacityOverflow`）、完整 `AllocRequest` 相等（`RequestMismatch`）、真实句柄同域（`DomainUnproven`），即使目标为空也不能例外。仅预检层接受长度和请求参数，不含任何节点指针。错误时不读写节点、不触碰分配器、锁、额度或统计。
 
@@ -77,3 +78,11 @@ fn example(a: &dyn Release) {
 **提交**：消费计划，依次连接 P–Q、U–F、L–V，再写两份长度；缺左边更新 head，缺右边更新 tail。单节点 F=L 时写其不同字段。首写之后无可失败检查、分配、释放、用户回调、析构、索引或未检查的长度运算。每条内部边未变，边界互逆，空表两端均为空；原表不再遍历移走的节点。C3 保证活块互不重叠。C5 下接收表继续借用同一根，因此可在源表复用或先销毁后按原请求释放。提交为 O(1) 时间、O(1) 额外空间。
 
 转接不析构 T。后续清理先摘节点再由 `NodeReleaseGuard` 释放。显式 `clear` 遇单个析构 panic，已摘节点不重试，余链有效；整表 Drop unwind 时剩余资源可能泄漏，不承诺双重 panic 回滚。树节点、哈希桶、RawBuffer 仍须独立证明布局、排序/哈希、初始化及所有权；本 RFC 不给这些结构开放转接。
+
+### 4.1 独占间隙游标
+
+`cursor_front_mut()` 和 `cursor_back_mut()` 分别定位到首节点之前和尾节点之后，空表两者相同。`cursor_at_mut(at)` 从较近端定位，允许 `at == len`，越界返回 `None`。`CursorMut` 独占借用链表，只保存相邻链接和左侧节点数 `index()`，不拥有节点或跨操作的同域凭证。忘记游标不影响链表完整性。
+
+普通编辑只需 `A: Release`。每次 `move_next` 或 `move_prev` 越过一个节点，到端点返回 false，不环绕。`peek_next`、`peek_prev` 及相应的 `_mut` 只借用本次重借用期，不允许持有元素引用同时移动或拆链。`try_insert` 成功后游标位于新节点右侧，失败按 `PushError<T>` 返还元素且不改变位置。`remove_next` 和 `remove_prev` 先摘链，再移出元素并按精确请求释放节点；只有删除左邻才使索引减一。定位后的上述操作均只需常数次链接读写，不含分配器自身成本。
+
+整链转接仍须两端均为 `DomainMember`。每次按 §4 对真实字段和整个源范围重新预检；合法空源即使异域也直接成功，其他错误保留两表和原游标。成功时以缓存的间隙为 U | V、源表首尾为 F 与 L，复用同一提交协议，游标变为 L | V。源表可立即复用或销毁。此能力仅限链表节点，不授予树、哈希表或 Vec 通用裸块转接权。

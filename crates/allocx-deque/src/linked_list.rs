@@ -17,9 +17,18 @@ use allocx_core::{
 use {
     allocx_arena::{Arena, Bump},
     allocx_buffer::BufferSource,
-    allocx_core::Domain,
-    allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig, TracingAllocator},
-    std::{mem::MaybeUninit, vec, vec::Vec},
+    allocx_core::{AllocError, Domain},
+    allocx_testkit::{
+        FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig, TracingAllocator,
+    },
+    std::{
+        cell::Cell,
+        mem::{ManuallyDrop, MaybeUninit},
+        num::NonZeroUsize,
+        panic::{AssertUnwindSafe, catch_unwind},
+        vec,
+        vec::Vec,
+    },
 };
 
 struct Node<T> {
@@ -101,6 +110,30 @@ pub struct LinkedList<T, A: Release> {
     head: Option<NonNull<Node<T>>>,
     tail: Option<NonNull<Node<T>>>,
     len: usize,
+}
+
+/// An exclusive editing position between nodes of a [`LinkedList`].
+///
+/// The index counts nodes to the left. Neither end wraps. Moving, editing,
+/// or splicing a whole source list requires only constant link work once
+/// positioned. The cursor never owns nodes, so forgetting it is harmless.
+///
+/// Peeks borrow the cursor, not the entire lifetime of the list:
+///
+/// ```compile_fail,E0499
+/// use allocx_core::Release;
+/// use allocx_deque::LinkedList;
+/// fn invalid<A: Release>(list: &mut LinkedList<u8, A>) {
+///     let mut cursor = list.cursor_front_mut();
+///     let value = cursor.peek_next_mut().expect("a node");
+///     cursor.move_next();
+///     *value = 1;
+/// }
+/// ```
+pub struct CursorMut<'a, T, A: Release> {
+    list: &'a mut LinkedList<T, A>,
+    gap: Gap<T>,
+    index: usize,
 }
 
 /// A double-ended shared iterator over a linked list.
@@ -323,21 +356,6 @@ impl<T, A: DomainMember> LinkedList<T, A> {
         self.splice_counted(at, src, range, &mut LinkAccess::default())
     }
 
-    fn split(&mut self) -> (Header<'_, A>, Ends<'_, T>) {
-        (
-            Header {
-                allocator: &self.allocator,
-                request: self.request,
-                len: self.len,
-            },
-            Ends {
-                head: &mut self.head,
-                tail: &mut self.tail,
-                len: &mut self.len,
-            },
-        )
-    }
-
     fn splice_counted<B: DomainMember>(
         &mut self,
         at: usize,
@@ -461,74 +479,60 @@ impl<T, A: Release> LinkedList<T, A> {
         &self.allocator
     }
 
+    fn split(&mut self) -> (Header<'_, A>, Ends<'_, T>) {
+        (
+            Header {
+                allocator: &self.allocator,
+                request: self.request,
+                len: self.len,
+            },
+            Ends {
+                head: &mut self.head,
+                tail: &mut self.tail,
+                len: &mut self.len,
+            },
+        )
+    }
+
+    /// Positions a cursor before the first element in constant time.
+    pub fn cursor_front_mut(&mut self) -> CursorMut<'_, T, A> {
+        CursorMut::at(self, 0)
+    }
+
+    /// Positions a cursor after the last element in constant time.
+    pub fn cursor_back_mut(&mut self) -> CursorMut<'_, T, A> {
+        let len = self.len;
+        CursorMut::at(self, len)
+    }
+
+    /// Positions a cursor before element `at`, or at the end if `at == len`.
+    ///
+    /// Returns `None` for `at > len`; otherwise walks from the nearer end.
+    pub fn cursor_at_mut(&mut self, at: usize) -> Option<CursorMut<'_, T, A>> {
+        if at > self.len {
+            return None;
+        }
+        Some(CursorMut::at(self, at))
+    }
+
     /// Allocates and links a new node at the front, returning the value on failure.
     pub fn try_push_front(&mut self, value: T) -> Result<(), PushError<T>> {
-        self.try_push(value, true)
+        self.cursor_front_mut().try_insert(value)
     }
 
     /// Allocates and links a new node at the back, returning the value on failure.
     pub fn try_push_back(&mut self, value: T) -> Result<(), PushError<T>> {
-        self.try_push(value, false)
-    }
-
-    fn try_push(&mut self, value: T, at_front: bool) -> Result<(), PushError<T>> {
-        let Some(new_len) = self.len.checked_add(1) else {
-            return Err(PushError::new(ReserveError::CapacityOverflow, value));
-        };
-        let allocation = match BlockGuard::try_new(&self.allocator, self.request) {
-            Ok(allocation) => allocation,
-            Err(error) => return Err(PushError::new(ReserveError::Alloc(error), value)),
-        };
-        let node = allocation.pointer().cast::<Node<T>>();
-        let prev = if at_front { None } else { self.tail };
-        let next = if at_front { self.head } else { None };
-        // SAFETY: BlockGuard owns an aligned block for exactly Node<T>, and this write initializes
-        // every field before the allocation is linked into the list (C1–C3, C7, C11).
-        unsafe { node.as_ptr().write(Node { prev, next, value }) };
-        let _allocation_owner = allocation.into_raw_parts();
-        if at_front {
-            if let Some(old_head) = self.head {
-                // SAFETY: The old head remains uniquely owned by this list and its previous link
-                // is updated before the new node becomes the list head (C2–C3, C7).
-                unsafe { (*old_head.as_ptr()).prev = Some(node) };
-            } else {
-                self.tail = Some(node);
-            }
-            self.head = Some(node);
-        } else {
-            if let Some(old_tail) = self.tail {
-                // SAFETY: The old tail remains uniquely owned by this list and its next link is
-                // updated before the new node becomes the list tail (C2–C3, C7).
-                unsafe { (*old_tail.as_ptr()).next = Some(node) };
-            } else {
-                self.head = Some(node);
-            }
-            self.tail = Some(node);
-        }
-        self.len = new_len;
-        Ok(())
+        self.cursor_back_mut().try_insert(value)
     }
 
     /// Removes and returns the front value, if present.
     pub fn pop_front(&mut self) -> Option<T> {
-        let node = self.detach_front()?;
-        let guard = NodeReleaseGuard::new(&self.allocator, node, self.request);
-        // SAFETY: The detached node contains one initialized value, and reading it transfers its
-        // ownership to the caller before the exact node allocation is released (C2–C3, C7, C11).
-        let value = unsafe { read(&raw const (*node.as_ptr()).value) };
-        drop(guard);
-        Some(value)
+        self.cursor_front_mut().remove_next()
     }
 
     /// Removes and returns the back value, if present.
     pub fn pop_back(&mut self) -> Option<T> {
-        let node = self.detach_back()?;
-        let guard = NodeReleaseGuard::new(&self.allocator, node, self.request);
-        // SAFETY: The detached node contains one initialized value, and reading it transfers its
-        // ownership to the caller before the exact node allocation is released (C2–C3, C7, C11).
-        let value = unsafe { read(&raw const (*node.as_ptr()).value) };
-        drop(guard);
-        Some(value)
+        self.cursor_back_mut().remove_prev()
     }
 
     /// Returns a shared reference to the front value.
@@ -611,39 +615,9 @@ impl<T, A: Release> LinkedList<T, A> {
 
     /// Drops all values while leaving the list empty and reusable.
     pub fn clear(&mut self) {
-        while let Some(node) = self.detach_back() {
+        while let Some(node) = self.cursor_back_mut().detach_prev() {
             self.drop_detached_node(node);
         }
-    }
-
-    fn detach_front(&mut self) -> Option<NonNull<Node<T>>> {
-        let node = self.head?;
-        // SAFETY: The head is a live node exclusively owned through this mutable list borrow.
-        let next = unsafe { read(&raw const (*node.as_ptr()).next) };
-        self.head = next;
-        if let Some(next) = next {
-            // SAFETY: `next` remains list-owned and now has no predecessor after detachment.
-            unsafe { (*next.as_ptr()).prev = None };
-        } else {
-            self.tail = None;
-        }
-        self.len -= 1;
-        Some(node)
-    }
-
-    fn detach_back(&mut self) -> Option<NonNull<Node<T>>> {
-        let node = self.tail?;
-        // SAFETY: The tail is a live node exclusively owned through this mutable list borrow.
-        let prev = unsafe { read(&raw const (*node.as_ptr()).prev) };
-        self.tail = prev;
-        if let Some(prev) = prev {
-            // SAFETY: `prev` remains list-owned and now has no successor after detachment.
-            unsafe { (*prev.as_ptr()).next = None };
-        } else {
-            self.head = None;
-        }
-        self.len -= 1;
-        Some(node)
     }
 
     fn drop_detached_node(&self, node: NonNull<Node<T>>) {
@@ -652,6 +626,220 @@ impl<T, A: Release> LinkedList<T, A> {
         // link owns the node now, and this is its sole initialized payload (C3, C5–C7, C11).
         unsafe { drop_in_place(&raw mut (*node.as_ptr()).value) };
         drop(guard);
+    }
+}
+
+impl<'a, T, A: Release> CursorMut<'a, T, A> {
+    fn at(list: &'a mut LinkedList<T, A>, index: usize) -> Self {
+        let (_, ends) = list.split();
+        let gap = ends.gap(index, &mut LinkAccess::default());
+        Self { list, gap, index }
+    }
+
+    /// Returns the number of elements before the gap.
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Steps over the element to the right, returning false at the end.
+    pub fn move_next(&mut self) -> bool {
+        let Some(node) = self.gap.right else {
+            return false;
+        };
+        self.gap.left = Some(node);
+        // SAFETY: The exclusive list borrow keeps the right neighbor and its
+        // initialized links live. No peek borrow can survive this step (C3, C7).
+        self.gap.right = unsafe { (*node.as_ptr()).next };
+        self.index += 1;
+        true
+    }
+
+    /// Steps over the element to the left, returning false at the beginning.
+    pub fn move_prev(&mut self) -> bool {
+        let Some(node) = self.gap.left else {
+            return false;
+        };
+        self.gap.right = Some(node);
+        // SAFETY: The exclusively borrowed left node is still live and linked.
+        self.gap.left = unsafe { (*node.as_ptr()).prev };
+        self.index -= 1;
+        true
+    }
+
+    /// Borrows the element after the gap without moving.
+    pub fn peek_next(&self) -> Option<&T> {
+        let node = self.gap.right?;
+        // SAFETY: A cursor reborrow keeps the initialized right neighbor linked.
+        Some(unsafe { &(*node.as_ptr()).value })
+    }
+
+    /// Borrows the element before the gap without moving.
+    pub fn peek_prev(&self) -> Option<&T> {
+        let node = self.gap.left?;
+        // SAFETY: A cursor reborrow keeps the initialized left neighbor linked.
+        Some(unsafe { &(*node.as_ptr()).value })
+    }
+
+    /// Mutably borrows the element after the gap without moving.
+    pub fn peek_next_mut(&mut self) -> Option<&mut T> {
+        let node = self.gap.right?;
+        // SAFETY: This reborrow excludes any other access to the cursor or
+        // its list while the initialized payload is borrowed (C2, C3, C7).
+        Some(unsafe { &mut (*node.as_ptr()).value })
+    }
+
+    /// Mutably borrows the element before the gap without moving.
+    pub fn peek_prev_mut(&mut self) -> Option<&mut T> {
+        let node = self.gap.left?;
+        // SAFETY: The exclusive reborrow covers this live payload and prevents
+        // movement, unlinking, or another borrow until the reference expires.
+        Some(unsafe { &mut (*node.as_ptr()).value })
+    }
+
+    /// Inserts a node and leaves the cursor to its right. On failure the value
+    /// is returned with the error and the list and position are unchanged.
+    pub fn try_insert(&mut self, value: T) -> Result<(), PushError<T>> {
+        let Some(new_len) = self.list.len.checked_add(1) else {
+            return Err(PushError::new(ReserveError::CapacityOverflow, value));
+        };
+        let new_index = self.index + 1; // index <= old len
+        let allocation = match BlockGuard::try_new(&self.list.allocator, self.list.request) {
+            Ok(allocation) => allocation,
+            Err(error) => return Err(PushError::new(ReserveError::Alloc(error), value)),
+        };
+        let node = allocation.pointer().cast::<Node<T>>();
+        let prev = self.gap.left;
+        let next = self.gap.right;
+        // SAFETY: The guard owns a disjoint block aligned for exactly Node<T>.
+        // Initialize all fields before making either boundary point at the
+        // new node. From here to publication no callback can run (C1–C3, C7).
+        unsafe { node.as_ptr().write(Node { prev, next, value }) };
+        let _allocation_owner = allocation.into_raw_parts();
+        if let Some(left) = prev {
+            // SAFETY: The left boundary is live and exclusively borrowed.
+            unsafe { (*left.as_ptr()).next = Some(node) };
+        } else {
+            self.list.head = Some(node);
+        }
+        if let Some(right) = next {
+            // SAFETY: The distinct right boundary is also exclusively borrowed.
+            unsafe { (*right.as_ptr()).prev = Some(node) };
+        } else {
+            self.list.tail = Some(node);
+        }
+        self.list.len = new_len;
+        self.gap.left = Some(node);
+        self.index = new_index;
+        Ok(())
+    }
+
+    /// Removes the element after the gap. The index stays unchanged.
+    pub fn remove_next(&mut self) -> Option<T> {
+        let node = self.gap.right?;
+        // SAFETY: The gap follows live reciprocal links of an exclusively
+        // borrowed list. The removed payload has no outstanding peek borrow.
+        self.gap.right = unsafe { (*node.as_ptr()).next };
+        self.close_gap();
+        Some(self.take_detached(node))
+    }
+
+    /// Removes the element before the gap and decrements the index on success.
+    pub fn remove_prev(&mut self) -> Option<T> {
+        let node = self.detach_prev()?;
+        Some(self.take_detached(node))
+    }
+
+    fn detach_prev(&mut self) -> Link<T> {
+        let node = self.gap.left?;
+        // SAFETY: The left node is still initialized and exclusively owned.
+        self.gap.left = unsafe { (*node.as_ptr()).prev };
+        self.index -= 1;
+        self.close_gap();
+        Some(node)
+    }
+
+    fn close_gap(&mut self) {
+        let (_, mut ends) = self.list.split();
+        *ends.len -= 1;
+        // SAFETY: The gap spans exactly one removed node; these are its
+        // distinct, exclusively owned neighbors, or the matching list ends.
+        unsafe {
+            LinkAccess::default().connect(
+                &mut ends,
+                Gap {
+                    left: self.gap.left,
+                    right: self.gap.right,
+                },
+            );
+        }
+    }
+
+    fn take_detached(&self, node: NonNull<Node<T>>) -> T {
+        let guard = NodeReleaseGuard::new(&self.list.allocator, node, self.list.request);
+        // SAFETY: The detached node's payload is initialized and no longer
+        // reachable. Move it out exactly once before guard releases its
+        // allocation using the original domain and request (C3, C5–C7).
+        let value = unsafe { read(&raw const (*node.as_ptr()).value) };
+        drop(guard);
+        value
+    }
+}
+
+impl<T, A: DomainMember> CursorMut<'_, T, A> {
+    /// Transfers all nodes from `src` into this gap and moves the cursor
+    /// past them. An empty source always succeeds. Otherwise both handles
+    /// must share one allocation domain, as in [`LinkedList::try_append`].
+    /// No traversal, allocation, value movement or destruction occurs.
+    /// An error leaves both lists and the cursor unchanged.
+    ///
+    /// ```compile_fail,E0499
+    /// use allocx_core::DomainMember;
+    /// use allocx_deque::LinkedList;
+    /// fn invalid<A: DomainMember>(list: &mut LinkedList<u8, A>) {
+    ///     let mut cursor = list.cursor_back_mut();
+    ///     cursor.try_splice(list).expect("cannot splice a list into itself");
+    /// }
+    /// ```
+    pub fn try_splice<B: DomainMember>(
+        &mut self,
+        src: &mut LinkedList<T, B>,
+    ) -> Result<(), TransferError> {
+        self.splice_counted(src, &mut LinkAccess::default())
+    }
+
+    fn splice_counted<B: DomainMember>(
+        &mut self,
+        src: &mut LinkedList<T, B>,
+        links: &mut LinkAccess,
+    ) -> Result<(), TransferError> {
+        let count = src.len;
+        let (dst_header, dst) = self.list.split();
+        let (src_header, src) = src.split();
+        let Some(checked) = dst_header.check(self.index, src_header, &(0..count))? else {
+            return Ok(());
+        };
+        let new_index = self.index + count; // <= checked.dst_len
+        let first = src.head.expect("checked nonempty source");
+        let last = src.tail.expect("checked nonempty source");
+        Transfer {
+            checked,
+            src,
+            dst,
+            close: Gap {
+                left: None,
+                right: None,
+            },
+            insert: Gap {
+                left: self.gap.left,
+                right: self.gap.right,
+            },
+            first,
+            last,
+        }
+        .commit(links);
+        self.gap.left = Some(last);
+        self.index = new_index;
+        Ok(())
     }
 }
 
@@ -954,6 +1142,17 @@ fn whole_list_work_is_constant_and_only_interior_gap_traversal_scales() {
         assert_eq!((append.reads, append.writes), (0, 3));
         src.try_splice_range(0, &mut dst, len..2 * len)
             .expect("restore");
+        let mut cached = LinkAccess::default();
+        let at = len / 2;
+        let mut cursor = dst.cursor_at_mut(at).expect("valid gap");
+        cursor
+            .splice_counted(&mut src, &mut cached)
+            .expect("cached gap");
+        assert_eq!(cursor.index(), at + len);
+        assert_eq!(cached.reads, 0);
+        assert_eq!(cached.writes, if len == 1 { 3 } else { 4 });
+        src.try_splice_range(0, &mut dst, at..at + len)
+            .expect("restore");
         let mut middle = LinkAccess::default();
         dst.splice_counted(len / 2, &mut src, 0..len, &mut middle)
             .expect("middle");
@@ -965,4 +1164,190 @@ fn whole_list_work_is_constant_and_only_interior_gap_traversal_scales() {
         drop(src);
         assert_eq!(arena.live_blocks(), 0);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn seeded_gap_edits_preserve_neighbors_addresses_and_reciprocal_links() {
+    let model = fixture();
+    let root = Domain::new(&model);
+    let mut list = LinkedList::new_in(root.handle());
+    assert!(list.cursor_at_mut(1).is_none());
+    let mut cursor = list.cursor_front_mut();
+    assert!(!cursor.move_prev());
+    assert!(!cursor.move_next());
+    assert_eq!(cursor.remove_next(), None);
+    assert_eq!(cursor.remove_prev(), None);
+    let mut expected = Vec::new();
+    let mut at = 0_usize;
+    let mut seed = 0x2345_9876_a321_bcef_u64;
+    let mut sample = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed as usize
+    };
+    for id in 0..if cfg!(miri) { 96 } else { 4096 } {
+        match sample() % 9 {
+            0 => {
+                assert_eq!(cursor.move_prev(), at > 0);
+                at = at.saturating_sub(1);
+            }
+            1 => {
+                assert_eq!(cursor.move_next(), at < expected.len());
+                if at < expected.len() {
+                    at += 1;
+                }
+            }
+            2 if expected.len() < 16 => {
+                cursor.try_insert(id).expect("insert");
+                expected.insert(at, (cursor.gap.left.expect("just inserted"), id));
+                at += 1;
+            }
+            3 => {
+                let value = (at < expected.len()).then(|| expected.remove(at).1);
+                assert_eq!(cursor.remove_next(), value);
+            }
+            4 => {
+                let value = at.checked_sub(1).map(|i| expected.remove(i).1);
+                assert_eq!(cursor.remove_prev(), value);
+                at = at.saturating_sub(1);
+            }
+            5 => {
+                if let Some(value) = cursor.peek_next_mut() {
+                    *value = id;
+                    expected[at].1 = id;
+                }
+            }
+            6 => {
+                if let Some(value) = cursor.peek_prev_mut() {
+                    *value = id;
+                    expected[at - 1].1 = id;
+                }
+            }
+            7 if expected.len() <= 14 => {
+                let handle = root.handle();
+                let mut src = LinkedList::new_in(&handle);
+                let count = sample() % 3;
+                for n in 0..count {
+                    src.try_push_back(id + n).expect("source");
+                }
+                expected.splice(at..at, snapshot(&src));
+                cursor.try_splice(&mut src).expect("same root");
+                assert!(src.is_empty());
+                at += count;
+            }
+            _ => {
+                // Suppress destruction, as with mem::forget. No fixup or
+                // pending ownership may depend on the old cursor's lifetime.
+                let _ = ManuallyDrop::new(cursor);
+                at = sample() % (expected.len() + 1);
+                cursor = list.cursor_at_mut(at).expect("valid gap");
+            }
+        }
+        assert_eq!(cursor.index(), at);
+        assert_eq!(cursor.peek_next(), expected.get(at).map(|e| &e.1));
+        assert_eq!(cursor.peek_prev(), expected[..at].last().map(|e| &e.1));
+        assert_eq!(snapshot(cursor.list), expected);
+        assert!(
+            cursor
+                .list
+                .iter()
+                .rev()
+                .copied()
+                .eq(expected.iter().rev().map(|e| e.1))
+        );
+    }
+    let _ = ManuallyDrop::new(cursor);
+    assert!(list.cursor_at_mut(usize::MAX).is_none());
+    assert_eq!(list.cursor_back_mut().index(), expected.len());
+    drop(list);
+    assert_eq!(model.inspect_stats().live_blocks(), Some(0));
+}
+
+#[cfg(test)]
+#[test]
+fn failed_and_empty_transfers_do_not_disturb_a_cached_gap_or_touch_links() {
+    let trace = TracingAllocator::new(fixture(), 16).expect("trace");
+    let root = Domain::new(&trace);
+    let other = Domain::new(&trace);
+    let mut dst = LinkedList::new_in(root.handle());
+    dst.try_push_back(1).expect("left");
+    dst.try_push_back(3).expect("right");
+    let mut src = LinkedList::new_in(other.handle());
+    let mut links = LinkAccess::default();
+    let original = snapshot(&dst);
+    let mut cursor = dst.cursor_at_mut(1).expect("middle");
+    cursor.splice_counted(&mut src, &mut links).expect("empty");
+    src.try_push_back(2).expect("source");
+    let source = snapshot(&src);
+    let before = trace.try_snapshot().expect("trace");
+    assert_eq!(
+        cursor.splice_counted(&mut src, &mut links),
+        Err(TransferError::DomainUnproven)
+    );
+    assert_eq!(cursor.index(), 1);
+    assert_eq!(cursor.peek_prev(), Some(&1));
+    assert_eq!(cursor.peek_next(), Some(&3));
+    assert_eq!(snapshot(cursor.list), original);
+    assert_eq!(snapshot(&src), source);
+    assert_eq!((links.reads, links.writes), (0, 0));
+    assert_eq!(trace.try_snapshot().expect("trace"), before);
+    let mut same = LinkedList::new_in(root.handle());
+    same.try_push_back(2).expect("same domain");
+    cursor.try_splice(&mut same).expect("singleton transfer");
+    drop(same);
+    assert_eq!(cursor.index(), 2);
+    assert_eq!(cursor.remove_prev(), Some(2));
+    assert_eq!(cursor.index(), 1);
+    assert_eq!(snapshot(cursor.list), original);
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct Owned<'a> {
+    id: usize,
+    dropped: &'a Cell<usize>,
+}
+
+#[cfg(test)]
+impl Drop for Owned<'_> {
+    fn drop(&mut self) {
+        self.dropped.set(self.dropped.get() + 1);
+        assert_ne!(self.id, 2, "selected destructor");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn nonmember_edits_return_rejected_values_and_detach_before_drop() {
+    let model = fixture();
+    let allocator = FaultInjectingAllocator::new(&model, NonZeroUsize::new(2));
+    let dropped = Cell::new(0);
+    let mut list = LinkedList::new_in(&allocator);
+    let mut cursor = list.cursor_back_mut();
+    let value = |id| Owned {
+        id,
+        dropped: &dropped,
+    };
+    cursor.try_insert(value(1)).expect("first");
+    let error = cursor.try_insert(value(2)).expect_err("injected");
+    assert_eq!(error.error(), ReserveError::Alloc(AllocError::exhausted()));
+    assert_eq!(cursor.index(), 1);
+    assert_eq!(cursor.peek_prev().map(|v| v.id), Some(1));
+    assert!(cursor.peek_next().is_none());
+    let failed = error.into_value();
+    assert_eq!(failed.id, 2);
+    cursor.try_insert(failed).expect("retry");
+    assert!(cursor.move_prev());
+    let removed = cursor.remove_next().expect("detach");
+    assert_eq!(dropped.get(), 0);
+    assert_eq!(model.inspect_stats().live_blocks(), Some(1));
+    assert!(catch_unwind(AssertUnwindSafe(|| drop(removed))).is_err());
+    assert_eq!(cursor.index(), 1);
+    assert_eq!(cursor.remove_prev().map(|v| v.id), Some(1));
+    assert_eq!(cursor.index(), 0);
+    assert_eq!(dropped.get(), 2);
+    assert_eq!(model.inspect_stats().live_blocks(), Some(0));
+    assert!(list.is_empty());
 }

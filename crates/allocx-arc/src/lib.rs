@@ -9,8 +9,9 @@ extern crate std;
 
 use core::{
     alloc::Layout,
+    fmt,
     marker::PhantomData,
-    mem::{ManuallyDrop, MaybeUninit},
+    mem::{self, ManuallyDrop, MaybeUninit},
     ops::Deref,
     ptr::{self, NonNull},
 };
@@ -23,10 +24,14 @@ pub use allocx_core::{
 };
 
 #[cfg(not(test))]
-use core::sync::atomic::{AtomicUsize, Ordering, fence};
+use core::{
+    hint::spin_loop,
+    sync::atomic::{AtomicUsize, Ordering, fence},
+};
 
 #[cfg(test)]
 use loom::{
+    hint::spin_loop,
     model as loom_model,
     sync::{
         Arc as LoomArc,
@@ -37,6 +42,33 @@ use loom::{
 
 #[cfg(test)]
 use std::{assert, assert_eq};
+
+/// A weak self-reference could not be constructed.
+pub enum CyclicError<F, A, E> {
+    /// Allocation failed before invoking the initializer. Both inputs are recoverable.
+    Allocate(SharedAllocError<F, A>),
+    /// The initializer returned an error. Any escaped weak handles keep the block alive.
+    Init(E),
+}
+
+// Initializers are normally closures, so do not require them to implement Debug.
+impl<F, A, E: fmt::Debug> fmt::Debug for CyclicError<F, A, E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Allocate(error) => f.debug_tuple("Allocate").field(&error.error()).finish(),
+            Self::Init(error) => f.debug_tuple("Init").field(error).finish(),
+        }
+    }
+}
+
+/// Failure before a copy-on-write operation could replace the current owner.
+#[derive(Debug, Eq, PartialEq)]
+pub enum MakeMutError<E> {
+    /// Reserving a new control block failed.
+    Reserve(ReserveError),
+    /// A shared payload could not be copied.
+    Payload(E),
+}
 
 struct ControlBlock<T, A> {
     strong: AtomicUsize,
@@ -81,6 +113,55 @@ unsafe fn weak_counter<'a, T, A>(pointer: NonNull<ControlBlock<T, A>>) -> &'a At
     unsafe { &*ptr::addr_of!((*pointer.as_ptr()).weak) }
 }
 
+// The only token entitled to initialize a payload and publish its first strong count.
+// Its ordinary Weak destructor rolls back on either initializer error or unwind.
+struct Pending<T, A: Release>(Weak<T, A>);
+
+impl<T, A: Release> Pending<T, A> {
+    fn reserve(allocator: A) -> Result<Self, (ReserveError, A)> {
+        let Ok(request) = AllocRequest::try_new(Layout::new::<ControlBlock<T, A>>()) else {
+            return Err((ReserveError::CapacityOverflow, allocator));
+        };
+        let allocation = match allocator.try_allocate(request) {
+            Ok(allocation) => allocation,
+            Err(error) => return Err((ReserveError::Alloc(error), allocator)),
+        };
+        let pointer = allocation.cast::<ControlBlock<T, A>>();
+        let control = ControlBlock {
+            strong: AtomicUsize::new(0),
+            weak: AtomicUsize::new(1),
+            request,
+            allocator: ManuallyDrop::new(allocator),
+            payload: MaybeUninit::uninit(),
+        };
+        // SAFETY: The unique block has the exact control layout. No handle has escaped yet.
+        unsafe { pointer.as_ptr().write(control) };
+        Ok(Self(Weak {
+            pointer,
+            marker: PhantomData,
+        }))
+    }
+
+    fn publish(self, value: T) -> Arc<T, A> {
+        // Convert the constructor's weak ticket into the implicit one without changing
+        // its count. Other weak handles can touch only the counters until publication.
+        let pointer = ManuallyDrop::new(self.0).pointer;
+        // SAFETY: Pending owns the uninitialized slot exclusively. Only this token can
+        // perform 0 -> 1; ordinary upgrades require a nonzero strong count.
+        unsafe {
+            ptr::addr_of_mut!((*pointer.as_ptr()).payload)
+                .cast::<T>()
+                .write(value);
+            // Release pairs with the Acquire upgrade CAS, including via later RMWs.
+            strong_counter(pointer).store(1, Ordering::Release);
+        }
+        Arc {
+            pointer,
+            marker: PhantomData,
+        }
+    }
+}
+
 impl<T, A: Release> TryNewIn<T, A> for Arc<T, A> {
     fn try_new_in(value: T, allocator: A) -> Result<Self, SharedAllocError<T, A>> {
         Self::try_new_in(value, allocator)
@@ -122,41 +203,129 @@ impl<T, A: Release> TryUpgrade for Weak<T, A> {
 impl<T, A: Release> Arc<T, A> {
     /// Allocates one control block and moves `value` into it.
     pub fn try_new_in(value: T, allocator: A) -> Result<Self, SharedAllocError<T, A>> {
-        let request = match AllocRequest::try_new(Layout::new::<ControlBlock<T, A>>()) {
-            Ok(request) => request,
-            Err(_) => {
-                return Err(SharedAllocError::new(
-                    ReserveError::CapacityOverflow,
-                    value,
-                    allocator,
-                ));
+        match Pending::reserve(allocator) {
+            Ok(pending) => Ok(pending.publish(value)),
+            Err((error, allocator)) => Err(SharedAllocError::new(error, value, allocator)),
+        }
+    }
+
+    /// Builds a payload that may store a weak reference to itself.
+    ///
+    /// The borrowed construction ticket counts as an explicit weak owner during
+    /// `init`. Upgrades return `Ok(None)` until successful initialization converts
+    /// it into the implicit ticket. This does not collect cycles of strong owners.
+    ///
+    /// Allocation failure returns the uncalled initializer and allocator. If `init`
+    /// fails or panics, escaped weak handles (even in the error) permanently fail to
+    /// upgrade and keep the allocator alive until the last such handle is dropped.
+    pub fn try_new_cyclic_in<F, E>(init: F, allocator: A) -> Result<Self, CyclicError<F, A, E>>
+    where
+        F: FnOnce(&Weak<T, A>) -> Result<T, E>,
+    {
+        let pending = match Pending::reserve(allocator) {
+            Ok(pending) => pending,
+            Err((error, allocator)) => {
+                return Err(CyclicError::Allocate(SharedAllocError::new(
+                    error, init, allocator,
+                )));
             }
         };
-        let allocation = match allocator.try_allocate(request) {
-            Ok(allocation) => allocation,
-            Err(error) => {
-                return Err(SharedAllocError::new(
-                    ReserveError::Alloc(error),
-                    value,
-                    allocator,
-                ));
-            }
-        };
-        let pointer = allocation.cast::<ControlBlock<T, A>>();
-        let control = ControlBlock {
-            strong: AtomicUsize::new(1),
-            weak: AtomicUsize::new(1),
-            request,
-            allocator: ManuallyDrop::new(allocator),
-            payload: MaybeUninit::new(value),
-        };
-        // SAFETY: `try_allocate` returned a unique block with this exact layout and alignment;
-        // writing the complete control block initializes its allocator, counters, and payload.
-        unsafe { pointer.as_ptr().write(control) };
-        Ok(Self {
-            pointer,
-            marker: PhantomData,
+        let value = init(&pending.0).map_err(CyclicError::Init)?;
+        Ok(pending.publish(value))
+    }
+
+    /// Makes the payload exclusive, using `allocator` only if separation is needed.
+    ///
+    /// A unique owner with no weak handles keeps its block. Otherwise this reserves
+    /// a fresh block, moving the payload if it can claim the last strong count or
+    /// calling [`TryClone::try_clone`] on the payload if still shared. Existing weak
+    /// handles (including those inside the payload) always refer to the old block.
+    ///
+    /// The supplied handle is consumed and dropped if unused or on failure.
+    /// Allocation or cloning failure leaves `this` pointing to its original block.
+    pub fn try_make_mut_in(this: &mut Self, allocator: A) -> Result<&mut T, MakeMutError<T::Error>>
+    where
+        T: TryClone,
+    {
+        Self::make_mut(this, |_| allocator)
+    }
+
+    /// Like [`Self::try_make_mut_in`], cloning the stored allocator handle only
+    /// if separation is needed. This shorthand requires `A: Sync` because other
+    /// owners could be cloning the same handle concurrently.
+    ///
+    /// ```compile_fail,E0277
+    /// use allocx_arc::Arc;
+    /// use allocx_core::{Release, TryClone};
+    /// fn send_alone_is_not_enough<T: TryClone, A: Release + Clone + Send>(owner: &mut Arc<T, A>) {
+    ///     let _ = Arc::try_make_mut(owner);
+    /// }
+    /// ```
+    pub fn try_make_mut(this: &mut Self) -> Result<&mut T, MakeMutError<T::Error>>
+    where
+        T: TryClone,
+        A: Clone + Sync,
+    {
+        Self::make_mut(this, |owner| {
+            // SAFETY: Our strong ticket keeps the allocator field initialized. Only
+            // this field is borrowed. Concurrent cloning is allowed by A: Sync.
+            let allocator = unsafe { &*ptr::addr_of!((*owner.pointer.as_ptr()).allocator) };
+            A::clone(allocator)
         })
+    }
+
+    fn make_mut(
+        this: &mut Self,
+        allocator: impl FnOnce(&Self) -> A,
+    ) -> Result<&mut T, MakeMutError<T::Error>>
+    where
+        T: TryClone,
+    {
+        if Self::is_unique(this) {
+            drop(allocator);
+        } else {
+            let pending = Pending::reserve(allocator(this))
+                .map_err(|(error, _)| MakeMutError::Reserve(error))?;
+            // SAFETY: Recheck strong ownership *after* all allocator callbacks.
+            // On success we immediately retire this handle without running its Drop.
+            if let Some(value) = unsafe { this.take_if_last() } {
+                let old = ManuallyDrop::new(mem::replace(this, pending.publish(value)));
+                // SAFETY: The payload moved. Consume its implicit ticket exactly once,
+                // only after installing the new owner in case the old allocator panics.
+                unsafe { release_weak(old.pointer) };
+            } else {
+                let value = T::try_clone(this.get()).map_err(MakeMutError::Payload)?;
+                // The old owner can become the last one during the callback.
+                drop(mem::replace(this, pending.publish(value)));
+            }
+        }
+        // SAFETY: Either the original block was exclusive, or the new one has
+        // never been shared. No weak handle can create another owner. Project
+        // only the initialized payload for the exclusive lifetime of this borrow.
+        unsafe { Ok(&mut *ptr::addr_of_mut!((*this.pointer.as_ptr()).payload).cast::<T>()) }
+    }
+
+    fn is_unique(this: &mut Self) -> bool {
+        // SAFETY: Our strong ticket pins both atomic fields, including while the
+        // implicit weak count is temporarily locked. Neither borrows the payload.
+        let (weak, strong) = unsafe { (weak_counter(this.pointer), strong_counter(this.pointer)) };
+        // A live strong always owns an implicit weak, so zero cannot be a real
+        // count here. Lock only if no explicit weak exists. Acquire observes
+        // previous weak releases, in particular any upgrades before those drops.
+        if weak
+            .compare_exchange(1, 0, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return false;
+        }
+        // No new downgrade can pass the lock. A remaining strong cloned from
+        // this handle predates the exclusive borrow; Acquire also synchronizes
+        // with other owners' final accesses before they released their tickets.
+        let unique = strong.load(Ordering::Acquire) == 1;
+        // Pair with acquiring downgrades so their owners cannot drop before
+        // the check above. No user code, allocation or unwind inside the lock.
+        weak.store(1, Ordering::Release);
+        unique
     }
 
     /// Returns a shared reference to the payload.
@@ -178,8 +347,8 @@ impl<T, A: Release> Arc<T, A> {
     pub fn weak_count(this: &Self) -> usize {
         // SAFETY: A live `Arc` keeps its control block allocated.
         let weak = unsafe { weak_counter(this.pointer).load(Ordering::Relaxed) };
-        let strong = unsafe { strong_counter(this.pointer).load(Ordering::Relaxed) };
-        if strong > 0 { weak - 1 } else { weak }
+        // A transient zero denotes exclusive inspection, with no explicit weak.
+        weak.saturating_sub(1)
     }
 
     /// Increments the strong count without cloning the payload or allocator.
@@ -203,6 +372,9 @@ impl<T, A: Release> Arc<T, A> {
     }
 
     /// Creates a weak handle without cloning the payload or allocator.
+    ///
+    /// May spin while another owner checks uniqueness. Do not interrupt an owner
+    /// performing that check with a downgrade on the same block.
     pub fn try_downgrade(&self) -> Result<Weak<T, A>, RefCountError> {
         <Self as TryDowngrade>::try_downgrade(self)
     }
@@ -210,12 +382,7 @@ impl<T, A: Release> Arc<T, A> {
     fn acquire_weak(&self) -> Result<Weak<T, A>, RefCountError> {
         // SAFETY: `self` owns a strong count, so the control block is live.
         let weak = unsafe { weak_counter(self.pointer) };
-        increment(
-            weak,
-            usize::MAX,
-            Ordering::Relaxed,
-            RefCountError::WeakCountOverflow,
-        )?;
+        increment_for_downgrade(weak, usize::MAX)?;
         Ok(Weak {
             pointer: self.pointer,
             marker: PhantomData,
@@ -224,23 +391,33 @@ impl<T, A: Release> Arc<T, A> {
 
     /// Takes the payload if this is the only strong owner, preserving this handle otherwise.
     pub fn try_unwrap(this: Self) -> Result<T, Self> {
-        let control_pointer = this.pointer.as_ptr();
-        let unwrapped = {
-            // SAFETY: `this` owns a strong count and keeps the block live for this compare-exchange.
-            let strong = unsafe { &(*control_pointer).strong };
-            strong
-                .compare_exchange(1, 0, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-        };
-        if !unwrapped {
+        // SAFETY: This consumes the owner. Success suppresses its ordinary Drop below.
+        let Some(value) = (unsafe { this.take_if_last() }) else {
             return Err(this);
-        }
+        };
         let this = ManuallyDrop::new(this);
-        // SAFETY: The unique strong count was changed to zero, and the payload remains initialized.
-        let value = unsafe { ptr::read(ptr::addr_of!((*control_pointer).payload).cast::<T>()) };
         // SAFETY: The sentinel is still one live weak count and this call consumes it exactly once.
         unsafe { release_weak(this.pointer) };
         Ok(value)
+    }
+
+    /// # Safety
+    /// The caller exclusively owns this handle. On success, it must not access
+    /// the payload or drop the handle, and must release the implicit weak once.
+    unsafe fn take_if_last(&self) -> Option<T> {
+        // SAFETY: Our strong ticket keeps the counter live.
+        let strong = unsafe { strong_counter(self.pointer) };
+        // A racing upgrade and this claim cannot both win. Acquire observes
+        // the releases of preceding strong owners before moving the payload.
+        strong
+            .compare_exchange(1, 0, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
+        // SAFETY: No other strong owner remains, and no upgrade can succeed.
+        Some(unsafe {
+            ptr::addr_of!((*self.pointer.as_ptr()).payload)
+                .cast::<T>()
+                .read()
+        })
     }
 }
 
@@ -251,12 +428,17 @@ impl<T, A: Release> Weak<T, A> {
         unsafe { strong_counter(self.pointer).load(Ordering::Relaxed) }
     }
 
-    /// Returns the number of explicit weak owners in this control block.
+    /// Returns a snapshot of the explicit weak count, including the borrowed
+    /// constructor ticket during cyclic initialization.
     pub fn weak_count(&self) -> usize {
         // SAFETY: This `Weak` keeps the control block allocated.
         let weak = unsafe { weak_counter(self.pointer).load(Ordering::Relaxed) };
         let strong = unsafe { strong_counter(self.pointer).load(Ordering::Relaxed) };
-        if strong > 0 { weak - 1 } else { weak }
+        if strong > 0 {
+            weak.saturating_sub(1)
+        } else {
+            weak
+        }
     }
 
     /// Increments the weak count without cloning the payload or allocator.
@@ -279,7 +461,7 @@ impl<T, A: Release> Weak<T, A> {
         })
     }
 
-    /// Creates a strong owner if the payload has not begun destruction.
+    /// Creates a strong owner only after initialization and before destruction.
     pub fn try_upgrade(&self) -> Result<Option<Arc<T, A>>, RefCountError> {
         <Self as TryUpgrade>::try_upgrade(self)
     }
@@ -429,13 +611,7 @@ impl BoundedCounterModel {
     }
 
     fn try_downgrade(&self) -> bool {
-        increment(
-            &self.weak,
-            3,
-            Ordering::Relaxed,
-            RefCountError::WeakCountOverflow,
-        )
-        .is_ok()
+        increment_for_downgrade(&self.weak, 3).is_ok()
     }
 
     fn try_clone_weak(&self) -> bool {
@@ -605,6 +781,23 @@ fn increment(
     }
 }
 
+// A strong ticket pins the block, so zero can only be the uniqueness lock.
+// Retest it even on a failed CAS. A live explicit Weak prevents that lock and
+// can therefore continue using the ordinary checked increment for its clones.
+fn increment_for_downgrade(counter: &AtomicUsize, limit: usize) -> Result<(), RefCountError> {
+    loop {
+        if increment_if_nonzero(
+            counter,
+            limit,
+            Ordering::Acquire,
+            RefCountError::WeakCountOverflow,
+        )? {
+            return Ok(());
+        }
+        spin_loop();
+    }
+}
+
 fn increment_if_nonzero(
     counter: &AtomicUsize,
     limit: usize,
@@ -661,7 +854,8 @@ unsafe fn free_control_block<T, A: Release>(mut pointer: NonNull<ControlBlock<T,
 unsafe impl<T: Send + Sync, A: Release + Send> Send for Arc<T, A> {}
 
 // SAFETY: Shared references expose only `&T`, whose access is synchronized by the caller's `T`;
-// the allocator is not accessed through shared Arc references after construction.
+// cloning the allocator through try_make_mut additionally requires A: Sync. No other path
+// shares allocator references, and its final release is exclusive.
 unsafe impl<T: Send + Sync, A: Release + Send> Sync for Arc<T, A> {}
 
 // SAFETY: A weak handle only accesses atomic counts and can move with the allocator's eventual
@@ -713,3 +907,6 @@ impl<T, A: Release> Weak<T, A> {
         }
     }
 }
+
+#[cfg(test)]
+mod loom_tests;

@@ -7,8 +7,10 @@
 #[cfg(test)]
 extern crate std;
 
+mod build;
 mod iter;
 mod map;
+mod merge;
 mod node;
 mod ops;
 mod search;
@@ -19,6 +21,7 @@ mod storage;
 mod diagnostics;
 
 pub use self::{
+    build::{SortedBuildCause, SortedBuildError},
     iter::{IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
     map::{
         BPlusTreeMap, Entry, ExtractIf, InsertOutcome, OccupiedEntry, RangeError, TreeInsertError,

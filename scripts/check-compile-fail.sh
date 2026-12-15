@@ -209,6 +209,14 @@ for tree in btree bplus; do
         echo "$tree Index unexpectedly compiled without panic-api" >&2
         exit 1
     fi
+    for method in append split_off; do
+        count=$(rg -c -F "no method named \`$method\` found" "$diagnostic_file" || true)
+        if [ "$count" != 2 ]; then
+            cat "$diagnostic_file" >&2
+            echo "$tree Map/Set::$method must both require panic-api" >&2
+            exit 1
+        fi
+    done
     if ! rg -q 'no method named `extend` found' "$diagnostic_file"; then
         cat "$diagnostic_file" >&2
         echo "$tree Extend unexpectedly compiled without panic-api" >&2

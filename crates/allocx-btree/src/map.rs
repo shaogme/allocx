@@ -6,15 +6,18 @@ use core::{
     ops::RangeBounds,
 };
 
+use allocx_core::BuildInError;
 use allocx_core::{
     AllocatorAware, CollectError, CollectParts, NewIn, Release, ReserveError, TryClone, TryCloneIn,
     TryFromIterIn,
 };
 
 use crate::{
+    build::{Built, Forest, SortedBuildError},
     entry::{Entry, TryEntryError},
     filter::{ExtractIf, Filter},
-    iter::{IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
+    iter::{Evacuation, IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
+    merge::Merge,
     node::NodePtr,
     ops::{TreeEditor, TreeStorage},
     search::TreeSearch,
@@ -423,6 +426,167 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
         <Self as TryClone>::try_clone(self)
     }
 
+    /// Builds a dense tree in linear time from strictly increasing, occupied slots.
+    ///
+    /// Validation runs before reservation. Any failure returns the original
+    /// allocator and leaves every slot intact. Only success replaces all slots
+    /// with None. Unlike streaming collection, duplicates are rejected.
+    pub fn try_from_sorted_slots_in(
+        input: &mut [Option<(K, V)>],
+        allocator: A,
+    ) -> Result<Self, SortedBuildError<A>>
+    where
+        K: Ord,
+    {
+        Self::from_slots(input, allocator, |pair| &pair.0, |pair| pair)
+    }
+
+    pub(crate) fn from_slots<T>(
+        input: &mut [Option<T>],
+        allocator: A,
+        key: fn(&T) -> &K,
+        parts: fn(T) -> (K, V),
+    ) -> Result<Self, SortedBuildError<A>>
+    where
+        K: Ord,
+    {
+        match Forest::sorted(input, &allocator, key, parts) {
+            Ok(built) => Ok(Self {
+                root: built.root,
+                height: built.height,
+                len: input.len(),
+                allocator,
+            }),
+            Err(error) => Err(SortedBuildError::new(error, allocator)),
+        }
+    }
+
+    /// Keeps keys below the borrowed pivot and moves every other entry into
+    /// a new map in the supplied domain. A missing pivot is allowed.
+    ///
+    /// Linear time. Both output shapes are reserved before moving anything;
+    /// failure returns the supplied allocator and preserves the original tree.
+    pub fn try_split_off_in<Q: Ord + ?Sized, B: Release>(
+        &mut self,
+        pivot: &Q,
+        right_allocator: B,
+    ) -> Result<BTreeMap<K, V, B>, BuildInError<B>>
+    where
+        K: Borrow<Q>,
+    {
+        if self
+            .last_key_value()
+            .is_none_or(|(key, _)| key.borrow() < pivot)
+        {
+            return Ok(BTreeMap::new_in(right_allocator));
+        }
+        let mut left_len = 0;
+        for key in self.keys() {
+            if key.borrow() >= pivot {
+                break;
+            }
+            left_len += 1;
+        }
+        let len = self.len - left_len;
+        if len == 0 {
+            return Ok(BTreeMap::new_in(right_allocator));
+        }
+        match self.split_nodes(left_len, &right_allocator) {
+            Ok(right) => Ok(BTreeMap {
+                root: right.root,
+                len,
+                height: right.height,
+                allocator: right_allocator,
+            }),
+            Err(error) => Err(BuildInError::new(error, right_allocator)),
+        }
+    }
+
+    fn split_nodes<B: Release>(
+        &mut self,
+        left_len: usize,
+        right_allocator: &B,
+    ) -> Result<Built<K, V>, ReserveError> {
+        let left = Forest::reserve(&self.allocator, left_len)?;
+        let right = Forest::reserve(right_allocator, self.len - left_len)?;
+        let mut old = Evacuation::detach(&self.allocator, &mut self.root, self.len);
+        self.len = 0;
+        self.height = 0;
+        let kept = left.fill(|| old.take())?;
+        let moved = right.fill(|| old.take())?;
+        self.root = kept.root;
+        self.height = kept.height;
+        self.len = left_len;
+        Ok(moved)
+    }
+
+    /// Splits in linear time using a cloned allocator for the returned map.
+    /// On failure, the original map remains unchanged.
+    pub fn try_split_off<Q: Ord + ?Sized>(&mut self, pivot: &Q) -> Result<Self, ReserveError>
+    where
+        K: Borrow<Q>,
+        A: Clone,
+    {
+        self.try_split_off_in(pivot, self.allocator.clone())
+            .map_err(|e| e.error())
+    }
+
+    /// Rebuilds the ordered union in this allocator and empties the other map.
+    /// Equal keys retain this key and the other value.
+    ///
+    /// Linear time and temporary space. Reservation errors preserve both
+    /// maps. Comparisons finish before movement; displaced keys and values
+    /// are dropped after both maps are committed. If a destructor panics,
+    /// remaining displaced values may leak, but neither map is rolled back.
+    pub fn try_append<B: Release>(
+        &mut self,
+        other: &mut BTreeMap<K, V, B>,
+    ) -> Result<(), ReserveError>
+    where
+        K: Ord,
+    {
+        if other.is_empty() {
+            return Ok(());
+        }
+        let mut plan = Merge::prepare(&self.allocator, self.iter(), other.iter())?;
+        let output = Forest::reserve(&self.allocator, plan.len())?;
+        let mut left = Evacuation::detach(&self.allocator, &mut self.root, self.len);
+        let mut right = Evacuation::detach(&other.allocator, &mut other.root, other.len);
+        self.len = 0;
+        self.height = 0;
+        other.len = 0;
+        other.height = 0;
+        let built = output.fill(|| plan.take(&mut left, &mut right))?;
+        self.root = built.root;
+        self.height = built.height;
+        self.len = plan.len();
+        drop(left);
+        drop(right);
+        plan.discard();
+        Ok(())
+    }
+
+    /// As try_split_off, but panics on reservation failure.
+    #[cfg(feature = "panic-api")]
+    pub fn split_off<Q: Ord + ?Sized>(&mut self, pivot: &Q) -> Self
+    where
+        K: Borrow<Q>,
+        A: Clone,
+    {
+        self.try_split_off(pivot)
+            .expect("map split allocation failed")
+    }
+
+    /// As try_append, but panics on reservation failure.
+    #[cfg(feature = "panic-api")]
+    pub fn append<B: Release>(&mut self, other: &mut BTreeMap<K, V, B>)
+    where
+        K: Ord,
+    {
+        self.try_append(other)
+            .expect("map append allocation failed")
+    }
+
     /// Removes all pairs while retaining the allocator handle.
     pub fn clear(&mut self) {
         self.editor().clear();
@@ -636,7 +800,9 @@ mod tests {
         vec::Vec,
     };
 
-    use allocx_core::{Inspect, InspectCounter, InspectNode, InspectOutput, MemoryStats, Release};
+    use allocx_core::{
+        Inspect, InspectCounter, InspectNode, InspectOutput, MemoryStats, Release, ReserveError,
+    };
     use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
 
     use crate::{
@@ -1742,5 +1908,174 @@ mod tests {
         assert_eq!(inner_stats(&domain).live_blocks(), Some(0));
         drop((first, last));
         assert_eq!(drops.get(), 36);
+    }
+    #[test]
+    fn sorted_slots_meet_each_occupancy_boundary() {
+        let sizes: &[usize] = if cfg!(miri) {
+            &[0, 1, 16, 65]
+        } else {
+            &[
+                0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 257, 4031, 4032, 4033,
+                4096,
+            ]
+        };
+        for &len in sizes {
+            let mut slots: Vec<_> = (0..len).map(|i| Some((2 * i, i))).collect();
+            let Ok(mut map) = BTreeMap::try_from_sorted_slots_in(&mut slots, allocator()) else {
+                panic!("valid sorted slots");
+            };
+            assert!(slots.iter().all(Option::is_none));
+            validate(&map);
+            let mut width = if len == 0 { 0 } else { len / 16 + 1 };
+            let mut height = 0;
+            while width > 1 {
+                height += 1;
+                width = width.div_ceil(16);
+            }
+            assert_eq!(map.height, height);
+            assert!(
+                map.iter()
+                    .map(|(&k, &v)| (k, v))
+                    .eq((0..len).map(|i| (2 * i, i)))
+            );
+            assert!(map.try_insert(1, 100).is_ok());
+            validate(&map);
+            assert_eq!(map.remove(&1), Some(100));
+            validate(&map);
+            let mut remaining = len;
+            while remaining != 0 {
+                remaining -= 1;
+                assert_eq!(map.pop_last(), Some((2 * remaining, remaining)));
+            }
+            validate(&map);
+        }
+    }
+    #[test]
+    fn rebuild_failures_keep_roots_and_both_allocation_domains() {
+        let n = if cfg!(miri) { 17 } else { 133 };
+        let a = allocator();
+        let b = allocator();
+        // Fail (1) the left split, (2) the right split after preparing
+        // the left, and (3) each plan/conflict/output request in append.
+        for operation in 0..3 {
+            let mut attempts = 0;
+            for request in 1..=96 {
+                let left = FaultInjectingAllocator::new(
+                    &a,
+                    NonZeroUsize::new(if operation == 1 { 0 } else { request }),
+                );
+                let right = FaultInjectingAllocator::new(
+                    &b,
+                    NonZeroUsize::new(if operation == 1 { request } else { 0 }),
+                );
+                let mut slots: Vec<_> = (0..n).map(|i| Some((i * 2, i))).collect();
+                let Ok(mut map) = BTreeMap::try_from_sorted_slots_in(&mut slots, &left) else {
+                    assert_eq!(a.inspect_stats().live_blocks(), Some(0));
+                    continue;
+                };
+                let mut slots: Vec<_> = (0..n).map(|i| Some((i * 3, -i))).collect();
+                let Ok(mut other) = BTreeMap::try_from_sorted_slots_in(&mut slots, &b) else {
+                    panic!("second tree")
+                };
+                let old = map.root.expect("source root");
+                let second = other.root.expect("second root");
+                let a_before = a.inspect_stats();
+                let b_before = b.inspect_stats();
+                let succeeded = if operation == 2 {
+                    map.try_append(&mut other).is_ok()
+                } else {
+                    match map.try_split_off_in(&n, &right) {
+                        Ok(tail) => {
+                            validate(&tail);
+                            assert!(
+                                tail.keys()
+                                    .copied()
+                                    .eq((0..n).map(|i| i * 2).filter(|&k| k >= n))
+                            );
+                            true
+                        }
+                        Err(e) => {
+                            let (cause, allocator) = e.into_parts();
+                            assert!(matches!(cause, ReserveError::Alloc(_)));
+                            assert!(eq(allocator, &right));
+                            false
+                        }
+                    }
+                };
+                validate(&map);
+                validate(&other);
+                if succeeded {
+                    assert!(attempts > 0);
+                    break;
+                }
+                attempts += 1;
+                assert!(old.ptr_eq(map.root.expect("source remains")));
+                assert!(second.ptr_eq(other.root.expect("second remains")));
+                assert!(
+                    map.iter()
+                        .map(|(&k, &v)| (k, v))
+                        .eq((0..n).map(|i| (i * 2, i)))
+                );
+                assert!(
+                    other
+                        .iter()
+                        .map(|(&k, &v)| (k, v))
+                        .eq((0..n).map(|i| (i * 3, -i)))
+                );
+                assert_eq!(a.inspect_stats().live_blocks(), a_before.live_blocks());
+                assert_eq!(b.inspect_stats().live_blocks(), b_before.live_blocks());
+                assert_eq!(
+                    a.inspect_stats().live_requested_bytes(),
+                    a_before.live_requested_bytes()
+                );
+                assert_eq!(
+                    b.inspect_stats().live_requested_bytes(),
+                    b_before.live_requested_bytes()
+                );
+                assert!(request < 96);
+            }
+            assert_eq!(a.inspect_stats().live_blocks(), Some(0));
+            assert_eq!(b.inspect_stats().live_blocks(), Some(0));
+        }
+    }
+
+    #[test]
+    fn rebuilt_trees_keep_contiguous_ranges_and_own_only_their_edges() {
+        let n = if cfg!(miri) { 67 } else { 257 };
+        let a = allocator();
+        let b = allocator();
+        let mut map = BTreeMap::new_in(&a);
+        for i in 0..n {
+            let k = (i * 31 % n) * 2;
+            map.try_insert(k, k).expect("shuffled insert");
+        }
+        for pivot in [-1, 1, n, 2 * n - 2, 2 * n] {
+            let Ok(mut tail) = map.try_split_off_in(&pivot, &b) else {
+                panic!("split")
+            };
+            validate(&map);
+            validate(&tail);
+            assert!(
+                map.keys()
+                    .copied()
+                    .eq((0..n).map(|i| i * 2).filter(|&k| k < pivot))
+            );
+            assert!(
+                tail.keys()
+                    .copied()
+                    .eq((0..n).map(|i| i * 2).filter(|&k| k >= pivot))
+            );
+            for (k, v) in tail.try_range_mut(..).expect("valid range") {
+                *v = *k + 1;
+            }
+            map.try_append(&mut tail).expect("append");
+            validate(&map);
+            validate(&tail);
+            assert_eq!(map.len(), n as usize);
+            assert_eq!(b.inspect_stats().live_blocks(), Some(0));
+            for i in 0..n {
+                assert!(map.contains_key(&(2 * i)));
+            }
+        }
     }
 }

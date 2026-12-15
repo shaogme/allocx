@@ -674,6 +674,11 @@ Core `AllocError` 是私有字段的固定大小、`Copy` 摘要结构体：`kin
 | 查询 | `get`, `get_mut`, `first`, `last` | `Option`，无分配 |
 | 删除 | `pop`, `try_remove(index)`, map `remove_entry` | 无分配；无效索引/缺失通过类型返回 |
 | 批量扩展 | `try_extend` | 明确 partial progress，已提交前缀保留，失败项返还 |
+| 格式化追加 | `String::try_write_fmt` | 保留完整 UTF-8 前缀与首个错误，报告本次字节数 |
+| 区间与批次 | `Vec::try_splice`、`BinaryHeap::try_append_batch` | 错误保留两边内容；堆的调用方 scratch 可被改写 |
+| 严格有序构造 | 两树 `try_from_sorted_slots_in` | 全部槽位未动，错误可取回分配器；成功才全部置空 |
+| 有序拆分与合并 | 两树 `try_split_off_in`、`try_append` | 原树不变，分裂错误还可取回右侧分配器；与流式追加不同 |
+| 共享值 | `try_new_cyclic_in`、`try_make_mut_in` | 区分申请失败与初始化或复制失败，见 RFC 0003 §12 |
 | Clone | `try_clone`, `try_clone_in` | 拥有型容器在克隆所得或显式给定的句柄域构造；失败清理目标，源不变 |
 | 释放 | `Drop`, `clear` | 无额外分配；用户析构 unwind 见安全章节 |
 
@@ -795,6 +800,8 @@ mapping and failure guarantees. `Vec` does not require an additional allocator b
 借用迭代使用已初始化 slice 的迭代器；拥有迭代器 `IntoIter<T,A>` 转移原始 allocator、ptr/cap、前后游标，`next` 和 `next_back` 在返回元素前更新游标，Drop 清理未消费元素并 release。若某元素析构 panic，未消费元素可泄漏，raw-buffer guard 只释放 backing block，不在 unwind 期间调用其他元素析构。ZST 使用整数计数而非地址差。`IntoIterator`（不分配）默认可用；`Deref<Target=[T]>` / `DerefMut` 只暴露已初始化 slice，不改变 Vec 长度或初始化前缀，因而可直接调用 slice 方法。通过 Vec 解引用使用索引仍可能越界 panic；应用可选择本地 `indexing_slicing` lint。Vec 不单独实现 `Index`/`IndexMut`。`try_clone_in` 预留目标空间并逐个 clone/提交；`try_clone` 仅在 `A: Clone` 时先克隆 allocator handle 再委托给 `try_clone_in`。`Clone` 用户代码可能 unwind，目标 guard 负责清理。
 
 初版不提供 drain/splice、raw-parts ownership transfer 或隐式 `FromIterator`；需后续专门安全设计。所有容量增长和 shrink 都通过 `Release::try_resize`，不提供额外的 resize-only reserve API，也不使用 specialization。
+
+**后续扩展（RFC 0002 §9）**：`try_drain(s..e)` 校验后先把幸存元素压到前缀，迭代器只管理已移出段；即使忘记迭代器也不丢失幸存后缀。只在 `panic-api` 开放 `drain`。`try_splice(s..e, &mut exchange)` 立即交换已拥有的值，只为变长一侧预留，不转交底层 block；错误不消费任何一侧。`try_reserve_with` 的 `Default`、`Exact`、`ThreeHalves` 仅影响本次容量选择，不改变默认增长路径或失败不重试的约束。
 
 ## 11. Independent B-tree
 
@@ -1080,9 +1087,13 @@ repair_underflow(node, path):
 
 ### 11.9 Destruction, bulk operations and set
 
+严格有序批建、跨域拆分和有序合并共用本 crate 的稠密构造器。非空 n 项需要 `L = n / 16 + 1` 个叶，内部条目恰为 `L−1`（所有父节点的孩子数减一之和），余下的 `n−(L−1)` 项均分到叶。每层 c 个孩子均分给 `ceil(c/16)` 个父节点，余数优先放在靠左的组中。16 项得到 8、根 1、7；17 个孩子分成 9/8，不留非法的稀疏尾节点。
+
+先以高度受限的 DFS 预留完整输出形状，空壳内部节点的 header 只描述已挂接的孩子。失败用仅沿 owning edge 释放的路径回收，禁止读出尚未初始化的键值。成功后按中序填充每个孩子和真实的内部键值。拆分与合并使用只沿原结构前进的消费游标，不调用逐次平衡的 `pop_first`。移动的是值，旧壳由原分配域精确释放；不根据 `A: Clone`、地址相等或 allocator 类型推断同域。所有权与 panic 边界见 RFC 0003 §6.3.1。
+
 清空：先 detach root，并把 map 设为空（len=0, height=0），将旧根交给专有 `TreeDropGuard`。Guard 使用固定深度 DFS 后序遍历；每个 frame 维护剩余 child 和 key/value slot 的独立消费计数，拆除拥有边或标记对应 slot 已取出后，才执行析构。正常路径 O(n)，不调用 Ord；每个 typed slot 在调用其析构前先标记为已消费。若 K 或 V 的析构 panic，不能在 unwind 期间再调用其他用户析构；未处理 payload 可泄漏，guard 可释放其 raw node blocks，也可选择泄漏这些 blocks，但绝不能再次释放或把已移动节点整块当成已初始化结构 drop。`clear` panic 时 map 已为空；不承诺所有元素析构都完成。
 
-`BTreeSet` 复用 map 的所有 split/rotate/merge；Set 不额外申请 value storage（ZST），仍保留键的所有权。Set API 与失败保证由 RFC 0003 细化；不提供 `try_extend`；可恢复收集使用 `TryFromIterIn`，与向现有树批量追加的契约分开。`try_clone_in` 按源树形状递归复制节点与已初始化键值，复杂度 O(n)，不调用 `Ord`；部分节点 guard 分别记录初始化键值对数和已连接子节点数，保证分配失败或 `Clone` unwind 时只清理已构造对象，源不变。Entry、可变范围和持有型 iterator 见 RFC 0003 §6.3.1；排序批量 O(n) build、`append`、`split_off` 后续设计；不能用标准 B-tree 实现代替。
+`BTreeSet` 复用 map 的所有 split/rotate/merge；Set 不额外申请 value storage（ZST），仍保留键的所有权。Set API 与失败保证由 RFC 0003 细化；可恢复收集使用 `TryFromIterIn`，向现有树追加是独立的操作。`try_clone_in` 按源树形状递归复制节点与已初始化键值，复杂度 O(n)，不调用 `Ord`；部分节点 guard 分别记录初始化键值对数和已连接子节点数，保证分配失败或 `Clone` unwind 时只清理已构造对象，源不变。Entry、可变范围和持有型 iterator 见 RFC 0003 §6.3.1；有序批建、拆分及合并与逐项收集是独立的契约；不能用标准 B-tree 实现代替。
 
 ### 11.10 Complexity and failure bounds
 
@@ -1096,6 +1107,9 @@ repair_underflow(node, path):
 | iter / iter_mut（全部） | O(n) | 双固定 O(MAX_HEIGHT) 游标栈 | 0 |
 | try_range + k 项 | O(log n+k) | 双固定 O(MAX_HEIGHT) 游标栈 | 0 |
 | clear / drop | O(n) | 固定 DFS 栈 | 0 |
+| try_from_sorted_slots_in | O(n) | O(h) 栈，调用方另持 n 个 Option 槽 | 一棵目标树 |
+| try_split_off_in / try_split_off | O(n)，右侧为空时仅看最右端 | O(h) 栈；提交前旧树仍在 | 左右目标树，右侧为空时不申请 |
+| try_append | O(n+m) | O(h) 栈、n+m 个决策字节、d 对冲突项 | n+m−d 项的新树，空源不申请 |
 
 节点 allocation 可能受用户 K/V 的 size/alignment 影响。比较、元素移动及析构自身成本不包含在固定 t 渐近表示中。固定路径栈限制不表示 B-tree 是硬实时结构。初版不要求单次插入保持 allocator 自身计数、缓存占用或物理分配位置不变，仅保证树和输入的正常错误原子性。
 
@@ -1105,7 +1119,9 @@ repair_underflow(node, path):
 
 当前实现选择内部最大 child 数 `F = 63`：叶最多 64 个键值对，非根叶至少 32 个；内部节点最多 63 个 child、至少 32 个（根至少 2 个）。64 位平台的内部节点布局为 1024 字节；F=64 的同一布局为 1040 字节，会越过 1024 字节幂次规格。叶有 64 个存储槽且全部承载条目；满叶分裂先移动现有条目，再安放新条目，结果为 32/33。此前未插桩的 8192 项候选运行比较 F=16/32/64；F=64 在 77 项中分别有 71 项快于 F=16、68 项快于 F=32。本轮 F=63 85 项筛选中，B+ / std 中位数比率有 49 项下降、36 项上升，平均变化 +0.08%，状态为 43 项通过、40 项失败、2 项未决；该工作集小于 LLC，不构成完整大数据性能 gate。完整验收仍须按 [B+ tree crate plan](../plans/bplus-tree-crate.md) 执行。所有 map 键值只存于叶。内部节点保存右 child 子树最左叶首键的非拥有 `BoundaryRef`；比较使用 upper-bound 路由，等于边界时走右 child。首键地址改变时必须刷新对应引用。BoundaryRef 不拥有键或叶，也不延长它们的生命周期；owning child graph 是唯一树节点释放依据。叶通过不拥有的 prev/next 链接支持连续双端遍历。
 
-结构 profile 已覆盖 16/32/64 的叶与 internal fanout 组合，并报告节点数/请求字节、分裂、占用率和比较次数。生产配置保留 64 项叶及 F=63 internal children；叶存储采用 AoS，SoA 只作为 benchmark-only cfg 候选。候选配置摘要见 RFC 0003 §6.5；当前 F=63 AoS 配置的最新 8192 项逐 workload 计时见 [B+ tree crate plan §5](../plans/bplus-tree-crate.md)。
+生产叶由连续 key 数组、独立 payload 数组、槽号目录、空闲位图和非拥有双向叶链组成。值为 ZST 时按逻辑次数管理；旧 AoS 和不同 fanout 的筛选只是历史记录。节点布局与结构 profile 见 [B+ tree crate plan](../plans/bplus-tree-crate.md)。
+
+B+ 沿用 §11.9–11.10 的事务和时间界，但所有 n 项均在叶：均分到 `ceil(n/64)` 个叶，再将每层 c 个孩子均分给 `ceil(c/63)` 个父节点。65 项为 33/32，64 个孩子为 32/32。稠密装入时按顺序初始化 payload 目录和空闲位图，满叶不作 64 位移 64。自底向上只使用**目标子树**最左叶形成分隔引用，并按顺序重建独立叶链，不能把旧引用带到新树。
 
 叶和内部节点分别以 `Layout::new` 对应的精确 request 向 map 持有的同一 allocator handle 申请和释放；每个节点只有 root/child owning edge 或预留 guard 一个所有者。布局和容量算术使用 checked 操作，超限映射为 `ReserveError::CapacityOverflow`。`K`/`V` 的 ZST 仍按逻辑值次数移动与析构。搜索和范围定位使用固定高度路径；删除、范围和迭代不分配。内部 separator 的 BoundaryRef 直接引用右侧子树最左叶的首键；首键地址改变时刷新引用，比较成本须由 benchmark 报告。
 
@@ -1420,7 +1436,7 @@ cargo +nightly miri test -p allocx-btree
 M2 的 B-tree v1 fanout 已由 [RFC 0003](RFC-0003-collections.md) 定为 `t = 8`；该类型不接受运行时或编译期 fanout 变体。
 
 1. [RFC 0008](RFC-0008-allocation-domain.md) 用可选借用锚点解决同域证明，不提供开放 ID。其他 typed owner token 和 usable-size 需求仍待评估。
-2. 经典 `allocx-btree` 的 `try_extend`、`RangeMut`、Entry、bulk build、`split_off` 仍不是 v1 承诺；独立 `allocx-bplus` 的 Entry、bulk build 和可变范围契约已由 RFC 0003 §6.5 定义。经典 B-tree 是否补齐这些 API 仍需单独评审。
+2. 两树均支持 Entry、可变范围和持有型迭代。对现有树的扩展与有序批建、拆分、合并不属于 `TryFromIterIn` 契约，见 RFC 0003 §6.3.1、§6.5。
 3. `ThreadCache` 基础策略按释放线程作为 cache owner；M4 Advanced 的 opt-in owner-directed `MPSC`、固定槽算法、owner metadata、ABA 回避及关闭协议见 RFC 0005。
 4. NUMA / VM 对严格 placement、commit 与 OS 释放失败的支持范围，须按实际平台验证。
 5. 是否引入单独的 allocation-free API marker、no-panic 静态验证工具或实时 backend 规范？不能在验证前承诺全程序无 panic 或硬实时。

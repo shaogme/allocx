@@ -11,12 +11,14 @@ use core::{
     ops::RangeBounds,
 };
 
+use allocx_core::BuildInError;
 use allocx_core::{
     AllocatorAware, CollectError, CollectParts, NewIn, Release, ReserveError, TryClone, TryCloneIn,
     TryFromIterIn,
 };
 
 use crate::{
+    build::SortedBuildError,
     map::{BPlusTreeMap, InsertOutcome, RangeError},
     set::iter::SetOperationKind,
 };
@@ -298,6 +300,81 @@ impl<K, A: Release> BPlusTreeSet<K, A> {
         A: Clone,
     {
         <Self as TryClone>::try_clone(self)
+    }
+
+    /// Builds a dense tree in linear time from strictly increasing, occupied slots.
+    ///
+    /// Validation runs before reservation. Any failure returns the original
+    /// allocator and leaves every slot intact. Only success replaces all slots
+    /// with None. Unlike streaming collection, duplicates are rejected.
+    pub fn try_from_sorted_slots_in(
+        input: &mut [Option<K>],
+        allocator: A,
+    ) -> Result<Self, SortedBuildError<A>>
+    where
+        K: Ord,
+    {
+        let map = BPlusTreeMap::from_slots(input, allocator, |key| key, |key| (key, ()))?;
+        Ok(Self { map })
+    }
+
+    /// Rebuilds the keys at or above the pivot in the supplied domain.
+    /// Linear time. Both halves are reserved before consuming any keys.
+    /// On failure the allocator is returned and the original set is intact.
+    pub fn try_split_off_in<Q: Ord + ?Sized, B: Release>(
+        &mut self,
+        pivot: &Q,
+        right_allocator: B,
+    ) -> Result<BPlusTreeSet<K, B>, BuildInError<B>>
+    where
+        K: Borrow<Q>,
+    {
+        self.map
+            .try_split_off_in(pivot, right_allocator)
+            .map(|map| BPlusTreeSet { map })
+    }
+
+    /// Splits in linear time using a clone of this allocator. Errors preserve this set.
+    pub fn try_split_off<Q: Ord + ?Sized>(&mut self, pivot: &Q) -> Result<Self, ReserveError>
+    where
+        K: Borrow<Q>,
+        A: Clone,
+    {
+        self.map.try_split_off(pivot).map(|map| Self { map })
+    }
+
+    /// Moves the union into this domain and empties the other set in linear
+    /// time and space. This set's equal keys survive. Errors preserve both sets;
+    /// duplicate keys are destroyed only after commit, and may leak on unwind.
+    pub fn try_append<B: Release>(
+        &mut self,
+        other: &mut BPlusTreeSet<K, B>,
+    ) -> Result<(), ReserveError>
+    where
+        K: Ord,
+    {
+        self.map.try_append(&mut other.map)
+    }
+
+    /// As try_split_off, but panics on reservation failure.
+    #[cfg(feature = "panic-api")]
+    pub fn split_off<Q: Ord + ?Sized>(&mut self, pivot: &Q) -> Self
+    where
+        K: Borrow<Q>,
+        A: Clone,
+    {
+        self.try_split_off(pivot)
+            .expect("set split allocation failed")
+    }
+
+    /// As try_append, but panics on reservation failure.
+    #[cfg(feature = "panic-api")]
+    pub fn append<B: Release>(&mut self, other: &mut BPlusTreeSet<K, B>)
+    where
+        K: Ord,
+    {
+        self.try_append(other)
+            .expect("set append allocation failed")
     }
 
     /// Removes all values while retaining the allocator handle.

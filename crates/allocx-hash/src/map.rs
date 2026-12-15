@@ -15,7 +15,7 @@ use crate::{
     backend::{Backend, Cursor, Hit, Search, Swiss},
     entry::{Entry, TryEntryError},
     iter::{IntoIter, Iter, IterMut, Keys, Values, ValuesMut},
-    storage::Table,
+    storage::{DuplicateHit, Table},
 };
 
 #[cfg(feature = "diagnostics")]
@@ -239,6 +239,17 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>> HashMap<K, V, A, S, B> {
         self.get_key_value(key).map(|(_, v)| v)
     }
 
+    /// Looks up a small batch in request order, including repeats and misses.
+    ///
+    /// Like calling [`get`](Self::get) once per key; an empty batch hashes nothing.
+    /// The table does not allocate. Stack use is O(N); chunk large inputs.
+    pub fn get_many<Q: Hash + Eq + ?Sized, const N: usize>(&self, keys: [&Q; N]) -> [Option<&V>; N]
+    where
+        K: Borrow<Q>,
+    {
+        keys.map(|key| self.get(key))
+    }
+
     /// Borrows the original stored key and value.
     pub fn get_key_value<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<(&K, &V)>
     where
@@ -262,6 +273,53 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>> HashMap<K, V, A, S, B> {
     {
         let i = self.lookup(key)?.slot;
         Some(self.table.pair_mut(i).1)
+    }
+
+    /// Mutably borrows distinct hits in request order. Repeated misses are fine.
+    ///
+    /// All lookups run before any mutable value is borrowed. If a callback
+    /// panics, the table has made no edits. [`DuplicateHit`] identifies the
+    /// first repeated hit in input order and the earlier request it repeats.
+    /// No table allocation; O(N) stack and O(N²) slot checks for small batches.
+    /// An empty batch hashes nothing.
+    ///
+    /// ```
+    /// use allocx_hash::{DuplicateHit, HashMap};
+    /// use allocx_core::Release;
+    /// use core::{hash::BuildHasher, mem::swap};
+    ///
+    /// fn swap_values<A: Release, S: BuildHasher>(
+    ///     map: &mut HashMap<u32, u64, A, S>, a: u32, b: u32,
+    /// ) -> Result<(), DuplicateHit> {
+    ///     if let [Some(x), Some(y)] = map.try_get_disjoint_mut([&a, &b])? {
+    ///         swap(x, y);
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// A structural change cannot invalidate a live result:
+    ///
+    /// ```compile_fail,E0499
+    /// use allocx_hash::HashMap;
+    /// use allocx_core::Release;
+    /// use core::hash::BuildHasher;
+    ///
+    /// fn invalid<A: Release, S: BuildHasher>(map: &mut HashMap<u32, u64, A, S>) {
+    ///     let [x] = map.try_get_disjoint_mut([&1]).expect("one key");
+    ///     map.clear();
+    ///     *x.expect("present") = 2;
+    /// }
+    /// ```
+    pub fn try_get_disjoint_mut<Q: Hash + Eq + ?Sized, const N: usize>(
+        &mut self,
+        keys: [&Q; N],
+    ) -> Result<[Option<&mut V>; N], DuplicateHit>
+    where
+        K: Borrow<Q>,
+    {
+        let slots = keys.map(|key| self.lookup(key).map(|hit| hit.slot));
+        self.table.disjoint_values_mut(slots)
     }
 
     /// Removes and returns both fields without allocating.

@@ -4,14 +4,19 @@ use std::{
     hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher},
     mem::MaybeUninit,
     num::NonZeroUsize,
+    panic::{AssertUnwindSafe, catch_unwind},
+    ptr,
 };
+use std::{hash::Hash, mem::swap};
 
 use allocx_arena::{Arena, Bump};
 use allocx_buffer::BufferSource;
 use allocx_core::{
     AllocRequest, Release, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryReserve,
 };
-use allocx_hash::{Backend, Entry, HashMap, HashSet, InsertOutcome, SetInsertOutcome, Swiss};
+use allocx_hash::{
+    Backend, DuplicateHit, Entry, HashMap, HashSet, InsertOutcome, SetInsertOutcome, Swiss,
+};
 use allocx_string::String as Owned;
 use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
 use allocx_vec::Vec as Array;
@@ -23,6 +28,26 @@ type Builder = BuildHasherDefault<DefaultHasher>;
 
 #[derive(Clone, Default)]
 struct Constant;
+
+#[derive(Debug)]
+#[repr(align(128))]
+struct Marker;
+
+#[derive(Debug, Eq)]
+struct Broken(u8);
+
+impl Hash for Broken {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u8(0);
+    }
+}
+
+impl PartialEq for Broken {
+    fn eq(&self, other: &Self) -> bool {
+        assert_ne!(other.0, u8::MAX, "injected Eq panic");
+        self.0 == 0 || self.0 == other.0
+    }
+}
 
 impl Hasher for Constant {
     fn finish(&self) -> u64 {
@@ -214,6 +239,118 @@ fn entries<B: Backend<u64>>() {
     assert_eq!(m.capacity(), 0);
 }
 
+fn batches<B: Backend<u64>>() {
+    let a = allocator();
+    let gate = FaultInjectingAllocator::new(&a, NonZeroUsize::new(3));
+    let builder = BuildHasherDefault::<Constant>::default();
+    let mut map = HashMap::<u64, u64, _, _, B>::with_hasher_in(builder.clone(), &gate);
+    let mut set = HashSet::<u64, _, _, B>::with_hasher_in(builder, &gate);
+    assert_eq!(map.try_get_disjoint_mut([&0, &0]), Ok([None, None]));
+    assert_eq!(set.get_many([&0]), [None]);
+    assert_eq!(gate.requests_seen(), 0);
+
+    // A one-off headroom request uses the same geometry and guarantee as reserve.
+    let n = 32usize.checked_add(8).expect("headroom");
+    map.try_reserve(n).expect("map reserve");
+    set.try_reserve(n).expect("set reserve");
+    for i in 0..n as u64 {
+        map.try_insert(i, i).expect("map fill");
+        set.try_insert(i).expect("set fill");
+    }
+    let keys = [&31, &99, &1, &31, &99];
+    assert_eq!(
+        map.get_many(keys),
+        [Some(&31), None, Some(&1), Some(&31), None]
+    );
+    assert_eq!(set.get_many(keys), map.get_many(keys));
+    assert_eq!(set.contains_many(keys), [true, false, true, true, false]);
+    assert_eq!(
+        map.try_get_disjoint_mut([&31, &99, &1, &99, &1, &31]),
+        Err(DuplicateHit {
+            first: 2,
+            second: 4
+        }),
+    );
+    let [Some(x), None, Some(y), Some(z), None] = map
+        .try_get_disjoint_mut([&31, &99, &1, &0, &99])
+        .expect("disjoint")
+    else {
+        panic!("incorrect hit pattern")
+    };
+    *x += *y;
+    *y += *z + 1;
+    *z = *x + *y;
+    *x += *z;
+    assert_eq!(
+        map.get_many([&31, &1, &0]),
+        [Some(&66), Some(&2), Some(&34)]
+    );
+    assert_eq!(map.remove(&1), Some(2));
+    assert!(set.remove(&1));
+    map.try_insert(101, 1001).expect("reuse");
+    set.try_insert(101).expect("reuse");
+    assert_eq!(gate.requests_seen(), 2);
+    let grow = map.capacity();
+    assert!(map.try_reserve(grow).is_err());
+    for rehash in [false, true] {
+        if rehash {
+            map.try_reserve(grow).expect("retry");
+            set.try_reserve(grow).expect("set grow");
+        }
+        assert_eq!(map.get_many([&1, &101]), [None, Some(&1001)]);
+        assert_eq!(set.get_many([&1, &101]), [None, Some(&101)]);
+        let [None, Some(v)] = map.try_get_disjoint_mut([&1, &101]).expect("fresh lookup") else {
+            panic!("stale slot")
+        };
+        assert_eq!(*v, 1001);
+    }
+    let mut zst = HashMap::<u64, Marker, _, _, B>::with_hasher_in(Builder::default(), &a);
+    zst.try_insert(7, Marker).expect("first ZST");
+    zst.try_insert(8, Marker).expect("second ZST");
+    let [Some(x), Some(y)] = zst.try_get_disjoint_mut([&7, &8]).expect("distinct ZSTs") else {
+        panic!("missing ZST")
+    };
+    swap(x, y);
+    assert_eq!(
+        zst.try_get_disjoint_mut([&8, &8])
+            .expect_err("repeated ZST"),
+        DuplicateHit {
+            first: 0,
+            second: 1
+        }
+    );
+}
+
+#[test]
+fn batch_queries_use_slots_not_hashes_or_addresses() {
+    batches::<Swiss>();
+    #[cfg(feature = "tpht-chained")]
+    batches::<TphtChained>();
+}
+
+#[test]
+fn broken_equality_cannot_alias_the_same_value() {
+    let a = allocator();
+    let mut map =
+        HashMap::<Broken, _, _, _>::with_hasher_in(BuildHasherDefault::<Constant>::default(), &a);
+    map.try_insert(Broken(0), 41).expect("insert");
+    let keys = [&Broken(1), &Broken(2)];
+    assert_ne!(keys[0], keys[1]);
+    assert_eq!(map.get_many(keys), [Some(&41), Some(&41)]);
+    assert_eq!(
+        map.try_get_disjoint_mut(keys),
+        Err(DuplicateHit {
+            first: 0,
+            second: 1
+        })
+    );
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        let _ = map.try_get_disjoint_mut([&Broken(1), &Broken(u8::MAX)]);
+    }));
+    assert!(panic.is_err());
+    assert_eq!(map.get(&Broken(0)), Some(&41));
+}
+
 #[test]
 fn swiss_semantics() {
     compare::<Swiss>();
@@ -258,6 +395,12 @@ fn owned_and_borrowed_keys_across_domains() {
     assert_eq!(hs.hash_one(&k), hs.hash_one("索引"));
     m.try_insert(k, 9).ok().expect("insert string");
     assert_eq!(m.get("索引"), Some(&9));
+    assert_eq!(m.get_many(["索引", "missing"]), [Some(&9), None]);
+    let [Some(v)] = m.try_get_disjoint_mut(["索引"]).expect("borrowed") else {
+        panic!("missing string")
+    };
+    *v = 11;
+    assert_eq!(m.get("索引"), Some(&11));
     let mut s = HashSet::<_, _, _>::with_hasher_in(hs.clone(), &b);
     let arr = Array::try_from_borrowed_in(&[2, 5, 7][..], &a)
         .ok()
@@ -270,6 +413,12 @@ fn owned_and_borrowed_keys_across_domains() {
     assert_eq!(hs.hash_one(&arr), hs.hash_one(&[2, 5, 7][..]));
     s.try_insert(arr).ok().expect("insert slice");
     assert!(s.contains(&[2, 5, 7][..]));
+    let keys = [&[2, 5, 7][..], &[][..], &[2, 5, 7][..]];
+    let [Some(x), None, Some(y)] = s.get_many(keys) else {
+        panic!("missing slice")
+    };
+    assert!(ptr::eq(x, y) && ptr::eq(x, s.iter().next().expect("stored key")));
+    assert_eq!(s.contains_many(keys), [true, false, true]);
     assert!(s.remove(&[2, 5, 7][..]));
 }
 

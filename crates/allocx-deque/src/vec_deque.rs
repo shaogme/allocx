@@ -2,7 +2,7 @@ use core::{
     iter::FusedIterator,
     marker::PhantomData,
     mem::{MaybeUninit, forget, size_of},
-    ptr::{NonNull, read},
+    ptr::{NonNull, copy, read},
     slice,
 };
 
@@ -10,6 +10,16 @@ use allocx_core::{
     AllocatorAware, InsertError, InsertErrorKind, NewIn, PushError, RawBuffer, Release,
     ReserveError, TryClone, TryCloneIn, TryInsertAt, TryPushBack, TryPushFront, TryReserve,
     TryWithCapacityIn,
+};
+
+#[cfg(test)]
+use {
+    allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig, TracingAllocator},
+    std::{
+        cell::Cell,
+        sync::atomic::{AtomicUsize, Ordering},
+        vec::Vec,
+    },
 };
 
 /// A double-ended sequence stored in a circular allocation.
@@ -361,23 +371,64 @@ impl<T, A: Release> VecDeque<T, A> {
         Some(value)
     }
 
-    /// Rotates the backing slots in place so logical elements occupy a contiguous prefix.
+    /// Moves the elements to the physical prefix of the existing allocation.
+    ///
+    /// Takes O(len) time regardless of spare capacity. No allocation, cloning,
+    /// or element destruction occurs, and an existing prefix is not moved.
     pub fn make_contiguous(&mut self) -> &mut [T] {
-        if size_of::<T>() != 0 && self.head != 0 {
-            let capacity = self.capacity();
-            // SAFETY: The allocation contains `capacity` slots. `MaybeUninit<T>` permits the
-            // rotation to move initialized values and uninitialized gaps without reading `T`.
-            let slots = unsafe {
-                slice::from_raw_parts_mut(
-                    self.buffer.as_mut_ptr().cast::<MaybeUninit<T>>(),
-                    capacity,
-                )
-            };
-            slots.rotate_left(self.head);
-            self.head = 0;
+        let capacity = self.capacity();
+        let base = self.buffer.as_mut_ptr();
+        let mut rotate = 0;
+        if self.head != 0 && self.len != 0 && size_of::<T>() != 0 {
+            let first = capacity - self.head;
+            if self.len <= first {
+                // SAFETY: The entire live run fits before the allocation end.
+                // Both ranges are aligned and in bounds, and copy handles overlap.
+                // Only the prefix owns the elements afterwards (C2, C3, C7, C11).
+                unsafe { copy(base.add(self.head), base, self.len) };
+            } else {
+                // Physical layout [B, gap, A], logical order A then B.
+                let second = self.len - first;
+                let gap = capacity - self.len;
+                if gap >= first {
+                    // SAFETY: B's destination ends at len <= head, leaving A
+                    // intact. Then A fills the vacated prefix. All offsets are
+                    // slots of the same exclusive allocation; copy permits
+                    // overlapping B ranges. No old slot retains ownership.
+                    unsafe {
+                        copy(base, base.add(first), second);
+                        copy(base.add(self.head), base, first);
+                    }
+                } else if self.head <= size_of::<[usize; 32]>() / size_of::<T>() {
+                    // A short rotation of a dense ring avoids moving a long A
+                    // twice. The 32-word crossover is only a tuning heuristic:
+                    // gap < first < len guarantees capacity < 2 * len here.
+                    // SAFETY: All capacity slots belong to this allocation.
+                    // MaybeUninit preserves both live values and holes without
+                    // interpreting a spare slot as T. Rotation leaves [A, B, gap].
+                    let slots = unsafe {
+                        slice::from_raw_parts_mut(base.cast::<MaybeUninit<T>>(), capacity)
+                    };
+                    slots.rotate_left(self.head);
+                } else {
+                    if gap != 0 {
+                        // SAFETY: Slide A down across the gap, possibly onto
+                        // itself, ending at len and leaving B in [0, second)
+                        // untouched. Now [B, A] is initialized even for Drop T.
+                        unsafe { copy(base.add(self.head), base.add(second), first) };
+                    }
+                    rotate = second;
+                }
+            }
         }
-        // SAFETY: Exactly the first `len` slots are now initialized and uniquely borrowed.
-        unsafe { slice::from_raw_parts_mut(self.buffer.as_mut_ptr(), self.len) }
+        self.head = 0;
+        // SAFETY: The prefix exclusively owns len initialized elements. For
+        // empty and ZST slices RawBuffer still supplies a non-null aligned base.
+        let prefix = unsafe { slice::from_raw_parts_mut(base, self.len) };
+        if rotate != 0 {
+            prefix.rotate_left(rotate);
+        }
+        prefix
     }
 
     /// Clones elements in logical order into the supplied allocator domain.
@@ -572,4 +623,159 @@ fn slot_for(head: usize, capacity: usize, index: usize) -> usize {
     } else {
         head + index
     }
+}
+
+#[cfg(test)]
+fn model(region_bytes: usize) -> ModelAllocator {
+    ModelAllocator::new(ModelConfig {
+        region_bytes,
+        max_alignment: 128,
+        max_metadata_records: 4,
+    })
+    .expect("test region")
+}
+
+#[cfg(test)]
+#[test]
+fn all_small_layouts_return_the_physical_prefix_and_remain_editable() {
+    let model = model(4096);
+    let limit = if cfg!(miri) { 6 } else { 32 };
+    for capacity in 0..=limit {
+        for len in 0..=capacity {
+            for head in 0..if len == 0 { 1 } else { capacity } {
+                let mut deque = VecDeque::try_with_capacity_in(capacity, &model).expect("ring");
+                // An empty ring has no live slots. Start the first push at
+                // each physical offset, including non-power-of-two capacities.
+                deque.head = head;
+                for value in 0..len {
+                    deque.try_push_back(value).expect("fits");
+                }
+                let mut expected: Vec<_> = (0..len).collect();
+                let base = deque.buffer.as_ptr();
+                let prefix = deque.make_contiguous();
+                assert_eq!(prefix.as_ptr(), base);
+                assert_eq!(prefix, expected);
+                assert_eq!(deque.head, 0);
+                assert_eq!(deque.capacity(), capacity);
+                assert_eq!(deque.make_contiguous(), expected);
+                deque.try_push_front(100).expect("front");
+                expected.insert(0, 100);
+                deque.try_push_back(101).expect("back");
+                expected.push(101);
+                deque.try_insert(len / 2, 102).expect("insert");
+                expected.insert(len / 2, 102);
+                assert_eq!(
+                    deque.remove(len / 2 + 1),
+                    Some(expected.remove(len / 2 + 1))
+                );
+                assert_eq!(deque.pop_front(), Some(expected.remove(0)));
+                assert_eq!(deque.pop_back(), expected.pop());
+                assert!(deque.iter().copied().eq(expected));
+            }
+        }
+    }
+    assert_eq!(model.inspect_stats().live_blocks(), Some(0));
+}
+
+#[cfg(test)]
+#[test]
+fn sparse_moves_change_only_the_live_prefix_without_allocator_calls() {
+    let capacities: &[usize] = if cfg!(miri) {
+        &[32, 67]
+    } else {
+        &[32, 4093, 65536, 1 << 20]
+    };
+    for &capacity in capacities {
+        let allocator = TracingAllocator::new(model(capacity * 4 + 128), 8).expect("trace");
+        for head in [3, capacity - 5] {
+            let mut deque =
+                VecDeque::<u32, _>::try_with_capacity_in(capacity, &allocator).expect("ring");
+            // SAFETY: The ring is empty; initialize even the spare words with a
+            // distinctive Copy sentinel so their physical contents can be checked.
+            unsafe { deque.buffer.as_mut_ptr().write_bytes(0xff, capacity) };
+            deque.head = head;
+            for value in 0..16_u32 {
+                deque.try_push_back(value).expect("fits");
+            }
+            let events = allocator.try_snapshot().expect("trace");
+            // SAFETY: Every u32 was initialized above; the shared slice expires
+            // before make_contiguous and the snapshot owns an independent copy.
+            let before = unsafe { slice::from_raw_parts(deque.buffer.as_ptr(), capacity) }.to_vec();
+            assert!(deque.make_contiguous().iter().copied().eq(0..16));
+            // SAFETY: The moves only copied initialized u32s. This observes
+            // spare bytes, not extra owners of a destructor-bearing element.
+            let after = unsafe { slice::from_raw_parts(deque.buffer.as_ptr(), capacity) };
+            assert_eq!(&after[16..], &before[16..]);
+            assert_eq!(before.iter().zip(after).filter(|(a, b)| a != b).count(), 16);
+            assert_eq!(events, allocator.try_snapshot().expect("trace"));
+        }
+        assert!(!allocator.is_overflowed());
+    }
+}
+
+#[cfg(test)]
+#[repr(align(128))]
+#[derive(Debug)]
+struct Aligned<'a> {
+    id: usize,
+    drops: &'a [Cell<usize>; 9],
+}
+
+#[cfg(test)]
+impl Drop for Aligned<'_> {
+    fn drop(&mut self) {
+        self.drops[self.id].set(self.drops[self.id].get() + 1);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn every_aligned_element_is_dropped_exactly_once_in_each_layout() {
+    let model = model(4096);
+    for (head, len) in [(1, 8), (6, 5), (2, 8), (5, 8), (4, 9)] {
+        let drops = [const { Cell::new(0) }; 9];
+        let mut deque = VecDeque::try_with_capacity_in(9, &model).expect("ring");
+        deque.head = head;
+        for id in 0..len {
+            deque
+                .try_push_back(Aligned { id, drops: &drops })
+                .expect("fits");
+        }
+        let prefix = deque.make_contiguous();
+        assert!(prefix.iter().map(|value| value.id).eq(0..len));
+        assert!(prefix.as_ptr().is_aligned());
+        assert!(drops.iter().all(|count| count.get() == 0));
+        drop(deque);
+        assert!(drops[..len].iter().all(|count| count.get() == 1));
+    }
+    assert_eq!(model.inspect_stats().live_blocks(), Some(0));
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct Zst;
+
+#[cfg(test)]
+static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+impl Drop for Zst {
+    fn drop(&mut self) {
+        DROPS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn zst_contiguous_preserves_all_logical_drops() {
+    let model = model(128);
+    let mut deque = VecDeque::new_in(&model);
+    for _ in 0..17 {
+        deque.try_push_front(Zst).expect("ZST");
+    }
+    assert_eq!(deque.make_contiguous().len(), 17);
+    assert_eq!(model.inspect_stats().live_blocks(), Some(0));
+    assert_eq!(DROPS.load(Ordering::Relaxed), 0);
+    drop(deque);
+    assert_eq!(DROPS.load(Ordering::Relaxed), 17);
 }

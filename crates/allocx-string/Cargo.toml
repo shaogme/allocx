@@ -16,6 +16,7 @@ serde = { workspace = true, optional = true }
 [dev-dependencies]
 allocx-arena.workspace = true
 allocx-buffer.workspace = true
+allocx-testkit.workspace = true
 serde_test.workspace = true
 
 [features]

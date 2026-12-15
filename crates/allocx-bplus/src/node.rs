@@ -878,8 +878,19 @@ impl<'a, K, V, A: Release> ReservedNode<'a, K, V, A> {
         })
     }
 
+    pub(crate) fn bytes(kind: NodeKind) -> usize {
+        match kind {
+            NodeKind::Leaf => Layout::new::<Leaf<K, V>>().size(),
+            NodeKind::Internal => Layout::new::<Internal<K, V>>().size(),
+        }
+    }
+
     fn request_for<T>() -> Result<AllocRequest, ReserveError> {
         AllocRequest::try_new(Layout::new::<T>()).map_err(|_| ReserveError::CapacityOverflow)
+    }
+
+    pub(crate) const fn node(&self) -> NodePtr<K, V> {
+        self.node
     }
 
     pub(crate) fn into_node(mut self) -> NodePtr<K, V> {

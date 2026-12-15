@@ -14,7 +14,22 @@ pub use allocx_core::PushError;
 use allocx_core::{
     AllocatorAware, NewIn, Release, ReserveError, TryClone, TryCloneIn, TryPush, TryWithCapacityIn,
 };
-use allocx_vec::{IntoIter, Vec};
+use allocx_vec::{IntoIter, SpliceError, Vec};
+
+/// A failure before any values have moved from a batch into the heap.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum BatchError {
+    /// The heap and batch lengths cannot be added.
+    CapacityOverflow,
+    /// The caller did not provide enough index slots.
+    ScratchTooSmall {
+        /// Number of `usize` slots needed, including the original heap.
+        required: usize,
+    },
+    /// The vector exchange failed, preserving the underlying reservation error.
+    Splice(SpliceError),
+}
 
 /// A max binary heap backed by `allocx_vec::Vec`.
 pub struct BinaryHeap<T, A: Release> {
@@ -138,6 +153,60 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
     /// Returns the greatest element, if present.
     pub fn peek(&self) -> Option<&T> {
         self.values.first()
+    }
+
+    /// Builds a max-heap in linear time, retaining the vector's allocation and allocator.
+    ///
+    /// If comparison panics, the consumed vector still owns all initialized values.
+    pub fn from_vec(mut values: Vec<T, A>) -> Self {
+        heapify_by(values.as_mut_slice(), Ord::cmp);
+        Self { values }
+    }
+
+    /// Appends all values atomically, leaving `batch` empty with its capacity intact.
+    ///
+    /// For a nonempty batch, `order` must contain at least `self.len() + batch.len()`
+    /// words. Its previous contents are ignored and its contents on failure are
+    /// unspecified. Planning and commit together take linear time in the total
+    /// length. Only growth of the heap's vector may allocate.
+    ///
+    /// All comparisons precede the single possible reservation. An error or a
+    /// comparison panic preserves both vectors' order, length and capacity; side
+    /// effects of comparison itself (including interior mutation) are not undone.
+    pub fn try_append_batch<B: Release>(
+        &mut self,
+        batch: &mut Vec<T, B>,
+        order: &mut [usize],
+    ) -> Result<(), BatchError> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let old_len = self.len();
+        let required = old_len
+            .checked_add(batch.len())
+            .ok_or(BatchError::CapacityOverflow)?;
+        let order = order
+            .get_mut(..required)
+            .ok_or(BatchError::ScratchTooSmall { required })?;
+        for (index, slot) in order.iter_mut().enumerate() {
+            *slot = index;
+        }
+        // Floyd only swaps initialized indices. Even an inconsistent comparator
+        // cannot manufacture an invalid index or destroy the permutation.
+        let at = |index: usize| {
+            if index < old_len {
+                &self.values[index]
+            } else {
+                &batch[index - old_len]
+            }
+        };
+        heapify_by(order, |&a, &b| at(a).cmp(at(b)));
+
+        self.values
+            .try_splice(old_len..old_len, batch)
+            .map_err(BatchError::Splice)?;
+        apply_permutation(self.values.as_mut_slice(), order);
+        Ok(())
     }
 
     /// Inserts a value after calculating its complete sift-up path.
@@ -308,7 +377,41 @@ impl<'a, T, A: Release> IntoIterator for &'a BinaryHeap<T, A> {
     }
 }
 
-fn sift_down<T: Ord>(values: &mut [T], root: usize, end: usize) {
+// order[destination] names its source in the concatenated array. Following
+// each cycle moves a source into its destination and marks that edge done.
+// The final slot already holds the first element, so it needs no swap.
+fn apply_permutation<T>(values: &mut [T], order: &mut [usize]) {
+    for start in 0..order.len() {
+        // Both fixed points and cycles already completed need no writes.
+        if order[start] == start {
+            continue;
+        }
+        let mut current = start;
+        loop {
+            let source = order[current];
+            order[current] = current;
+            if source == start {
+                break;
+            }
+            values.swap(current, source);
+            current = source;
+        }
+    }
+}
+
+fn heapify_by<T, F: Fn(&T, &T) -> Ordering>(values: &mut [T], compare: F) {
+    let end = values.len();
+    for root in (0..end / 2).rev() {
+        sift_down_by(values, root, end, &compare);
+    }
+}
+
+fn sift_down_by<T, F: Fn(&T, &T) -> Ordering>(
+    values: &mut [T],
+    root: usize,
+    end: usize,
+    compare: &F,
+) {
     let mut current = root;
     loop {
         if current >= end / 2 || end < 2 {
@@ -324,12 +427,12 @@ fn sift_down<T: Ord>(values: &mut [T], root: usize, end: usize) {
             let Some(right_value) = values.get(right) else {
                 return;
             };
-            if left_value.cmp(right_value) == Ordering::Less {
+            if compare(left_value, right_value) == Ordering::Less {
                 child = right;
             }
         }
         let should_swap = match (values.get(current), values.get(child)) {
-            (Some(parent), Some(child_value)) => parent.cmp(child_value) == Ordering::Less,
+            (Some(parent), Some(child_value)) => compare(parent, child_value) == Ordering::Less,
             _ => false,
         };
         if !should_swap {
@@ -345,7 +448,7 @@ fn heap_sort<T: Ord>(values: &mut [T]) {
     if len > 1 {
         for end in (1..len).rev() {
             values.swap(0, end);
-            sift_down(values, 0, end);
+            sift_down_by(values, 0, end, &Ord::cmp);
         }
     }
 }

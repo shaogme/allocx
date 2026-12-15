@@ -473,6 +473,16 @@ impl<T, A: Release> Vec<T, A> {
 
 `try_reserve` 可采用几何增长，`try_reserve_exact` 按最低所需容量请求。具体增长因子是实现细节，不影响失败保证。M1 不自动在 OOM 后换用另一 allocator，不对同一次操作隐式重复申请。
 
+后续集合 API 增加 `try_reserve_with(additional, growth: Growth)`。策略只影响本次申请，不改变 Vec 表示或之后的 `try_push`。它先检查逻辑长度（包括 ZST），容量已够则不申请。对非 ZST，所需容量不得超过 `isize::MAX / size_of::<T>()`。优先增长量可饱和，但不能截断实际需求。
+
+| 策略 | 容量选择 | 使用边界 |
+| --- | --- | --- |
+| `Default` | 与 `try_reserve` 同一路径，当前偏好翻倍 | 默认行为不变 |
+| `Exact` | 与 `try_reserve_exact` 同一路径，仅取最低需求 | 逐项扩容可能产生二次搬移 |
+| `ThreeHalves` | 当前容量加一半，向上取整 | 仅显式选择，降低单块峰值不等于减少累计搬移 |
+
+两种几何策略的首选值下限为 4、上限为最大合法容量，再取不小于实际需求的值。例：从空表逐次预留并追加 300 个 `u64`，在 3,100 B、1 块的逻辑 Quota 下，默认策略在第 257 项请求 4,096 B 而失败，`ThreeHalves` 用 12 次容量申请达到 365 槽（2,920 B）。若底层每次移动，后者累计复制 5,752 B，超过不受限默认策略的 4,064 B；在不可回退的 Bump 上共消耗 8,672 B，也比默认的 8,160 B 多。若 TailResize 始终能原地扩展，则两者都不搬移，游标分别为 2,920 与 4,096 B。这些数值按无额外对齐填充计算，游标不是底层保留的整个 extent 大小。
+
 普通 `try_reserve`、`try_reserve_exact` 和 `try_shrink_to_fit` 都经相同 RawBuffer 入口。Resize 错误是完整操作的最终错误，RawBuffer 不按 `UnsupportedLayout` 或错误类别重试；所有错误保持原 pointer、request、容量和已初始化值。
 
 ### 9.5 元素所有权、析构和迭代
@@ -485,9 +495,18 @@ impl<T, A: Release> Vec<T, A> {
 - `Drop` 对已初始化元素进行清理；raw-buffer owner 随后负责释放 backing block。每次调用用户 `Drop` 前先从 Vec 的初始化前缀移除该元素，避免 unwind 后重复析构。若元素析构 unwind，当前元素不再尝试析构，剩余未处理元素允许泄漏；Vec 的 raw-buffer 字段仍须在 unwind 清理期间恰好释放一次。`clear`/`truncate` unwind 时 Vec 继续持有 backing block，已移出逻辑长度的未处理元素允许泄漏。不得 double-drop、访问已释放存储或让活元素引用越过释放。
 - 借用迭代器只覆盖已初始化 slice。`IntoIter<T, A>` 接管 allocator、raw block 和前后游标；返回元素前推进游标，Drop 清理未消费元素并最终 release block。若析构元素 unwind，其他未消费元素允许泄漏，raw-buffer owner 仍须恰好释放一次。ZST 使用逻辑计数，不通过地址差计算长度。
 - `try_clone` 在 `T: Clone` 且 `A: Clone` 时将 Vec 深拷贝到克隆所得 allocator handle 的域；`try_clone_in` 仍用于显式选择另一个目标 allocator。两种方法都用初始化 guard 清理已成功 clone 的前缀；若 `Clone` unwind，源 Vec 不变。
-- Vec 实现 `Deref<Target = [T]>` 和 `DerefMut`，只暴露当前已初始化长度的 slice，不改变容量或初始化前缀。slice 索引越界仍会 panic；高安全应用可在自己的 crate 中启用 `clippy::indexing_slicing = "deny"`。Vec 不单独实现 `Index`/`IndexMut`、`FromIterator`、`Extend`、`drain`、`splice` 或 raw-parts 转移；显式 `try_from_iter_in` 与 `try_extend` 保持资源错误可见。
+- Vec 实现 `Deref<Target = [T]>` 和 `DerefMut`，只暴露当前已初始化长度的 slice，不改变容量或初始化前缀。slice 索引越界仍会 panic；高安全应用可在自己的 crate 中启用 `clippy::indexing_slicing = "deny"`。最初的 M1 Vec 不单独实现 `Index`/`IndexMut`、`FromIterator`、`Extend`、`drain`、`splice` 或 raw-parts 转移；显式 `try_from_iter_in` 与 `try_extend` 保持资源错误可见。
 
 该析构规则对 `panic = "unwind"` 的具体保证是：正在执行的元素不会重试析构，尚未处理的元素可泄漏；Vec 自身销毁时，raw-buffer owner 在 unwind 清理中释放 byte block 一次。`clear`/`truncate` 若元素析构 unwind，Vec 保持有效，已从 `len` 移除的元素不再由 Vec 析构。`panic = "abort"` 或双重 panic 会终止进程，不承诺进程继续后的资源清理；这些策略不改变不重复析构、不越界访问和 block 唯一释放的要求。
+
+### 9.6 区间移出与立即交换
+
+半开区间 `s..e` 必须满足 `s <= e <= len`。两个入口均先校验，失败时不消费值、不申请，返回本包的 `RangeError::InvalidBounds` 或由 `SpliceError::Range` 包裹的同一错误。均不转交 raw buffer，也不调用用户比较或克隆。
+
+- `try_drain(range) -> Result<Drain<'_, T, A>, RangeError>` 无分配。将从 s 起的已初始化后缀左旋 `e−s` 项，立即缩短 Vec 的逻辑长度。区间为空、移除尾段或 ZST 时无需搬移；中间删除最坏为 O(len−s)。只有 `panic-api` 增加越界 panic 的 `drain` 便利入口。
+- `Drain` 独占借用原 buffer，只有它拥有旋转后的移出段；它提供双端、精确长度及融合迭代。整数游标在读出或析构前先退役对应槽，ZST 也按项计数。Drop 仅清理尚未取出的移出项，不释放 backing block，不承担修补尾部的责任。`mem::forget` 只泄漏尚未取出的移出项；单次析构 unwind 不重试，未处理项允许泄漏。两种情况下父 Vec 的全部幸存项仍连续可用。
+- `try_splice<B: Release>(range, exchange: &mut Vec<T, B>) -> Result<(), SpliceError>` 是立即交换，不是惰性迭代。令移出数为 r，替换数为 m。先检查 `len−r+m`。若 m > r 仅主 Vec 预留差额；若 r > m 仅 exchange 预留差额；等长时不申请。`Reserve` 与 `ExchangeReserve` 分别保留对应侧的原始 `ReserveError`；失败时两边的顺序、长度、容量与指针不变。只需移出而不要求交还全部旧值时可用 `try_drain` 避免对 exchange 的潜在申请。
+- 成功预留后重新获取两个基址。先交换公共长度，再根据长度差移动剩余值和主 Vec 的尾部；同一块内的移动允许重叠，异域只转交元素而不转交分配归属。ZST 只交接逻辑数量。提交段不再申请或调用用户代码。例：`[A,B,C,D]` 的 `1..3` 与 `[X,Y,Z]` 交换后得到 `[A,X,Y,Z,D]` 与 `[B,C]`。
 
 M1 的 Vec 不提供 allocator 默认值，也不通过 facade 偷渡。集合的存活期不超过其按值持有的 allocator handle；若 handle 是 arena 借用，Rust 借用检查器同时约束 arena reset 和销毁。
 

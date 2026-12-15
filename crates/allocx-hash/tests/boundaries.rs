@@ -99,6 +99,12 @@ fn swiss_before_and_after_a_tombstone_cleanup_refusal() {
             assert_eq!(m.remove(&(i * 4)), Some(i));
         }
         assert_eq!(m.capacity(), 40);
+        assert_eq!(m.get_many([&0, &64, &220]), [None, Some(&16), Some(&55)]);
+        let [None, Some(x), Some(y)] = m.try_get_disjoint_mut([&0, &64, &220]).expect("tombstones")
+        else {
+            panic!("incorrect tombstone lookup")
+        };
+        assert_eq!((*x, *y), (16, 55));
         assert_eq!(
             m.try_insert(64, 700).expect("after tombstones"),
             InsertOutcome::Replaced {
@@ -138,6 +144,8 @@ fn builder_contracts<B: Backend<u64>>() {
     let cloned = m.try_clone().expect("clone");
     assert_eq!(m, cloned);
     assert_ne!(m.hasher().0, cloned.hasher().0);
+    let keys = [&1, &count, &3, &1];
+    assert_eq!(m.get_many(keys), cloned.get_many(keys));
     let mut hostile = HashMap::<u64, u64, _, _, B>::with_hasher_in(Changing(Cell::new(0)), &a);
     for i in 0..count {
         hostile.try_insert(i % 7, i).expect("inconsistent hash");
@@ -234,6 +242,22 @@ fn reserved_pool_handles_forced_spills_and_sticky_flags() {
     assert_eq!(d.marked_heads, 1);
     assert_eq!(m.probe(&53).spill_scan, d.slots);
     let first = keys[242];
+    let other = keys[246];
+    assert_eq!(
+        m.get_many([&first, &other, &53]),
+        [Some(&first), Some(&other), None]
+    );
+    assert!(m.try_get_disjoint_mut([&other, &53, &other]).is_err());
+    let [Some(x), None, Some(y)] = m
+        .try_get_disjoint_mut([&first, &53, &other])
+        .expect("separate spills")
+    else {
+        panic!("missing spill")
+    };
+    *x += 1;
+    *y += *x;
+    *y -= *x;
+    *x -= 1;
     assert_eq!(
         m.try_insert(first, 888).expect("replacement"),
         InsertOutcome::Replaced {
