@@ -157,6 +157,14 @@ python3 scripts/hash-rehash/budget.py --base 2d4afba --cpu 4 \
 python3 scripts/hash-rehash/budget.py --summary "$out/samples.csv"
 ```
 
+## 同轨性能测量
+
+使用 [HashMap / HashSet 基准协议与实测](../plans/hash-crate.md) 中的 `scripts/bench-hash.py`。
+分别构建标量 Swiss、显式 SSE2 和实验性 Chained；每种独立对照标准库，不以全特性构建代替默认后端。
+同一驱动先预检轨迹和结果，再独立测量吞吐、单步延迟、分配请求、结构、预算拒绝与上游失败。
+受控 builder 只是实验输入，不是面向不可信数据的默认建议。小规模、对照不稳和标准库无等价协议的结果不得解释为发布达标。
+既有 replay、rehash 与预算对照仍各自适用原先的轨迹，不把它们的带诊断时间混入纯计时表。
+
 ## Swiss
 
 控制区每个物理槽 1 B。固定 16 槽一组，组数 G 为二次幂；低位选起始组，高 7 位为指纹。`FF` 是 EMPTY、`80` 是 DELETED。按前 G 个三角数模 G 依次探测，逐步相加而不直接乘大整数。若两项重复，则 `(j-i)(i+j+1)` 应被 2G 整除；恰好一个因子为偶且小于 2G，不可能。每组先检查完所有指纹候选，再用任一 EMPTY 停止，途中缓存首个可重用的 DELETED。

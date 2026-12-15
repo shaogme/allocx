@@ -1421,6 +1421,7 @@ cargo +nightly miri test -p allocx-btree
 | --- | --- |
 | VM 映射 / 维护 | 元数据、查段工作、调用批长、隔离量、激活与首次触写、逻辑交还、后端接受量、再次激活与二次触写分列；不相加为 RSS |
 | Vec push/reserve/insert/remove | throughput、分配次数、复制字节、峰值活内存 |
+| HashMap / HashSet | [同轨 Core-26](../plans/hash-crate.md)：分后端报告配对吞吐、逐操作分位数、请求字节与重建峰值、探测/溢出、预算或上游拒绝前缀；不跨组混计 |
 | B-tree random/sequential insert/get/remove | p50/p95/p99 latency、比较次数、分裂/合并次数、节点占用率 |
 | Range iteration | 元素吞吐、游标栈成本、cache misses |
 | Buddy/slab | 内部/外部碎片、extent 使用率、峰值保留内存 |

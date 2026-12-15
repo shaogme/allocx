@@ -121,3 +121,8 @@ required-features = ["shared-book", "sharded-quota", "buffer", "vm", "thread-cac
 name = "budget_contention"
 harness = false
 required-features = ["shared-book"]
+
+[[bench]]
+name = "hash_collections"
+harness = false
+required-features = ["hash"]
