@@ -8,7 +8,7 @@ use std::{
 
 use allocx_core::AllocRequest;
 use allocx_numa::{
-    Enforcement, NumaPolicy, NumaVmSource, PlacementPolicy, PlacementResult, PolicyKind,
+    Enforcement, NumaPolicy, NumaSetup, NumaVmSource, PlacementPolicy, PlacementResult, PolicyKind,
 };
 use allocx_source::ExtentSource;
 use allocx_vm::{PageState, VmPlacementQueryError, VmSource};
@@ -132,8 +132,10 @@ fn run_trial(policy: PlacementPolicy<'_>) -> Result<TrialResult, String> {
     let vm = VmSource::try_new(AREA_BYTES, &mut metadata)
         .map_err(|error| format!("VM reservation failed: {}", error.error()))?;
     let page_size = vm.page_size();
-    let mut source =
-        NumaVmSource::try_new(vm, policy).map_err(|error| format!("NUMA setup failed: {error}"))?;
+    let mut source = match NumaVmSource::try_new(vm, policy) {
+        NumaSetup::Configured(source) => source,
+        NumaSetup::Rejected(error) => return Err(format!("NUMA setup failed: {error}")),
+    };
     let layout = Layout::from_size_align(AREA_BYTES, 4096)
         .map_err(|_| String::from("benchmark allocation layout is invalid"))?;
     let request =

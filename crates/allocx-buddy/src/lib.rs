@@ -42,7 +42,7 @@ use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
     MemoryStatsParts, Release, Trim, TrimError, TrimReport,
 };
-use allocx_source::{ExtentSource, ReclaimFree, SourceError, SourceOutcome};
+use allocx_source::{ExtentSource, PurgeStep, ReclaimFree, SourceError, SourceOutcome};
 use engine::State;
 pub use geometry::{
     BuddyOptions, Geometry, Index16, Index32, Links, MetadataPlan, Native, Offsets,
@@ -308,6 +308,18 @@ impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
             .as_mut()
             .expect("present until consumption")
             .try_reclaim_free(target)
+    }
+
+    /// Runs a bounded source maintenance step without returning any leases.
+    pub fn try_purge_step(&mut self, limits: S::Limits) -> Result<S::Report, S::Error>
+    where
+        S: PurgeStep,
+    {
+        self.source
+            .get_mut()
+            .as_mut()
+            .expect("present until consumption")
+            .try_purge_step(limits)
     }
 
     /// With no live blocks, returns all leases and unbinds the table before

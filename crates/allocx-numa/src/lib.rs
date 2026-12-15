@@ -5,13 +5,15 @@
 use core::{
     error::Error,
     fmt::{self, Display, Formatter},
+    ops::Range,
     ptr::NonNull,
 };
 
 use allocx_core::{AllocRequest, Inspect, InspectNodeIndex, InspectOutput, MemoryStats};
-use allocx_source::{Extent, ExtentSource, ReclaimFree, SourceError};
+use allocx_source::{Extent, ExtentSource, PurgeStep, ReclaimFree, SourceError};
 use allocx_vm::{
-    PageState, ReclaimError, ReclaimReport, VmError, VmPlacement, VmPlacementError,
+    BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport, MappingState, PageStates,
+    PurgeLimits, ReclaimError, ReclaimReport, VmError, VmFinish, VmPlacement, VmPlacementError,
     VmPlacementQueryError, VmSource,
 };
 
@@ -274,58 +276,35 @@ pub struct NumaVmSource<'metadata> {
     counter_saturated: bool,
 }
 
-/// A failed close that retains the NUMA source for inspection or retry.
-pub struct NumaCloseError<'metadata> {
-    source: NumaVmSource<'metadata>,
-    error: VmError,
+/// Setup returns an owned source on both paths, without a boxed error or hidden allocation.
+#[must_use]
+pub enum NumaSetup<'m> {
+    /// Policy installed (or reported explicit degradation).
+    Configured(NumaVmSource<'m>),
+    /// Configuration failed. Inspect the retained owner before retrying or closing.
+    Rejected(NumaInitError<'m>),
 }
-
-impl<'metadata> NumaCloseError<'metadata> {
-    /// Returns the underlying fixed VM close failure.
-    pub const fn error(&self) -> VmError {
-        self.error
-    }
-
-    /// Returns the NUMA source after a failed close.
-    pub fn into_source(self) -> NumaVmSource<'metadata> {
-        self.source
-    }
-}
-
-impl Display for NumaCloseError<'_> {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        write!(formatter, "NUMA source close failed: {}", self.error)
-    }
-}
-
-impl fmt::Debug for NumaCloseError<'_> {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("NumaCloseError")
-            .field("error", &self.error)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Error for NumaCloseError<'_> {}
 
 impl<'metadata> NumaVmSource<'metadata> {
     /// Configures placement while the VM pages are inactive, before the next page activation.
     pub fn try_new(
         mut source: VmSource<'metadata>,
         placement: PlacementPolicy<'_>,
-    ) -> Result<Self, NumaInitError<'metadata>> {
+    ) -> NumaSetup<'metadata> {
         let requested = placement.kind();
         let vm_placement = placement.policy.vm_placement();
         if let NumaPolicy::Preferred(node) = placement.policy
             && node >= MAX_NODE_MASK_BITS
         {
-            return Err(Self::init_error(source, NumaInitFailure::InvalidNode));
+            return NumaSetup::Rejected(Self::init_error(source, NumaInitFailure::InvalidNode));
         }
         let support = VmSource::supports_placement(vm_placement.kind());
         if !support {
             if placement.enforcement == Enforcement::Strict {
-                return Err(Self::init_error(source, NumaInitFailure::UnsupportedPolicy));
+                return NumaSetup::Rejected(Self::init_error(
+                    source,
+                    NumaInitFailure::UnsupportedPolicy,
+                ));
             }
             return Self::defaulted_source(
                 source,
@@ -334,7 +313,7 @@ impl<'metadata> NumaVmSource<'metadata> {
             );
         }
         match source.try_configure_placement(vm_placement) {
-            Ok(()) => Ok(Self::configured(
+            Ok(()) => NumaSetup::Configured(Self::configured(
                 source,
                 requested,
                 PlacementResult::Accepted,
@@ -347,7 +326,9 @@ impl<'metadata> NumaVmSource<'metadata> {
             Err(VmPlacementError::Backend) => {
                 Self::rejected_source(source, requested, placement.enforcement)
             }
-            Err(error) => Err(Self::init_error(source, NumaInitFailure::from_vm(error))),
+            Err(error) => {
+                NumaSetup::Rejected(Self::init_error(source, NumaInitFailure::from_vm(error)))
+            }
         }
     }
 
@@ -367,12 +348,49 @@ impl<'metadata> NumaVmSource<'metadata> {
     }
 
     /// Returns the source-committed bytes, including live extent leases.
-    pub fn committed_bytes(&self) -> usize {
+    pub fn committed_bytes(&self) -> Option<usize> {
         self.source.committed_bytes()
     }
 
-    /// Returns the current fixed page-state table for this reservation.
-    pub fn page_states(&self) -> &[PageState] {
+    /// The current confirmed and possible activation.
+    pub fn commit_bounds(&self) -> CommitBounds {
+        self.source.commit_bounds()
+    }
+
+    /// Reports a sealed, vacant or otherwise unavailable reservation.
+    pub fn mapping_state(&self) -> MappingState {
+        self.source.mapping_state()
+    }
+
+    /// Last failed page batch, independent of placement diagnostics.
+    pub fn last_failure(&self) -> Option<BatchFailure> {
+        self.source.last_failure()
+    }
+
+    /// Reports watermark demand without performing any work.
+    pub fn purge_due(&self) -> bool {
+        self.source.purge_due()
+    }
+
+    /// Forwards bounded C-only maintenance without changing placement.
+    pub fn try_purge_step(
+        &mut self,
+        limits: PurgeLimits,
+    ) -> Result<MaintenanceReport, MaintenanceError> {
+        self.source.try_purge_step(limits)
+    }
+
+    /// Explicitly restores uncertain pages, without touching any leases.
+    pub fn try_repair(
+        &mut self,
+        range: Range<usize>,
+        limits: PurgeLimits,
+    ) -> Result<MaintenanceReport, MaintenanceError> {
+        self.source.try_repair(range, limits)
+    }
+
+    /// Returns a read-only logical page view.
+    pub fn page_states(&self) -> PageStates<'_> {
         self.source.page_states()
     }
 
@@ -409,29 +427,39 @@ impl<'metadata> NumaVmSource<'metadata> {
             .map(|node_id| PlacementObservation { node_id })
     }
 
-    /// Releases the reservation when no extent lease is live.
-    pub fn try_close(self) -> Result<(), NumaCloseError<'metadata>> {
+    /// Closes in place. An uncertain release permanently seals the wrapped source.
+    pub fn try_close(&mut self) -> Result<(), VmError> {
+        self.source.try_close()
+    }
+
+    /// Consumes the wrapper and returns the original storage or a retained owner.
+    pub fn try_into_metadata(self) -> VmFinish<'metadata, Self> {
         let Self {
             source,
             report,
             degraded_acquisitions,
             counter_saturated,
         } = self;
-        match source.try_close() {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let failure = error.error();
-                let source = error.into_source();
-                Err(NumaCloseError {
-                    source: Self {
-                        source,
-                        report,
-                        degraded_acquisitions,
-                        counter_saturated,
-                    },
-                    error: failure,
-                })
-            }
+        match source.try_into_metadata() {
+            VmFinish::Closed(metadata) => VmFinish::Closed(metadata),
+            VmFinish::Lost {
+                metadata,
+                reserved_upper,
+                committed_upper,
+            } => VmFinish::Lost {
+                metadata,
+                reserved_upper,
+                committed_upper,
+            },
+            VmFinish::Retry { source, error } => VmFinish::Retry {
+                source: Self {
+                    source,
+                    report,
+                    degraded_acquisitions,
+                    counter_saturated,
+                },
+                error,
+            },
         }
     }
 
@@ -452,14 +480,16 @@ impl<'metadata> NumaVmSource<'metadata> {
         mut source: VmSource<'metadata>,
         requested: PolicyKind,
         reason: DegradationReason,
-    ) -> Result<Self, NumaInitError<'metadata>> {
+    ) -> NumaSetup<'metadata> {
         match source.try_configure_placement(VmPlacement::Default) {
-            Ok(()) => Ok(Self::configured(
+            Ok(()) => NumaSetup::Configured(Self::configured(
                 source,
                 requested,
                 PlacementResult::Degraded(reason),
             )),
-            Err(error) => Err(Self::init_error(source, NumaInitFailure::from_vm(error))),
+            Err(error) => {
+                NumaSetup::Rejected(Self::init_error(source, NumaInitFailure::from_vm(error)))
+            }
         }
     }
 
@@ -467,15 +497,19 @@ impl<'metadata> NumaVmSource<'metadata> {
         mut source: VmSource<'metadata>,
         requested: PolicyKind,
         enforcement: Enforcement,
-    ) -> Result<Self, NumaInitError<'metadata>> {
+    ) -> NumaSetup<'metadata> {
         match source.try_reset_placement() {
-            Ok(()) if enforcement == Enforcement::BestEffort => Ok(Self::configured(
-                source,
-                requested,
-                PlacementResult::Degraded(DegradationReason::BackendRejected),
-            )),
-            Ok(()) => Err(Self::init_error(source, NumaInitFailure::BackendRejected)),
-            Err(_) => Err(Self::init_error(
+            Ok(()) if enforcement == Enforcement::BestEffort => {
+                NumaSetup::Configured(Self::configured(
+                    source,
+                    requested,
+                    PlacementResult::Degraded(DegradationReason::BackendRejected),
+                ))
+            }
+            Ok(()) => {
+                NumaSetup::Rejected(Self::init_error(source, NumaInitFailure::BackendRejected))
+            }
+            Err(_) => NumaSetup::Rejected(Self::init_error(
                 source,
                 NumaInitFailure::DefaultResetFailed,
             )),
@@ -523,6 +557,17 @@ unsafe impl ReclaimFree for NumaVmSource<'_> {
     }
 }
 
+// SAFETY: Bounded maintenance delegates to the same exclusive VM owner.
+unsafe impl PurgeStep for NumaVmSource<'_> {
+    type Limits = PurgeLimits;
+    type Report = MaintenanceReport;
+    type Error = MaintenanceError;
+
+    fn try_purge_step(&mut self, limits: Self::Limits) -> Result<Self::Report, Self::Error> {
+        Self::try_purge_step(self, limits)
+    }
+}
+
 impl Inspect for NumaVmSource<'_> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         let node = output.push_node(
@@ -549,7 +594,7 @@ mod tests {
     use core::alloc::Layout;
 
     use super::{
-        Enforcement, NodeSet, NodeSetError, NumaPolicy, NumaVmSource, PlacementPolicy,
+        Enforcement, NodeSet, NodeSetError, NumaPolicy, NumaSetup, NumaVmSource, PlacementPolicy,
         PlacementResult, PolicyKind,
     };
 
@@ -641,11 +686,13 @@ mod tests {
             let mut metadata = [PageState::ReservedFree; 16];
             let vm_source = VmSource::try_new(64 * 1024, &mut metadata)
                 .unwrap_or_else(|error| panic!("VM source creation failed: {}", error.error()));
-            let mut source = NumaVmSource::try_new(
+            let mut source = match NumaVmSource::try_new(
                 vm_source,
                 PlacementPolicy::new(policy, Enforcement::BestEffort),
-            )
-            .unwrap_or_else(|error| panic!("best-effort setup did not recover: {error}"));
+            ) {
+                NumaSetup::Configured(source) => source,
+                NumaSetup::Rejected(error) => panic!("best-effort setup did not recover: {error}"),
+            };
             let outcome = source
                 .try_acquire_with_report(request)
                 .unwrap_or_else(|error| panic!("policy source acquisition failed: {error}"));
@@ -663,8 +710,10 @@ mod tests {
         let source = VmSource::try_new(64 * 1024, &mut metadata)
             .unwrap_or_else(|error| panic!("VM source creation failed: {}", error.error()));
         let policy = PlacementPolicy::new(NumaPolicy::Default, Enforcement::Strict);
-        let mut source = NumaVmSource::try_new(source, policy)
-            .unwrap_or_else(|error| panic!("default NUMA source creation failed: {error}"));
+        let mut source = match NumaVmSource::try_new(source, policy) {
+            NumaSetup::Configured(source) => source,
+            NumaSetup::Rejected(error) => panic!("default NUMA source creation failed: {error}"),
+        };
         let page_size = source.page_size();
         let request = AllocRequest::try_new(
             Layout::from_size_align(1, 1).unwrap_or_else(|_| panic!("test layout is valid")),
@@ -687,20 +736,19 @@ mod tests {
             Ok(()) => panic!("a live extent must prevent closing the NUMA source"),
             Err(error) => error,
         };
-        assert_eq!(error.error(), VmError::ActiveLeases(1));
-        let mut source = error.into_source();
+        assert_eq!(error, VmError::ActiveLeases(1));
         // SAFETY: The extent is the unique lease returned by this source and has no derived blocks.
         unsafe { source.release_extent(outcome.extent) };
         let reclaimed = source
             .try_decommit_free(page_size)
             .unwrap_or_else(|error| panic!("NUMA source page reclaim failed: {error}"));
         assert_eq!(reclaimed.bytes_decommitted(), page_size);
-        assert_eq!(source.committed_bytes(), 0);
+        assert_eq!(source.committed_bytes(), Some(0));
         assert!(
             source
                 .page_states()
                 .iter()
-                .all(|state| *state == PageState::ReservedFree)
+                .all(|state| state == PageState::ReservedFree)
         );
         assert!(source.try_close().is_ok());
     }
@@ -715,8 +763,10 @@ mod tests {
             NumaPolicy::Preferred(MAX_NODE_MASK_BITS - 1),
             Enforcement::BestEffort,
         );
-        let source = NumaVmSource::try_new(source, policy)
-            .unwrap_or_else(|error| panic!("best-effort source creation failed: {error}"));
+        let source = match NumaVmSource::try_new(source, policy) {
+            NumaSetup::Configured(source) => source,
+            NumaSetup::Rejected(error) => panic!("best-effort source creation failed: {error}"),
+        };
         assert_eq!(source.placement_report().requested, PolicyKind::Preferred);
         assert_eq!(
             source.placement_report().result,
@@ -735,8 +785,10 @@ mod tests {
             Enforcement::Strict,
         );
         let error = match NumaVmSource::try_new(source, policy) {
-            Ok(_) => panic!("an unavailable preferred node was unexpectedly accepted"),
-            Err(error) => error,
+            NumaSetup::Configured(_) => {
+                panic!("an unavailable preferred node was unexpectedly accepted")
+            }
+            NumaSetup::Rejected(error) => error,
         };
         assert_eq!(error.failure(), NumaInitFailure::BackendRejected);
         assert!(error.into_source().try_close().is_ok());

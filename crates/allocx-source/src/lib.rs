@@ -149,6 +149,22 @@ pub unsafe trait ReclaimFree: ExtentSource {
     fn try_reclaim_free(&mut self, target: usize) -> Result<Self::Report, Self::Error>;
 }
 
+/// Optional bounded maintenance, independent of both trimming and full reclamation.
+///
+/// # Safety
+/// Every step, even on partial failure, must leave all live leases unchanged.
+/// A step never transfers ownership of an extent or grants access to its bytes.
+pub unsafe trait PurgeStep: ExtentSource {
+    /// Source-specific bounds on backend work and metadata inspection.
+    type Limits;
+    /// Progress, including why the step stopped.
+    type Report;
+    /// Reports any progress completed before failure.
+    type Error;
+    /// Applies an explicit maintenance step without first trimming the engine.
+    fn try_purge_step(&mut self, limits: Self::Limits) -> Result<Self::Report, Self::Error>;
+}
+
 impl SourceError {
     /// Preserves the backend namespace when adapting an acquisition failure.
     pub const fn alloc_error(self) -> AllocError {
