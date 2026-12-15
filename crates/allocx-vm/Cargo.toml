@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [features]
+inspect-ext = ["allocx-core/inspect-ext"]
 default = []
 diagnostics = []
 

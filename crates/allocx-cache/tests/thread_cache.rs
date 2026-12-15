@@ -354,3 +354,65 @@ fn cross_thread_release_does_not_initialize_a_second_tls_state() {
     assert_eq!(UPSTREAM.allocations.load(Ordering::Relaxed), 1);
     assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 1);
 }
+
+#[cfg(all(feature = "inspect-ext", not(miri)))]
+#[test]
+fn detail_class_events_distinguish_late_and_unregistered_returns() {
+    use allocx_cache::{ClassEvents, diag::*};
+    use allocx_core::{
+        Unmetered,
+        diagnostics::{DiagnosticRequest, Reading::Exact, Window},
+    };
+    static UP: TrackingAllocator = TrackingAllocator::new();
+    static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1, Unmetered, ClassEvents<1>> =
+        ThreadCacheStorage::new();
+    static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
+    let cache = STORAGE
+        .try_init_in(&UP, [class(64, 64)], &OWNERS, None, Default::default())
+        .unwrap_or_else(|_| panic!("static storage"));
+    let req = request(32, 8);
+    let p = cache.try_allocate(req).expect("bypass");
+    // SAFETY: Exact request, just allocated and still owned.
+    unsafe { cache.release(p, req) };
+    cache.try_register_current_thread().expect("owner");
+    let p = cache.try_allocate(req).expect("miss");
+    // SAFETY: Exact request, just allocated and still owned.
+    unsafe { cache.release(p, req) };
+    let p = cache.try_allocate(req).expect("hit");
+    let _ = cache.retire_current_thread();
+    cache.try_register_current_thread().expect("new owner");
+    // SAFETY: Retiring this owner does not invalidate the live client block.
+    unsafe { cache.release(p, req) };
+    let mut nodes = [None; 2];
+    let mut details = [None; 16];
+    let mut out = InspectOutput::with_diagnostics(
+        &mut nodes,
+        &mut [],
+        &mut details,
+        DiagnosticRequest::cheap(),
+    )
+    .expect("out");
+    out.capture(cache);
+    for (def, n) in [
+        (&HITS, 1),
+        (&MISSES, 2),
+        (&BYPASS, 1),
+        (&NO_CONTEXT, 1),
+        (&OTHER_REGISTRATION, 1),
+        (&CACHED, 0),
+    ] {
+        assert!(
+            out.diagnostics()
+                .iter()
+                .flatten()
+                .any(|r| r.index == Some(0)
+                    && r.def == def
+                    && r.window == Window::Independent
+                    && r.value == Exact(n)),
+            "{def:?}: {:?}",
+            out.diagnostics()
+        );
+    }
+    assert_eq!(UP.releases.load(Ordering::Relaxed), 2);
+    let _ = cache.retire_current_thread();
+}

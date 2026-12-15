@@ -275,7 +275,8 @@ impl<A: Release + Inspect, const N: usize> Inspect for QuotaLane<'_, A, N> {
 
 impl<A: Release + Inspect, const N: usize> Inspect for ShardedQuota<A, N> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
-        let snapshot = self.try_snapshot().ok();
+        let attempt = self.try_snapshot();
+        let snapshot = attempt.ok();
         let stats = MemoryStats::from_parts(MemoryStatsParts {
             live_requested_bytes: snapshot.map(QuotaSnapshot::live_requested_bytes),
             live_blocks: snapshot.map(QuotaSnapshot::live_blocks),
@@ -284,6 +285,21 @@ impl<A: Release + Inspect, const N: usize> Inspect for ShardedQuota<A, N> {
         let Some(node) = output.push_node("allocx-quota::ShardedQuota", None, parent, stats) else {
             return;
         };
+        #[cfg(feature = "inspect-ext")]
+        {
+            use allocx_core::diagnostics::{Reading::*, Reason, Window};
+            output.record(
+                node,
+                &crate::diag::SNAPSHOT,
+                match attempt {
+                    Ok(_) => Exact(1),
+                    Err(SnapshotError::Busy) => Unavailable(Reason::Busy),
+                    Err(SnapshotError::Disabled) => Unavailable(Reason::Disabled),
+                    Err(SnapshotError::Corrupt) => Unavailable(Reason::InvalidState),
+                },
+                Window::Node,
+            );
+        }
         output.push_counter(
             node,
             "allocx-quota::max_live_bytes",

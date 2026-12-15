@@ -618,6 +618,44 @@ impl<P: BudgetPort<Vm>> Inspect for NumaVmSource<'_, P> {
             self.degraded_acquisitions,
             self.counter_saturated,
         );
+        #[cfg(feature = "inspect-ext")]
+        if output.diagnostic_report().is_some() {
+            use allocx_core::diagnostics::{Reading::*, Reason, Window::Node};
+            use diag::*;
+            let policy = match self.report.requested {
+                PolicyKind::Default => 0,
+                PolicyKind::LocalAtFault => 1,
+                PolicyKind::Preferred => 2,
+                PolicyKind::Bind => 3,
+                PolicyKind::Interleave => 4,
+            };
+            let reason = match self.report.result {
+                PlacementResult::Accepted => Unavailable(Reason::NotApplicable),
+                PlacementResult::Degraded(DegradationReason::UnsupportedBackend) => Exact(1),
+                PlacementResult::Degraded(DegradationReason::BackendRejected) => Exact(2),
+            };
+            output.record(node, &POLICY, Exact(policy), Node);
+            output.record(
+                node,
+                &RESULT,
+                Exact(usize::from(matches!(
+                    self.report.result,
+                    PlacementResult::Degraded(_)
+                ))),
+                Node,
+            );
+            output.record(node, &REASON, reason, Node);
+            output.record(
+                node,
+                &DEGRADED,
+                if self.counter_saturated {
+                    Saturated
+                } else {
+                    Exact(self.degraded_acquisitions)
+                },
+                Node,
+            );
+        }
         self.source.inspect(output, Some(node));
     }
 }
@@ -914,5 +952,164 @@ mod tests {
             drop(source);
             assert!(book.is_drained());
         }
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+/// Requested policy and realized configuration, separate from explicit
+/// placement observations. Policy codes 0–4 denote default, local-at-fault,
+/// preferred, bind, and interleave. Configuration result 0 is accepted, 1 is
+/// degraded; reason codes 1 and 2 mean unsupported and backend rejection.
+/// Observation buckets include repeated observations, not unique pages.
+pub mod diag {
+    allocx_core::diagnostic_metrics! {"allocx-numa";
+        POLICY:"requested_policy",Category,Code,Scalar,Current;
+        RESULT:"placement_result",Category,Code,Scalar,Current;
+        REASON:"degradation_reason",Category,Code,Scalar,Current;
+        DEGRADED:"degraded_acquisitions",Counter,Calls,Scalar,SinceInit;
+        HITS:"node_hits",Bucket,Observations,NodeId,Batch;
+        OTHER:"other_nodes",Counter,Observations,Scalar,Batch;
+        UNSUPPORTED:"unsupported",Counter,Observations,Scalar,Batch;
+        UNAVAILABLE:"unavailable",Counter,Observations,Scalar,Batch;
+        ERRORS:"other_errors",Counter,Observations,Scalar,Batch;
+        ATTEMPTED:"attempted",Counter,Observations,Scalar,Batch;
+    }
+}
+#[cfg(feature = "inspect-ext")]
+/// Fixed observation batch, never stores addresses or makes OS calls.
+/// Caller supplies strictly increasing node IDs (at most 32). Counted
+/// observations need not correspond to distinct pages.
+pub struct PlacementSamples<const N: usize> {
+    ids: [usize; N],
+    counts: [usize; N],
+    rest: [usize; 4],
+    attempted: usize,
+    limit: usize,
+}
+#[cfg(feature = "inspect-ext")]
+impl<const N: usize> PlacementSamples<N> {
+    /// Starts an empty batch of at most `limit` submitted results. Rejects
+    /// more than 32 node IDs or IDs that are not strictly increasing.
+    /// Successful observations at unlisted nodes contribute to the other bucket.
+    pub fn new(ids: [usize; N], limit: usize) -> Option<Self> {
+        if N > 32 || ids.windows(2).any(|p| p[0] >= p[1]) {
+            return None;
+        }
+        Some(Self {
+            ids,
+            counts: [0; N],
+            rest: [0; 4],
+            attempted: 0,
+            limit,
+        })
+    }
+    /// Number of additional results this batch accepts, including errors.
+    pub fn remaining(&self) -> usize {
+        self.limit - self.attempted
+    }
+    /// Records one explicitly obtained result, including a failed query.
+    /// Returns false without changing the batch if its limit is exhausted.
+    pub fn record(&mut self, result: Result<PlacementObservation, VmPlacementQueryError>) -> bool {
+        if self.remaining() == 0 {
+            return false;
+        }
+        self.attempted += 1;
+        match result {
+            Ok(v) => {
+                if let Ok(i) = self.ids.binary_search(&v.node_id) {
+                    self.counts[i] += 1
+                } else {
+                    self.rest[0] += 1
+                }
+            }
+            Err(VmPlacementQueryError::Unsupported) => self.rest[1] += 1,
+            Err(VmPlacementQueryError::Unavailable) => self.rest[2] += 1,
+            Err(_) => self.rest[3] += 1,
+        }
+        true
+    }
+}
+#[cfg(feature = "inspect-ext")]
+impl<const N: usize> Inspect for PlacementSamples<N> {
+    fn inspect(&self, out: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
+        use allocx_core::diagnostics::{Cost, Coverage, Reading::Exact, Window::Batch};
+        use diag::*;
+        let Some(node) = out.push_node(
+            "allocx-numa::PlacementSamples",
+            None,
+            parent,
+            Default::default(),
+        ) else {
+            return;
+        };
+        let cover = Coverage::Sample {
+            taken: self.attempted,
+            eligible: None,
+            method: "caller observations; repeats counted",
+        };
+        out.record(node, &ATTEMPTED, Exact(self.attempted), Batch);
+        for (def, value) in [&OTHER, &UNSUPPORTED, &UNAVAILABLE, &ERRORS]
+            .into_iter()
+            .zip(self.rest)
+        {
+            if let Some(b) = out.prepare(node, def, 1, Cost::Cheap) {
+                b.write(&[(None, Exact(value))], Batch, cover);
+            }
+        }
+        if N != 0
+            && let Some(b) = out.prepare(node, &HITS, N, Cost::Cheap)
+        {
+            let mut rows = [(None, Exact(0)); 32];
+            for (i, row) in rows.iter_mut().take(N).enumerate() {
+                *row = (Some(self.ids[i]), Exact(self.counts[i]));
+            }
+            b.write(&rows[..N], Batch, cover);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "inspect-ext"))]
+#[test]
+fn detail_explicit_observation_counts_errors_without_fabricating_node_zero() {
+    use allocx_core::diagnostics::{DiagnosticRequest, Reading::Exact, Window};
+    use diag::*;
+    assert!(PlacementSamples::new([2, 2], 4).is_none());
+    let mut batch = PlacementSamples::new([0, 2], 5).expect("batch");
+    for observation in [
+        Ok(PlacementObservation { node_id: 2 }),
+        Ok(PlacementObservation { node_id: 2 }),
+        Ok(PlacementObservation { node_id: 42 }),
+        Err(VmPlacementQueryError::Unsupported),
+        Err(VmPlacementQueryError::Unavailable),
+    ] {
+        assert!(batch.record(observation));
+    }
+    assert_eq!(batch.remaining(), 0);
+    assert!(!batch.record(Ok(PlacementObservation { node_id: 0 })));
+    let mut nodes = [None];
+    let mut detail = [None; 7];
+    let mut out = InspectOutput::with_diagnostics(
+        &mut nodes,
+        &mut [],
+        &mut detail,
+        DiagnosticRequest::cheap(),
+    )
+    .expect("out");
+    out.capture(&batch);
+    let values = out.diagnostics();
+    assert_eq!(values.len(), 7);
+    for (def, index, count) in [
+        (&ATTEMPTED, None, 5),
+        (&HITS, Some(2), 2),
+        (&HITS, Some(0), 0),
+        (&OTHER, None, 1),
+        (&UNSUPPORTED, None, 1),
+        (&UNAVAILABLE, None, 1),
+        (&ERRORS, None, 0),
+    ] {
+        assert!(values.iter().flatten().any(|r| r.def == def
+            && r.index == index
+            && r.value == Exact(count)
+            && r.window == Window::Batch));
     }
 }

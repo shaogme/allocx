@@ -11,4 +11,6 @@ workspace = true
 [dependencies]
 
 [features]
+inspect-ext = []
+diagnostic-events = []
 default = []

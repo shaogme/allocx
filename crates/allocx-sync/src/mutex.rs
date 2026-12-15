@@ -14,6 +14,10 @@ use allocx_lock::{FifoRawMutex, RawMutex};
 enum RawLockRef<'a> {
     Lifo(&'a RawMutex),
     Fifo(&'a FifoRawMutex),
+    #[cfg(feature = "inspect-ext")]
+    ProfiledLifo(&'a allocx_lock::ProfiledRawMutex),
+    #[cfg(feature = "inspect-ext")]
+    ProfiledFifo(&'a allocx_lock::ProfiledFifoRawMutex),
 }
 
 /// A blocking mutex that serializes access to a replaceable value using the LIFO `RawMutex`.
@@ -79,6 +83,20 @@ impl<A> DerefMut for MutexGuard<'_, A> {
 impl<A> Drop for MutexGuard<'_, A> {
     fn drop(&mut self) {
         match self.raw {
+            #[cfg(feature = "inspect-ext")]
+            RawLockRef::ProfiledLifo(raw) => {
+                // SAFETY: The matching guard owns this acquisition.
+                unsafe {
+                    raw.unlock();
+                }
+            }
+            #[cfg(feature = "inspect-ext")]
+            RawLockRef::ProfiledFifo(raw) => {
+                // SAFETY: The matching guard owns this acquisition.
+                unsafe {
+                    raw.unlock();
+                }
+            }
             RawLockRef::Lifo(raw) => {
                 // SAFETY: This guard corresponds to one successful acquisition and borrows the lock.
                 unsafe { raw.unlock() };
@@ -242,10 +260,11 @@ macro_rules! allocator_lock {
         impl<A: Inspect + Send> Inspect for $adapter<A> {
             fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
                 inspect_locked(
-                    self.lock.lock(),
+                    self.lock.quiet_lock(),
                     output,
                     parent,
                     concat!("allocx-sync::", stringify!($adapter)),
+                    &self.lock,
                 );
             }
         }
@@ -260,9 +279,211 @@ fn inspect_locked<A: Inspect>(
     output: &mut InspectOutput<'_>,
     parent: Option<InspectNodeIndex>,
     component: &'static str,
+    lock: &impl Observed,
 ) {
     let Some(node) = output.push_node(component, None, parent, MemoryStats::default()) else {
         return;
     };
-    guard.inspect(output, Some(node));
+    lock.observe(output, node);
+    output.inspect_protected(&*guard, node);
 }
+
+trait Observed {
+    fn observe(&self, _: &mut InspectOutput<'_>, _: InspectNodeIndex) {}
+}
+impl<A> Observed for Mutex<A> {}
+impl<A> Observed for FairMutex<A> {}
+impl<A> Mutex<A> {
+    fn quiet_lock(&self) -> MutexGuard<'_, A> {
+        self.lock()
+    }
+}
+impl<A> FairMutex<A> {
+    fn quiet_lock(&self) -> MutexGuard<'_, A> {
+        self.lock()
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+/// Lifetime event descriptors for an individual profiled parking mutex.
+/// OS wait/wake calls differ from enqueue or notification intent. Counters
+/// are independently observed and may report sticky lower bounds.
+pub mod diag {
+    allocx_core::diagnostic_metrics! {"allocx-lock";
+        LOCK:"lock_calls",Counter,Calls,Scalar,SinceInit;
+        CONTENDED:"contended_calls",Counter,Calls,Scalar,SinceInit;
+        TRY:"try_calls",Counter,Calls,Scalar,SinceInit;
+        FAILED:"try_failed",Counter,Calls,Scalar,SinceInit;
+        ENQUEUE:"enqueue_events",Counter,Events,Scalar,SinceInit;
+        PARK:"park_calls",Counter,Calls,Scalar,SinceInit;
+        WAKE:"wake_calls",Counter,Calls,Scalar,SinceInit;
+        GATE:"gate_spin_hints",Counter,Events,Scalar,SinceInit;
+        SPIN:"wake_spin_hints",Counter,Events,Scalar,SinceInit;
+    }
+}
+#[cfg(feature = "inspect-ext")]
+/// Observation-only independent reads. No payload lock, reset or parking.
+pub struct LockView<'a>(View<'a>);
+#[cfg(feature = "inspect-ext")]
+enum View<'a> {
+    Lifo(&'a allocx_lock::ProfiledRawMutex),
+    Fifo(&'a allocx_lock::ProfiledFifoRawMutex),
+}
+#[cfg(feature = "inspect-ext")]
+impl<'a> From<&'a allocx_lock::ProfiledRawMutex> for LockView<'a> {
+    fn from(lock: &'a allocx_lock::ProfiledRawMutex) -> Self {
+        Self(View::Lifo(lock))
+    }
+}
+#[cfg(feature = "inspect-ext")]
+impl<'a> From<&'a allocx_lock::ProfiledFifoRawMutex> for LockView<'a> {
+    fn from(lock: &'a allocx_lock::ProfiledFifoRawMutex) -> Self {
+        Self(View::Fifo(lock))
+    }
+}
+#[cfg(feature = "inspect-ext")]
+impl Observed for LockView<'_> {
+    fn observe(&self, out: &mut InspectOutput<'_>, node: InspectNodeIndex) {
+        use allocx_core::diagnostics::{Reading, Reason, Window};
+        use allocx_lock::LockCount;
+        use diag::*;
+        if !out.wants_any(&[
+            &LOCK, &CONTENDED, &TRY, &FAILED, &ENQUEUE, &PARK, &WAKE, &GATE, &SPIN,
+        ]) {
+            return;
+        }
+        let s = match &self.0 {
+            View::Lifo(lock) => lock.snapshot(),
+            View::Fifo(lock) => lock.snapshot(),
+        };
+        for (def, count) in [
+            (&LOCK, s.lock_calls),
+            (&CONTENDED, s.contended_calls),
+            (&TRY, s.try_calls),
+            (&FAILED, s.try_failed),
+            (&ENQUEUE, s.enqueue_events),
+            (&PARK, s.park_calls),
+            (&WAKE, s.wake_calls),
+            (&GATE, s.gate_spin_hints),
+            (&SPIN, s.wake_spin_hints),
+        ] {
+            let value = if def == &GATE && matches!(self.0, View::Lifo(_)) {
+                Reading::Unavailable(Reason::NotApplicable)
+            } else {
+                match count {
+                    LockCount::Exact(n) => Reading::Exact(n),
+                    LockCount::LowerBound(n) => Reading::LowerBound(n),
+                    LockCount::Saturated => Reading::Saturated,
+                }
+            };
+            out.record(node, def, value, Window::Independent);
+        }
+    }
+}
+#[cfg(feature = "inspect-ext")]
+impl Inspect for LockView<'_> {
+    fn inspect(&self, out: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
+        let name = match &self.0 {
+            View::Lifo(_) => "allocx-lock::ProfiledRawMutex",
+            View::Fifo(_) => "allocx-lock::ProfiledFifoRawMutex",
+        };
+        if let Some(node) = out.push_node(name, None, parent, MemoryStats::default()) {
+            self.observe(out, node);
+        }
+    }
+}
+#[cfg(feature = "inspect-ext")]
+macro_rules! metered {
+    ($lock:ident,$adapter:ident,$raw:ident,$variant:ident,$plain:ident) => {
+        /// Explicit per-instance event counters, separate from benchmark-only globals.
+        pub struct $lock<A> {
+            raw: allocx_lock::$raw,
+            inner: UnsafeCell<A>,
+        }
+        // SAFETY: Lock and payload travel together; the owning guard is not Send.
+        unsafe impl<A: Send> Send for $lock<A> {}
+        // SAFETY: All accesses are serialized by the same lock, even quiet captures.
+        unsafe impl<A: Send> Sync for $lock<A> {}
+        impl<A> $lock<A> {
+            /// Wraps a payload in an initially unlocked mutex with zero counters.
+            pub const fn new(inner: A) -> Self {
+                Self {
+                    raw: allocx_lock::$raw::new(),
+                    inner: UnsafeCell::new(inner),
+                }
+            }
+            /// Acquires exclusive access to the payload and meters the call.
+            pub fn lock(&self) -> MutexGuard<'_, A> {
+                // SAFETY: The guard owns the lock until its Drop.
+                unsafe {
+                    self.raw.lock();
+                }
+                MutexGuard::new(RawLockRef::$variant(&self.raw), &self.inner)
+            }
+            /// Attempts acquisition without parking; a failed attempt is counted.
+            pub fn try_lock(&self) -> Option<MutexGuard<'_, A>> {
+                // SAFETY: Only successful acquisitions yield guards.
+                if unsafe { self.raw.try_lock() } {
+                    Some(MutexGuard::new(
+                        RawLockRef::$variant(&self.raw),
+                        &self.inner,
+                    ))
+                } else {
+                    None
+                }
+            }
+            fn quiet_lock(&self) -> MutexGuard<'_, A> {
+                let raw = self.raw.unmetered();
+                // SAFETY: The very same lock, paired with its unmetered release.
+                unsafe {
+                    raw.lock();
+                }
+                MutexGuard::new(RawLockRef::$plain(raw), &self.inner)
+            }
+            /// Returns an event-only view without locking the payload.
+            pub fn view(&self) -> LockView<'_> {
+                LockView(View::$plain(&self.raw))
+            }
+            /// Borrows the payload directly when exclusive access is already held.
+            pub fn get_mut(&mut self) -> &mut A {
+                self.inner.get_mut()
+            }
+            /// Consumes the mutex and returns the payload, discarding counters.
+            pub fn into_inner(self) -> A {
+                self.inner.into_inner()
+            }
+        }
+        impl<A> Observed for $lock<A> {
+            fn observe(&self, out: &mut InspectOutput<'_>, node: InspectNodeIndex) {
+                self.view().observe(out, node);
+            }
+        }
+        /// Allocator-only adapter. Inspection does not add a business acquisition.
+        pub struct $adapter<A> {
+            lock: $lock<A>,
+        }
+        impl<A> $adapter<A> {
+            /// Returns an event-only view without locking the payload.
+            pub fn view(&self) -> LockView<'_> {
+                self.lock.view()
+            }
+        }
+        allocator_lock!($adapter, $lock);
+    };
+}
+#[cfg(feature = "inspect-ext")]
+metered!(
+    ProfiledMutex,
+    ProfiledAllocMutex,
+    ProfiledRawMutex,
+    ProfiledLifo,
+    Lifo
+);
+#[cfg(feature = "inspect-ext")]
+metered!(
+    ProfiledFairMutex,
+    ProfiledFairAllocMutex,
+    ProfiledFifoRawMutex,
+    ProfiledFifo,
+    Fifo
+);

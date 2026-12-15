@@ -101,6 +101,8 @@ pub(crate) struct Table<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>>
     alloc: A,
     budget: P,
     backend: PhantomData<B>,
+    #[cfg(feature = "diagnostic-events")]
+    events: [allocx_core::EventCount; 3],
 }
 
 // SAFETY: Owned values, block, allocator and budget port move together.
@@ -513,6 +515,8 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             alloc,
             budget,
             backend: PhantomData,
+            #[cfg(feature = "diagnostic-events")]
+            events: [allocx_core::EventCount::ZERO; 3],
         }
     }
 
@@ -533,6 +537,8 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             alloc,
             budget,
             backend: PhantomData,
+            #[cfg(feature = "diagnostic-events")]
+            events: [allocx_core::EventCount::ZERO; 3],
         })
     }
 
@@ -742,6 +748,12 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         }
     }
 
+    #[cfg(feature = "diagnostic-events")]
+    fn observe_peak(counter: &mut allocx_core::EventCount, value: Option<usize>) {
+        counter.value = counter.value.max(value.unwrap_or(usize::MAX));
+        counter.overflow |= value.is_none();
+    }
+
     fn rebuild<E: From<ReserveError>>(
         &mut self,
         plan: Plan,
@@ -768,6 +780,13 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         let metadata = control
             .checked_add(scratch)
             .ok_or(ReserveError::CapacityOverflow)?;
+        #[cfg(feature = "diagnostic-events")]
+        let old_size = self.raw.request.map(|r| r.layout().size());
+        #[cfg(feature = "diagnostic-events")]
+        if let Some(old) = old_size {
+            Self::observe_peak(&mut self.events[0], old.checked_add(transient));
+            Self::observe_peak(&mut self.events[1], Some(old));
+        }
         // Arm before both block guards: unwind returns both allocations before
         // refunding S and M. After the first move there is no new admission.
         let pending = self
@@ -775,12 +794,23 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             .try_hold(BudgetCharge::rebuild(transient, metadata))
             .map_err(denied)?;
         let guard = BlockGuard::try_new(&self.alloc, plan.request).map_err(ReserveError::Alloc)?;
+        #[cfg(feature = "diagnostic-events")]
+        if let Some(old) = old_size {
+            Self::observe_peak(
+                &mut self.events[1],
+                old.checked_add(plan.request.layout().size()),
+            );
+        }
         // SAFETY: Matching plan and block. The tentative metadata is never
         // exposed as an initialized table until transfer completes.
         let mut next = unsafe { Raw::init(plan, &guard) };
         let mapping = if let Some(index) = index {
             let map =
                 BlockGuard::try_new(&self.alloc, index.request()).map_err(ReserveError::Alloc)?;
+            #[cfg(feature = "diagnostic-events")]
+            if let Some(old) = old_size {
+                Self::observe_peak(&mut self.events[1], old.checked_add(transient));
+            }
             let slots = map.pointer().as_ptr();
             // SAFETY: IndexPlan selected both the request and its element
             // type from the same destination geometry before allocation.
@@ -805,6 +835,10 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         drop(unsafe { old.guard(&self.alloc, &self.budget) });
         drop(mapping);
         pending.commit(BudgetCharge::metadata(control));
+        #[cfg(feature = "diagnostic-events")]
+        if old_size.is_some() {
+            self.events[2].add(1);
+        }
         Ok(())
     }
 
@@ -958,5 +992,105 @@ fn scratch_uses_the_whole_unsigned_slot_domain() {
         assert_eq!(width(4_294_967_297), 8);
         roundtrip::<u32>(0);
         roundtrip::<u32>(4_294_967_295);
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, P> {
+    pub(crate) fn observed<const SET: bool>(
+        &self,
+        hash: u64,
+        mut eq: impl FnMut(&K) -> bool,
+        samples: &mut crate::LookupSamples<B, SET>,
+    ) -> Option<(&K, &V)> {
+        let mut work = crate::backend::Probe::default();
+        let query = Query::new(
+            |i| eq(self.raw.pair(i).0),
+            samples.due().then_some(&mut work),
+        );
+        let pair = match self.raw.query(hash, query) {
+            Search::Occupied(hit) => Some(self.raw.pair(hit.slot)),
+            Search::Vacant(_) => None,
+        };
+        samples.finish(pair.is_some(), work, B::SLACK != 0);
+        pair
+    }
+    pub(crate) fn inspect_table(
+        &self,
+        out: &mut allocx_core::InspectOutput<'_>,
+        parent: Option<allocx_core::InspectNodeIndex>,
+        name: &'static str,
+    ) {
+        use crate::diag::*;
+        use allocx_core::diagnostics::{Reading::*, Reason::*, Window::Node};
+        let Some(node) = out.push_node(name, None, parent, Default::default()) else {
+            return;
+        };
+        if out.diagnostic_report().is_none() {
+            return;
+        }
+        let g = self.raw.geometry;
+        let chained = B::SLACK != 0;
+        for (def, val) in [
+            (&BACKEND, Exact(chained as usize)),
+            (&LEN, Exact(self.len())),
+            (&SLOTS, Exact(g.slots())),
+            (&CAPACITY, Exact(self.capacity())),
+            (
+                &BACKING,
+                Exact(self.raw.request.map_or(0, |r| r.layout().size())),
+            ),
+            (
+                &DELETED,
+                if chained {
+                    Unavailable(NotApplicable)
+                } else {
+                    Exact(self.raw.debris)
+                },
+            ),
+        ] {
+            out.record(node, def, val, Node);
+        }
+        #[cfg(feature = "diagnostic-events")]
+        let ev = self.events.map(Into::into);
+        #[cfg(not(feature = "diagnostic-events"))]
+        let ev = [Unavailable(Disabled); 3];
+        for (def, v) in [&PLAN_PEAK, &HELD_PEAK, &COMPLETED].into_iter().zip(ev) {
+            out.record(node, def, v, Node);
+        }
+        #[cfg(feature = "tpht-chained")]
+        if chained {
+            use allocx_core::diagnostics::Cost;
+            out.record(node, &HEADS, Exact(g.heads()), Node);
+            out.record(node, &SPILLS, Exact(self.raw.debris), Node);
+            #[cfg(feature = "diagnostics")]
+            let placements = match self.raw.spill_placements {
+                usize::MAX => LowerBound(usize::MAX),
+                v => Exact(v),
+            };
+            #[cfg(not(feature = "diagnostics"))]
+            let placements = Unavailable(Disabled);
+            out.record(node, &PLACEMENTS, placements, Node);
+            let mut pair = None;
+            for def in [&MARKED, &LONGEST] {
+                let cost = if pair.is_some() {
+                    Cost::Scan(0)
+                } else {
+                    g.heads()
+                        .checked_add(g.slots())
+                        .map_or(Cost::Unbounded, Cost::Scan)
+                };
+                if let Some(batch) = out.prepare(node, def, 1, cost) {
+                    let (marks, longest) = *pair.get_or_insert_with(|| {
+                        if g.heads() == 0 {
+                            (0, 0)
+                        } else {
+                            Chains::lengths(self.raw.meta(), g)
+                        }
+                    });
+                    batch.scalar(Exact(if def == &MARKED { marks } else { longest }), Node);
+                }
+            }
+        }
     }
 }

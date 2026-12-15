@@ -43,6 +43,12 @@ allocx-arc = { workspace = true, optional = true }
 allocx-testkit.workspace = true
 
 [features]
+inspect-ext = [
+    "allocx-core/inspect-ext", "allocx-stats?/inspect-ext", "allocx-quota?/inspect-ext", "allocx-buddy?/inspect-ext", "allocx-slab?/inspect-ext", "allocx-arena?/inspect-ext",
+    "allocx-shard?/inspect-ext", "allocx-hash?/inspect-ext", "allocx-sync?/inspect-ext", "allocx-cache?/inspect-ext", "allocx-vm?/inspect-ext", "allocx-numa?/inspect-ext",
+]
+diagnostic-events = ["allocx-buddy?/diagnostic-events", "allocx-slab?/diagnostic-events", "allocx-arena?/diagnostic-events", "allocx-hash?/diagnostic-events"]
+vm-diagnostics = ["allocx-vm?/diagnostics"]
 default = []
 source = ["dep:allocx-source"]
 vm = ["source", "dep:allocx-vm"]

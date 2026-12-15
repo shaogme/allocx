@@ -38,6 +38,9 @@ use std::{
     time::Duration,
 };
 
+use crate::profile::{Event, Trace};
+#[cfg(feature = "diagnostic-events")]
+crate::profile::profiled!(ProfiledRawMutex, RawMutex);
 const ALGORITHM: FatalLock = FatalLock::Lifo;
 const LOCKED: usize = 1;
 
@@ -64,6 +67,13 @@ struct LockState<B: AtomicBackend> {
 
 impl<B: AtomicBackend> LockState<B> {
     unsafe fn lock(&self) {
+        // SAFETY: Identical lifetime and pairing requirements.
+        unsafe {
+            self.lock_traced(&mut ());
+        }
+    }
+
+    unsafe fn lock_traced(&self, events: &mut impl Trace) {
         let mut observed = B::pointer_load(&self.word, Ordering::Acquire);
         loop {
             if !Self::is_locked(observed) {
@@ -82,6 +92,7 @@ impl<B: AtomicBackend> LockState<B> {
             }
         }
 
+        events.tick(Event::Contended);
         let waiter = pin!(Waiter::<B>::new());
         let waiter_ref = waiter.as_ref().get_ref();
         let waiter_pointer = addr_of!(*waiter_ref).cast_mut();
@@ -119,7 +130,8 @@ impl<B: AtomicBackend> LockState<B> {
             {
                 #[cfg(feature = "bench-instrumentation")]
                 B::benchmark_queue_published();
-                B::arm_and_wait(ALGORITHM, &waiter_ref.park);
+                events.tick(Event::Enqueue);
+                B::arm_traced(ALGORITHM, &waiter_ref.park, events);
                 B::event_store(&waiter_ref.park, 0, Ordering::Relaxed);
             }
         }
@@ -141,6 +153,13 @@ impl<B: AtomicBackend> LockState<B> {
     }
 
     unsafe fn unlock(&self) {
+        // SAFETY: Caller already holds the lock.
+        unsafe {
+            self.unlock_traced(&mut ());
+        }
+    }
+
+    unsafe fn unlock_traced(&self, events: &mut impl Trace) {
         loop {
             let state = B::pointer_load(&self.word, Ordering::Acquire);
             let head = Self::without_locked(state);
@@ -176,7 +195,11 @@ impl<B: AtomicBackend> LockState<B> {
                 // SAFETY: The successful CAS removed this live waiter from the lock word; its
                 // stack frame remains pinned through park = 3.
                 let waiter = unsafe { &*head };
-                B::notify_waiter(ALGORITHM, &waiter.park);
+                // notify_waiter performs the final release. Never access the
+                // waiter after this call, including on the metered path.
+                if B::notify_waiter(ALGORITHM, &waiter.park) == 1 {
+                    events.tick(Event::Wake);
+                }
                 return;
             }
         }

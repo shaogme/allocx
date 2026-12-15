@@ -2,6 +2,36 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![doc = include_str!("../../../docs/safety/core-allocation-contracts.md")]
 
+#[cfg(feature = "inspect-ext")]
+pub mod diagnostics;
+
+#[cfg(feature = "diagnostic-events")]
+/// Exact monotonic event counter with a sticky overflow indicator.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EventCount {
+    /// Value clamped at the maximum representable count.
+    pub value: usize,
+    /// True only once the exact count has exceeded `usize::MAX`.
+    pub overflow: bool,
+}
+#[cfg(feature = "diagnostic-events")]
+impl EventCount {
+    /// A zero count with no arithmetic overflow.
+    pub const ZERO: Self = Self {
+        value: 0,
+        overflow: false,
+    };
+    /// Adds an increment, saturating the count and retaining any overflow.
+    pub fn add(&mut self, amount: usize) {
+        if let Some(sum) = self.value.checked_add(amount) {
+            self.value = sum;
+        } else {
+            self.value = usize::MAX;
+            self.overflow = true;
+        }
+    }
+}
+
 mod budget;
 mod capabilities;
 mod contracts;

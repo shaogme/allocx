@@ -580,6 +580,8 @@ pub enum InspectOutputError {
 
 /// Safe, append-only storage for inspect tree records and extension counters.
 pub struct InspectOutput<'a> {
+    #[cfg(feature = "inspect-ext")]
+    pub(crate) detail: Option<crate::diagnostics::Sink<'a>>,
     nodes: &'a mut [Option<InspectNode>],
     counters: &'a mut [Option<InspectCounter>],
     nodes_written: usize,
@@ -611,11 +613,25 @@ impl<'a> InspectOutput<'a> {
         Ok(Self {
             nodes,
             counters,
+            #[cfg(feature = "inspect-ext")]
+            detail: None,
             nodes_written: 0,
             counters_written: 0,
             nodes_truncated: false,
             counters_truncated: false,
         })
+    }
+
+    /// Forward while holding a lock. Nested structural scans cannot consume
+    /// budget while protected, even under Cargo feature unification.
+    #[inline]
+    pub fn inspect_protected<A: Inspect + ?Sized>(&mut self, child: &A, node: InspectNodeIndex) {
+        #[cfg(feature = "inspect-ext")]
+        let mut guard = self.fast_only();
+        #[cfg(feature = "inspect-ext")]
+        child.inspect(&mut guard, Some(node));
+        #[cfg(not(feature = "inspect-ext"))]
+        child.inspect(self, Some(node));
     }
 
     /// Captures another root into the same buffers without clearing previous records.

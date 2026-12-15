@@ -690,7 +690,7 @@ pub struct VmActivity {
 
 #[cfg(feature = "diagnostics")]
 #[derive(Default)]
-pub(super) struct Activity(VmActivity);
+pub(super) struct Activity(VmActivity, u16);
 
 #[cfg(feature = "diagnostics")]
 impl Activity {
@@ -698,8 +698,15 @@ impl Activity {
         self.0
     }
 
-    fn add(counter: &mut usize, n: usize, saturated: &mut bool) {
-        *saturated |= counter.checked_add(n).is_none();
+    #[cfg(feature = "inspect-ext")]
+    pub(super) fn exceeded(&self, bit: usize) -> bool {
+        self.1 & (1u16 << bit) != 0
+    }
+    fn add(counter: &mut usize, n: usize, saturated: &mut bool, mask: &mut u16, bit: usize) {
+        if counter.checked_add(n).is_none() {
+            *saturated = true;
+            *mask |= 1u16 << bit;
+        }
         *counter = counter.saturating_add(n);
     }
 
@@ -710,31 +717,37 @@ impl Activity {
         outcome: Result<(), (usize, usize)>,
     ) {
         let a = &mut self.0;
-        let counter = match operation {
-            VmOperation::Commit => &mut a.commits,
-            VmOperation::Decommit => &mut a.decommits,
-            _ => &mut a.repairs,
+        let (counter, bit) = match operation {
+            VmOperation::Commit => (&mut a.commits, 0),
+            VmOperation::Decommit => (&mut a.decommits, 1),
+            _ => (&mut a.repairs, 2),
         };
-        Self::add(counter, 1, &mut a.saturated);
+        Self::add(counter, 1, &mut a.saturated, &mut self.1, bit);
         let width = match pages {
             1 => 0,
             2..=16 => 1,
             17..=256 => 2,
             _ => 3,
         };
-        Self::add(&mut a.widths[width], 1, &mut a.saturated);
+        Self::add(
+            &mut a.widths[width],
+            1,
+            &mut a.saturated,
+            &mut self.1,
+            6 + width,
+        );
         let confirmed = match outcome {
             Ok(()) => pages,
             Err((prefix, unknown)) => {
-                Self::add(&mut a.failures, 1, &mut a.saturated);
+                Self::add(&mut a.failures, 1, &mut a.saturated, &mut self.1, 3);
                 if operation != VmOperation::Repair {
-                    Self::add(&mut a.isolated, unknown, &mut a.saturated);
+                    Self::add(&mut a.isolated, unknown, &mut a.saturated, &mut self.1, 4);
                 }
                 prefix
             }
         };
         if operation == VmOperation::Repair {
-            Self::add(&mut a.repaired, confirmed, &mut a.saturated)
+            Self::add(&mut a.repaired, confirmed, &mut a.saturated, &mut self.1, 5)
         }
     }
 
@@ -742,4 +755,20 @@ impl Activity {
         self.0.peak_free = self.0.peak_free.max(free);
         self.0.peak_quarantined = self.0.peak_quarantined.max(uncertain);
     }
+}
+
+#[cfg(all(test, feature = "diagnostics", feature = "inspect-ext"))]
+#[test]
+fn detail_activity_distinguishes_reaching_max_from_overflow() {
+    let mut a = Activity::default();
+    a.0.commits = usize::MAX - 1;
+    a.0.decommits = usize::MAX;
+    a.batch(VmOperation::Commit, 1, Ok(()));
+    a.batch(VmOperation::Decommit, 2, Ok(()));
+    assert_eq!(a.0.commits, usize::MAX);
+    assert_eq!(a.0.decommits, usize::MAX);
+    assert!(a.0.saturated);
+    assert!(!a.exceeded(0));
+    assert!(a.exceeded(1));
+    assert!(!a.exceeded(6));
 }

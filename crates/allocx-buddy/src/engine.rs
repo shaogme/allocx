@@ -18,10 +18,14 @@ struct Node<C> {
 }
 
 struct Control {
+    #[cfg(feature = "diagnostic-events")]
+    changes: [allocx_core::EventCount; 2],
     index: Directory,
     nonempty: usize,
     blocks: usize,
     retained: usize,
+    #[cfg(feature = "diagnostics")]
+    exceeded: u8,
     #[cfg(feature = "diagnostics")]
     checks: usize,
     #[cfg(feature = "diagnostics")]
@@ -45,10 +49,14 @@ impl<B: Store> State<B> {
             .expect("prevalidated capacity and equal-length columns");
         Self {
             control: Control {
+                #[cfg(feature = "diagnostic-events")]
+                changes: [allocx_core::EventCount::ZERO; 2],
                 index,
                 nonempty: 0,
                 blocks: 0,
                 retained: 0,
+                #[cfg(feature = "diagnostics")]
+                exceeded: 0,
                 #[cfg(feature = "diagnostics")]
                 checks: 0,
                 #[cfg(feature = "diagnostics")]
@@ -112,7 +120,11 @@ impl<C: Links> View<'_, C> {
         let (slot, _steps) = self.control.index.lookup(&self.tables.index, key);
         #[cfg(feature = "diagnostics")]
         {
-            self.control.branches = self.control.branches.saturating_add(_steps as usize);
+            let c = &mut *self.control;
+            if c.branches.checked_add(_steps as usize).is_none() {
+                c.exceeded |= 2;
+            }
+            c.branches = c.branches.saturating_add(_steps as usize);
         }
         slot
     }
@@ -278,6 +290,8 @@ impl<C: Links> View<'_, C> {
             self.push(i, order, right, true);
         }
         // Geometry checked total capacity; each live owner uses >= one byte.
+        #[cfg(feature = "diagnostic-events")]
+        self.control.changes[0].add(choices.trailing_zeros() as usize);
         self.control.blocks += 1;
         self.tables.live[i] += 1;
         Ok(Some(block))
@@ -299,11 +313,14 @@ impl<C: Links> View<'_, C> {
         if self.tables.live[i] == 0 || !offset.is_multiple_of(1 << order) {
             return;
         }
+        #[cfg(feature = "diagnostic-events")]
+        let initial = order;
         while order < max {
             let buddy = offset ^ (1 << order);
             let (byte, mask) = self.bit(i, order, buddy);
             #[cfg(feature = "diagnostics")]
             {
+                self.control.exceeded |= u8::from(self.control.checks == usize::MAX);
                 self.control.checks = self.control.checks.saturating_add(1);
             }
             if self.tables.maps[byte] & mask == 0 {
@@ -319,6 +336,8 @@ impl<C: Links> View<'_, C> {
         // SAFETY: Each merge retained the lower in-root offset.
         self.push(i, order, unsafe { base.add(offset) }, false);
         self.tables.live[i] -= 1;
+        #[cfg(feature = "diagnostic-events")]
+        self.control.changes[1].add((order - initial) as usize);
         self.control.blocks -= 1;
     }
 
@@ -432,5 +451,109 @@ impl<C: Links> View<'_, C> {
         let peer = self.neighbor(next, max).expect("second empty root");
         let i = self.lookup(peer.addr().get() >> max).expect("second slot");
         self.tables.maps[i * self.tables.stride] &= !1;
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+impl<C: Links> View<'_, C> {
+    pub(crate) fn export(
+        &self,
+        out: &mut allocx_core::InspectOutput<'_>,
+        node: allocx_core::InspectNodeIndex,
+    ) {
+        use crate::diag::*;
+        use allocx_core::diagnostics::{Reading::*, Window::Node};
+        let mask = self.control.nonempty;
+        let largest = if mask == 0 {
+            0
+        } else {
+            1usize << (mask.ilog2() + self.options.min_order)
+        };
+        out.record(node, &LARGEST_BLOCK, Exact(largest), Node);
+        #[cfg(feature = "diagnostic-events")]
+        let events = self.control.changes.map(Into::into);
+        #[cfg(not(feature = "diagnostic-events"))]
+        let events = [Unavailable(allocx_core::diagnostics::Reason::Disabled); 2];
+        #[cfg(feature = "diagnostics")]
+        let work = [(self.control.checks, 1), (self.control.branches, 2)].map(|(v, bit)| {
+            if self.control.exceeded & bit != 0 {
+                Saturated
+            } else {
+                Exact(v)
+            }
+        });
+        #[cfg(not(feature = "diagnostics"))]
+        let work = [Unavailable(allocx_core::diagnostics::Reason::Disabled); 2];
+        for (def, value) in [&SPLITS, &MERGES, &CHECKS, &BRANCHES]
+            .into_iter()
+            .zip(events.into_iter().chain(work))
+        {
+            out.record(node, def, value, Node);
+        }
+        if out.requested(&FREE_BLOCKS, true) || out.requested(&FREE_BYTES, true) {
+            self.scan(out, node);
+        }
+    }
+    #[inline(never)]
+    fn scan(&self, out: &mut allocx_core::InspectOutput<'_>, node: allocx_core::InspectNodeIndex) {
+        use crate::diag::*;
+        use allocx_core::diagnostics::{Cost, Coverage, Reading::Exact, Window::Node};
+        let min = self.options.min_order;
+        let top = self.options.root_order;
+        let n = (top - min + 1) as usize;
+        let bytes = (min..=top).try_fold(0usize, |sum, j| {
+            let width = 1usize << (top - j);
+            sum.checked_add((2 * width - 2) / 8 - (width - 1) / 8 + 1)
+        });
+        let cost = bytes
+            .and_then(|b| b.checked_mul(self.control.index.count()))
+            .and_then(|b| b.checked_add(self.tables.roots.len()))
+            .map_or(Cost::Unbounded, Cost::Scan);
+        let mut counts = [0usize; usize::BITS as usize];
+        let mut total = None;
+        for (def, k) in [(&FREE_BLOCKS, n), (&FREE_BYTES, 1)] {
+            let Some(batch) = out.prepare(
+                node,
+                def,
+                k,
+                if total.is_some() { Cost::Scan(0) } else { cost },
+            ) else {
+                continue;
+            };
+            let bytes = *total.get_or_insert_with(|| {
+                let mut sum = 0;
+                // Each breadth-first level is a contiguous bit interval.
+                for (root, owner) in self.tables.roots.iter().enumerate() {
+                    if owner.is_none() {
+                        continue;
+                    }
+                    let start = root * self.tables.stride;
+                    for (j, item) in (min..=top).zip(&mut counts) {
+                        let width = 1usize << (top - j);
+                        let (lo, hi) = (width - 1, 2 * width - 2);
+                        let mut hits = 0usize;
+                        for b in lo / 8..=hi / 8 {
+                            let mut v = self.tables.maps[start + b];
+                            if b == lo / 8 {
+                                v &= u8::MAX << (lo % 8);
+                            }
+                            if b == hi / 8 {
+                                v &= u8::MAX >> (7 - hi % 8);
+                            }
+                            hits += v.count_ones() as usize;
+                        }
+                        *item += hits;
+                        // Disjoint free members fit within checked total capacity.
+                        sum += hits << j;
+                    }
+                }
+                sum
+            });
+            if def == &FREE_BLOCKS {
+                batch.counts(min as usize, &counts[..n], Node, Coverage::Whole);
+            } else {
+                batch.scalar(Exact(bytes), Node);
+            }
+        }
     }
 }

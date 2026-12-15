@@ -18,5 +18,6 @@ allocx-lock = { workspace = true, optional = true }
 allocx-testkit.workspace = true
 
 [features]
+inspect-ext = ["allocx-core/inspect-ext", "allocx-lock?/diagnostic-events"]
 default = []
 parking-mutex = ["dep:allocx-lock"]

@@ -49,8 +49,8 @@ pub struct MapInsertError<K, V> {
 /// Use an explicit backend annotation (e.g. `HashMap::<u32,u64,_,_>`) for
 /// Swiss, or the `ChainedMap` alias for experimental tiny pointers.
 pub struct HashMap<K, V, A: Release, S, B: Backend<K> = Swiss, P: BudgetPort<Rebuild> = Unmetered> {
-    table: Table<K, V, A, B, P>,
-    builder: S,
+    pub(crate) table: Table<K, V, A, B, P>,
+    pub(crate) builder: S,
 }
 
 /// A recoverable constructor failure with its prefix, rejected pair and tail.
@@ -146,6 +146,9 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>> HashMap<K, V, A, S, B> {
 
 impl<K: Hash + Eq, V, A: Release, S: BuildHasher, B: Backend<K>> HashMap<K, V, A, S, B> {
     /// Builds in an explicit domain with recoverable prefix, failed pair and tail.
+    // The recoverable error must own the partial table, failed item and iterator;
+    // boxing it would implicitly allocate on the allocation-failure path.
+    #[cfg_attr(feature = "diagnostic-events", allow(clippy::result_large_err))]
     pub fn try_from_iter_with_hasher_in<I: IntoIterator<Item = (K, V)>>(
         input: I,
         builder: S,
@@ -156,6 +159,9 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher, B: Backend<K>> HashMap<K, V, A
 
     /// Uses one default instance of the caller-selected builder type.
     /// Use [`Self::try_from_iter_with_hasher_in`] for explicit seeds or state.
+    // The recoverable error must own the partial table, failed item and iterator;
+    // boxing it would implicitly allocate on the allocation-failure path.
+    #[cfg_attr(feature = "diagnostic-events", allow(clippy::result_large_err))]
     pub fn try_from_iter_in<I: IntoIterator<Item = (K, V)>>(
         input: I,
         allocator: A,
@@ -542,6 +548,9 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<R
 
     /// Builds in an explicit domain with recoverable prefix, failed pair and tail.
     /// The recovered prefix keeps the same port and all its live control charges.
+    // The recoverable error must own the partial table, failed item and iterator;
+    // boxing it would implicitly allocate on the allocation-failure path.
+    #[cfg_attr(feature = "diagnostic-events", allow(clippy::result_large_err))]
     pub fn try_from_iter_with_budget_in<I: IntoIterator<Item = (K, V)>>(
         input: I,
         builder: S,
@@ -745,5 +754,38 @@ impl<K: Hash + Eq, V, A: Release + Default, S: BuildHasher + Default, B: Backend
     fn from_iter<I: IntoIterator<Item = (K, V)>>(input: I) -> Self {
         <Self as TryFromIterIn>::try_from_iter(input)
             .unwrap_or_else(|_| panic!("allocx: HashMap::from_iter failed"))
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+impl<K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>> allocx_core::Inspect
+    for HashMap<K, V, A, S, B, P>
+{
+    fn inspect(
+        &self,
+        out: &mut allocx_core::InspectOutput<'_>,
+        parent: Option<allocx_core::InspectNodeIndex>,
+    ) {
+        self.table
+            .inspect_table(out, parent, "allocx-hash::HashMap");
+    }
+}
+#[cfg(feature = "inspect-ext")]
+impl<K, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>>
+    HashMap<K, V, A, S, B, P>
+{
+    /// One ordinary lookup with explicit, caller-owned observations. Neither
+    /// hash nor equality is replayed, including on a sampling boundary.
+    pub fn get_observed<Q: Hash + Eq + ?Sized>(
+        &self,
+        key: &Q,
+        samples: &mut crate::LookupSamples<B, false>,
+    ) -> Option<&V>
+    where
+        K: Borrow<Q>,
+    {
+        self.table
+            .observed(self.builder.hash_one(key), |k| k.borrow() == key, samples)
+            .map(|(_, v)| v)
     }
 }

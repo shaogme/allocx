@@ -545,11 +545,19 @@ pub trait Inspect {
 
 `Inspect` 只用于观察状态。root 调用从 `parent = None` 开始；wrapper 先追加自己的 node，再将该 index 传给可观察的 inner subtree。写入只追加，不清空输出中已存在的记录；调用方可用同一个 `InspectOutput` 连续捕获多个 root。Core 不分配内存，也不调用 visitor 或用户回调。节点 tag、counter name 必须是静态、带 crate 命名空间的标识；instance index 区分相对 parent 重复出现的 class/backend。输出不使用 RTTI、动态字符串、全局 registry 或地址推导 domain ID。
 
-实现 MUST 按各自并发模型同步读取。每个 node 的 `MemoryStats` 要么精确，要么用 `None` 表示未知；不得把估值伪装成精确值。单个 node 提供 coherent snapshot，但各独立锁保护的子树可以来自不同瞬间。除非一个外层同步组件覆盖整条组合链的操作与 Inspect 写入，否则不得声称整树处于同一原子时刻。祖先与后代可观察同一物理内存，Core 不求全树总和或跨节点 owner 去重。
+实现 MUST 按各自并发模型同步读取。每个 node 的 `MemoryStats` 要么精确，要么用 `None` 表示未知；不得把估值伪装成精确值。基础字段按组件自己的同步契约读取。标有 `Independent` 的字段（例如 ThreadCache 的 class 计数）只保证独立读，节点内也不能推定联合快照；独立锁保护的子树可以来自不同瞬间。除非一个外层同步组件覆盖整条组合链的操作与 Inspect 写入，否则不得声称整树处于同一原子时刻。祖先与后代可观察同一物理内存，Core 不求全树总和或跨节点 owner 去重。
 
 节点与 extension counter 使用分开的、调用方提供的有界缓冲。安全 API 只读取已经写入的 `Option` 记录，不要求调用方使用 unsafe。节点缓冲不足时停止该树剩余 node 写入并置 `nodes_truncated`；已有 node 构成合法前缀，parent 必须指向同一输出中更早写入的 node。counter 缓冲不足单独置 `counters_truncated`，不丢弃 nodes、不伪造统计值。report 给出累计写入的 node/counter 数与各自截断状态。
 
 计数饱和时精确计数使用 `usize::MAX` 并设置对应饱和标记，不得回绕并影响 allocator 行为。具名扩展 counter 与 Core 字段分开；Core `failed_requests` 只表示失败的 allocation 请求，不包括 resize、trim 或 cache miss。
+
+**可选第三轨（`inspect-ext`）。** `InspectOutput::new` 和 `InspectReport` 不改义；通过 `InspectOutput::with_diagnostics(nodes, counters, detail, request)` 附加一块初始全 `None` 的 `[Option<Diagnostic>]`。三个写位置独立，节点必须先存在，父索引仍是同次输出的局部坐标。丢失节点时停止该子树，不能先写诊断再回补节点。连续 `capture` 共用同一个节点空间和剩余预算；`diagnostics()` 只暴露已发布前缀，`diagnostic_report()` 单独报告写入量、截断、已发布饱和位、扫描收费与拒绝数。
+
+- `MetricDef` 用 `crate::field`、revision、kind、unit、axis、period 定义静态协议；改语义必须换名或升 revision。`DiagnosticRequest::cheap()` 不授权结构扫描。`selected` 最多 32 个不同描述符（每名至多 96 字节），`with_alignments` 最多 8 个不重复的二次幂字节值且只供显式选择使用。空选择不同于 cheap。描述符不使用地址作身份。
+- `Reading` 区分 `Exact`、`Bounds`、`LowerBound`、带方法的 `Estimate`、`Saturated` 和附原因的 `Unavailable`。到达 MAX 不等于溢出，已知溢出读作饱和值 MAX；仅知旧粘性位且不能归因时只给下界。`Coverage::Sample` 另记取样数、可选人群数和方法。`Window::Node` 表示受本节点保护的状态，`Independent` 是各自读，`Batch` 是显式调用形成的一批观测。缺记录不等于 0；缺分母、混合窗口、截断或饱和时不报告精确比例。
+- `prepare` 验证选择、节点和容量，在扫描前预扣逻辑工作量。`Cost::Unbounded` 或余额不足写一条 `ScanDenied`，不发布部分结果。`Batch::write`、`counts` 对整个向量校验长度、维度、严格递增索引和覆盖后一次性发布。错误、遗忘或放弃预约只会留下截断和可能已花掉的预算；不依赖析构收尾。直方图按完整向量提交，缓存 class 按整类预检；若别的家族装得下仍可继续。
+- 内置锁用 `inspect_protected` 传递嵌套的 fast-only 约束；持锁不能用更大的预算恢复扫描权限。第三方同步包装器也必须使用此入口或等效约束。预算不含旧接口的锁等待、固定字段、第三方实现及显式采样，不是时间上限。导出不能重跑 Hash/Eq、读取客户块、调用系统查询、重试业务操作或触发额外回收。
+
 
 | 统计项 | 含义 |
 | --- | --- |

@@ -393,6 +393,52 @@ fn uncertain_pages_require_positive_reactivation_or_whole_mapping_release() {
             .map(|c| c.value()),
         Some(2 * PAGE)
     );
+    #[cfg(feature = "inspect-ext")]
+    for budget in [7, 8] {
+        use crate::diag::{BOUNDS, COMMITS, LONGEST};
+        use allocx_core::diagnostics::{DiagnosticRequest, Reading::*, Reason};
+        let defs = [LONGEST, BOUNDS, COMMITS];
+        let mut nodes = [None];
+        let mut records = [None; 3];
+        let mut out = InspectOutput::with_diagnostics(
+            &mut nodes,
+            &mut [],
+            &mut records,
+            DiagnosticRequest::selected(&defs).with_scan_budget(budget),
+        )
+        .expect("output");
+        out.capture(&source);
+        assert_eq!(OS.commit.count(), 2);
+        let get = |def| {
+            out.diagnostics()
+                .iter()
+                .flatten()
+                .find(|r| r.def == def)
+                .expect("reading")
+                .value
+        };
+        assert_eq!(
+            get(&BOUNDS),
+            Bounds {
+                low: PAGE,
+                high: 2 * PAGE
+            }
+        );
+        assert_eq!(
+            get(&LONGEST),
+            if budget == 7 {
+                Unavailable(Reason::ScanDenied)
+            } else {
+                Exact(6)
+            }
+        );
+        assert_eq!(
+            out.diagnostic_report().expect("enabled").scan_used,
+            if budget == 7 { 0 } else { 8 }
+        );
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(get(&COMMITS), Exact(2));
+    }
     // Page 1 separates the confirmed prefix from all other free pages.
     let refusal = source
         .try_acquire_detailed(request(2 * PAGE))
@@ -750,6 +796,33 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
     assert_eq!(source.leased_pages(), 0);
     assert_eq!(source.page_states().get(2), Some(PageState::ReservedFree));
     let before = OS.commit.count();
+    #[cfg(feature = "inspect-ext")]
+    {
+        use crate::diag::LONGEST;
+        use allocx_core::diagnostics::{DiagnosticRequest, Reading::Exact};
+        let mut nodes = [None];
+        let mut rows = [None; 2];
+        let defs = [LONGEST];
+        let alignments = [2 * PAGE, PAGE];
+        let mut out = InspectOutput::with_diagnostics(
+            &mut nodes,
+            &mut [],
+            &mut rows,
+            DiagnosticRequest::selected(&defs).with_alignments(&alignments),
+        )
+        .expect("out");
+        out.capture(&source);
+        assert_eq!(out.diagnostic_report().expect("summary").scan_used, 0);
+        let result = out.diagnostics();
+        assert_eq!(result.len(), 2);
+        let page = result[0].expect("page");
+        assert_eq!(page.index, Some(PAGE));
+        assert_eq!(page.value, Exact(6));
+        let higher = result[1].expect("2 pages");
+        assert_eq!(higher.index, Some(2 * PAGE));
+        assert!(matches!(higher.value, Exact(5 | 6)));
+        assert_eq!(OS.commit.count(), before);
+    }
     let error = source
         .try_acquire_detailed(request(5 * PAGE))
         .err()

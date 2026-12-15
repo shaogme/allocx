@@ -445,13 +445,41 @@ unsafe impl<S: ExtentSource, M: Metadata> Trim for Buddy<S, M> {
 
 impl<S: ExtentSource, M: Metadata> Inspect for Buddy<S, M> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
-        let state = self.state.borrow();
+        #[cfg(feature = "inspect-ext")]
+        let state = self.state.try_borrow_mut();
+        #[cfg(not(feature = "inspect-ext"))]
+        let state = self.state.try_borrow();
+        let Ok(state) = state else {
+            let _node =
+                output.push_node("allocx-buddy::Buddy", None, parent, MemoryStats::default());
+            #[cfg(feature = "inspect-ext")]
+            if let Some(node) = _node {
+                use allocx_core::diagnostics::{Reading, Reason, Window};
+                use diag::*;
+                for def in [&LARGEST_BLOCK, &SPLITS, &MERGES, &CHECKS, &BRANCHES] {
+                    output.record(node, def, Reading::Unavailable(Reason::Busy), Window::Node);
+                }
+                for def in [&FREE_BLOCKS, &FREE_BYTES] {
+                    if output.requested(def, true) {
+                        output.record(node, def, Reading::Unavailable(Reason::Busy), Window::Node);
+                    }
+                }
+            }
+            return;
+        };
         let stats = MemoryStats::from_parts(MemoryStatsParts {
             live_blocks: Some(state.blocks()),
             retained_bytes: Some(state.retained()),
             ..MemoryStatsParts::default()
         });
-        output.push_node("allocx-buddy::Buddy", None, parent, stats);
+        let _node = output.push_node("allocx-buddy::Buddy", None, parent, stats);
+        #[cfg(feature = "inspect-ext")]
+        if let Some(node) = _node
+            && output.diagnostic_report().is_some()
+        {
+            let mut state = state;
+            state.view(self.geometry.options()).export(output, node);
+        }
     }
 }
 
@@ -677,5 +705,22 @@ mod tests {
         assert_eq!(err.cause(), AllocError::corrupt_state());
         assert_eq!(b.root_count(), 1);
         assert_eq!(book.snapshot().retained.held, 256);
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+/// Buddy summaries and per-order fragmentation. `FREE_BLOCKS` is keyed by
+/// the absolute block-size exponent, not its distance from the minimum order.
+/// It shares a selected bitmap scan with `FREE_BYTES`. The latter sums all
+/// free blocks; `LARGEST_BLOCK` is the size of one available block.
+pub mod diag {
+    allocx_core::diagnostic_metrics! {"allocx-buddy";
+        LARGEST_BLOCK:"largest_block_bytes",Gauge,Bytes,Scalar,Current;
+        FREE_BLOCKS:"free_blocks",Gauge,Blocks,Order,Current;
+        FREE_BYTES:"free_block_bytes",Gauge,Bytes,Scalar,Current;
+        SPLITS:"split_steps",Counter,Events,Scalar,SinceInit;
+        MERGES:"merge_steps",Counter,Events,Scalar,SinceInit;
+        CHECKS:"membership_checks",Counter,Events,Scalar,SinceInit;
+        BRANCHES:"lookup_branches",Counter,Events,Scalar,SinceInit;
     }
 }

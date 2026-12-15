@@ -836,6 +836,12 @@ composition = ["buddy", "slab", "classes", "quota", "route"]
 - M3 v1 不提供 `SpinLock` 之外的 OS mutex、critical-section lock、公平锁、parking 或可配置 nonblocking lock。M4 计划提供非自旋阻塞 `Mutex`：`allocx-lock` 负责平台原始阻塞锁/park-wake，`allocx-sync` 负责高层 mutex、RAII guard 与 allocator trait 转发；两层均不得在锁路径依赖 Rust 全局堆或被包装 allocator。M4 不因此承诺公平、无饥饿、ISR 安全或硬实时，平台支持矩阵及唤醒失败语义另行评审。
 - 完整深度的 route 尝试树、动态文本、backtrace 和 payload 诊断仍延期；Core 当前提供固定大小首末 cause、类别集合、饱和计数及截断标记，不保存完整顺序。
 
+## 附录：组合观察（`inspect-ext`）
+
+AtomicStats、ShardedQuota 只使用本次原有的 `try_snapshot` 结果：成功写 `snapshot = Exact(1)`；Busy / Disabled / Corrupt 对应 Unavailable(Busy / Disabled / InvalidState)，基础字段依旧缺值，旧 `snapshot_available` 不变。失败不重试、不隐藏后代。类别失败、resize、trim、cache miss 的分母不变。
+
+SpinLock、AllocMutex、FairAllocMutex 及其 `Profiled*` 变体向受保护的子树转发 `inspect_protected`。扩展不额外加锁、不复制 inner 到锁外补读。ProfiledSpinLock 单独记录正常完成的获取、实际观察到锁被占用的调用及 spin hint；虚假的弱 CAS 失败不是竞争。完整子树的观察不增加该锁的业务计数。持锁时间仍受节点数和定长读数影响。不同组件的逻辑量、保留量、提交量、操作暂存不是可加的全树总量。
+
 ## 18. 参考
 
 - [RFC 0000: allocx — Composable Memory Allocation Framework](RFC-0000-allocx.md)

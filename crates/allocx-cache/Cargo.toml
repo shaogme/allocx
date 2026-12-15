@@ -20,6 +20,7 @@ allocx-stats.workspace = true
 loom = "0.7.3"
 
 [features]
+inspect-ext = ["allocx-core/inspect-ext"]
 default = []
 thread-local = ["dep:allocx-tls"]
 managed-retire = ["thread-local"]

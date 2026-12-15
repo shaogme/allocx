@@ -495,7 +495,7 @@ pub trait Inspect {
 - `Release::try_resize`: `ResizeRange` 用旧/新 block 起点相对的字节 offset 描述完整映射。默认 helper 检查范围边界、checked arithmetic 和区间互叠，再经同一 allocator allocate–copy–release；任何错误都是最终错误，旧 owner、request 与内容保持不变。override 必须实现同一完整映射与失败保证。未映射的新存储不构成已初始化值。
 - `InPlaceResize`: 成功地址不变且原 provenance 仍适合新的访问范围；失败旧请求不变。禁止通过移动实现伪装原地 resize。
 - `Trim`: 这是 unsafe capability；实现者必须保证仅回收无活对象的缓存或空闲 extent，不能使任何仍活块失效。`target_bytes` 是本次期望回收量，零表示 no-op；因不可拆分的块粒度，实际回收量可以少于目标，或仅因最后一个完整块而略高于目标。`bytes_released` 表示已成功交还给下一层 source 的字节数，不表示一定已归还操作系统。部分进展后失败时，`TrimError.completed` 报告已完成的回收量；实现不得把已完成工作误报为未发生。
-- `Inspect`: 将本节点及其可观察子树追加到调用方提供的有界缓冲；每个节点对自身提供 coherent snapshot，但全树默认不处于同一原子时刻。字段精确或以 `None` 表示不可用，不以估算值冒充精确值；缓冲截断状态和计数饱和分别报告。节点 tag、parent、字段口径和安全读取见 [RFC 0001](RFC-0001-core.md)。
+- `Inspect`: 将本节点及其可观察子树追加到调用方提供的有界缓冲；基础字段精确或以 `None` 表示不可用。仅在实现承诺的同步边界内联合解释，独立原子读数、显式采样批次和全树不共享原子时刻。可选 `inspect-ext` 在同一次遍历写第三块缓冲，分离数值质量、覆盖范围与观察窗口，不以估算值冒充精确值；缓冲截断状态和计数饱和分别报告。节点 tag、parent、字段口径和安全读取见 [RFC 0001](RFC-0001-core.md)。
 - `Reset`: 不作为所有 allocator 的必选 trait。安全 reset 由具体 region owner 的独占借用提供；多 handle 的强制 reset 若存在必须是 unsafe，且调用者保证没有活引用和活块被继续访问。
 - `Zeroed`: 初版为所有 `Allocate` 实现自动提供安全 helper `try_allocate_zeroed`（先申请，再对请求的字节范围置零）；不增加 allocator 的实现义务，也不隐含任意 `T` 的零位模式有效。
 
@@ -1511,6 +1511,12 @@ RFC 可以进入实施阶段，当且仅当核心契约与独立 B-tree 设计�
 - [ ] feature graph、目标支持、unsafe 文档、性能 baseline、兼容矩阵与已知限制公开。
 
 当前状态：以上为待实现与待验证的验收项，不表示已通过。此文档提供设计规范而非可运行 crate，不包含完整 Rust 实现、实测性能或形式化安全证明。
+
+## 附录：诊断扩展的边界（`inspect-ext`）
+
+门面只开启 `inspect-ext` 时只有 Core，不引入平台、散列表、TLS 或锁。已选择的组件通过弱转发提供自己的 `diag` 描述符；`allocx-shard` 继续弱转发固定池下的引擎。`diagnostic-events` 另行启用 Buddy / Slab / Arena / Hash 的局部事件，`vm-diagnostics` 开启已有 VM 活动统计。计量型锁与每类缓存事件需要显式选择类型。Cargo 统一特性可能改变局部事件型在同一个依赖图内的所有实例；这些高频计量选项仍是实验功能，不属于默认路径。
+
+本扩展不改变 C1–C11、`MemoryStats` 字段、三类失败口径或预算准入，不能据此判断内存所有权。只开启 Core 特性而未开启叶组件时，叶可继续只输出基础统计。规范见 [RFC 0001 的 Inspect 章节](RFC-0001-core.md)，成本与适用范围见 [诊断实验](../benchmarks/inspect-diagnostics.md)。
 
 ## 21. References
 

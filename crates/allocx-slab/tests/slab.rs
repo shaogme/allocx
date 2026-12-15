@@ -711,3 +711,66 @@ fn metered_reentry_keeps_both_charges_until_spare_return_completes() {
     assert_eq!(book.snapshot().retained.charged, 0);
     assert_eq!(book.snapshot().metadata.charged, 0);
 }
+
+#[cfg(feature = "inspect-ext")]
+#[test]
+fn detail_distinguishes_waste_from_vacant_and_blocks_locked_scans() {
+    use allocx_core::diagnostics::*;
+    use allocx_slab::diag::*;
+    let mut memory = AlignedStorage([MaybeUninit::uninit(); 1024]);
+    let slab = create_slab(create_buddy(&mut memory, 10), options());
+    let req = request(13, 8);
+    let p = allocate_slot(&slab, req);
+    let defs = [OCCUPANCY, EMPTY_PAGES, WASTE];
+    for released in [false, true] {
+        if released {
+            // SAFETY: Original request paired once.
+            unsafe { slab.release(p, req) }
+        }
+        let mut nodes = [None];
+        let mut d = [None; 8];
+        let mut out = InspectOutput::with_diagnostics(
+            &mut nodes,
+            &mut [],
+            &mut d,
+            DiagnosticRequest::selected(&defs).with_scan_budget(16),
+        )
+        .expect("out");
+        out.capture(&slab);
+        let data = out.diagnostics();
+        assert_eq!(data.len(), 8);
+        assert_eq!(
+            data[1].expect("first bin").value,
+            Reading::Exact(released as usize)
+        );
+        assert_eq!(
+            data[7].expect("empty").value,
+            Reading::Exact(released as usize)
+        );
+        #[cfg(feature = "diagnostic-events")]
+        assert_eq!(
+            data[0].expect("waste").value,
+            Reading::Exact(if released {
+                0
+            } else {
+                PageLayout::try_new(options()).expect("layout").stride() - 13
+            })
+        );
+        #[cfg(not(feature = "diagnostic-events"))]
+        assert!(matches!(
+            data[0].expect("bounds").value,
+            Reading::Bounds { .. }
+        ));
+    }
+    let mut nodes = [None; 2];
+    let mut d = [None; 8];
+    let mut out = InspectOutput::with_diagnostics(
+        &mut nodes,
+        &mut [],
+        &mut d,
+        DiagnosticRequest::selected(&defs).with_scan_budget(16),
+    )
+    .expect("out");
+    out.capture(&SpinLock::new(slab));
+    assert_eq!(out.diagnostic_report().expect("details").scan_denied, 2);
+}

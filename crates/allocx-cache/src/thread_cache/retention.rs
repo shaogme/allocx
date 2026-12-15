@@ -155,11 +155,20 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         self.metrics.snapshot(&self.ledger)
     }
 
-    pub(super) fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>)
-    where
+    pub(super) fn inspect(
+        &self,
+        output: &mut InspectOutput<'_>,
+        parent: Option<InspectNodeIndex>,
+        _events: &impl super::ClassInstrumentation<C>,
+    ) where
         A: Inspect,
     {
-        if let Some(node) = self.metrics.inspect(&self.ledger, output, parent) {
+        let snap = self.snapshot();
+        if let Some(node) = self.metrics.inspect(&snap, output, parent) {
+            #[cfg(feature = "inspect-ext")]
+            if output.diagnostic_report().is_some() {
+                super::events::export(_events, &self.classes, &snap, output, node);
+            }
             self.upstream.inspect(output, Some(node));
         }
     }
@@ -349,10 +358,19 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         filled
     }
 
+    #[cfg(test)]
     pub(super) fn allocate(
         &self,
         request: AllocRequest,
         current: Option<(&Local<C, S>, usize)>,
+    ) -> Result<NonNull<u8>, AllocError> {
+        self.allocate_instrumented(request, current, &super::NoClassEvents)
+    }
+    pub(super) fn allocate_instrumented(
+        &self,
+        request: AllocRequest,
+        current: Option<(&Local<C, S>, usize)>,
+        events: &impl super::ClassInstrumentation<C>,
     ) -> Result<NonNull<u8>, AllocError> {
         if let Some((local, _)) = current {
             self.maintain(local);
@@ -383,6 +401,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
                     self.ledger.refund(i, bytes);
                 }
                 self.metrics.hit();
+                events.event(i, 0);
                 return Ok(payload);
             }
             if local.poisoned() {
@@ -390,6 +409,10 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             }
         }
         self.metrics.miss(current.is_none());
+        events.event(i, 1);
+        if current.is_none() {
+            events.event(i, 2);
+        }
         let amount = BudgetCharge::metadata(self.classes[i].prefix());
         let prefix = self
             .metadata
@@ -438,11 +461,22 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         true
     }
 
+    #[cfg(test)]
     pub(super) unsafe fn release(
         &self,
         pointer: NonNull<u8>,
         request: AllocRequest,
         current: Option<(&Local<C, S>, usize)>,
+    ) {
+        // SAFETY: The test caller provides the original owner and request.
+        unsafe { self.release_instrumented(pointer, request, current, &super::NoClassEvents) }
+    }
+    pub(super) unsafe fn release_instrumented(
+        &self,
+        pointer: NonNull<u8>,
+        request: AllocRequest,
+        current: Option<(&Local<C, S>, usize)>,
+        events: &impl super::ClassInstrumentation<C>,
     ) {
         if let Some((local, _)) = current {
             self.maintain(local);
@@ -468,9 +502,13 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
                 if self.admit(local, index, base) {
                     return;
                 }
+                events.event(index, 6);
             } else {
                 self.metrics.foreign();
+                events.event(index, if tag == 0 { 4 } else { 5 });
             }
+        } else {
+            events.event(index, 3);
         }
         // SAFETY: Only this caller owns the normalized base. Tags grant no
         // authority to choose a different release domain or storage layout.

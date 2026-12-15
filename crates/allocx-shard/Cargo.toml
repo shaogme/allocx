@@ -21,6 +21,7 @@ allocx-source.workspace = true
 allocx-testkit.workspace = true
 
 [features]
+inspect-ext = ["allocx-core/inspect-ext", "allocx-buddy?/inspect-ext", "allocx-slab?/inspect-ext", "allocx-sync?/inspect-ext"]
 default = []
 pools = ["dep:allocx-buddy", "dep:allocx-buffer", "dep:allocx-slab", "dep:allocx-sync"]
 owner-table = ["dep:allocx-sync"]

@@ -18,6 +18,7 @@ loom = "0.7.3"
 allocx-testkit.workspace = true
 
 [features]
+inspect-ext = ["allocx-core/inspect-ext"]
 default = []
 atomic = ["dep:allocx-observe"]
 quota-lanes = ["atomic", "dep:allocx-quota"]

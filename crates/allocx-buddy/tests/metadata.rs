@@ -92,7 +92,10 @@ fn layouts_are_checked_before_binding_and_track_actual_target_width() {
     assert_eq!(u.kind, StorageKind::Inline);
     assert_eq!(
         u.control_bytes,
-        (3 + 2 * usize::from(cfg!(feature = "diagnostics"))) * word + 8
+        (3 + 3 * usize::from(cfg!(feature = "diagnostics"))
+            + 4 * usize::from(cfg!(feature = "diagnostic-events")))
+            * word
+            + 8
     );
     assert_eq!(u.reserved_bytes, p.layout.size());
     assert_eq!(u.external_bytes, 0);

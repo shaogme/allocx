@@ -37,6 +37,13 @@
 extern crate std;
 
 mod fatal;
+mod profile;
+#[cfg(feature = "diagnostic-events")]
+pub use fifo_raw_mutex::ProfiledFifoRawMutex;
+#[cfg(feature = "diagnostic-events")]
+pub use profile::{LockCount, LockSnapshot};
+#[cfg(feature = "diagnostic-events")]
+pub use raw_mutex::ProfiledRawMutex;
 mod fifo_raw_mutex;
 mod parking;
 mod raw_mutex;

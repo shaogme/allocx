@@ -61,6 +61,8 @@ const SPARE: usize = 0;
 const EMPTY: usize = 1;
 
 struct Chunk {
+    #[cfg(feature = "diagnostic-events")]
+    padding: Option<usize>,
     extent: Extent,
     capacity: usize,
     cursor: usize,
@@ -92,6 +94,8 @@ struct Block {
 struct State<P: TailPolicy, const N: usize> {
     tail: P::Storage,
     chunks: [Option<Chunk>; N],
+    #[cfg(feature = "diagnostic-events")]
+    requests: Option<usize>,
     index: Radix<N>,
     stack: Queues<N, 1>,
     empty: Queues<N, 2>,
@@ -106,6 +110,8 @@ impl<P: TailPolicy, const N: usize> State<P, N> {
         Self {
             tail: P::Storage::default(),
             chunks: [const { None }; N],
+            #[cfg(feature = "diagnostic-events")]
+            requests: Some(0),
             index: Radix::empty(),
             stack: Queues::empty(),
             empty: Queues::empty(),
@@ -131,6 +137,8 @@ impl<P: TailPolicy, const N: usize> State<P, N> {
             return Err(extent);
         };
         self.chunks[i] = Some(Chunk {
+            #[cfg(feature = "diagnostic-events")]
+            padding: Some(0),
             extent,
             capacity,
             cursor: 0,
@@ -166,6 +174,10 @@ impl<P: TailPolicy, const N: usize> State<P, N> {
             let fit = chunk.fit(0, request)?;
             self.used -= chunk.cursor;
             chunk.cursor = 0;
+            #[cfg(feature = "diagnostic-events")]
+            {
+                chunk.padding = Some(0);
+            }
             self.stack.push(0, i);
             (i, fit)
         };
@@ -180,6 +192,14 @@ impl<P: TailPolicy, const N: usize> State<P, N> {
             start: end - request.layout().size(),
             request,
         }));
+        #[cfg(feature = "diagnostic-events")]
+        {
+            let n = request.layout().size();
+            self.requests = self.requests.and_then(|v| v.checked_add(n));
+            chunk.padding = chunk
+                .padding
+                .and_then(|v| v.checked_add(end - n - chunk.cursor));
+        }
         self.used += end - chunk.cursor;
         chunk.cursor = end;
         chunk.live += 1;
@@ -261,6 +281,13 @@ impl<P: TailPolicy, const N: usize> State<P, N> {
             request: new,
             ..tail
         }));
+        #[cfg(feature = "diagnostic-events")]
+        {
+            self.requests = self
+                .requests
+                .and_then(|v| v.checked_sub(block.request.layout().size()))
+                .and_then(|v| v.checked_add(new.layout().size()));
+        }
         chunk.cursor = end;
         self.used = used;
         Ok(Some(pointer))
@@ -278,6 +305,12 @@ impl<P: TailPolicy, const N: usize> State<P, N> {
                 && let Some(chunk) = self.chunks[i].as_mut()
             {
                 self.used -= chunk.cursor - tail.before;
+                #[cfg(feature = "diagnostic-events")]
+                {
+                    chunk.padding = chunk
+                        .padding
+                        .and_then(|p| p.checked_sub(tail.start - tail.before));
+                }
                 chunk.cursor = tail.before;
             }
         }
@@ -286,6 +319,12 @@ impl<P: TailPolicy, const N: usize> State<P, N> {
         };
         if chunk.live == 0 {
             return;
+        }
+        #[cfg(feature = "diagnostic-events")]
+        {
+            self.requests = self
+                .requests
+                .and_then(|v| v.checked_sub(block.request.layout().size()));
         }
         chunk.live -= 1;
         self.live -= 1;
@@ -301,6 +340,10 @@ impl<P: TailPolicy, const N: usize> State<P, N> {
             .and_then(|i| self.chunks[i].as_ref())
             .map_or(0, |c| c.cursor);
         Mark {
+            #[cfg(feature = "diagnostic-events")]
+            padding: top
+                .and_then(|i| self.chunks[i].as_ref())
+                .map_or(Some(0), |c| c.padding),
             top,
             cursor,
             used: self.used,
@@ -317,12 +360,20 @@ impl<P: TailPolicy, const N: usize> State<P, N> {
             };
             if Some(i) == mark.top {
                 chunk.cursor = mark.cursor;
+                #[cfg(feature = "diagnostic-events")]
+                {
+                    chunk.padding = mark.padding;
+                }
                 break;
             }
             if chunk.live != 0 {
                 return;
             }
             chunk.cursor = 0;
+            #[cfg(feature = "diagnostic-events")]
+            {
+                chunk.padding = Some(0);
+            }
             self.stack.detach(i);
             self.empty.push(SPARE, i);
         }
@@ -360,6 +411,8 @@ pub struct Arena<S: ExtentSource, P: TailPolicy = Bump, const N: usize = 1> {
     state: RefCell<State<P, N>>,
     depth: Cell<usize>,
     blocked: Cell<usize>,
+    #[cfg(feature = "diagnostic-events")]
+    blocked_overflow: Cell<bool>,
 }
 
 /// A borrowed allocation domain for one stack frame. Its owner and checkpoint
@@ -442,6 +495,8 @@ impl<S: ExtentSource, P: TailPolicy, const N: usize> Arena<S, P, N> {
             state: RefCell::new(state),
             depth: Cell::new(0),
             blocked: Cell::new(0),
+            #[cfg(feature = "diagnostic-events")]
+            blocked_overflow: Cell::new(false),
         })
     }
 
@@ -482,6 +537,8 @@ impl<S: ExtentSource, P: TailPolicy, const N: usize> Arena<S, P, N> {
             return Err(ArenaResetError::OutstandingAllocations);
         }
         state.rewind(&Mark {
+            #[cfg(feature = "diagnostic-events")]
+            padding: Some(0),
             top: None,
             cursor: 0,
             used: 0,
@@ -682,6 +739,10 @@ impl<S: ExtentSource, P: TailPolicy, const N: usize> Drop for Scope<'_, S, P, N>
             self.arena.state.borrow_mut().rewind(&self.mark);
         } else {
             self.arena.state.borrow_mut().tail.set(None);
+            #[cfg(feature = "diagnostic-events")]
+            if self.arena.blocked.get() == usize::MAX {
+                self.arena.blocked_overflow.set(true);
+            }
             self.arena
                 .blocked
                 .set(self.arena.blocked.get().saturating_add(1));
@@ -814,11 +875,109 @@ unsafe impl<S: ExtentSource, P: TailPolicy, const N: usize> Trim for Arena<S, P,
 
 impl<S: ExtentSource, P: TailPolicy, const N: usize> Inspect for Arena<S, P, N> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
+        let Ok(state) = self.state.try_borrow() else {
+            let _node =
+                output.push_node("allocx-arena::Arena", None, parent, MemoryStats::default());
+            #[cfg(feature = "inspect-ext")]
+            if let Some(node) = _node {
+                use allocx_core::diagnostics::{Reading, Reason, Window};
+                use diag::*;
+                for def in [&USED, &CAPACITY, &BLOCKED, &REQUESTED] {
+                    output.record(node, def, Reading::Unavailable(Reason::Busy), Window::Node);
+                }
+                for def in [&PADDING, &DEAD] {
+                    if output.requested(def, true) {
+                        output.record(node, def, Reading::Unavailable(Reason::Busy), Window::Node);
+                    }
+                }
+            }
+            return;
+        };
         let stats = MemoryStats::from_parts(MemoryStatsParts {
-            live_blocks: Some(self.live_blocks()),
-            retained_bytes: Some(self.state.borrow().retained),
+            live_blocks: Some(state.live),
+            retained_bytes: Some(state.retained),
             ..MemoryStatsParts::default()
         });
-        output.push_node("allocx-arena::Arena", None, parent, stats);
+        let _node = output.push_node("allocx-arena::Arena", None, parent, stats);
+        #[cfg(feature = "inspect-ext")]
+        if let Some(node) = _node
+            && output.diagnostic_report().is_some()
+        {
+            use allocx_core::diagnostics::{Reading, Window::Node};
+            use diag::*;
+            let v = self.blocked.get();
+            #[cfg(feature = "diagnostic-events")]
+            let blocked = if self.blocked_overflow.get() {
+                Reading::Saturated
+            } else {
+                Reading::Exact(v)
+            };
+            #[cfg(not(feature = "diagnostic-events"))]
+            let blocked = if v == usize::MAX {
+                Reading::LowerBound(v)
+            } else {
+                Reading::Exact(v)
+            };
+            output.record(node, &BLOCKED, blocked, Node);
+            output.record(node, &USED, Reading::Exact(state.used), Node);
+            output.record(node, &CAPACITY, Reading::Exact(state.capacity), Node);
+            #[cfg(feature = "diagnostic-events")]
+            {
+                use allocx_core::diagnostics::Cost;
+                output.record(node, &REQUESTED, Reading::checked(state.requests), Node);
+                let mut total = None;
+                for def in [&PADDING, &DEAD] {
+                    if let Some(batch) = output.prepare(
+                        node,
+                        def,
+                        1,
+                        Cost::Scan(if total.is_some() { 0 } else { N }),
+                    ) {
+                        let padding = *total.get_or_insert_with(|| {
+                            state
+                                .chunks
+                                .iter()
+                                .flatten()
+                                .try_fold(0usize, |s, c| s.checked_add(c.padding?))
+                        });
+                        let result = if def == &PADDING {
+                            padding
+                        } else {
+                            padding.and_then(|p| {
+                                state.used.checked_sub(p)?.checked_sub(state.requests?)
+                            })
+                        };
+                        batch.scalar(Reading::checked(result), Node);
+                    }
+                }
+            }
+            #[cfg(not(feature = "diagnostic-events"))]
+            for def in [&PADDING, &DEAD, &REQUESTED] {
+                if output.requested(def, def != &REQUESTED) {
+                    output.record(
+                        node,
+                        def,
+                        Reading::Unavailable(allocx_core::diagnostics::Reason::Disabled),
+                        Node,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+/// Arena gauges and, with `diagnostic-events`, its accumulated scope events.
+/// `USED` includes requested live bytes, padding, and dead bytes below active
+/// cursors; it is not total retained backing capacity. Padding and dead bytes
+/// share a selected scan of the segment directory.
+pub mod diag {
+    allocx_core::diagnostic_metrics! {"allocx-arena";
+        USED:"used_bytes",Gauge,Bytes,Scalar,Current;
+        CAPACITY:"capacity_bytes",Gauge,Bytes,Scalar,Current;
+        BLOCKED:"blocked_scopes",Counter,Events,Scalar,SinceInit;
+        REQUESTED:"live_request_bytes",Gauge,Bytes,Scalar,Current;
+        PADDING:"padding_bytes",Gauge,Bytes,Scalar,Current;
+        DEAD:"dead_bytes",Gauge,Bytes,Scalar,Current;
     }
 }

@@ -135,7 +135,12 @@ struct TlsStorage([MaybeUninit<u8>; 128]);
 
 static CACHE_NEXT: AtomicUsize = AtomicUsize::new(0);
 static OWNERS: OwnerRegistry<CacheAllocator, 1, 1, 2> = OwnerRegistry::new();
+#[cfg(not(feature = "inspect-ext"))]
 static CACHE_STORAGE: ThreadCacheStorage<CacheAllocator, 1, 1> = ThreadCacheStorage::new();
+#[cfg(feature = "inspect-ext")]
+static CACHE_STORAGE: ThreadCacheStorage<
+    CacheAllocator, 1, 1, allocx::core::Unmetered, allocx::cache::ClassEvents<1>,
+> = ThreadCacheStorage::new();
 static CACHE_UPSTREAM: CacheAllocator = CacheAllocator;
 static mut CACHE_BACKING: CacheBacking =
     CacheBacking([const { MaybeUninit::uninit() }; CACHE_BACKING_SIZE]);
@@ -444,6 +449,25 @@ pub extern "C" fn main() -> i32 {
         NumaSetup::Configured(source) => source,
         NumaSetup::Rejected(_) => return -59,
     };
+    #[cfg(feature = "inspect-ext")]
+    {
+        use allocx::core::{InspectOutput, diagnostics::DiagnosticRequest};
+        let profiled = allocx::sync::ProfiledFairMutex::new(());
+        drop(profiled.lock());
+        let mut nodes = [None; 3];
+        let mut records = [None; 32];
+        let Ok(mut output) = InspectOutput::with_diagnostics(
+            &mut nodes,
+            &mut [],
+            &mut records,
+            DiagnosticRequest::cheap(),
+        ) else { return -106; };
+        output.capture(&numa_source);
+        output.capture(&profiled.view());
+        if output.diagnostics().is_empty() {
+            return -107;
+        }
+    }
     let vm_layout = match Layout::from_size_align(1, 1) {
         Ok(layout) => layout,
         Err(_) => return -55,

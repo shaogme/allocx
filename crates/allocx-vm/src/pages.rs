@@ -314,19 +314,26 @@ impl<'m> Pages<'m> {
         self.work.stats()
     }
 
-    #[cfg(any(test, feature = "diagnostics"))]
-    pub(crate) fn longest_run(&self, align_pages: usize) -> usize {
-        if !align_pages.is_power_of_two() {
-            return 0;
-        }
+    #[cfg(any(test, feature = "diagnostics", feature = "inspect-ext"))]
+    pub(crate) fn indexed_longest(&self, align_pages: usize) -> Option<usize> {
         if let Store::Indexed(index) = &self.store
             && index.layout.mode() == VmMode::Runs
         {
             let (map, fields) = index.columns();
             let runs = Runs::new(&index.layout, self.base, map.free_words(), fields);
             if let Some(column) = runs.column(align_pages) {
-                return runs.best(column);
+                return Some(runs.best(column));
             }
+        }
+        None
+    }
+    #[cfg(any(test, feature = "diagnostics", feature = "inspect-ext"))]
+    pub(crate) fn longest_run(&self, align_pages: usize) -> usize {
+        if !align_pages.is_power_of_two() {
+            return 0;
+        }
+        if let Some(v) = self.indexed_longest(align_pages) {
+            return v;
         }
         let phase = Phase::new(self.base, align_pages);
         let mut start = 0;

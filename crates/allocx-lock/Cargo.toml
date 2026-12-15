@@ -10,6 +10,7 @@ workspace = true
 
 [features]
 default = []
+diagnostic-events = []
 bench-instrumentation = []
 
 [[bench]]
