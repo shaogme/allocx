@@ -5,7 +5,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use allocx_btree::{BTreeMap, BTreeSet, Entry, RangeError};
+use allocx_btree::{BTreeMap, BTreeSet, Entry, InsertOutcome, RangeError};
 use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
 
 #[cfg(feature = "diagnostics")]
@@ -150,6 +150,52 @@ fn every_node_size_hit_gap_and_comparison_panic() {
     assert_eq!(cases, 256);
     drop(map);
     assert_eq!(trace.dropped.get(), cases + 15);
+}
+
+#[test]
+fn word_sized_keys_follow_the_editor_midpoints_for_borrowed_queries() {
+    #[repr(transparent)]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct Indirect<'a>(&'a Key<'a>);
+
+    impl<'a> std::borrow::Borrow<Key<'a>> for Indirect<'a> {
+        fn borrow(&self) -> &Key<'a> {
+            self.0.1.projected.borrow_mut().push(self.0.0);
+            self.0
+        }
+    }
+
+    let trace = Trace::default();
+    // Keys are stored in reverse address order: the probe must still use Ord.
+    let keys: Vec<_> = (0..=320).rev().map(|n| Key(n, &trace)).collect();
+    let key = |n| &keys[320 - n];
+    let mut map = BTreeMap::new_in(domain());
+    for len in [6, 7, 8, 16, 160] {
+        for i in map.len()..len {
+            map.try_insert(Indirect(key(2 * i + 1)), i).expect("insert");
+        }
+        let requests = map.allocator().requests_seen();
+        for rank in 0..=2 * len {
+            let q = key(rank);
+            trace.compared.borrow_mut().clear();
+            let hit = matches!(
+                map.try_entry(Indirect(q)).expect("entry"),
+                Entry::Occupied(_)
+            );
+            let expected = trace.compared.take();
+            assert_eq!(hit, rank % 2 == 1);
+            assert_eq!(map.get_mut(q).copied(), hit.then_some(rank / 2));
+            assert_eq!(trace.compared.take(), expected);
+            assert!(
+                trace
+                    .projected
+                    .take()
+                    .into_iter()
+                    .eq(expected.iter().map(|pair| pair.0))
+            );
+        }
+        assert_eq!(map.allocator().requests_seen(), requests);
+    }
 }
 
 #[test]
@@ -434,6 +480,105 @@ fn bounds_are_checked_before_yielding_mutable_slots() {
             assert!(result.is_err());
             assert_eq!(*trace.compared.borrow(), &before[..fail]);
             assert!(map.values().copied().eq(0..32));
+        }
+    }
+    assert_eq!(map.allocator().requests_seen(), requests);
+}
+
+#[test]
+fn insert_probes_only_the_unbroken_left_spine_before_any_edit() {
+    let stored = Trace::default();
+    let incoming = Trace::default();
+    let model = ModelAllocator::new(ModelConfig {
+        region_bytes: 262_144,
+        max_alignment: 64,
+        max_metadata_records: 256,
+    })
+    .expect("model");
+    let mut map = BTreeMap::new_in(FaultInjectingAllocator::new(model, None));
+    // Four levels with a single separator (511) in the root. Distinguish
+    // staying on edge zero from taking it again after leaving the spine.
+    for i in 0..1100 {
+        map.try_insert(Key(i, &stored), i).expect("fill");
+    }
+    let requests = map.allocator().requests_seen();
+    for (q, expected) in [
+        (63, &[511, 63][..]),
+        (7, &[511, 63, 7]),
+        (0, &[511, 63, 7, 0]),
+        (64, &[511, 63, 319, 191, 127, 95, 79, 71, 67, 65, 64]),
+        (
+            512,
+            &[511, 831, 703, 639, 575, 543, 527, 519, 515, 513, 512],
+        ),
+        (-1, &[511, 63, 7, 0]),
+    ] {
+        let key = || Key(q, &incoming);
+        stored.compared.borrow_mut().clear();
+        let _ = map.get(&key());
+        let midpoints = stored.compared.take();
+        let _ = map.try_entry(key()).expect("entry");
+        assert_eq!(stored.compared.take(), midpoints);
+        let sequence: Vec<_> = expected.iter().map(|&k| (k, q)).collect();
+        for fail in 1..=sequence.len() {
+            stored.fail_at.set(Some(fail));
+            let result = catch_unwind(AssertUnwindSafe(|| map.try_insert(key(), -1)));
+            stored.fail_at.set(None);
+            assert!(result.is_err());
+            assert_eq!(stored.compared.take(), &sequence[..fail]);
+            assert!(
+                map.iter()
+                    .map(|(k, v)| (k.0, *v))
+                    .eq((0..1100).map(|i| (i, i)))
+            );
+        }
+        let result = map.try_insert(key(), q).expect("insert");
+        assert_eq!(stored.compared.take(), sequence);
+        if q < 0 {
+            assert!(matches!(result, InsertOutcome::Inserted));
+            assert_eq!(map.first_key_value().map(|(k, _)| k.0), Some(q));
+        } else {
+            let InsertOutcome::Replaced {
+                unused_key,
+                old_value,
+            } = result
+            else {
+                panic!("equal key must replace");
+            };
+            assert!(std::ptr::eq(unused_key.1, &incoming));
+            assert_eq!(old_value, q);
+            assert!(std::ptr::eq(
+                map.get_key_value(&key()).expect("stored").0.1,
+                &stored
+            ));
+        }
+        assert_eq!(map.allocator().requests_seen(), requests);
+    }
+}
+
+#[test]
+fn insert_departure_search_excludes_the_probed_key_in_a_full_leaf() {
+    let trace = Trace::default();
+    let mut map = BTreeMap::new_in(domain());
+    let key = |i| Key(i, &trace);
+    // Root [14], left leaf [-1..=13]. One root comparison, one first
+    // key probe and at most four midpoint probes in the 14-key suffix.
+    for i in (0..32).step_by(2).chain((-1..14).step_by(2)) {
+        map.try_insert(key(i), i).expect("fill");
+    }
+    let requests = map.allocator().requests_seen();
+    for i in -1..=13 {
+        trace.compared.borrow_mut().clear();
+        assert!(matches!(
+            map.try_insert(key(i), i).expect("replace"),
+            InsertOutcome::Replaced { .. }
+        ));
+        let sequence = trace.compared.take();
+        assert_eq!(&sequence[..2], &[(14, i), (-1, i)]);
+        assert!(sequence.len() <= 6);
+        assert!(sequence[2..].iter().all(|(k, _)| *k > -1));
+        if i == 0 {
+            assert_eq!(sequence.len(), 6);
         }
     }
     assert_eq!(map.allocator().requests_seen(), requests);

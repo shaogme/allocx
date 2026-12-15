@@ -155,8 +155,7 @@ impl<K, V, A: Release> Drop for NodeDropGuard<'_, K, V, A> {
 struct PartialNodeGuard<'a, K, V, A: Release> {
     allocator: &'a A,
     node: NodePtr<K, V>,
-    key_len: usize,
-    value_len: usize,
+    pair_len: usize,
     child_len: usize,
     armed: bool,
 }
@@ -166,11 +165,27 @@ impl<'a, K, V, A: Release> PartialNodeGuard<'a, K, V, A> {
         Self {
             allocator,
             node,
-            key_len: 0,
-            value_len: 0,
+            pair_len: 0,
             child_len: 0,
             armed: true,
         }
+    }
+
+    #[inline]
+    fn clone_pair(&mut self, source: NodePtr<K, V>, index: usize)
+    where
+        K: Clone,
+        V: Clone,
+    {
+        // Clone into locals in key/value order. A value panic drops the
+        // local key; no user code runs between writing and counting the pair.
+        // SAFETY: The caller walks the source's initialized prefix in order.
+        let key = unsafe { &*source.key(index) }.clone();
+        // SAFETY: The value at the same source slot is also initialized.
+        let value = unsafe { &*source.value(index) }.clone();
+        self.node.write_key(index, key);
+        self.node.write_value(index, value);
+        self.pair_len = index + 1;
     }
 
     fn write_child(&mut self, index: usize, child: NodePtr<K, V>) -> bool {
@@ -199,18 +214,16 @@ impl<K, V, A: Release> Drop for PartialNodeGuard<'_, K, V, A> {
                 TreeStorage::drop_subtree(self.allocator, child);
             }
         }
-        while self.key_len > 0 {
-            self.key_len -= 1;
-            if needs_drop::<K>() {
-                // SAFETY: The guard counts only keys initialized by cloning.
-                unsafe { drop_in_place(self.node.key_pointer(self.key_len)) };
+        if needs_drop::<K>() {
+            for index in (0..self.pair_len).rev() {
+                // SAFETY: The guard counts only fully initialized pairs.
+                unsafe { drop_in_place(self.node.key_pointer(index)) };
             }
         }
-        while self.value_len > 0 {
-            self.value_len -= 1;
-            if needs_drop::<V>() {
-                // SAFETY: The guard counts only values initialized by cloning.
-                unsafe { drop_in_place(self.node.value_pointer(self.value_len)) };
+        if needs_drop::<V>() {
+            for index in (0..self.pair_len).rev() {
+                // SAFETY: The same prefix contains the initialized values.
+                unsafe { drop_in_place(self.node.value_pointer(index)) };
             }
         }
     }
@@ -227,13 +240,17 @@ impl TreeStorage {
         K: Clone,
         V: Clone,
     {
-        let reservation = ReservedNode::try_new(allocator, source.kind())?;
-        let node = reservation.node();
-        let _ = reservation.into_node();
+        let node = ReservedNode::try_new(allocator, source.kind())?.into_node();
         let mut guard = PartialNodeGuard::new(allocator, node);
-        let mut index = 0;
-        while index < source.len() {
-            if !source.is_leaf() {
+        let len = source.len();
+        if source.is_leaf() {
+            // No recursion or per-pair header stores on the leaf path.
+            for index in 0..len {
+                guard.clone_pair(source, index);
+            }
+        } else {
+            // Preserve in-order cloning: each child precedes its separator.
+            for index in 0..=len {
                 let Some(source_child) = source.child(index) else {
                     return Err(ReserveError::CapacityOverflow);
                 };
@@ -242,28 +259,13 @@ impl TreeStorage {
                     Self::drop_subtree(allocator, child);
                     return Err(ReserveError::CapacityOverflow);
                 }
-            }
-            // SAFETY: Source keys and values are initialized throughout the active prefix.
-            let key = unsafe { &*source.key(index) }.clone();
-            // SAFETY: Source keys and values are initialized throughout the active prefix.
-            let value = unsafe { &*source.value(index) }.clone();
-            node.write_key(index, key);
-            node.write_value(index, value);
-            node.set_len(index + 1);
-            guard.key_len = index + 1;
-            guard.value_len = index + 1;
-            index += 1;
-        }
-        if !source.is_leaf() {
-            let Some(source_child) = source.child(source.len()) else {
-                return Err(ReserveError::CapacityOverflow);
-            };
-            let child = Self::clone_subtree(allocator, source_child)?;
-            if !guard.write_child(source.len(), child) {
-                Self::drop_subtree(allocator, child);
-                return Err(ReserveError::CapacityOverflow);
+                if index < len {
+                    guard.clone_pair(source, index);
+                }
             }
         }
+        // Until this point the guard alone tracks both initialized prefixes.
+        node.set_len(len);
         Ok(guard.into_node())
     }
 
