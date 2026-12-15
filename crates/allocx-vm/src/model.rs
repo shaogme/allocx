@@ -21,6 +21,10 @@ use allocx_source::{
 
 const PAGE: usize = 4096;
 const LEN: usize = 8 * PAGE;
+const REGION_ALIGN: usize = 2 * PAGE;
+// A static with 8 KiB alignment exceeds the MSVC PE section alignment.
+// Align a subrange instead, leaving one extra byte for the fault injector.
+const STORAGE_LEN: usize = LEN + REGION_ALIGN;
 
 struct Injection {
     calls: AtomicUsize,
@@ -28,11 +32,8 @@ struct Injection {
     uncertain: AtomicBool,
 }
 
-#[repr(C, align(8192))]
-struct Region([u8; LEN + 1]);
-
 struct Simulated {
-    bytes: UnsafeCell<Region>,
+    bytes: UnsafeCell<[u8; STORAGE_LEN]>,
     claimed: AtomicBool,
     misaligned: AtomicBool,
     reserve: Injection,
@@ -40,6 +41,8 @@ struct Simulated {
     discard: Injection,
     release: Injection,
 }
+
+const _: () = assert!(core::mem::align_of::<Simulated>() <= PAGE);
 
 impl Injection {
     const fn new() -> Self {
@@ -74,7 +77,7 @@ impl Injection {
 impl Simulated {
     const fn new() -> Self {
         Self {
-            bytes: UnsafeCell::new(Region([0; LEN + 1])),
+            bytes: UnsafeCell::new([0; STORAGE_LEN]),
             claimed: AtomicBool::new(false),
             misaligned: AtomicBool::new(false),
             reserve: Injection::new(),
@@ -107,8 +110,12 @@ unsafe impl VmBackend for Simulated {
         if length > LEN || self.claimed.swap(true, Ordering::AcqRel) {
             return ReserveResult::Failed;
         }
-        let offset = usize::from(self.misaligned.load(Ordering::Relaxed));
-        let base = self.bytes.get().cast::<u8>().wrapping_add(offset);
+        let storage = self.bytes.get().cast::<u8>();
+        let phase = storage.align_offset(REGION_ALIGN);
+        debug_assert!(phase < REGION_ALIGN);
+        let offset = phase + usize::from(self.misaligned.load(Ordering::Relaxed));
+        // SAFETY: Offset is at most REGION_ALIGN, leaving LEN bytes in storage.
+        let base = unsafe { storage.add(offset) };
         ReserveResult::Reserved(NonNull::new(base).expect("static mapping"))
     }
 
