@@ -93,7 +93,8 @@ enum NodeSearchResult {
 pub struct TreeSearch;
 
 impl TreeSearch {
-    fn search_node<K, V, Q>(node: NodePtr<K, V>, query: &Q) -> NodeSearchResult
+    #[inline]
+    fn search_node<K, V, Q>(node: NodePtr<K, V>, query: &Q, first: bool) -> NodeSearchResult
     where
         K: Borrow<Q>,
         Q: Ord + ?Sized,
@@ -101,6 +102,17 @@ impl TreeSearch {
         let keys = node.keys_pointer();
         let mut low = 0;
         let mut high = node.len();
+        if first && high != 0 {
+            // SAFETY: the initialized key prefix is nonempty.
+            let key = unsafe { &*keys };
+            match key.borrow().cmp(query) {
+                Ordering::Greater => return NodeSearchResult::Vacant(0),
+                Ordering::Equal => return NodeSearchResult::Found(0),
+                // Only the departure node can pay an extra comparison.
+                // Exclude this key from its remaining midpoint search.
+                Ordering::Less => low = 1,
+            }
+        }
         while low < high {
             let middle = low + (high - low) / 2;
             // SAFETY: `middle` is below the initialized key prefix returned by `node.len()`.
@@ -241,12 +253,35 @@ impl TreeSearch {
         K: Borrow<Q>,
         Q: Ord + ?Sized,
     {
+        Self::search_inner::<false, _, _, _>(root, query, path)
+    }
+
+    pub fn search_for_insert<K: Ord, V>(
+        root: Option<NodePtr<K, V>>,
+        key: &K,
+        path: &mut SearchPath<K, V>,
+    ) -> SearchResult<K, V> {
+        Self::search_inner::<true, _, _, _>(root, key, path)
+    }
+
+    fn search_inner<const INSERT: bool, K, V, Q>(
+        root: Option<NodePtr<K, V>>,
+        query: &Q,
+        path: &mut SearchPath<K, V>,
+    ) -> SearchResult<K, V>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
         path.clear();
         let Some(mut node) = root else {
             return SearchResult::Empty;
         };
+        // Keep the root unbiased. Only ordinary insertion probes the
+        // first key below it, and only while every edge so far was zero.
+        let mut left_spine = INSERT;
         loop {
-            match Self::search_node(node, query) {
+            match Self::search_node(node, query, left_spine && path.len != 0) {
                 NodeSearchResult::Found(index) => {
                     return SearchResult::Found { node, index };
                 }
@@ -263,6 +298,7 @@ impl TreeSearch {
                     let Some(child) = node.child(index) else {
                         return SearchResult::Corrupt;
                     };
+                    left_spine &= index == 0;
                     node = child;
                 }
             }

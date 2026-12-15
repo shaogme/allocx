@@ -120,8 +120,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         *self.height
     }
 
-    // Ordinary inserts and Entry share one lookup and the exact same
-    // preflight. Only an escaping entry needs to take ownership of path.
+    // Entry keeps midpoint search, including on the left spine.
     pub(crate) fn locate(
         &self,
         key: &K,
@@ -130,7 +129,16 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     where
         K: Ord,
     {
-        let (node, index) = match TreeSearch::search(*self.root, key, path) {
+        self.preflight(TreeSearch::search(*self.root, key, path), path)
+    }
+
+    // Both searches record every edge before reserving split storage.
+    fn preflight(
+        &self,
+        result: SearchResult<K, V>,
+        path: &SearchPath<K, V>,
+    ) -> Result<Location<K, V>, ReserveError> {
+        let (node, index) = match result {
             SearchResult::Found { node, index } => return Ok(Location::Occupied { node, index }),
             SearchResult::Empty => (None, 0),
             SearchResult::Vacant { node, index } => (Some(node), index),
@@ -174,7 +182,8 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         K: Ord,
     {
         let mut path = SearchPath::new();
-        match self.locate(&key, &mut path) {
+        let result = TreeSearch::search_for_insert(*self.root, &key, &mut path);
+        match self.preflight(result, &path) {
             Ok(Location::Occupied { node, index }) => {
                 // No comparisons, allocation or user code between taking
                 // the initialized value and restoring the very same slot.
