@@ -188,7 +188,7 @@ impl TreeSearch {
         }
         let root_internal = node.internal()?;
         let root_child = if size_of::<K>() <= size_of::<usize>() {
-            Self::route(root_internal, query)?
+            Self::route_narrow_lookup_root(root_internal, query)?
         } else {
             Self::route_for_find(root_internal, query)?
         };
@@ -236,6 +236,11 @@ impl TreeSearch {
                     Ordering::Greater => 0,
                     Ordering::Less | Ordering::Equal => route(),
                 }
+            } else if size_of::<K>() <= size_of::<usize>() && separator_count == 31 {
+                // Only interior point lookups use the fixed steps. Keep this out of
+                // the edge loops, including when an edge probe misses.
+                // SAFETY: The validated internal node has exactly 31 live separators.
+                unsafe { Self::route_31_for_lookup(query, boundaries) }
             } else {
                 route()
             };
@@ -556,6 +561,65 @@ impl TreeSearch {
             let right_mask = 0usize.wrapping_sub(go_right);
             low = (low & !right_mask) | ((middle + 1) & right_mask);
             high = (high & right_mask) | (middle & !right_mask);
+        }
+        low
+    }
+
+    fn route_narrow_lookup_root<K, V, Q>(internal: InternalPtr<K, V>, query: &Q) -> Option<usize>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let count = internal.len();
+        if count > MAX_INTERNAL_SEPARATORS {
+            return None;
+        }
+        let boundaries = internal.boundary_base_pointer();
+        if count != 32 {
+            return Some(Self::route_validated(query, count, boundaries));
+        }
+        // With 33 children, isolating the first leaves a perfect 32-child
+        // suffix. A left-edge hit takes one comparison instead of six; other
+        // routes can cost one extra but still need at most six comparisons.
+        // SAFETY: The checked prefix has 32 live separators.
+        let first = unsafe { (*boundaries).assume_init_ref() };
+        // SAFETY: Each active boundary points to its live child subtree's first key.
+        let key = unsafe { &*first.key_pointer() };
+        #[cfg(feature = "diagnostics")]
+        BPlusDiagnostics::record_comparison();
+        if key.borrow().cmp(query) == Ordering::Greater {
+            return Some(0);
+        }
+        // SAFETY: Skipping the checked first separator leaves exactly 31 live ones.
+        Some(1 + unsafe { Self::route_31_for_lookup(query, boundaries.add(1)) })
+    }
+
+    /// Upper bound over a perfect 31-separator search interval.
+    ///
+    /// # Safety
+    /// The first 31 boundaries must be initialized and reference live subtree minima.
+    #[inline(never)]
+    unsafe fn route_31_for_lookup<K, V, Q>(
+        query: &Q,
+        boundaries: *mut MaybeUninit<BoundaryRef<K, V>>,
+    ) -> usize
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let mut low = 0;
+        // Both halves of 2*step - 1 separators have step - 1 entries. This
+        // preserves the general route's comparison order without tracking its width.
+        for step in [16, 8, 4, 2, 1] {
+            let middle = low + step - 1;
+            // SAFETY: Earlier steps sum to 32 - 2*step, so middle is at most
+            // 31 - step even if the comparisons are inconsistent.
+            let boundary = unsafe { (*boundaries.add(middle)).assume_init_ref() };
+            // SAFETY: The caller guarantees every selected boundary has a live key.
+            let key = unsafe { &*boundary.key_pointer() };
+            #[cfg(feature = "diagnostics")]
+            BPlusDiagnostics::record_comparison();
+            low += step * usize::from(key.borrow().cmp(query) != Ordering::Greater);
         }
         low
     }
