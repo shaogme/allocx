@@ -4,11 +4,12 @@
 use core::{cell::Cell, ptr::NonNull, sync::atomic::AtomicUsize};
 
 use allocx_core::{
-    AllocError, AllocRequest, BlockGuard, Inspect, InspectNodeIndex, InspectOutput, Release,
+    AllocError, AllocRequest, BlockGuard, BudgetCharge, BudgetError, BudgetHold, Inspect,
+    InspectNodeIndex, InspectOutput, Release, Unmetered,
 };
 
 use super::{
-    budget::{CacheBudget, CachePolicy, Ledger},
+    budget::{CacheBudget, CacheMetadata, CachePolicy, Ledger},
     class::{HEADER_CACHED, HEADER_LIVE, HEADER_RELEASED, ThreadCacheClass, ThreadCacheHeader},
     counters::{CacheSnapshot, Counters},
 };
@@ -46,10 +47,16 @@ pub(super) struct Local<const C: usize, const S: usize> {
     poisoned: Cell<bool>,
 }
 
-pub(super) struct Retention<A: Release + Sync + 'static, const C: usize, const S: usize> {
+pub(super) struct Retention<
+    A: Release + Sync + 'static,
+    const C: usize,
+    const S: usize,
+    P: CacheMetadata = Unmetered,
+> {
     upstream: &'static A,
     classes: [ThreadCacheClass; C],
     policy: CachePolicy,
+    metadata: P,
     ledger: Ledger<C>,
     metrics: Counters<C>,
 }
@@ -113,20 +120,35 @@ impl<const C: usize, const S: usize> Local<C, S> {
     }
 }
 
-impl<A: Release + Sync + 'static, const C: usize, const S: usize> Retention<A, C, S> {
-    pub(super) fn new(
+impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata>
+    Retention<A, C, S, P>
+{
+    pub(super) fn with_metadata(
         upstream: &'static A,
         classes: [ThreadCacheClass; C],
         budget: Option<CacheBudget<C>>,
         policy: CachePolicy,
+        metadata: P,
     ) -> Self {
         Self {
             upstream,
             classes,
             policy,
+            metadata,
             ledger: Ledger::new(budget, || AtomicUsize::new(0)),
             metrics: Counters::new(),
         }
+    }
+
+    unsafe fn release_normalized(&self, base: NonNull<u8>, class: ThreadCacheClass) {
+        // SAFETY: The exact normalized block has left the cache or was
+        // returned directly by its sole live user.
+        unsafe { self.upstream.release(base, class.storage_request()) };
+        // SAFETY: This prefix was admitted before obtaining this backing block.
+        unsafe {
+            self.metadata
+                .release(BudgetCharge::metadata(class.prefix()))
+        };
     }
 
     pub(super) fn snapshot(&self) -> CacheSnapshot<C> {
@@ -218,7 +240,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize> Retention<A, C
                     self.metrics.start_return(bytes);
                     // SAFETY: The slot was consumed under Busy/Draining/Claimed. Only this
                     // caller owns the base, whose immutable class gives its exact request.
-                    unsafe { self.upstream.release(base, request) };
+                    unsafe { self.release_normalized(base, self.classes[i]) };
                     self.metrics.end_return(bytes);
                     self.ledger.refund(i, bytes);
                     report.blocks += 1;
@@ -309,11 +331,16 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize> Retention<A, C
             let Some(ticket) = self.ledger.reserve(index, bytes) else {
                 break;
             };
+            let amount = BudgetCharge::metadata(class.prefix());
+            let Ok(prefix) = self.metadata.try_hold(amount) else {
+                break;
+            };
             let Ok(block) = BlockGuard::try_new(self.upstream, request) else {
                 break;
             };
             Self::write_header(block.pointer(), index, 0, HEADER_CACHED);
             local.push(index, block.into_raw_parts().0);
+            prefix.commit(amount);
             self.metrics.store(index, bytes);
             ticket.commit();
             self.metrics.refilled();
@@ -363,6 +390,11 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize> Retention<A, C
             }
         }
         self.metrics.miss(current.is_none());
+        let amount = BudgetCharge::metadata(self.classes[i].prefix());
+        let prefix = self
+            .metadata
+            .try_hold(amount)
+            .map_err(BudgetError::alloc_error)?;
         let main = BlockGuard::try_new(self.upstream, storage)?;
         if self.policy.refill > 0
             && let Some((local, _)) = current
@@ -371,6 +403,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize> Retention<A, C
         }
         let result = self.payload(main.pointer(), i, tag);
         main.into_raw_parts();
+        prefix.commit(amount);
         Ok(result)
     }
 
@@ -441,7 +474,19 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize> Retention<A, C
         }
         // SAFETY: Only this caller owns the normalized base. Tags grant no
         // authority to choose a different release domain or storage layout.
-        unsafe { self.upstream.release(base, class.storage_request()) };
+        unsafe { self.release_normalized(base, class) };
+    }
+}
+
+#[cfg(test)]
+impl<A: Release + Sync + 'static, const C: usize, const S: usize> Retention<A, C, S> {
+    pub(super) fn new(
+        upstream: &'static A,
+        classes: [ThreadCacheClass; C],
+        budget: Option<CacheBudget<C>>,
+        policy: CachePolicy,
+    ) -> Self {
+        Self::with_metadata(upstream, classes, budget, policy, Unmetered)
     }
 }
 

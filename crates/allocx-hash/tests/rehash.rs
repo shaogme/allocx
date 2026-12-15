@@ -6,7 +6,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use allocx_core::Rebuild;
 use allocx_hash::{Backend, HashMap, HashSet, Swiss};
+use allocx_quota::{Book, BudgetLimits};
 use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
 
 #[cfg(feature = "tpht-chained")]
@@ -132,7 +134,12 @@ fn unwind_at_every_source<B: Backend<u64>>() {
     let model = model();
     let control = Control::default();
     let dropped = Cell::new(0);
-    let mut m = HashMap::<_, _, _, _, B>::with_hasher_in(Builder(&control), &model);
+    let book = Book::<1>::new(BudgetLimits::unlimited());
+    let mut m = HashMap::<_, _, _, _, B, _>::with_budget_in(
+        Builder(&control),
+        &model,
+        book.bind::<Rebuild>().expect("owner"),
+    );
     for id in 0..6 {
         m.try_insert(
             id,
@@ -144,6 +151,8 @@ fn unwind_at_every_source<B: Backend<u64>>() {
         .expect("fill");
     }
     let cap = m.capacity();
+    let metadata = book.snapshot().metadata.held;
+    assert!(metadata > 0);
     let first = ptr::from_ref(m.get(&0).expect("first"));
     for stage in ["build", "write", "finish", "drop"] {
         for position in 1..=m.len() {
@@ -154,6 +163,12 @@ fn unwind_at_every_source<B: Backend<u64>>() {
             control.stage.set("");
             assert!(panic.is_err());
             assert_eq!(control.called.get(), position);
+            let state = book.snapshot();
+            assert!(!state.corrupt);
+            assert_eq!(state.transient.charged, 0);
+            assert_eq!(state.metadata.held, metadata);
+            assert_eq!(state.metadata.charged, metadata);
+            assert!(state.transient.peak_charged > 0);
             assert_eq!(model.inspect_stats().live_blocks(), Some(1));
             assert_eq!(m.len(), 6);
             assert_eq!(m.capacity(), cap);
@@ -186,6 +201,8 @@ fn unwind_at_every_source<B: Backend<u64>>() {
     drop(owners);
     assert_eq!(dropped.get(), 0);
     drop(m);
+    assert_eq!(book.snapshot().metadata.charged, 0);
+    assert_eq!(book.snapshot().transient.charged, 0);
     assert_eq!(dropped.get(), (1 << 7) - 1);
     assert_eq!(model.inspect_stats().live_blocks(), Some(0));
 }

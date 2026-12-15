@@ -600,6 +600,39 @@ Core 根导出 `BlockGuard<'a, A: Release + ?Sized>`、`InitGuard<T>` 和 `RawBu
 
 这些 helpers 只承载块所有权和逐步初始化事实，不把裸指针变成安全引用，也不维护集合长度、逻辑索引、类型不变量或 allocator 分配域之外的状态。每个 unsafe 条件按 C1–C11 标注；allocation 域与原 request、初始化/别名、失败原子性、析构 panic 和 owner 转移须在局部 rustdoc、共享安全文档及实现 SAFETY 注释中保持一致。
 
+### 6.7 Admission does not grant ownership
+
+`BudgetPort<K>` has a borrowing `Pending` implementing `BudgetHold`. The
+sealed kinds Endpoint, Rebuild, Lease, Page, Metadata, Vm and Transaction identify
+cuts, not release domains. An implementation grants the full checked
+`BudgetCharge` or none. Its operations and destruction must not allocate,
+unwind or run client callbacks. `Unmetered` is a zero-sized explicit opt-out.
+Concrete limits, fixed owner slots and synchronization belong outside Core.
+
+* C4–C6: a refused preflight changes no ownership. Dropping an unstarted hold
+  cancels it. Before a possibly irreversible effect, `mark_started` makes
+  abandonment isolate the entire amount instead. `settle(held, uncertain)`
+  consumes the hold, returning only the proven unused remainder. This cannot
+  roll back an OS effect or substitute for a live owner's C5 proof.
+* C8–C10: prevalidate ranges, reserve before copying and retire the original
+  only after handoff. Proven in-place growth and explicit replacement have
+  different costs. No refund is justified by a timeout, a partial failure, a
+  move of the handle or a matching address. Release, quarantine and resolution
+  require exclusive authority for **those exact charges** in the original
+  registration. Counter corruption closes admission, not mandatory cleanup.
+* `BudgetError::Limit {cut, axis, requested, available}` describes the first
+  failed preflight in the units of that axis; stage is the direct operation
+  (allocate, rebuild, activate, etc.), not a shared last-error slot. Limit and
+  Closed project to QuotaExceeded, slot exhaustion to MetadataExhausted,
+  unsupported coverage to UnsupportedLayout, corruption to CorruptState. A
+  detailed endpoint can distinguish its admission from a downstream error.
+  Neither quota nor metadata failure is ordinary Exhausted.
+* Verification uses the testkit's allocation faults plus per-owner admission,
+  settlement, isolation, resolution and return events. At each event compare
+  confirmed, pending and uncertain balances with the independent model;
+  inspect attempted and successful peaks separately. No production trace is
+  required. An unknown exact amount is not zero.
+
 ## 7. Unsafe contract documentation
 
 ### 7.1 Required documentation locations

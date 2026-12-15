@@ -57,6 +57,16 @@ mod vm_source;
 ))]
 mod recovery;
 
+#[cfg(test)]
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+mod model;
+
 #[cfg(any(
     all(
         any(target_os = "linux", target_os = "android"),
@@ -67,9 +77,10 @@ mod recovery;
 pub use crate::{
     pages::{PageLayout, PageLayoutError, PageOffsets, PageState, PageStates, VmMetadata, VmMode},
     protocol::{
-        BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport, PurgeLimits, PurgePolicy,
-        ReclaimError, ReclaimReport, StepStop, VM_BACKEND_DOMAIN, VmError, VmOperation, VmOptions,
-        VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError, VmPlan,
+        ActivationError, BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport,
+        PurgeLimits, PurgePolicy, ReclaimError, ReclaimReport, StepStop, VM_BACKEND_DOMAIN,
+        VmError, VmOperation, VmOptions, VmPlacement, VmPlacementError, VmPlacementKind,
+        VmPlacementQueryError, VmPlan,
     },
     reservation::{MappingState, VmInitError},
     vm_source::{VmFinish, VmSource},

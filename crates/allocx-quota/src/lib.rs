@@ -2,6 +2,29 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod book;
+mod ledger;
+mod metrics;
+mod overlap;
+
+pub use book::{Book, Gate, Local, Pending, Port};
+pub use metrics::{AxisSnapshot, BudgetLimits, BudgetSnapshot, OwnerBalance, OwnerSnapshot};
+pub use overlap::{AdmissionError, NoStageResize, Overlap};
+
+#[cfg(all(
+    feature = "shared-book",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+pub use book::{Shared, SharedBook};
+
 #[cfg(all(
     feature = "sharded",
     target_has_atomic = "ptr",
@@ -42,6 +65,9 @@ use allocx_core::{
 
 #[cfg(test)]
 use core::alloc::Layout;
+
+/// Logical request limits. Unified resize charges only positive net growth.
+pub type RequestedBudget = QuotaLimits;
 
 /// Immutable limits for client-requested bytes and live blocks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

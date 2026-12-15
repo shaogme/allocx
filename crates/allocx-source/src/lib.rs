@@ -3,13 +3,16 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod bounded;
+
 use core::{
     error::Error,
     fmt::{self, Display, Formatter},
     ptr::NonNull,
 };
 
-use allocx_core::{AllocError, AllocRequest, BackendDomain};
+use allocx_core::{AllocError, AllocRequest, BackendDomain, BudgetError};
+pub use bounded::{BoundedExtentSource, BudgetedExtents, ExtentOffer};
 
 /// A fixed-size reason that an extent source could not provide a range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +22,12 @@ pub enum SourceError {
     Exhausted,
     /// The source cannot provide the requested layout.
     Unsupported,
+    /// An explicit resource limit refused the request before acquisition.
+    QuotaExceeded,
+    /// The source's bounded bookkeeping storage is unavailable.
+    MetadataExhausted,
+    /// A source or account invariant failed. Not an exhaustion retry.
+    CorruptState,
     /// A backend-specific finite error code.
     Backend {
         /// A backend-defined finite error code.
@@ -33,6 +42,9 @@ impl Display for SourceError {
         match self {
             Self::Exhausted => formatter.write_str("extent source exhausted"),
             Self::Unsupported => formatter.write_str("extent layout unsupported"),
+            Self::QuotaExceeded => formatter.write_str("extent budget exceeded"),
+            Self::MetadataExhausted => formatter.write_str("extent metadata exhausted"),
+            Self::CorruptState => formatter.write_str("extent source state inconsistent"),
             Self::Backend { domain, code } => write!(
                 formatter,
                 "extent backend error in domain {} with code {code}",
@@ -43,6 +55,17 @@ impl Display for SourceError {
 }
 
 impl Error for SourceError {}
+
+impl From<BudgetError> for SourceError {
+    fn from(error: BudgetError) -> Self {
+        match error {
+            BudgetError::Closed | BudgetError::Limit { .. } => Self::QuotaExceeded,
+            BudgetError::MetadataExhausted => Self::MetadataExhausted,
+            BudgetError::UnsupportedCoverage => Self::Unsupported,
+            BudgetError::CorruptState => Self::CorruptState,
+        }
+    }
+}
 
 /// Why an extent's raw parts do not describe a valid representable range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -171,6 +194,9 @@ impl SourceError {
         match self {
             Self::Exhausted => AllocError::exhausted(),
             Self::Unsupported => AllocError::unsupported_layout(),
+            Self::QuotaExceeded => AllocError::quota_exceeded(),
+            Self::MetadataExhausted => AllocError::metadata_exhausted(),
+            Self::CorruptState => AllocError::corrupt_state(),
             Self::Backend { domain, code } => AllocError::backend(domain, code),
         }
     }

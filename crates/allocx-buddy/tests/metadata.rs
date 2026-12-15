@@ -10,15 +10,17 @@ use std::{
 };
 
 use allocx_buddy::{
-    Allocated, Borrowed, Buddy, BuddyOptions, Geometry, Index16, Index32, InitStage, Inline,
-    Inline4K, Native, StorageKind,
+    Allocated, Borrowed, Buddy, BuddyOptions, BudgetedDirectory, Geometry, Index16, Index32,
+    InitStage, Inline, Inline4K, Native, StorageKind,
 };
 use allocx_buffer::BufferSource;
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BackendDomain, Release, ResizeRange, Trim, TrimReport,
+    AllocError, AllocRequest, Allocate, BackendDomain, Lease, Metadata, Release, ResizeRange, Trim,
+    TrimReport,
 };
 use allocx_index::{Directory, Fork};
-use allocx_source::{Extent, ExtentSource, SourceError, SourceOutcome};
+use allocx_quota::{Book, BudgetLimits};
+use allocx_source::{BudgetedExtents, Extent, ExtentSource, SourceError, SourceOutcome};
 
 #[repr(align(4096))]
 struct Page([MaybeUninit<u8>; 4096]);
@@ -474,4 +476,148 @@ fn acquisition_callback_releases_old_block_and_rejects_nested_allocation() {
     unsafe { b.release(recycled, r) };
     drop(b);
     assert_eq!(hooks.releases.get(), 2);
+}
+
+#[test]
+fn metered_inline_and_borrowed_charge_actual_capacity_until_unbinding() {
+    let mut data = Page::new();
+    let mut mem = Page::new();
+    let g = geometry(8, 4, 1);
+    let minimum = g
+        .metadata_plan::<Native>()
+        .expect("native layout")
+        .layout
+        .size();
+    let book = Book::<2>::new(BudgetLimits::unlimited());
+    let leases = book.bind::<Lease>().expect("lease slot");
+    let directory = book.bind::<Metadata>().expect("directory slot");
+    let mut engine = Buddy::try_new_in(
+        BudgetedExtents::new(data.source(), &leases),
+        g,
+        BudgetedDirectory::new(Inline::<1, 64, 10>::new(), &directory),
+    )
+    .expect("valid binding");
+    let usage = engine.metadata_usage();
+    assert!(usage.reserved_bytes > minimum);
+    assert_eq!(book.snapshot().metadata.held, usage.reserved_bytes);
+    assert_eq!(engine.capacity(), 256);
+    assert_eq!(book.snapshot().retained.held, 4096);
+    assert_eq!(engine.try_trim(1), Ok(TrimReport::new(4096, 1)));
+    assert_eq!(book.snapshot().metadata.held, usage.reserved_bytes);
+    assert_eq!(book.snapshot().retained.held, 0);
+    let r = request(64, 8);
+    let p = engine.try_allocate(r).expect("space available");
+    assert_eq!(book.snapshot().retained.held, 4096);
+    // SAFETY: The newly acquired root's only live block.
+    unsafe { engine.release(p, r) };
+    drop(engine);
+    assert_eq!(book.snapshot().metadata.charged, 0);
+    assert_eq!(book.snapshot().retained.charged, 0);
+
+    for limit in [4095, 4096] {
+        let book = Book::<1>::new(BudgetLimits::unlimited().with_metadata(limit));
+        let policy = BudgetedDirectory::new(
+            Borrowed::<Native>::new(&mut mem.0),
+            book.bind::<Metadata>().expect("directory slot"),
+        );
+        let (source, policy) = match Buddy::try_new_in(data.source(), g, policy) {
+            Ok(engine) => {
+                assert_eq!(limit, 4096);
+                assert_eq!(book.snapshot().metadata.held, 4096);
+                let SourceOutcome::Released(parts) = engine.try_into_parts() else {
+                    panic!("idle")
+                };
+                parts
+            }
+            Err(e) => {
+                assert_eq!(limit, 4095);
+                assert_eq!(e.stage(), InitStage::Metadata);
+                assert_eq!(e.alloc_error(), AllocError::quota_exceeded());
+                e.into_parts()
+            }
+        };
+        assert_eq!(book.snapshot().metadata.charged, 0);
+        assert!(!source.is_leased());
+        assert_eq!(policy.into_parts().0.into_buffer().len(), 4096);
+    }
+}
+
+#[test]
+fn metered_allocated_releases_the_original_table_when_first_root_is_refused() {
+    let mut table = Page::new();
+    let mut data = Page::new();
+    let g = geometry(12, 4, 1);
+    let cost = g
+        .metadata_plan::<Native>()
+        .expect("native layout")
+        .layout
+        .size();
+    let meta = Counted {
+        allocator: Buddy::try_new_in(table.source(), g, Inline4K::new()).expect("separate domain"),
+        calls: Cell::new(0),
+        releases: Cell::new(0),
+        original: Cell::new(None),
+        fail: false,
+    };
+    for limit in [cost - 1, cost] {
+        let book = Book::<2>::new(
+            BudgetLimits::unlimited()
+                .with_metadata(limit)
+                .with_retained(4095),
+        );
+        let source = BudgetedExtents::new(data.source(), book.bind::<Lease>().expect("lease slot"));
+        let policy = BudgetedDirectory::new(
+            Allocated::<_, Native>::new(&meta),
+            book.bind::<Metadata>().expect("directory slot"),
+        );
+        let e = Buddy::try_new_in(source, g, policy)
+            .err()
+            .expect("first layer or first root");
+        assert_eq!(e.alloc_error(), AllocError::quota_exceeded());
+        assert_eq!(
+            e.stage(),
+            if limit == cost {
+                InitStage::Source
+            } else {
+                InitStage::Metadata
+            }
+        );
+        assert_eq!(meta.calls.get(), usize::from(limit == cost));
+        assert_eq!(meta.releases.get(), meta.calls.get());
+        assert_eq!(meta.allocator.live_blocks(), 0);
+        assert_eq!(
+            book.snapshot().metadata.peak_held,
+            if limit == cost { cost } else { 0 }
+        );
+        assert_eq!(book.snapshot().metadata.charged, 0);
+        assert_eq!(book.snapshot().retained.charged, 0);
+        let (source, policy) = e.into_parts();
+        assert!(eq(policy.into_parts().0.into_allocator(), &meta));
+        let SourceOutcome::Released((buffer, _)) = source.try_into_parts() else {
+            panic!("idle")
+        };
+        assert!(!buffer.is_leased());
+    }
+}
+
+#[test]
+fn metered_invalid_geometry_and_short_input_are_not_quota_failures() {
+    let g = geometry(12, 4, 1);
+    let mut data = Page::new();
+    let mut mem = Page::new();
+    let book = Book::<1>::new(BudgetLimits::unlimited().with_metadata(0));
+    let port = book.bind::<Metadata>().expect("directory port");
+    let inline = BudgetedDirectory::new(Inline::<1, 63, 9>::new(), &port);
+    let error = Buddy::try_new_in(data.source(), g, inline)
+        .err()
+        .expect("insufficient bitmap");
+    assert_eq!(error.stage(), InitStage::Bitmap);
+    assert_eq!(error.alloc_error(), AllocError::metadata_exhausted());
+    let borrowed = BudgetedDirectory::new(Borrowed::<Native>::new(&mut mem.0[..1]), &port);
+    let error = Buddy::try_new_in(data.source(), g, borrowed)
+        .err()
+        .expect("short buffer");
+    assert_eq!(error.stage(), InitStage::Buffer);
+    assert_eq!(error.alloc_error(), AllocError::metadata_exhausted());
+    assert_eq!(book.snapshot().metadata.attempted, 0);
 }

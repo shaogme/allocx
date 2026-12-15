@@ -59,12 +59,13 @@ use allocx_core::{
 use allocx_index::Heads;
 
 pub use bitmap::{PageLayout, SlabOptions};
+pub use mode::BudgetedPages;
 use mode::{Indexed, Mode, Supply};
-pub use storage::{Allocated, Borrowed, Budget, IndexedPlan, InitStage, Inline, StorageKind};
-use storage::{Factory, Failure, Local, Plan, Store};
+pub use storage::{
+    Allocated, Borrowed, Budget, BudgetedDirectory, IndexedPlan, InitStage, Inline, StorageKind,
+};
+use storage::{Factory, Failure, Local, Plan, Separate, Store};
 
-#[cfg(feature = "window")]
-use allocx_source::ExtentSource;
 #[cfg(feature = "window")]
 use mode::Window;
 #[cfg(feature = "window")]
@@ -397,14 +398,20 @@ impl<I: Mode, T: Store<I>> State<I, T> {
     }
 }
 
-impl<A: Release> Engine<A, Indexed, Inline<16>> {
+impl<A> Engine<A, Indexed, Inline<16>>
+where
+    Indexed: Supply<A>,
+{
     /// Sixteen inline descriptors with a compressed page index.
     pub fn try_new_in(upstream: A, options: SlabOptions) -> Result<Self, SlabInitError<A>> {
         Self::try_indexed_in(upstream, options, Inline::new())
     }
 }
 
-impl<A: Release, M: Factory<Indexed> + Local> Engine<A, Indexed, M> {
+impl<A, M: Factory<Indexed> + Local> Engine<A, Indexed, M>
+where
+    Indexed: Supply<A>,
+{
     /// Uses a bounded Patricia index with inline or exclusively borrowed columns.
     pub fn try_indexed_in(
         upstream: A,
@@ -415,7 +422,10 @@ impl<A: Release, M: Factory<Indexed> + Local> Engine<A, Indexed, M> {
     }
 }
 
-impl<A: Release, R: Release> Engine<A, Indexed, Allocated<R>> {
+impl<A, M: Factory<Indexed> + Separate> Engine<A, Indexed, M>
+where
+    Indexed: Supply<A>,
+{
     /// Acquires the directory once, not when pages grow or shrink.
     ///
     /// # Safety
@@ -426,14 +436,17 @@ impl<A: Release, R: Release> Engine<A, Indexed, Allocated<R>> {
     pub unsafe fn try_indexed_allocated_in(
         upstream: A,
         options: SlabOptions,
-        policy: Allocated<R>,
-    ) -> Result<Self, SlabInitError<A, Allocated<R>>> {
+        policy: M,
+    ) -> Result<Self, SlabInitError<A, M>> {
         Self::bind(upstream, options, policy, None)
     }
 }
 
 #[cfg(feature = "window")]
-impl<S: ExtentSource, M: Factory<Window> + Local> Engine<S, Window, M> {
+impl<S, M: Factory<Window> + Local> Engine<S, Window, M>
+where
+    Window: Supply<S>,
+{
     /// Uses a window of possible page bases. `start` is an aligned numeric
     /// bound, not necessarily mapped. Out-of-window leases are returned intact.
     pub fn try_in_window(
@@ -447,7 +460,10 @@ impl<S: ExtentSource, M: Factory<Window> + Local> Engine<S, Window, M> {
 }
 
 #[cfg(feature = "window")]
-impl<S: ExtentSource, R: Release> Engine<S, Window, Allocated<R>> {
+impl<S, M: Factory<Window> + Separate> Engine<S, Window, M>
+where
+    Window: Supply<S>,
+{
     /// Binds one independent directory block for all positions, including holes.
     ///
     /// # Safety
@@ -459,8 +475,8 @@ impl<S: ExtentSource, R: Release> Engine<S, Window, Allocated<R>> {
         source: S,
         start: usize,
         options: SlabOptions,
-        policy: Allocated<R>,
-    ) -> Result<Self, SlabInitError<S, Allocated<R>>> {
+        policy: M,
+    ) -> Result<Self, SlabInitError<S, M>> {
         Self::bind(source, options, policy, Some(start))
     }
 }
@@ -520,7 +536,7 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
     fn acquire_page(&self, upstream: &mut A) -> Result<NonNull<u8>, AllocError> {
         // Upstream code may release an existing slot via a shared alias.
         // Do not borrow the state, or a view into any column, across callbacks.
-        let owner = I::acquire(upstream, self.request)?;
+        let owner = I::acquire(upstream, self.request, self.page.data_offset())?;
         let mut state = self.state.borrow_mut();
         #[cfg(feature = "diagnostics")]
         {
@@ -543,7 +559,7 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
         drop(state);
         // SAFETY: No page owner was published and no slot escaped. The
         // original provider, pointer/lease and request are still paired (C5).
-        unsafe { I::release(upstream, owner, self.request) };
+        unsafe { I::release(upstream, owner, self.request, self.page.data_offset()) };
         if !reuse {
             return Err(AllocError::unsupported_layout());
         }
@@ -699,6 +715,7 @@ unsafe impl<A, I: Supply<A>, M: Factory<I>> Trim for Engine<A, I, M> {
                     self.upstream.get_mut().as_mut().expect("bound source"),
                     owner,
                     self.request,
+                    self.page.data_offset(),
                 )
             };
         }

@@ -3,7 +3,7 @@ use core::{
     mem::replace,
 };
 
-use allocx_core::{Release, ReserveError};
+use allocx_core::{BudgetPort, Rebuild, Release, ReserveError, Unmetered};
 
 use crate::{
     backend::{Backend, Hit, Search, Swiss},
@@ -19,15 +19,31 @@ pub struct TryEntryError<K> {
 }
 
 /// A stored entry held under an exclusive table borrow.
-pub struct OccupiedEntry<'a, K, V, A: Release, S, B: Backend<K> = Swiss> {
-    table: &'a mut Table<K, V, A, B>,
+pub struct OccupiedEntry<
+    'a,
+    K,
+    V,
+    A: Release,
+    S,
+    B: Backend<K> = Swiss,
+    P: BudgetPort<Rebuild> = Unmetered,
+> {
+    table: &'a mut Table<K, V, A, B, P>,
     hit: Hit,
     builder: &'a S,
 }
 
 /// A cached vacancy. Obtaining the handle does not allocate.
-pub struct VacantEntry<'a, K, V, A: Release, S, B: Backend<K> = Swiss> {
-    table: &'a mut Table<K, V, A, B>,
+pub struct VacantEntry<
+    'a,
+    K,
+    V,
+    A: Release,
+    S,
+    B: Backend<K> = Swiss,
+    P: BudgetPort<Rebuild> = Unmetered,
+> {
+    table: &'a mut Table<K, V, A, B, P>,
     builder: &'a S,
     key: K,
     hash: u64,
@@ -35,11 +51,11 @@ pub struct VacantEntry<'a, K, V, A: Release, S, B: Backend<K> = Swiss> {
 }
 
 /// Exclusive handle to a stored or prospective entry.
-pub enum Entry<'a, K, V, A: Release, S, B: Backend<K> = Swiss> {
+pub enum Entry<'a, K, V, A: Release, S, B: Backend<K> = Swiss, P: BudgetPort<Rebuild> = Unmetered> {
     /// The key was already present. Its original identity is retained.
-    Occupied(OccupiedEntry<'a, K, V, A, S, B>),
+    Occupied(OccupiedEntry<'a, K, V, A, S, B, P>),
     /// A key not yet present.
-    Vacant(VacantEntry<'a, K, V, A, S, B>),
+    Vacant(VacantEntry<'a, K, V, A, S, B, P>),
 }
 
 impl<K> TryEntryError<K> {
@@ -54,9 +70,9 @@ impl<K> TryEntryError<K> {
     }
 }
 
-impl<'a, K, V, A: Release, S, B: Backend<K>> Entry<'a, K, V, A, S, B> {
+impl<'a, K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>> Entry<'a, K, V, A, S, B, P> {
     pub(crate) fn lookup(
-        table: &'a mut Table<K, V, A, B>,
+        table: &'a mut Table<K, V, A, B, P>,
         builder: &'a S,
         key: K,
     ) -> Result<Self, TryEntryError<K>>
@@ -139,7 +155,9 @@ impl<'a, K, V, A: Release, S, B: Backend<K>> Entry<'a, K, V, A, S, B> {
     }
 }
 
-impl<'a, K, V, A: Release, S, B: Backend<K>> OccupiedEntry<'a, K, V, A, S, B> {
+impl<'a, K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>>
+    OccupiedEntry<'a, K, V, A, S, B, P>
+{
     /// Returns the hash builder borrowed with this handle.
     pub fn hasher(&self) -> &S {
         self.builder
@@ -182,7 +200,9 @@ impl<'a, K, V, A: Release, S, B: Backend<K>> OccupiedEntry<'a, K, V, A, S, B> {
     }
 }
 
-impl<'a, K, V, A: Release, S, B: Backend<K>> VacantEntry<'a, K, V, A, S, B> {
+impl<'a, K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>>
+    VacantEntry<'a, K, V, A, S, B, P>
+{
     /// Borrows the prospective key.
     pub fn key(&self) -> &K {
         &self.key

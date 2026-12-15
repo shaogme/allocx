@@ -9,12 +9,17 @@ use core::{
     ptr::NonNull,
 };
 
-use allocx_core::{AllocRequest, Inspect, InspectNodeIndex, InspectOutput, MemoryStats};
-use allocx_source::{Extent, ExtentSource, PurgeStep, ReclaimFree, SourceError};
+use allocx_core::{
+    AllocRequest, BudgetError, BudgetPort, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
+    Unmetered, Vm,
+};
+use allocx_source::{
+    BoundedExtentSource, Extent, ExtentSource, PurgeStep, ReclaimFree, SourceError,
+};
 use allocx_vm::{
-    BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport, MappingState, PageStates,
-    PurgeLimits, ReclaimError, ReclaimReport, VmError, VmFinish, VmPlacement, VmPlacementError,
-    VmPlacementQueryError, VmSource,
+    ActivationError, BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport, MappingState,
+    PageStates, PurgeLimits, ReclaimError, ReclaimReport, VmError, VmFinish, VmOperation,
+    VmPlacement, VmPlacementError, VmPlacementQueryError, VmSource,
 };
 
 /// Maximum node id representable by the fixed-size placement mask.
@@ -219,11 +224,15 @@ pub enum NumaInitFailure {
     BackendRejected,
     /// The backend rejected both the requested policy and a reset to default.
     DefaultResetFailed,
+    /// Reservation or unmap failed during reset.
+    DefaultResetBackend(VmOperation),
+    /// A replacement was denied by the reservation budget.
+    Budget(BudgetError),
 }
 
 /// A configuration error that retains the VM source for recovery or close.
-pub struct NumaInitError<'metadata> {
-    source: VmSource<'metadata>,
+pub struct NumaInitError<'metadata, P: BudgetPort<Vm> = Unmetered> {
+    source: VmSource<'metadata, P>,
     failure: NumaInitFailure,
 }
 
@@ -233,31 +242,33 @@ impl NumaInitFailure {
             VmPlacementError::Unsupported => Self::UnsupportedPolicy,
             VmPlacementError::InvalidNodeMask => Self::InvalidNode,
             VmPlacementError::SourceAlreadyUsed => Self::SourceAlreadyUsed,
+            VmPlacementError::Budget(reason) => Self::Budget(reason),
+            VmPlacementError::Reset(operation) => Self::DefaultResetBackend(operation),
             VmPlacementError::Backend => Self::BackendRejected,
             _ => Self::BackendRejected,
         }
     }
 }
 
-impl<'metadata> NumaInitError<'metadata> {
+impl<'metadata, P: BudgetPort<Vm>> NumaInitError<'metadata, P> {
     /// Returns the fixed failure category.
     pub const fn failure(&self) -> NumaInitFailure {
         self.failure
     }
 
     /// Returns the source after failed setup so its reservation remains owned.
-    pub fn into_source(self) -> VmSource<'metadata> {
+    pub fn into_source(self) -> VmSource<'metadata, P> {
         self.source
     }
 }
 
-impl Display for NumaInitError<'_> {
+impl<P: BudgetPort<Vm>> Display for NumaInitError<'_, P> {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         write!(formatter, "NUMA source setup failed: {:?}", self.failure)
     }
 }
 
-impl fmt::Debug for NumaInitError<'_> {
+impl<P: BudgetPort<Vm>> fmt::Debug for NumaInitError<'_, P> {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("NumaInitError")
@@ -266,11 +277,11 @@ impl fmt::Debug for NumaInitError<'_> {
     }
 }
 
-impl Error for NumaInitError<'_> {}
+impl<P: BudgetPort<Vm>> Error for NumaInitError<'_, P> {}
 
 /// A VM-backed extent source with one explicit NUMA placement policy.
-pub struct NumaVmSource<'metadata> {
-    source: VmSource<'metadata>,
+pub struct NumaVmSource<'metadata, P: BudgetPort<Vm> = Unmetered> {
+    source: VmSource<'metadata, P>,
     report: PlacementReport,
     degraded_acquisitions: usize,
     counter_saturated: bool,
@@ -278,19 +289,19 @@ pub struct NumaVmSource<'metadata> {
 
 /// Setup returns an owned source on both paths, without a boxed error or hidden allocation.
 #[must_use]
-pub enum NumaSetup<'m> {
+pub enum NumaSetup<'m, P: BudgetPort<Vm> = Unmetered> {
     /// Policy installed (or reported explicit degradation).
-    Configured(NumaVmSource<'m>),
+    Configured(NumaVmSource<'m, P>),
     /// Configuration failed. Inspect the retained owner before retrying or closing.
-    Rejected(NumaInitError<'m>),
+    Rejected(NumaInitError<'m, P>),
 }
 
-impl<'metadata> NumaVmSource<'metadata> {
+impl<'metadata, P: BudgetPort<Vm>> NumaVmSource<'metadata, P> {
     /// Configures placement while the VM pages are inactive, before the next page activation.
     pub fn try_new(
-        mut source: VmSource<'metadata>,
+        mut source: VmSource<'metadata, P>,
         placement: PlacementPolicy<'_>,
-    ) -> NumaSetup<'metadata> {
+    ) -> NumaSetup<'metadata, P> {
         let requested = placement.kind();
         let vm_placement = placement.policy.vm_placement();
         if let NumaPolicy::Preferred(node) = placement.policy
@@ -348,6 +359,11 @@ impl<'metadata> NumaVmSource<'metadata> {
     }
 
     /// Returns the source-committed bytes, including live extent leases.
+    pub fn confirmed_reserved_bytes(&self) -> Option<usize> {
+        self.source.confirmed_reserved_bytes()
+    }
+
+    /// Exact activated bytes when all effects are confirmed.
     pub fn committed_bytes(&self) -> Option<usize> {
         self.source.committed_bytes()
     }
@@ -407,7 +423,16 @@ impl<'metadata> NumaVmSource<'metadata> {
         &mut self,
         request: AllocRequest,
     ) -> Result<PlacementOutcome, SourceError> {
-        let extent = self.source.try_acquire(request)?;
+        self.try_acquire_detailed(request)
+            .map_err(ActivationError::error)
+    }
+
+    /// Acquires an extent with placement and preserves the VM's precise failure details.
+    pub fn try_acquire_detailed(
+        &mut self,
+        request: AllocRequest,
+    ) -> Result<PlacementOutcome, ActivationError> {
+        let extent = self.source.try_acquire_detailed(request)?;
         if matches!(self.report.result, PlacementResult::Degraded(_)) {
             self.record_degraded_acquisition();
         }
@@ -464,7 +489,7 @@ impl<'metadata> NumaVmSource<'metadata> {
     }
 
     fn configured(
-        source: VmSource<'metadata>,
+        source: VmSource<'metadata, P>,
         requested: PolicyKind,
         result: PlacementResult,
     ) -> Self {
@@ -477,10 +502,10 @@ impl<'metadata> NumaVmSource<'metadata> {
     }
 
     fn defaulted_source(
-        mut source: VmSource<'metadata>,
+        mut source: VmSource<'metadata, P>,
         requested: PolicyKind,
         reason: DegradationReason,
-    ) -> NumaSetup<'metadata> {
+    ) -> NumaSetup<'metadata, P> {
         match source.try_configure_placement(VmPlacement::Default) {
             Ok(()) => NumaSetup::Configured(Self::configured(
                 source,
@@ -494,20 +519,21 @@ impl<'metadata> NumaVmSource<'metadata> {
     }
 
     fn rejected_source(
-        mut source: VmSource<'metadata>,
+        mut source: VmSource<'metadata, P>,
         requested: PolicyKind,
         enforcement: Enforcement,
-    ) -> NumaSetup<'metadata> {
+    ) -> NumaSetup<'metadata, P> {
+        if enforcement == Enforcement::Strict {
+            return NumaSetup::Rejected(Self::init_error(source, NumaInitFailure::BackendRejected));
+        }
         match source.try_reset_placement() {
-            Ok(()) if enforcement == Enforcement::BestEffort => {
-                NumaSetup::Configured(Self::configured(
-                    source,
-                    requested,
-                    PlacementResult::Degraded(DegradationReason::BackendRejected),
-                ))
-            }
-            Ok(()) => {
-                NumaSetup::Rejected(Self::init_error(source, NumaInitFailure::BackendRejected))
+            Ok(()) => NumaSetup::Configured(Self::configured(
+                source,
+                requested,
+                PlacementResult::Degraded(DegradationReason::BackendRejected),
+            )),
+            Err(reason @ (VmPlacementError::Budget(_) | VmPlacementError::Reset(_))) => {
+                NumaSetup::Rejected(Self::init_error(source, NumaInitFailure::from_vm(reason)))
             }
             Err(_) => NumaSetup::Rejected(Self::init_error(
                 source,
@@ -517,9 +543,9 @@ impl<'metadata> NumaVmSource<'metadata> {
     }
 
     fn init_error(
-        source: VmSource<'metadata>,
+        source: VmSource<'metadata, P>,
         failure: NumaInitFailure,
-    ) -> NumaInitError<'metadata> {
+    ) -> NumaInitError<'metadata, P> {
         NumaInitError { source, failure }
     }
 
@@ -534,8 +560,15 @@ impl<'metadata> NumaVmSource<'metadata> {
     }
 }
 
+// SAFETY: The wrapper forwards the exact extent length bound unchanged.
+unsafe impl<P: BudgetPort<Vm>> BoundedExtentSource for NumaVmSource<'_, P> {
+    fn max_extent_len(&self, request: AllocRequest) -> Result<usize, SourceError> {
+        self.source.max_extent_len(request)
+    }
+}
+
 // SAFETY: The wrapped VM source owns each lease and placement is fixed before acquisition.
-unsafe impl ExtentSource for NumaVmSource<'_> {
+unsafe impl<P: BudgetPort<Vm>> ExtentSource for NumaVmSource<'_, P> {
     fn try_acquire(&mut self, request: AllocRequest) -> Result<Extent, SourceError> {
         self.try_acquire_with_report(request)
             .map(|outcome| outcome.extent)
@@ -548,7 +581,7 @@ unsafe impl ExtentSource for NumaVmSource<'_> {
 }
 
 // SAFETY: The backend only reclaims CommittedFree pages, never active leases.
-unsafe impl ReclaimFree for NumaVmSource<'_> {
+unsafe impl<P: BudgetPort<Vm>> ReclaimFree for NumaVmSource<'_, P> {
     type Report = ReclaimReport;
     type Error = ReclaimError;
 
@@ -558,7 +591,7 @@ unsafe impl ReclaimFree for NumaVmSource<'_> {
 }
 
 // SAFETY: Bounded maintenance delegates to the same exclusive VM owner.
-unsafe impl PurgeStep for NumaVmSource<'_> {
+unsafe impl<P: BudgetPort<Vm>> PurgeStep for NumaVmSource<'_, P> {
     type Limits = PurgeLimits;
     type Report = MaintenanceReport;
     type Error = MaintenanceError;
@@ -568,7 +601,7 @@ unsafe impl PurgeStep for NumaVmSource<'_> {
     }
 }
 
-impl Inspect for NumaVmSource<'_> {
+impl<P: BudgetPort<Vm>> Inspect for NumaVmSource<'_, P> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         let node = output.push_node(
             "allocx-numa::NumaVmSource",
@@ -591,6 +624,9 @@ impl Inspect for NumaVmSource<'_> {
 
 #[cfg(test)]
 mod tests {
+    use allocx_core::{BudgetAxis, BudgetError, Vm};
+    use allocx_quota::{Book, BudgetLimits};
+    use allocx_source::{BoundedExtentSource, SourceError};
     use core::alloc::Layout;
 
     use super::{
@@ -792,5 +828,91 @@ mod tests {
         };
         assert_eq!(error.failure(), NumaInitFailure::BackendRejected);
         assert!(error.into_source().try_close().is_ok());
+    }
+    #[test]
+    fn default_numa_wrapper_reuses_exact_vm_admission_and_forwards_lease_bound() {
+        let mut metadata = [PageState::ReservedFree; 4];
+        let mut probe = VmSource::try_new(1, &mut metadata).expect("page size");
+        let page = probe.page_size();
+        probe.try_close().expect("probe closed");
+        drop(probe);
+        let book = Book::<1>::new(
+            BudgetLimits::unlimited()
+                .with_metadata(4)
+                .with_reservation(2 * page)
+                .with_committed(page),
+        );
+        let vm =
+            VmSource::try_new_budgeted(page + 1, &mut metadata, book.bind::<Vm>().expect("port"))
+                .expect("budgeted reservation");
+        let policy = PlacementPolicy::new(NumaPolicy::Default, Enforcement::Strict);
+        let NumaSetup::Configured(mut source) = NumaVmSource::try_new(vm, policy) else {
+            panic!("default policy")
+        };
+        let request = AllocRequest::try_new(Layout::new::<u8>()).expect("request");
+        assert_eq!(source.max_extent_len(request), Ok(page));
+        let outcome = source
+            .try_acquire_detailed(request)
+            .expect("one activation");
+        assert_eq!(book.snapshot().reservation.held, 2 * page);
+        assert_eq!(book.snapshot().metadata.held, 4);
+        assert_eq!(book.snapshot().committed.held, page);
+        let denied = source.try_acquire_detailed(request).err().expect("C cap");
+        assert_eq!(denied.error(), SourceError::QuotaExceeded);
+        assert!(matches!(
+            denied.budget(),
+            Some(BudgetError::Limit {
+                axis: BudgetAxis::Committed,
+                ..
+            })
+        ));
+        assert_eq!(source.try_close(), Err(VmError::ActiveLeases(1)));
+        // SAFETY: No derived blocks remain; the error returned the same owner.
+        unsafe { source.release_extent(outcome.extent) };
+        assert_eq!(book.snapshot().committed.held, page);
+        source.try_decommit_free(1).expect("discard");
+        assert_eq!(source.committed_bytes(), Some(0));
+        assert_eq!(book.snapshot().committed.held, 0);
+        source.try_close().expect("close");
+        drop(source);
+        book.stop_admission();
+        assert!(book.is_drained());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn strict_rejection_preserves_original_v_but_best_effort_must_reacquire() {
+        for enforcement in [Enforcement::Strict, Enforcement::BestEffort] {
+            let book = Book::<1>::new(BudgetLimits::unlimited());
+            let mut metadata = [PageState::ReservedFree; 2];
+            let vm = VmSource::try_new_budgeted(1, &mut metadata, book.bind::<Vm>().expect("port"))
+                .expect("reserve");
+            let page = vm.page_size();
+            book.stop_admission();
+            let policy =
+                PlacementPolicy::new(NumaPolicy::Preferred(MAX_NODE_MASK_BITS - 1), enforcement);
+            let NumaSetup::Rejected(error) = NumaVmSource::try_new(vm, policy) else {
+                panic!("rejected node")
+            };
+            let expected = match enforcement {
+                Enforcement::Strict => NumaInitFailure::BackendRejected,
+                Enforcement::BestEffort => NumaInitFailure::Budget(BudgetError::Closed),
+            };
+            assert_eq!(error.failure(), expected);
+            let remaining = if enforcement == Enforcement::Strict {
+                page
+            } else {
+                0
+            };
+            let mut source = error.into_source();
+            assert_eq!(source.confirmed_reserved_bytes(), Some(remaining));
+            assert_eq!(book.snapshot().reservation.held, remaining);
+            assert_eq!(book.snapshot().metadata.held, 2);
+            let request = AllocRequest::try_new(Layout::new::<u8>()).expect("request");
+            assert!(source.try_acquire(request).is_err());
+            source.try_close().expect("cleanup");
+            drop(source);
+            assert!(book.is_drained());
+        }
     }
 }

@@ -48,7 +48,8 @@ pub use geometry::{
     BuddyOptions, Geometry, Index16, Index32, Links, MetadataPlan, Native, Offsets,
 };
 pub use storage::{
-    Allocated, Borrowed, Budget, InitStage, Inline, Inline4K, Inline64K, Metadata, StorageKind,
+    Allocated, Borrowed, Budget, BudgetedDirectory, InitStage, Inline, Inline4K, Inline64K,
+    Metadata, StorageKind,
 };
 
 /// Construction did not publish a domain. Both of the original inputs can
@@ -459,8 +460,9 @@ mod tests {
     use core::{alloc::Layout, mem::MaybeUninit, ptr::NonNull};
 
     use allocx_buffer::BufferSource;
-    use allocx_core::{AllocError, AllocRequest, Allocate, Release, Trim, TrimReport};
-    use allocx_source::{Extent, ExtentSource, SourceError};
+    use allocx_core::{AllocError, AllocRequest, Allocate, Lease, Release, Trim, TrimReport};
+    use allocx_quota::{Book, BudgetLimits};
+    use allocx_source::{BoundedExtentSource, BudgetedExtents, Extent, ExtentSource, SourceError};
 
     use crate::{
         Allocated, Borrowed, Buddy, BuddyOptions, Geometry, Index16, Index32, Inline, Metadata,
@@ -508,6 +510,17 @@ mod tests {
             let i = (extent.base().addr().get() - self.start) / 256;
             // SAFETY: Disjoint aligned ranges identify the exact issuer.
             unsafe { self.sources[i].release_extent(extent) };
+        }
+    }
+
+    // SAFETY: Only one independent 256 B slice can be lent per acquisition.
+    unsafe impl BoundedExtentSource for Pool<'_> {
+        fn max_extent_len(&self, request: AllocRequest) -> Result<usize, SourceError> {
+            self.sources
+                .iter()
+                .find(|s| !s.is_leased())
+                .ok_or(SourceError::Exhausted)?
+                .max_extent_len(request)
         }
     }
 
@@ -640,10 +653,19 @@ mod tests {
     fn trim_keeps_progress_before_rejecting_an_inconsistent_member_bit() {
         let mut memory = Memory([MaybeUninit::uninit(); 768]);
         let g = geometry(8, 3);
-        let mut b = Buddy::try_new_in(Pool::new(&mut memory), g, Inline::<3, 4, 5>::new())
-            .expect("two leases");
+        let book = Book::<1>::new(BudgetLimits::unlimited().with_retained(512));
+        let pool = BudgetedExtents::new(
+            Pool::new(&mut memory),
+            book.bind::<Lease>().expect("lease slot"),
+        );
+        let mut b = Buddy::try_new_in(pool, g, Inline::<3, 4, 5>::new()).expect("two leases");
         let a = b.try_allocate(request(256)).expect("first");
         let c = b.try_allocate(request(256)).expect("second");
+        assert_eq!(
+            b.try_allocate(request(256)),
+            Err(AllocError::quota_exceeded())
+        );
+        assert_eq!(book.snapshot().retained.held, 512);
         // SAFETY: Both whole roots are uniquely owned.
         unsafe {
             b.release(a, request(256));
@@ -654,5 +676,6 @@ mod tests {
         assert_eq!(err.completed(), TrimReport::new(256, 1));
         assert_eq!(err.cause(), AllocError::corrupt_state());
         assert_eq!(b.root_count(), 1);
+        assert_eq!(book.snapshot().retained.held, 256);
     }
 }

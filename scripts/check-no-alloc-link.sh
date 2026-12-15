@@ -84,9 +84,9 @@ build_and_inspect() {
     fi
 
     if [ -z "$target" ]; then
-        for probe in 'allocx_shard::.*FixedPools' 'allocx_shard::.*OwnerTable'; do
+        for probe in 'allocx_quota::.*Book' 'allocx_quota::.*Overlap' 'allocx_shard::.*FixedPools' 'allocx_shard::.*OwnerTable'; do
             if ! rg -q "$probe" "$symbol_file"; then
-                echo "no-alloc fixture did not link the sharding probe: $probe" >&2
+                echo "no-alloc fixture did not link the allocator probe: $probe" >&2
                 exit 1
             fi
         done

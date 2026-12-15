@@ -15,6 +15,7 @@ allocx-source = { workspace = true, optional = true }
 
 [dev-dependencies]
 allocx-buffer.workspace = true
+allocx-quota.workspace = true
 allocx-buddy.workspace = true
 allocx-sync.workspace = true
 allocx-testkit.workspace = true

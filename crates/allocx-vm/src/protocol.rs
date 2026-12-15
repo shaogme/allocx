@@ -8,7 +8,8 @@ use crate::{
     backend::{NativeBackend, VmBackend},
     pages::{PageLayout, PageLayoutError, VmMode},
 };
-use allocx_core::BackendDomain;
+use allocx_core::{BackendDomain, BudgetError};
+use allocx_source::SourceError;
 
 /// The platform-independent kind of page placement request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,6 +64,10 @@ pub enum VmPlacementError {
     InvalidNodeMask,
     /// Placement must be configured while all pages are inactive.
     SourceAlreadyUsed,
+    /// The replacement reservation could not be admitted after releasing the old one.
+    Budget(BudgetError),
+    /// The backend failed to release or replace a rejected policy's mapping.
+    Reset(VmOperation),
     /// The VM backend rejected the policy request.
     Backend,
 }
@@ -75,6 +80,10 @@ impl Display for VmPlacementError {
             Self::SourceAlreadyUsed => {
                 formatter.write_str("VM placement requires all pages to be inactive")
             }
+            Self::Budget(error) => write!(formatter, "VM replacement budget failed: {error:?}"),
+            Self::Reset(operation) => {
+                write!(formatter, "VM placement reset failed during {operation}")
+            }
             Self::Backend => formatter.write_str("VM placement backend rejected the policy"),
         }
     }
@@ -83,9 +92,26 @@ impl Display for VmPlacementError {
 impl Error for VmPlacementError {}
 
 impl VmPlacementError {
-    /// Returns the stable VM backend operation code for Core error mapping.
+    /// Operation tag for backend diagnostics only. This does not classify the error.
     pub const fn source_error_code(self) -> i32 {
-        5
+        match self {
+            Self::Reset(operation) => operation.source_error_code(),
+            _ => VmOperation::SetPlacement.source_error_code(),
+        }
+    }
+
+    /// Preserves admission errors instead of representing them as failed OS calls.
+    pub fn source_error(self) -> SourceError {
+        match self {
+            Self::Budget(reason) => SourceError::from(reason),
+            Self::Unsupported | Self::InvalidNodeMask | Self::SourceAlreadyUsed => {
+                SourceError::Unsupported
+            }
+            Self::Reset(_) | Self::Backend => SourceError::Backend {
+                domain: VM_BACKEND_DOMAIN,
+                code: self.source_error_code(),
+            },
+        }
     }
 }
 
@@ -184,6 +210,8 @@ pub enum VmError {
     InvalidOptions,
     /// Invalid, insufficient or misaligned page-index storage.
     Layout(PageLayoutError),
+    /// The budget rejected admission before the backend operation.
+    Budget(BudgetError),
     /// The old address may no longer belong to this reservation. Never unmap it again.
     OwnershipLost,
     /// The mapping is absent, closed or poisoned.
@@ -204,6 +232,7 @@ impl Display for VmError {
             ),
             Self::InvalidOptions => formatter.write_str("VM options or range invalid"),
             Self::Layout(error) => Display::fmt(error, formatter),
+            Self::Budget(reason) => write!(formatter, "VM budget admission failed: {reason:?}"),
             Self::OwnershipLost => formatter.write_str("VM reservation ownership uncertain"),
             Self::Unavailable => formatter.write_str("VM reservation unavailable"),
             Self::Backend(operation) => write!(formatter, "VM backend {operation} failed"),
@@ -216,6 +245,80 @@ impl Display for VmError {
 
 impl Error for VmError {}
 
+/// A failed acquisition. Only newly attempted pages contribute to the progress fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ActivationError {
+    /// The ordinary extent-source error, preserving the backend domain and operation.
+    error: SourceError,
+    /// More precise details for a pre-activation refusal, if any.
+    budget: Option<BudgetError>,
+    /// Additional committed-free bytes left reusable in the source.
+    confirmed_bytes: usize,
+    /// Additional bytes isolated because the activation result is unknown.
+    quarantined_bytes: usize,
+}
+
+impl ActivationError {
+    pub(crate) const fn new(error: SourceError) -> Self {
+        Self {
+            error,
+            budget: None,
+            confirmed_bytes: 0,
+            quarantined_bytes: 0,
+        }
+    }
+
+    pub(crate) fn denied(budget: BudgetError) -> Self {
+        Self {
+            budget: Some(budget),
+            ..Self::new(SourceError::from(budget))
+        }
+    }
+
+    pub(crate) const fn backend(confirmed_bytes: usize, quarantined_bytes: usize) -> Self {
+        Self {
+            confirmed_bytes,
+            quarantined_bytes,
+            ..Self::new(SourceError::Backend {
+                domain: VM_BACKEND_DOMAIN,
+                code: VmOperation::Commit.source_error_code(),
+            })
+        }
+    }
+
+    /// Error offered through the ordinary extent-source interface.
+    pub const fn error(self) -> SourceError {
+        self.error
+    }
+
+    /// Admission details when the budget refused activation.
+    pub const fn budget(self) -> Option<BudgetError> {
+        self.budget
+    }
+
+    /// Additional confirmed committed-free bytes from this operation.
+    pub const fn confirmed_bytes(self) -> usize {
+        self.confirmed_bytes
+    }
+
+    /// Newly isolated bytes from this operation.
+    pub const fn quarantined_bytes(self) -> usize {
+        self.quarantined_bytes
+    }
+}
+
+impl Display for ActivationError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} after activating {} bytes ({} bytes newly quarantined)",
+            self.error, self.confirmed_bytes, self.quarantined_bytes
+        )
+    }
+}
+
+impl Error for ActivationError {}
+
 /// Logical activation bounds, in bytes. Neither bound describes resident memory.
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
 pub struct CommitBounds {
@@ -223,6 +326,32 @@ pub struct CommitBounds {
     pub lower: usize,
     /// Also counts uncertain pages until recovery or confirmed release.
     pub upper: usize,
+}
+
+impl CommitBounds {
+    /// Confirmed activation; excludes uncertain pages and mappings.
+    pub const fn known_active_bytes(self) -> usize {
+        self.lower
+    }
+
+    /// Conservative upper bound on activation.
+    pub const fn committed_upper_bytes(self) -> usize {
+        self.upper
+    }
+
+    /// Activation not currently confirmed.
+    pub const fn quarantined_bytes(self) -> usize {
+        self.upper.saturating_sub(self.lower)
+    }
+
+    /// Exact activation when both bounds agree.
+    pub const fn exact(self) -> Option<usize> {
+        if self.lower == self.upper {
+            Some(self.lower)
+        } else {
+            None
+        }
+    }
 }
 
 /// The last failed activation, discard or repair. Indices are reservation-relative.
@@ -295,11 +424,26 @@ impl ReclaimReport {
 pub struct ReclaimError {
     completed: ReclaimReport,
     error: VmError,
+    quarantined_bytes: usize,
 }
 
 impl ReclaimError {
     pub(super) fn new(completed: ReclaimReport, error: VmError) -> Self {
-        Self { completed, error }
+        Self {
+            completed,
+            error,
+            quarantined_bytes: 0,
+        }
+    }
+
+    pub(super) const fn with_quarantine(mut self, bytes: usize) -> Self {
+        self.quarantined_bytes = bytes;
+        self
+    }
+
+    /// Additional bytes isolated by the failed batch.
+    pub const fn quarantined_bytes(self) -> usize {
+        self.quarantined_bytes
     }
 
     /// Returns confirmed work, never the length of an uncertain range.

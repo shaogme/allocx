@@ -37,10 +37,15 @@ fi
 metadata=$(cargo metadata --no-deps --format-version 1)
 printf '%s\n' "$metadata" | python3 -c 'import json, sys; packages=json.load(sys.stdin)["packages"]; testkit=next((p for p in packages if p["name"] == "allocx-testkit"), None); sys.exit(0 if testkit is not None and testkit["publish"] == [] else 1)'
 
-for feature in sharded-quota atomic-stats quota-stats-lanes; do
+for feature in shared-book sharded-quota atomic-stats quota-stats-lanes; do
     cargo check -p allocx --no-default-features --features "$feature"
 done
 cargo check -p allocx --target thumbv6m-none-eabi --no-default-features --features quota,stats
+cargo check -p allocx --target thumbv6m-none-eabi --no-default-features --features shared-book,hash
+if cargo tree -p allocx --no-default-features --features composition,stats -e features,normal | rg -q 'allocx-quota feature "shared-book"'; then
+    echo "legacy features selected the shared book" >&2
+    exit 1
+fi
 if cargo tree -p allocx --no-default-features --features composition,stats -e normal | rg -q 'allocx-observe'; then
     echo "legacy features selected concurrent accounting" >&2
     exit 1

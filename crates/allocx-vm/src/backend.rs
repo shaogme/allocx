@@ -100,7 +100,7 @@ impl ReleaseResult {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ReserveFailure {
     Denied,
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", test))]
     OwnershipLost,
 }
 

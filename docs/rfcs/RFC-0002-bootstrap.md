@@ -208,6 +208,9 @@ use allocx_core::{AllocRequest, BackendDomain};
 pub enum SourceError {
     Exhausted,
     Unsupported,
+    QuotaExceeded,
+    MetadataExhausted,
+    CorruptState,
     Backend { domain: BackendDomain, code: i32 },
 }
 
@@ -248,7 +251,7 @@ pub unsafe trait ExtentSource {
 - `release_extent` 不得 unwind，不得获取可能失败的新内存；需要可能失败的 OS 回收时，留给 source 自身可报告的显式操作或后续扩展。
 - Extent 的物理连续性、驻留、NUMA、DMA 和 OS 返还状态均不从本契约推断。
 
-`ExtentSource` 的实现是 unsafe，因为 safe engine 将依赖其活期保证。SourceError 到 `AllocError` 的转换由使用 source 的 engine 明确进行：`Exhausted -> Exhausted`、`Unsupported -> UnsupportedLayout`、`Backend { domain, code } -> AllocError::backend(domain, code)`。Arena、Buddy 等 adapter 必须原样保留 domain 与 code；无法确定 namespace 的旧适配器明确使用 `BackendDomain::UNKNOWN`。SourceError 的 Display 输出域值和 code，不分配且文本不稳定。不存在隐式堆 fallback。
+`ExtentSource` 的实现是 unsafe，因为 safe engine 将依赖其活期保证。所有 engine（含 Arena 初始化）通过 `SourceError::alloc_error()` 转换：`Exhausted -> Exhausted`、`Unsupported -> UnsupportedLayout`、`QuotaExceeded`、`MetadataExhausted`、`CorruptState` 分别保持同类错误，`Backend { domain, code } -> AllocError::backend(domain, code)`。预算拒绝（含停止准入）不等于来源耗尽，不能触发只对 Exhausted 启用的探测或回退。Arena、Buddy 等 adapter 必须原样保留 domain 与 code；无法确定 namespace 的旧适配器明确使用 `BackendDomain::UNKNOWN`。SourceError 的 Display 输出域值和 code，不分配且文本不稳定。不存在隐式堆 fallback。
 
 ### 6.3 分配域与来源元数据
 
@@ -257,6 +260,16 @@ Source 可以用固定内联状态、调用方提供的 metadata 或 extent 内�
 M1 不公开 generation、来源 ID 或额外 opaque token。`Extent` 的线性所有权避免 safe Rust 中重复转交；source 的来源身份及底层记录由 `unsafe impl ExtentSource` 保证。generation 不能替代该 unsafe 契约，M1 也没有动态 extent registry 或多 extent 路由需要它，因此额外 token 只会增加 API 和 bookkeeping。来源可以按需在内部使用 generation 或私有 token。
 
 M1 不要求动态 source 链、多个 extent、物理页 handle 或 OS VM 接口。`ExtentSource` 是后续 source 后端可实现的最小契约；不把 source crate 变成通用内存管理器。
+
+### 6.4 分层预算扩展：先证明上界，再建立租约
+
+保留原 `ExtentSource`。按《allocx 分层内存预算：分别限制客户请求、操作峰值与后端保留》§6.1，要求租约硬上限时才使用 `unsafe trait BoundedExtentSource: ExtentSource`。其 `max_extent_len(&self, request)` 不得创建租约或激活页；在同一独占借用、期间没有别的操作的前提下，保证紧随的同一请求**成功时整份租约长度**不超过返回值。外部并发与回调不能使上界失效。无法证明时不实现该能力，或对不支持的请求返回 Unsupported。不能把请求尺寸直接当作任意来源的上界。
+
+`ExtentOffer::prepare(&mut source, request)` 独占来源并封存请求。未消费即丢弃没有资源变化；`take(self)` 最多消费一次，不能替换请求或拿另一来源兑现。只有这个短期报价持有独占借用，租约本身仍是原来不可复制的 `Extent`。固定端口的实现顺序：
+
+1. 从空的引擎域开始，把 `BudgetedExtents::new(source, lease_port)` 当作整个来源。每次取段按报价锁定 R（`BudgetPort<Lease>`），余额不足则不调用下游取段；未经过该端点的既有外部租约不属于此域，不允许以此替活引擎清零或更换账户。
+2. 取段成功，按 `extent.len()` 转实账并退差额；确定失败按 C4 撤销本层预占。底层虽未出租但已激活的页仍由 VM 记账。进入下游后发生无法判定结果的 unwind，预占进入隔离。若来源违背上界，未发布的整份租约立即原路归还并阻断新准入，报告 CorruptState；这是违约防御，不证明该错误来源没有瞬时超限。
+3. `release_extent` 的原始安全前提不变。先将完整租约交还原来源，返回后才退其 R；`try_into_parts()` 在仍持有租约时返回 Busy，不能拆走来源或端口。Drop 不能替遗忘的活租约退账。转发 `ReclaimFree` 不修改 R。WindowSlab 的 `try_take_page` 则把页前缀 M 和完整 R 放在同一份预占中，见 [RFC 0006](RFC-0006-indexed-engines.md)。
 
 ## 7. `allocx-buffer`：调用方缓冲区来源
 
@@ -289,6 +302,8 @@ unsafe impl ExtentSource for BufferSource<'_> {
 ```
 
 `BufferSource` 的字段私有且不 `Clone`。构造不分配。实现 `ExtentSource` 的 unsafe safety comment 必须说明独占借用、切片边界、对齐、lease 状态和重新出借条件。buffer 不作为 `Allocate` 提供：要获得能处理多块分配的策略，应用应将其提供给 arena 或其他 engine。
+
+`BufferSource` 的报价与发放使用同一段对齐计算，扣除不可用的对齐前缀后，**剩余整段**都属于租约。例：传入已按 64 KiB 对齐的 96 KiB 切片，取一个 64 KiB 根，R 上限 65,536 B 或 98,303 B 时都拒绝，98,304 B 刚好可用。若要只收 64 KiB，须预先裁出独占子片。这约束的是租用权限，不是调用方原有切片的创建成本。
 
 M1 不添加拥有型静态 buffer 宏、`'static mut` 全局存储、任意 suballocation API 或 `std::alloc` 回退。调用方可以用栈上或静态存储构造切片，生命周期由 Rust 借用系统约束。
 
@@ -354,6 +369,8 @@ unsafe impl<S: ExtentSource> Release for Arena<S> {
 Arena 销毁时，若活块计数为零，必须先将唯一 extent 交还给其 source，再销毁 source owner；extent 归还恰好一次。若活块计数非零，MUST NOT 调用要求无活派生块的 `release_extent`；销毁 source owner 以结束该分配域，允许其按自身析构契约回收或泄漏底层资源。安全集合的借用保证 arena 不会先于集合销毁；非零计数通常表示 `mem::forget` 或未配对的 raw allocation，元素不会自动析构，属于资源泄漏而不是可访问的悬垂安全引用。
 
 Arena 可以使用 `Cell<usize>` 保存 cursor 与活块计数，以支持通过 `&self` 分配和 release；因此默认 `!Sync`，M1 不承诺并发 `Allocate` 或 `Send`。若实现需要为其或任何 raw pointer owner 增加 `Send`/`Sync`，必须单独证明对应跨线程生命周期和访问契约，不添加未经审计的 unsafe impl。
+
+**逻辑配额与移动峰值。** 对第一个引擎域用 `BudgetedExtents` 限制完整保留，再根据需要在 Arena 外层组合请求端口。按请求 64→96 B 举例，`Quota` 的统一 resize 只预收 32 B 净增量；`Overlap` 的受控复制同时保留 64 + 96 B 和两个请求名额，移动暂存 S 为 96 B。不启用受控复制时，`TailResize` 可能原地增长；开启时不能把未证明的命中当成已节约空间。重置、尾回退、作用域回退和 Vec 换块结束都不代表来源已接回整段。验证入口：`crates/allocx-arena/tests/retained.rs`。
 
 ### 8.3 与 Vec 组合
 

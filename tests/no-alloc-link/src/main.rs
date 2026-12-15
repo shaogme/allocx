@@ -28,14 +28,14 @@ use allocx::{
     },
     classes::{SizeClass, SizeClasses},
     core::{
-        AllocError, AllocRequest, Allocate, Domain, DomainMember, InspectCounter, InspectNode,
-        InspectOutput, Release, Trim, TryClone, TryPush,
+        AllocError, AllocRequest, Allocate, Domain, DomainMember, Endpoint, InspectCounter,
+        InspectNode, InspectOutput, Rebuild, Release, Trim, TryClone, TryPush, Vm,
     },
     cow::Cow,
     deque::{LinkedList, VecDeque},
     hash::{Backend, HashMap, HashSet, Swiss, TphtChained},
     numa::{Enforcement, NumaPolicy, NumaSetup, NumaVmSource, PlacementPolicy, PlacementResult},
-    quota::{Quota, QuotaLimits, ShardedQuota, Watermarks},
+    quota::{BudgetLimits, Overlap, Quota, QuotaLimits, ShardedQuota, SharedBook, Watermarks},
     rc::Rc,
     route::{Fallback, FallbackPolicy},
     scratch::try_with_vec,
@@ -69,6 +69,32 @@ impl Hasher for FixtureHash {
             self.0 = self.0.rotate_left(7) ^ u64::from(byte);
         }
     }
+}
+
+fn budget_roundtrip<A: Release>(allocator: &A) -> bool {
+    let book = SharedBook::<2>::new(
+        BudgetLimits::unlimited()
+            .with_overlap(4096, 3)
+            .with_metadata(4096)
+            .with_transient(4096),
+    );
+    let Ok(endpoint) = book.bind::<Endpoint>() else {
+        return false;
+    };
+    let Ok(rebuild) = book.bind::<Rebuild>() else {
+        return false;
+    };
+    let mut table = HashMap::<u32, u8, _, _, Swiss, _>::with_budget_in(
+        Builder::default(),
+        Overlap::new(allocator, endpoint),
+        rebuild,
+    );
+    let ok = table.try_insert(5, 8).is_ok()
+        && table.try_reserve(64).is_ok()
+        && table.get(&5) == Some(&8);
+    drop(table);
+    book.stop_admission();
+    ok && book.is_drained() && book.snapshot().transient.peak_charged != 0
 }
 
 fn hash_roundtrip<B: Backend<u32>, A: Release>(alloc: &A) -> bool {
@@ -447,7 +473,12 @@ pub extern "C" fn main() -> i32 {
         let Ok(plan) = VmPlan::try_new(1, mode, VmOptions::default()) else {
             return -55;
         };
-        let Ok(mut indexed) = VmSource::try_indexed_in(plan, &mut storage.0) else {
+        let book = SharedBook::<1>::new(BudgetLimits::unlimited()
+            .with_reservation(plan.reserved_len())
+            .with_committed(plan.page_size())
+            .with_metadata(storage.0.len()));
+        let Ok(port) = book.bind::<Vm>() else { return -53; };
+        let Ok(mut indexed) = VmSource::try_indexed_budgeted_in(plan, &mut storage.0, port) else {
             return -53;
         };
         let Ok(extent) = indexed.try_acquire(vm_request) else {
@@ -468,6 +499,12 @@ pub extern "C" fn main() -> i32 {
         {
             return -54;
         }
+        if book.snapshot().committed.charged != 0 || book.snapshot().reservation.charged != 0 {
+            return -54;
+        }
+        drop(indexed);
+        book.stop_admission();
+        if !book.is_drained() { return -54; }
     }
 
     if TLS_KEY.try_with_or_init(|| 53, |value| *value).ok() != Some(53) {
@@ -601,6 +638,10 @@ pub extern "C" fn main() -> i32 {
     let iterated = arena.try_scope(|frame| iterator_roundtrip(frame));
     if !matches!(iterated, Ok(ScopeOutcome::Rewound(true))) || arena.used() != 0 {
         return -109;
+    }
+    let budgeted = arena.try_scope(|frame| budget_roundtrip(frame));
+    if !matches!(budgeted, Ok(ScopeOutcome::Rewound(true))) || arena.used() != 0 {
+        return -110;
     }
     let swiss = arena.try_scope(|frame| hash_roundtrip::<Swiss, _>(frame));
     let chained = arena.try_scope(|frame| hash_roundtrip::<TphtChained, _>(frame));

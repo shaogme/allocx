@@ -6,8 +6,11 @@ use std::{
 
 use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline};
 use allocx_buffer::BufferSource;
-use allocx_core::{AllocError, AllocRequest, Allocate, InspectOutput, Release, Trim, TrimReport};
-use allocx_slab::{Slab, SlabOptions};
+use allocx_core::{
+    AllocError, AllocRequest, Allocate, InspectOutput, Page, Release, Trim, TrimReport,
+};
+use allocx_quota::{Book, BudgetLimits};
+use allocx_slab::{BudgetedPages, PageLayout, Slab, SlabOptions};
 use allocx_sync::SpinLock;
 use allocx_testkit::{AllocatorFactory, ConformanceOptions, ConformanceRunner};
 
@@ -652,4 +655,59 @@ fn real_pages_bound_tail_search_and_propagation_and_preserve_payload() {
         assert_eq!(slab.try_trim(1), Ok(TrimReport::new(size, 1)));
         assert_eq!(slab.diagnostics().returned, 1);
     }
+}
+
+#[test]
+fn metered_reentry_keeps_both_charges_until_spare_return_completes() {
+    let callback = Cell::new(None);
+    let returns = Cell::new(0);
+    let observed = Cell::new(None);
+    let book = Book::<1>::new(BudgetLimits::unlimited().with_retained(256));
+    let on_return = || {
+        let state = book.snapshot();
+        observed.set(Some((state.retained.held, state.metadata.held)));
+    };
+    let on_acquire;
+    let upstream = Reentrant {
+        callback: &callback,
+        returns: &returns,
+    };
+    let pages = BudgetedPages::new(upstream, book.bind::<Page>().expect("page slot"));
+    let options = SlabOptions {
+        slot_size: 80,
+        slot_align: 16,
+        slab_size: 128,
+    };
+    let prefix = PageLayout::try_new(options)
+        .expect("single page")
+        .data_offset();
+    let slab = Rc::new(Slab::try_new_in(pages, options).expect("valid binding"));
+    let r = request(80, 16);
+    let old = slab.try_allocate(r).expect("space available");
+    let weak = Rc::downgrade(&slab);
+    let next = &callback;
+    let hook = &on_return;
+    let ledger = &book;
+    on_acquire = move || {
+        let state = ledger.snapshot();
+        assert_eq!(state.retained.pending, 128);
+        assert_eq!(state.metadata.pending, prefix);
+        let s = weak.upgrade().expect("live engine");
+        assert_eq!(s.try_allocate(r), Err(AllocError::would_block()));
+        // SAFETY: This callback received ownership of the first slot.
+        unsafe { s.release(old, r) };
+        next.set(Some(hook));
+    };
+    callback.set(Some(&on_acquire));
+    let replacement = slab.try_allocate(r).expect("space available");
+    assert_eq!(old, replacement);
+    assert_eq!(observed.get(), Some((256, 2 * prefix)));
+    assert_eq!(book.snapshot().retained.held, 128);
+    assert_eq!(book.snapshot().metadata.held, prefix);
+    // SAFETY: Only the newly issued owner of this slot can release it.
+    unsafe { slab.release(replacement, r) };
+    drop(slab);
+    assert_eq!(returns.get(), 2);
+    assert_eq!(book.snapshot().retained.charged, 0);
+    assert_eq!(book.snapshot().metadata.charged, 0);
 }

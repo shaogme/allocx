@@ -1,5 +1,6 @@
 //! Dual, conservative reservations. No storage can be retained on just a class claim.
 
+use allocx_core::{BudgetPort, Metadata};
 use core::{
     array,
     sync::atomic::{AtomicUsize, Ordering},
@@ -10,6 +11,13 @@ use super::control::Word;
 const PRESSURE: usize = 1 << (usize::BITS - 1);
 const BYTES: usize = PRESSURE - 1;
 const RETRIES: usize = 8;
+
+/// Metadata policy moved into immutable, permanently bound static storage.
+/// A shared book can issue a non-copyable port directly; no heap cell or
+/// separate static storage for that port is needed.
+pub trait CacheMetadata: BudgetPort<Metadata> + Send + Sync + 'static {}
+
+impl<P: BudgetPort<Metadata> + Send + Sync + 'static> CacheMetadata for P {}
 
 /// Hard byte ceilings for **retained backing requests**, not customer live bytes or RSS.
 /// A ticket includes the whole normalized class request, even when unused or in transit.

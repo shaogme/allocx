@@ -4,16 +4,20 @@ use crate::{
     backend::{BatchResult, NativeBackend, VmBackend},
     pages::{PageLayoutError, PageState, PageStates, Pages, VmMetadata, VmMode},
     protocol::{
-        BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport, PurgeLimits, PurgePolicy,
-        ReclaimError, ReclaimReport, StepStop, VM_BACKEND_DOMAIN, VmError, VmOperation, VmOptions,
-        VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError, VmPlan,
+        ActivationError, BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport,
+        PurgeLimits, PurgePolicy, ReclaimError, ReclaimReport, StepStop, VM_BACKEND_DOMAIN,
+        VmError, VmOperation, VmOptions, VmPlacement, VmPlacementError, VmPlacementKind,
+        VmPlacementQueryError, VmPlan,
     },
     reservation::{MappingState, Reservation, VmInitError},
 };
 use allocx_core::{
-    AllocRequest, Inspect, InspectNodeIndex, InspectOutput, MemoryStats, MemoryStatsParts,
+    AllocRequest, BudgetCharge, BudgetHold, BudgetPort, Inspect, InspectNodeIndex, InspectOutput,
+    MemoryStats, MemoryStatsParts, Unmetered, Vm,
 };
-use allocx_source::{Extent, ExtentSource, PurgeStep, ReclaimFree, SourceError};
+use allocx_source::{
+    BoundedExtentSource, Extent, ExtentSource, PurgeStep, ReclaimFree, SourceError,
+};
 
 #[cfg(feature = "diagnostics")]
 use crate::{
@@ -54,8 +58,8 @@ struct Counts {
 
 /// A source whose page table, including every index, is borrowed from the caller.
 /// Whole leases remain writable even during failed or partial maintenance.
-pub struct VmSource<'m> {
-    mapping: Reservation<'m>,
+pub struct VmSource<'m, P: BudgetPort<Vm> = Unmetered> {
+    mapping: Reservation<'m, P>,
     pages: Pages<'m>,
     page_size: usize,
     options: VmOptions,
@@ -102,13 +106,97 @@ impl<'m> VmSource<'m> {
         metadata: VmMetadata<'m>,
         backend: &'m dyn VmBackend,
     ) -> Result<Self, VmInitError<'m>> {
+        Self::open_budgeted(plan, metadata, backend, Unmetered)
+    }
+
+    /// OS capabilities, not a guarantee that a particular placement will be accepted.
+    pub fn supports_placement(kind: VmPlacementKind) -> bool {
+        NativeBackend::instance().supports_placement(kind)
+    }
+}
+
+impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
+    /// Binds a flat table and charges its full slice and rounded address reservation.
+    pub fn try_new_budgeted(
+        bytes: usize,
+        metadata: &'m mut [PageState],
+        budget: P,
+    ) -> Result<Self, VmInitError<'m, P>> {
+        Self::try_with_options_budgeted(bytes, metadata, VmOptions::default(), budget)
+    }
+
+    /// Binds a budgeted flat table with explicit batch and purge settings.
+    pub fn try_with_options_budgeted(
+        bytes: usize,
+        metadata: &'m mut [PageState],
+        options: VmOptions,
+        budget: P,
+    ) -> Result<Self, VmInitError<'m, P>> {
+        Self::open_budgeted(
+            VmPlan::try_new(bytes, VmMode::Flat, options),
+            VmMetadata::Flat(metadata),
+            NativeBackend::instance(),
+            budget,
+        )
+    }
+
+    /// Binds a budgeted indexed source, including charges for its borrowed index storage.
+    pub fn try_indexed_budgeted_in(
+        plan: VmPlan,
+        metadata: &'m mut [MaybeUninit<u8>],
+        budget: P,
+    ) -> Result<Self, VmInitError<'m, P>> {
+        Self::open_budgeted(
+            Ok(plan),
+            VmMetadata::Indexed(metadata),
+            NativeBackend::instance(),
+            budget,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_new_with_backend(
+        bytes: usize,
+        metadata: &'m mut [PageState],
+        backend: &'m dyn VmBackend,
+        budget: P,
+    ) -> Result<Self, VmInitError<'m, P>> {
+        let options = VmOptions {
+            max_batch_pages: 1,
+            ..VmOptions::default()
+        };
+        Self::open_budgeted(
+            VmPlan::plan(backend, bytes, VmMode::Flat, options, &[]),
+            VmMetadata::Flat(metadata),
+            backend,
+            budget,
+        )
+    }
+
+    pub(super) fn open_budgeted(
+        plan: Result<VmPlan, VmError>,
+        metadata: VmMetadata<'m>,
+        backend: &'m dyn VmBackend,
+        budget: P,
+    ) -> Result<Self, VmInitError<'m, P>> {
         let plan = match plan {
             Ok(value) => value,
-            Err(error) => return Err(VmInitError::new(metadata, error, None)),
+            Err(error) => {
+                return Err(VmInitError::new(
+                    metadata,
+                    error,
+                    Reservation::empty(backend, 0, budget),
+                ));
+            }
         };
         let page_size = plan.page_size();
+        let mut mapping = Reservation::empty(backend, plan.reserved_len(), budget);
         if backend.page_size() != Some(page_size) {
-            return Err(VmInitError::new(metadata, VmError::InvalidPageSize, None));
+            return Err(VmInitError::new(
+                metadata,
+                VmError::InvalidPageSize,
+                mapping,
+            ));
         }
         let layout = plan.page_layout();
         if let Err(error) = layout.validate(&metadata) {
@@ -123,20 +211,15 @@ impl<'m> VmSource<'m> {
                 }
                 other => VmError::Layout(other),
             };
-            return Err(VmInitError::new(metadata, error, None));
+            return Err(VmInitError::new(metadata, error, mapping));
         }
-        let mut mapping = Reservation::empty(backend, plan.reserved_len());
-        let base = match mapping.reserve(page_size) {
+        let table_bytes = match &metadata {
+            VmMetadata::Flat(input) => core::mem::size_of_val(&**input),
+            VmMetadata::Indexed(input) => core::mem::size_of_val(&**input),
+        };
+        let base = match mapping.reserve(page_size, table_bytes) {
             Ok(ptr) => ptr,
-            Err(error) => {
-                let cleanup =
-                    if mapping.base().is_some() || mapping.state() == MappingState::OwnershipLost {
-                        Some(mapping)
-                    } else {
-                        None
-                    };
-                return Err(VmInitError::new(metadata, error, cleanup));
-            }
+            Err(error) => return Err(VmInitError::new(metadata, error, mapping)),
         };
         let pages = Pages::new(metadata, layout, base.addr().get() / page_size);
         Ok(Self {
@@ -157,11 +240,6 @@ impl<'m> VmSource<'m> {
     /// Returns the operating system page size.
     pub const fn page_size(&self) -> usize {
         self.page_size
-    }
-
-    /// OS capabilities, not a guarantee that a particular placement will be accepted.
-    pub fn supports_placement(kind: VmPlacementKind) -> bool {
-        NativeBackend::instance().supports_placement(kind)
     }
 
     /// Installs a policy only when all pages are inactive.
@@ -206,6 +284,11 @@ impl<'m> VmSource<'m> {
         } else {
             self.mapping.reserved()
         }
+    }
+
+    /// Exact reserved size, unavailable after an unknown unmap.
+    pub fn confirmed_reserved_bytes(&self) -> Option<usize> {
+        (self.mapping_state() != MappingState::OwnershipLost).then(|| self.reserved_bytes())
     }
 
     /// Logical metadata snapshot by reference. After a lost unmap it is historical only.
@@ -370,16 +453,28 @@ impl<'m> VmSource<'m> {
         false
     }
 
-    fn batch(&mut self, operation: VmOperation, range: Range<usize>) -> Result<(), (usize, usize)> {
-        let Some(ptr) = self.page_address(range.start) else {
+    fn backend_batch(
+        mapping: &Reservation<'_, P>,
+        page_size: usize,
+        page_count: usize,
+        operation: VmOperation,
+        range: Range<usize>,
+    ) -> Result<(), (usize, usize)> {
+        let Some(ptr) = mapping.base().and_then(|b| {
+            let offset = range.start.checked_mul(page_size)?;
+            if offset >= mapping.reserved() {
+                return None;
+            }
+            NonNull::new(b.as_ptr().wrapping_add(offset))
+        }) else {
             return Err((0, 0));
         };
         let n = range.len();
-        if n == 0 || range.end > self.pages.len() {
+        if n == 0 || range.end > page_count {
             return Err((0, 0));
         }
-        let bytes = n * self.page_size;
-        let backend = self.mapping.backend();
+        let bytes = n * page_size;
+        let backend = mapping.backend();
         let outcome = if operation == VmOperation::Decommit {
             // SAFETY: Both purge paths re-check exactly this nonempty C span.
             unsafe { backend.decommit(ptr, bytes, n) }
@@ -387,7 +482,7 @@ impl<'m> VmSource<'m> {
             // SAFETY: Activation and repair pass only validated R or Q subranges.
             unsafe { backend.commit(ptr, bytes, n) }
         };
-        let result = match outcome {
+        match outcome {
             BatchResult::Complete => Ok(()),
             BatchResult::Failed {
                 confirmed,
@@ -395,7 +490,19 @@ impl<'m> VmSource<'m> {
             } if confirmed <= n && uncertain <= n - confirmed => Err((confirmed, uncertain)),
             // Invalid evidence cannot authorize publication or debit reduction.
             BatchResult::Failed { .. } => Err((0, n)),
-        };
+        }
+    }
+
+    fn batch(&mut self, operation: VmOperation, range: Range<usize>) -> Result<(), (usize, usize)> {
+        #[cfg(feature = "diagnostics")]
+        let n = range.len();
+        let result = Self::backend_batch(
+            &self.mapping,
+            self.page_size,
+            self.pages.len(),
+            operation,
+            range,
+        );
         #[cfg(feature = "diagnostics")]
         self.activity.batch(operation, n, result);
         result
@@ -421,7 +528,14 @@ impl<'m> VmSource<'m> {
     // The backend is sealed and non-reentrant. Defer metadata publication across
     // consecutive calls; the processed free prefix consists entirely of known C
     // pages. One refresh suffices, even if the request interleaves R and C.
-    fn activate(&mut self, target: Range<usize>) -> Result<(), SourceError> {
+    fn activate(&mut self, target: Range<usize>, reserved: usize) -> Result<(), ActivationError> {
+        let unit = self.page_size;
+        let mut pending = self
+            .mapping
+            .budget()
+            .try_hold(BudgetCharge::vm(0, reserved * unit, 0))
+            .map_err(ActivationError::denied)?;
+        pending.mark_started();
         let mut cursor = target.start;
         let mut confirmed = 0;
         while cursor < target.end {
@@ -436,7 +550,17 @@ impl<'m> VmSource<'m> {
                 .run_end(cursor..target.end, PageState::ReservedFree);
             while cursor < end {
                 let stop = cursor + self.options.max_batch_pages.min(end - cursor);
-                if let Err((prefix, unknown)) = self.batch(VmOperation::Commit, cursor..stop) {
+                let result = Self::backend_batch(
+                    &self.mapping,
+                    unit,
+                    self.pages.len(),
+                    VmOperation::Commit,
+                    cursor..stop,
+                );
+                #[cfg(feature = "diagnostics")]
+                self.activity
+                    .batch(VmOperation::Commit, stop - cursor, result);
+                if let Err((prefix, unknown)) = result {
                     confirmed += prefix;
                     let cut = cursor + prefix;
                     if cut > target.start {
@@ -447,9 +571,14 @@ impl<'m> VmSource<'m> {
                     }
                     self.counts.free += confirmed;
                     self.counts.uncertain += unknown;
+                    pending.settle(
+                        BudgetCharge::vm(0, confirmed * unit, 0),
+                        BudgetCharge::vm(0, unknown * unit, 0),
+                    );
+                    self.mapping.activated(confirmed * unit, unknown * unit);
                     self.update_due();
                     self.record_failure(VmOperation::Commit, cursor..stop, confirmed, unknown);
-                    return Err(Self::backend_error(VmOperation::Commit));
+                    return Err(ActivationError::backend(confirmed * unit, unknown * unit));
                 }
                 confirmed += stop - cursor;
                 cursor = stop;
@@ -457,6 +586,8 @@ impl<'m> VmSource<'m> {
         }
         self.pages.set(target, PageState::CommittedFree);
         self.counts.free += confirmed;
+        pending.commit(BudgetCharge::vm(0, confirmed * unit, 0));
+        self.mapping.activated(confirmed * unit, 0);
         Ok(())
     }
 
@@ -492,6 +623,12 @@ impl<'m> VmSource<'m> {
             self.pages.set(cut..cut + unknown, PageState::Quarantined);
             self.counts.free -= unknown;
             self.counts.uncertain += unknown;
+        }
+        if repair {
+            self.mapping.repaired(prefix * self.page_size);
+        } else {
+            self.mapping
+                .discarded(prefix * self.page_size, unknown * self.page_size);
         }
         self.update_due();
         if outcome.is_err() {
@@ -540,10 +677,13 @@ impl<'m> VmSource<'m> {
                     self.commit_bounds(),
                     calls,
                 );
-                return Err(ReclaimError::new(
-                    report,
-                    VmError::Backend(VmOperation::Decommit),
-                ));
+                return Err(
+                    ReclaimError::new(report, VmError::Backend(VmOperation::Decommit))
+                        .with_quarantine(
+                            self.last_failure
+                                .map_or(0, |r| r.uncertain_pages * self.page_size),
+                        ),
+                );
             }
             done += next - start;
         }
@@ -570,6 +710,24 @@ impl<'m> VmSource<'m> {
         limits: PurgeLimits,
     ) -> Result<MaintenanceReport, MaintenanceError> {
         self.step(range, limits, true)
+    }
+
+    /// Reactivates isolated pages, up to the rounded byte target, without charging them twice.
+    pub fn try_reactivate_quarantined(
+        &mut self,
+        target_bytes: usize,
+    ) -> Result<usize, ActivationError> {
+        repair_bytes(
+            self.try_repair(
+                0..self.pages.len(),
+                PurgeLimits {
+                    max_pages: target_bytes.div_ceil(self.page_size),
+                    max_calls: usize::MAX,
+                    max_checks: usize::MAX,
+                },
+            ),
+            self.page_size,
+        )
     }
 
     fn step(
@@ -696,18 +854,37 @@ impl<'m> VmSource<'m> {
     }
 }
 
-// SAFETY: A lease is published only after full activation of its exact range.
-// Neither ordinary reclamation, repair nor a mapping reset is allowed to touch L.
-unsafe impl ExtentSource for VmSource<'_> {
-    fn try_acquire(&mut self, request: AllocRequest) -> Result<Extent, SourceError> {
+fn repair_bytes(
+    result: Result<MaintenanceReport, MaintenanceError>,
+    unit: usize,
+) -> Result<usize, ActivationError> {
+    result
+        .map(|r| r.completed_pages * unit)
+        .map_err(|e| ActivationError::backend(e.completed.completed_pages * unit, 0))
+}
+
+impl<P: BudgetPort<Vm>> VmSource<'_, P> {
+    /// Acquires a whole aligned extent, preserving detailed budget and activation failures.
+    pub fn try_acquire_detailed(
+        &mut self,
+        request: AllocRequest,
+    ) -> Result<Extent, ActivationError> {
         match self.mapping_state() {
             MappingState::Ready | MappingState::Configured => {}
             MappingState::VacantAfterReset => {
-                return Err(Self::backend_error(VmOperation::Reserve));
+                return Err(ActivationError::new(Self::backend_error(
+                    VmOperation::Reserve,
+                )));
             }
-            MappingState::Poisoned => return Err(Self::backend_error(VmOperation::SetPlacement)),
+            MappingState::Poisoned => {
+                return Err(ActivationError::new(Self::backend_error(
+                    VmOperation::SetPlacement,
+                )));
+            }
             MappingState::Closed | MappingState::OwnershipLost => {
-                return Err(Self::backend_error(VmOperation::Release));
+                return Err(ActivationError::new(Self::backend_error(
+                    VmOperation::Release,
+                )));
             }
         }
         let size = request.layout().size();
@@ -717,7 +894,7 @@ unsafe impl ExtentSource for VmSource<'_> {
         let bytes = count
             .checked_mul(self.page_size)
             .filter(|n| *n != 0 && *n <= isize::MAX as usize)
-            .ok_or(SourceError::Unsupported)?;
+            .ok_or_else(|| ActivationError::new(SourceError::Unsupported))?;
         let step = (alignment >> shift).max(1);
         // With no obstacles, page zero is the first page-aligned candidate.
         // Preflight still reads the authoritative states, even on this shortcut.
@@ -731,22 +908,22 @@ unsafe impl ExtentSource for VmSource<'_> {
             self.pages.find(count, step)
         };
         let Some(start) = first else {
-            return Err(
+            return Err(ActivationError::new(
                 if self.counts.uncertain != 0 && self.fits_if_repaired(count, step) {
                     Self::backend_error(VmOperation::Repair)
                 } else {
                     SourceError::Exhausted
                 },
-            );
+            ));
         };
         let end = start
             .checked_add(count)
             .filter(|&n| n <= self.pages.len())
-            .ok_or(SourceError::Unsupported)?;
+            .ok_or_else(|| ActivationError::new(SourceError::Unsupported))?;
         let base = self
             .page_address(start)
             .filter(|ptr| ptr.addr().get().is_multiple_of(alignment))
-            .ok_or(SourceError::Unsupported)?;
+            .ok_or_else(|| ActivationError::new(SourceError::Unsupported))?;
         let reserved = if self.counts.free >= count
             && self.pages.run_end(start..end, PageState::CommittedFree) == end
         {
@@ -754,21 +931,42 @@ unsafe impl ExtentSource for VmSource<'_> {
         } else {
             self.pages
                 .count_reserved(start..end)
-                .ok_or(SourceError::Unsupported)?
+                .ok_or_else(|| ActivationError::new(SourceError::Unsupported))?
         };
         if reserved != 0 {
-            self.activate(start..end)?
+            self.activate(start..end, reserved)?
         }
         // SAFETY: The original mapping pointer retains provenance. Bounds, true
         // alignment and exclusivity were verified before touching the backend.
         let extent = unsafe { Extent::from_raw_parts(base, bytes, alignment) }
-            .map_err(|_| SourceError::Unsupported)?;
+            .map_err(|_| ActivationError::new(SourceError::Unsupported))?;
         self.pages.set(start..end, PageState::Leased);
         self.counts.free -= count;
         self.counts.leased += count;
         self.mapping.add_lease();
         self.update_due();
         Ok(extent)
+    }
+}
+
+// SAFETY: A successful extent is exactly the maximum page-rounded request length.
+unsafe impl<P: BudgetPort<Vm>> BoundedExtentSource for VmSource<'_, P> {
+    fn max_extent_len(&self, request: AllocRequest) -> Result<usize, SourceError> {
+        request
+            .layout()
+            .size()
+            .div_ceil(self.page_size)
+            .checked_mul(self.page_size)
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or(SourceError::Unsupported)
+    }
+}
+
+// SAFETY: A lease is published only after full activation of its exact range.
+unsafe impl<P: BudgetPort<Vm>> ExtentSource for VmSource<'_, P> {
+    fn try_acquire(&mut self, request: AllocRequest) -> Result<Extent, SourceError> {
+        self.try_acquire_detailed(request)
+            .map_err(ActivationError::error)
     }
 
     unsafe fn release_extent(&mut self, extent: Extent) {
@@ -804,7 +1002,7 @@ unsafe impl ExtentSource for VmSource<'_> {
 }
 
 // SAFETY: Explicit discard only visits confirmed free pages.
-unsafe impl ReclaimFree for VmSource<'_> {
+unsafe impl<P: BudgetPort<Vm>> ReclaimFree for VmSource<'_, P> {
     type Report = ReclaimReport;
     type Error = ReclaimError;
 
@@ -814,7 +1012,7 @@ unsafe impl ReclaimFree for VmSource<'_> {
 }
 
 // SAFETY: A limited purge uses precisely the same C-only transition.
-unsafe impl PurgeStep for VmSource<'_> {
+unsafe impl<P: BudgetPort<Vm>> PurgeStep for VmSource<'_, P> {
     type Limits = PurgeLimits;
     type Report = MaintenanceReport;
     type Error = MaintenanceError;
@@ -824,7 +1022,7 @@ unsafe impl PurgeStep for VmSource<'_> {
     }
 }
 
-impl Inspect for VmSource<'_> {
+impl<P: BudgetPort<Vm>> Inspect for VmSource<'_, P> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         let known = self.mapping_state() != MappingState::OwnershipLost;
         let node = output.push_node(

@@ -4,6 +4,8 @@ use core::{
     ptr::NonNull,
 };
 
+use allocx_core::{BudgetCharge, BudgetHold, BudgetPort, Unmetered, Vm};
+
 use crate::{
     backend::{ReleaseResult, ReserveFailure, VmBackend},
     pages::VmMetadata,
@@ -30,31 +32,47 @@ pub enum MappingState {
 }
 
 /// Separating the mapping owner lets a successful close return the complete metadata input.
-pub(super) struct Reservation<'m> {
+pub(super) struct Reservation<'m, P: BudgetPort<Vm> = Unmetered> {
     backend: &'m dyn VmBackend,
     base: Option<NonNull<u8>>,
     len: usize,
     leases: usize,
     state: MappingState,
+    budget: Option<P>,
+    metadata: usize,
+    held_c: usize,
+    unknown_c: usize,
 }
 
 /// Construction failure returning untouched metadata, including any unused suffix.
-pub struct VmInitError<'m> {
-    metadata: VmMetadata<'m>,
+pub struct VmInitError<'m, P: BudgetPort<Vm> = Unmetered> {
+    metadata: Option<VmMetadata<'m>>,
     error: VmError,
-    cleanup: Option<Reservation<'m>>,
+    budget: Option<P>,
+    cleanup: Option<(NonNull<u8>, &'m dyn VmBackend)>,
+    reserved: usize,
 }
 
-impl<'m> VmInitError<'m> {
+impl<'m, P: BudgetPort<Vm>> VmInitError<'m, P> {
     pub(super) fn new(
         metadata: VmMetadata<'m>,
         error: VmError,
-        cleanup: Option<Reservation<'m>>,
+        mut owner: Reservation<'m, P>,
     ) -> Self {
+        // A failed constructor never binds the metadata or activates any pages.
+        // Move just the failed mapping responsibility and its original port.
+        let reserved = if owner.state == MappingState::OwnershipLost {
+            owner.len
+        } else {
+            owner.reserved()
+        };
+        let cleanup = owner.base.take().map(|base| (base, owner.backend));
         Self {
-            metadata,
+            metadata: Some(metadata),
             error,
+            budget: owner.budget.take(),
             cleanup,
+            reserved,
         }
     }
 
@@ -63,33 +81,78 @@ impl<'m> VmInitError<'m> {
         self.error
     }
 
-    /// Bytes conservatively retained if an invalid mapping could not be discarded.
-    pub fn cleanup_bytes(&self) -> usize {
-        self.cleanup.as_ref().map_or(0, |owner| owner.len)
+    /// Conservative reservation debit when construction cleanup was unconfirmed.
+    pub const fn cleanup_bytes(&self) -> usize {
+        self.reserved
     }
 
-    /// Retry cleanup only if the backend proved the original mapping was retained.
+    /// Try cleanup again only when the original address is still owned.
     pub fn try_cleanup(&mut self) -> Result<(), VmError> {
-        if let Some(owner) = self.cleanup.as_mut() {
-            owner.close()?;
-            self.cleanup = None;
+        let Some((base, backend)) = self.cleanup else {
+            return if self.reserved == 0 {
+                Ok(())
+            } else {
+                Err(VmError::OwnershipLost)
+            };
+        };
+        let port = self.budget.as_ref().expect("owned port");
+        let charge = BudgetCharge::vm(self.reserved, 0, 0);
+        // SAFETY: This is the original mapping; no extent was published or leased.
+        match unsafe { backend.release(base, self.reserved) } {
+            ReleaseResult::Released => {
+                self.cleanup = None;
+                self.reserved = 0;
+                // SAFETY: The backend confirmed whole release.
+                unsafe {
+                    port.release(charge);
+                }
+                Ok(())
+            }
+            ReleaseResult::Failed { still_owned: true } => {
+                Err(VmError::Backend(VmOperation::Release))
+            }
+            ReleaseResult::Failed { still_owned: false } => {
+                self.cleanup = None;
+                // SAFETY: The V charge is still held; this is its one transition to uncertainty.
+                unsafe {
+                    port.quarantine(charge);
+                }
+                Err(VmError::OwnershipLost)
+            }
         }
-        Ok(())
     }
 
-    /// Recover the entire input. Known-owned mappings get a final cleanup attempt on drop.
-    pub fn into_metadata(self) -> VmMetadata<'m> {
-        self.metadata
+    /// Recover the metadata. The failed owner attempts any legal cleanup on drop.
+    pub fn into_metadata(mut self) -> VmMetadata<'m> {
+        self.metadata.take().expect("owned metadata")
+    }
+
+    /// Recover the complete metadata and account port after the final cleanup attempt.
+    /// Unreturned or unknown mapping debt remains in the account.
+    pub fn into_parts(mut self) -> (VmMetadata<'m>, P) {
+        let _ = self.try_cleanup();
+        (
+            self.metadata.take().expect("owned metadata"),
+            self.budget.take().expect("owned port"),
+        )
     }
 }
 
-impl Display for VmInitError<'_> {
+impl<P: BudgetPort<Vm>> Drop for VmInitError<'_, P> {
+    fn drop(&mut self) {
+        if self.budget.is_some() {
+            let _ = self.try_cleanup();
+        }
+    }
+}
+
+impl<P: BudgetPort<Vm>> Display for VmInitError<'_, P> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         Display::fmt(&self.error, f)
     }
 }
 
-impl fmt::Debug for VmInitError<'_> {
+impl<P: BudgetPort<Vm>> fmt::Debug for VmInitError<'_, P> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("VmInitError")
             .field("error", &self.error)
@@ -98,40 +161,109 @@ impl fmt::Debug for VmInitError<'_> {
     }
 }
 
-impl Error for VmInitError<'_> {}
+impl<P: BudgetPort<Vm>> Error for VmInitError<'_, P> {}
 
-impl<'m> Reservation<'m> {
-    pub(super) fn empty(backend: &'m dyn VmBackend, len: usize) -> Self {
+impl<'m, P: BudgetPort<Vm>> Reservation<'m, P> {
+    pub(super) fn empty(backend: &'m dyn VmBackend, len: usize, budget: P) -> Self {
         Self {
             backend,
             base: None,
             len,
             leases: 0,
             state: MappingState::VacantAfterReset,
+            budget: Some(budget),
+            metadata: 0,
+            held_c: 0,
+            unknown_c: 0,
         }
     }
 
-    pub(super) fn reserve(&mut self, page_size: usize) -> Result<NonNull<u8>, VmError> {
+    pub(super) fn budget(&self) -> &P {
+        self.budget.as_ref().expect("owned port")
+    }
+
+    pub(super) fn reserve(
+        &mut self,
+        page_size: usize,
+        metadata: usize,
+    ) -> Result<NonNull<u8>, VmError> {
+        let charge = BudgetCharge::vm(self.len, 0, metadata);
+        let v = BudgetCharge::vm(self.len, 0, 0);
+        let port = self.budget.as_ref().expect("owned port");
+        let mut pending = port.try_hold(charge).map_err(VmError::Budget)?;
+        pending.mark_started();
         let base = match self.backend.reserve(self.len) {
             Ok(ptr) => ptr,
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(any(target_os = "linux", target_os = "android", test))]
             Err(ReserveFailure::OwnershipLost) => {
                 self.state = MappingState::OwnershipLost;
+                pending.settle(BudgetCharge::ZERO, v);
                 return Err(VmError::OwnershipLost);
             }
-            Err(ReserveFailure::Denied) => return Err(VmError::Backend(VmOperation::Reserve)),
+            Err(ReserveFailure::Denied) => {
+                pending.commit(BudgetCharge::ZERO);
+                return Err(VmError::Backend(VmOperation::Reserve));
+            }
         };
-        self.base = Some(base);
         if !base.addr().get().is_multiple_of(page_size)
             || base.addr().get().checked_add(self.len).is_none()
         {
-            self.state = MappingState::Poisoned;
-            self.close()?;
-            self.state = MappingState::VacantAfterReset;
-            return Err(VmError::InvalidReservationSize);
+            // SAFETY: The reservation is newly acquired and was never published.
+            return match unsafe { self.backend.release(base, self.len) } {
+                ReleaseResult::Released => {
+                    pending.commit(BudgetCharge::ZERO);
+                    Err(VmError::InvalidReservationSize)
+                }
+                ReleaseResult::Failed { still_owned: true } => {
+                    pending.commit(v);
+                    self.base = Some(base);
+                    self.state = MappingState::Poisoned;
+                    Err(VmError::Backend(VmOperation::Release))
+                }
+                ReleaseResult::Failed { still_owned: false } => {
+                    pending.settle(BudgetCharge::ZERO, v);
+                    self.state = MappingState::OwnershipLost;
+                    Err(VmError::OwnershipLost)
+                }
+            };
         }
+        pending.commit(charge);
+        self.base = Some(base);
+        self.metadata += metadata;
         self.state = MappingState::Ready;
         Ok(base)
+    }
+
+    // The activation hold has been settled for the actual confirmed/unknown outcome.
+    pub(super) fn activated(&mut self, confirmed: usize, unknown: usize) {
+        self.held_c += confirmed;
+        self.unknown_c += unknown;
+    }
+
+    pub(super) fn discarded(&mut self, confirmed: usize, unknown: usize) {
+        // SAFETY: These are disjoint outcomes for previously confirmed pages.
+        unsafe {
+            if confirmed != 0 {
+                self.budget().release(BudgetCharge::vm(0, confirmed, 0));
+            }
+            if unknown != 0 {
+                self.budget().quarantine(BudgetCharge::vm(0, unknown, 0));
+            }
+        }
+        self.held_c -= confirmed + unknown;
+        self.unknown_c += unknown;
+    }
+
+    pub(super) fn repaired(&mut self, confirmed: usize) {
+        // SAFETY: These bytes were previously isolated and are now confirmed active.
+        if confirmed != 0 {
+            unsafe {
+                self.budget()
+                    .resolve(BudgetCharge::vm(0, confirmed, 0), true);
+            }
+        }
+        self.unknown_c -= confirmed;
+        self.held_c += confirmed;
     }
 
     pub(super) fn state(&self) -> MappingState {
@@ -191,15 +323,18 @@ impl<'m> Reservation<'m> {
     pub(super) fn reset(&mut self, page_size: usize) -> Result<NonNull<u8>, VmPlacementError> {
         match self.state {
             MappingState::Poisoned => {
-                self.close().map_err(|_| VmPlacementError::Backend)?;
+                self.close()
+                    .map_err(|_| VmPlacementError::Reset(VmOperation::Release))?;
                 self.state = MappingState::VacantAfterReset;
             }
             MappingState::VacantAfterReset => {}
             _ => return Err(VmPlacementError::SourceAlreadyUsed),
         }
-        let base = self
-            .reserve(page_size)
-            .map_err(|_| VmPlacementError::Backend)?;
+        let base = self.reserve(page_size, 0).map_err(|e| match e {
+            VmError::Budget(reason) => VmPlacementError::Budget(reason),
+            VmError::OwnershipLost => VmPlacementError::Reset(VmOperation::Release),
+            _ => VmPlacementError::Reset(VmOperation::Reserve),
+        })?;
         self.state = MappingState::Configured;
         Ok(base)
     }
@@ -228,13 +363,33 @@ impl<'m> Reservation<'m> {
             // SAFETY: The original base is kept only when ownership is certain;
             // the zero-lease check above also applies to Drop and placement reset.
             match unsafe { self.backend.release(base, self.len) } {
-                ReleaseResult::Released => self.base = None,
+                ReleaseResult::Released => {
+                    self.base = None;
+                    // SAFETY: Confirmed whole unmap extinguishes V and every C debit.
+                    unsafe {
+                        self.budget()
+                            .release(BudgetCharge::vm(self.len, self.held_c, 0));
+                        if self.unknown_c != 0 {
+                            self.budget()
+                                .resolve(BudgetCharge::vm(0, self.unknown_c, 0), false);
+                        }
+                    }
+                    self.held_c = 0;
+                    self.unknown_c = 0;
+                }
                 ReleaseResult::Failed { still_owned: true } => {
                     return Err(VmError::Backend(VmOperation::Release));
                 }
                 ReleaseResult::Failed { still_owned: false } => {
                     self.base = None;
                     self.state = MappingState::OwnershipLost;
+                    // SAFETY: The old confirmed V and C are still charged once.
+                    unsafe {
+                        self.budget()
+                            .quarantine(BudgetCharge::vm(self.len, self.held_c, 0));
+                    }
+                    self.unknown_c += self.held_c;
+                    self.held_c = 0;
                     return Err(VmError::OwnershipLost);
                 }
             }
@@ -244,9 +399,17 @@ impl<'m> Reservation<'m> {
     }
 }
 
-impl Drop for Reservation<'_> {
+impl<P: BudgetPort<Vm>> Drop for Reservation<'_, P> {
     fn drop(&mut self) {
         // A live lease suppresses unmap. An uncertain address is forgotten, never retried.
-        let _ = self.close();
+        if let Some(port) = self.budget.as_ref() {
+            // SAFETY: No source will again access its bookkeeping metadata.
+            if self.metadata != 0 {
+                unsafe {
+                    port.release(BudgetCharge::vm(0, 0, self.metadata));
+                }
+            }
+            let _ = self.close();
+        }
     }
 }

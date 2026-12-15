@@ -5,6 +5,9 @@ use core::{
 
 use allocx_core::AllocRequest;
 
+#[cfg(feature = "owner-table")]
+use allocx_core::BudgetError;
+
 /// A placement preference, never a source of ownership evidence.
 ///
 /// Called once for a new root allocation, before any shard resources are
@@ -77,6 +80,9 @@ pub enum ConfigError {
     /// A directory cannot be rebound while it holds old records.
     #[cfg(feature = "owner-table")]
     OccupiedBucket(usize),
+    /// The full directory binding could not be charged to its metadata port.
+    #[cfg(feature = "owner-table")]
+    TableBudget(BudgetError),
 }
 
 impl ProbePolicy {

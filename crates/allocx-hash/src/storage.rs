@@ -7,7 +7,10 @@ use core::{
     slice::{from_raw_parts, from_raw_parts_mut},
 };
 
-use allocx_core::{AllocRequest, BlockGuard, Release, ReserveError};
+use allocx_core::{
+    AllocRequest, BlockGuard, BudgetCharge, BudgetError, BudgetHold, BudgetPort, BuildInError,
+    Rebuild, Release, ReserveError,
+};
 
 use crate::{
     backend::{Backend, Cursor, Geometry, Hit, Query, Search},
@@ -28,6 +31,17 @@ pub struct DuplicateHit {
     pub first: usize,
     /// Earliest position repeating a hit.
     pub second: usize,
+}
+
+/// A failed explicit capacity operation. Only the table's own rebuild
+/// admission exposes a precise budget axis; a refusal by the allocation
+/// endpoint remains an ordinary allocation error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RebuildError {
+    /// Rebuild-port refusal before asking the allocator for any new block.
+    Budget(BudgetError),
+    /// Layout, capacity, migration or allocator error.
+    Reserve(ReserveError),
 }
 
 struct Plan {
@@ -74,24 +88,60 @@ pub(crate) struct ViewMut<'a, K, V> {
     raw: &'a mut Raw<K, V>,
 }
 
-struct ReleaseGuard<'a, A: Release> {
+struct ReleaseGuard<'a, A: Release, P: BudgetPort<Rebuild>> {
     alloc: &'a A,
+    budget: &'a P,
+    geometry: Geometry,
     base: NonNull<u8>,
     request: Option<AllocRequest>,
 }
 
-pub(crate) struct Table<K, V, A: Release, B: Backend<K>> {
+pub(crate) struct Table<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> {
     raw: Raw<K, V>,
     alloc: A,
+    budget: P,
     backend: PhantomData<B>,
 }
 
-// SAFETY: The owned values and the unique block move with the allocator.
+// SAFETY: Owned values, block, allocator and budget port move together.
 // Neither representation has any address-dependent links or shared mutable state.
-unsafe impl<K: Send, V: Send, A: Release + Send, B: Backend<K> + Send> Send for Table<K, V, A, B> {}
+unsafe impl<
+    K: Send,
+    V: Send,
+    A: Release + Send,
+    B: Backend<K> + Send,
+    P: BudgetPort<Rebuild> + Send,
+> Send for Table<K, V, A, B, P>
+{
+}
 
-// SAFETY: Shared operations only read metadata and project shared element references.
-unsafe impl<K: Sync, V: Sync, A: Release + Sync, B: Backend<K> + Sync> Sync for Table<K, V, A, B> {}
+// SAFETY: Shared operations only read metadata and project shared references;
+// the allocator and port are themselves shareable.
+unsafe impl<
+    K: Sync,
+    V: Sync,
+    A: Release + Sync,
+    B: Backend<K> + Sync,
+    P: BudgetPort<Rebuild> + Sync,
+> Sync for Table<K, V, A, B, P>
+{
+}
+
+impl RebuildError {
+    /// Maps to the same error as the ordinary capacity operation.
+    pub const fn reserve_error(self) -> ReserveError {
+        match self {
+            Self::Budget(error) => ReserveError::Alloc(error.alloc_error()),
+            Self::Reserve(error) => error,
+        }
+    }
+}
+
+impl From<ReserveError> for RebuildError {
+    fn from(error: ReserveError) -> Self {
+        Self::Reserve(error)
+    }
+}
 
 impl Slot for u16 {
     fn widen(self) -> usize {
@@ -161,13 +211,21 @@ impl Plan {
     }
 }
 
-impl<A: Release> Drop for ReleaseGuard<'_, A> {
+impl<A: Release, P: BudgetPort<Rebuild>> Drop for ReleaseGuard<'_, A, P> {
     fn drop(&mut self) {
         if let Some(request) = self.request.take() {
             // SAFETY: The guard holds the exact detached block. All payload access
             // ended before this point, including when an element destructor panicked.
             unsafe {
                 self.alloc.release(self.base, request);
+            }
+            // Only published blocks reach this guard. Their geometry passed
+            // Plan::new; trailing alignment is not part of the control area.
+            if let Ok(bytes) = self.geometry.meta_len() {
+                // SAFETY: The exact block backing this charge was just returned.
+                unsafe { self.budget.release(BudgetCharge::metadata(bytes)) };
+            } else {
+                self.budget.corrupt();
             }
         }
     }
@@ -433,45 +491,62 @@ impl<K, V> Raw<K, V> {
 
     // Caller must hold a detached block from this exact domain, and must
     // not use the block after the guard releases it.
-    unsafe fn guard<'a, A: Release>(&self, alloc: &'a A) -> ReleaseGuard<'a, A> {
+    unsafe fn guard<'a, A: Release, P: BudgetPort<Rebuild>>(
+        &self,
+        alloc: &'a A,
+        budget: &'a P,
+    ) -> ReleaseGuard<'a, A, P> {
         ReleaseGuard {
             alloc,
+            budget,
+            geometry: self.geometry,
             base: self.keys.cast(),
             request: self.request,
         }
     }
 }
 
-impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
-    pub(crate) fn empty(alloc: A) -> Self {
+impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, P> {
+    pub(crate) fn empty(alloc: A, budget: P) -> Self {
         Self {
             raw: Raw::default(),
             alloc,
+            budget,
             backend: PhantomData,
         }
     }
 
-    pub(crate) fn with_capacity(n: usize, alloc: A) -> Result<Self, (ReserveError, A)> {
+    pub(crate) fn with_capacity(
+        n: usize,
+        alloc: A,
+        budget: P,
+    ) -> Result<Self, BuildInError<(A, P)>> {
         if n == 0 {
-            return Ok(Self::empty(alloc));
+            return Ok(Self::empty(alloc, budget));
         }
-        let raw = match Self::allocate(n, &alloc) {
+        let raw = match Self::allocate(n, &alloc, &budget) {
             Ok(raw) => raw,
-            Err(error) => return Err((error, alloc)),
+            Err(error) => return Err(BuildInError::new(error, (alloc, budget))),
         };
         Ok(Self {
             raw,
             alloc,
+            budget,
             backend: PhantomData,
         })
     }
 
-    fn allocate(n: usize, alloc: &A) -> Result<Raw<K, V>, ReserveError> {
+    fn allocate(n: usize, alloc: &A, budget: &P) -> Result<Raw<K, V>, ReserveError> {
         let plan = Plan::new::<K, V, B>(n)?;
+        let metadata = BudgetCharge::metadata(plan.geometry.meta_len()?);
+        let pending = budget
+            .try_hold(metadata)
+            .map_err(|e| ReserveError::Alloc(e.alloc_error()))?;
         let guard = BlockGuard::try_new(alloc, plan.request).map_err(ReserveError::Alloc)?;
         // SAFETY: Plan computed for K/V and handed over with its own allocation.
         let raw = unsafe { Raw::init(plan, &guard) };
         guard.into_raw_parts();
+        pending.commit(metadata);
         Ok(raw)
     }
 
@@ -553,11 +628,12 @@ impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
         }
     }
 
-    pub(crate) fn reserve(
+    pub(crate) fn reserve<E: From<ReserveError>>(
         &mut self,
         n: usize,
         builder: &impl BuildHasher,
-    ) -> Result<(), ReserveError>
+        denied: impl FnOnce(BudgetError) -> E,
+    ) -> Result<(), E>
     where
         K: Hash,
     {
@@ -569,24 +645,28 @@ impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
             return Ok(());
         }
         let plan = Plan::new::<K, V, B>(want)?;
-        self.rebuild(plan, builder)
+        self.rebuild(plan, builder, denied)
     }
 
-    pub(crate) fn shrink(&mut self, builder: &impl BuildHasher) -> Result<(), ReserveError>
+    pub(crate) fn shrink<E: From<ReserveError>>(
+        &mut self,
+        builder: &impl BuildHasher,
+        denied: impl FnOnce(BudgetError) -> E,
+    ) -> Result<(), E>
     where
         K: Hash,
     {
         if self.len() == 0 {
             let old = take(&mut self.raw);
             // SAFETY: Stored allocation was detached empty from this table.
-            drop(unsafe { old.guard(&self.alloc) });
+            drop(unsafe { old.guard(&self.alloc, &self.budget) });
             return Ok(());
         }
         let plan = Plan::new::<K, V, B>(self.len())?;
         if plan.geometry == self.raw.geometry && self.raw.debris == 0 {
             return Ok(());
         }
-        self.rebuild(plan, builder)
+        self.rebuild(plan, builder, denied)
     }
 
     fn automatic(&self) -> Result<Plan, ReserveError> {
@@ -636,10 +716,9 @@ impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
         let slot_token = if self.fits(token) {
             token
         } else {
-            if let Err(error) = self
-                .automatic()
-                .and_then(|plan| self.rebuild(plan, builder))
-            {
+            if let Err(error) = self.automatic().and_then(|plan| {
+                self.rebuild(plan, builder, |e| ReserveError::Alloc(e.alloc_error()))
+            }) {
                 return Err((error, pair));
             }
             self.raw.vacancy(hash)
@@ -663,11 +742,38 @@ impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
         }
     }
 
-    fn rebuild(&mut self, plan: Plan, builder: &impl BuildHasher) -> Result<(), ReserveError>
+    fn rebuild<E: From<ReserveError>>(
+        &mut self,
+        plan: Plan,
+        builder: &impl BuildHasher,
+        denied: impl FnOnce(BudgetError) -> E,
+    ) -> Result<(), E>
     where
         K: Hash,
     {
         let index = IndexPlan::new(self.len(), plan.geometry.slots())?;
+        let scratch = index.as_ref().map_or(0, |i| i.request().layout().size());
+        // S covers the *additional* blocks while the old allocation exists,
+        // even if it contains no entries. M covers control bytes and scratch.
+        let transient = if self.raw.request.is_some() {
+            plan.request
+                .layout()
+                .size()
+                .checked_add(scratch)
+                .ok_or(ReserveError::CapacityOverflow)?
+        } else {
+            0
+        };
+        let control = plan.geometry.meta_len()?;
+        let metadata = control
+            .checked_add(scratch)
+            .ok_or(ReserveError::CapacityOverflow)?;
+        // Arm before both block guards: unwind returns both allocations before
+        // refunding S and M. After the first move there is no new admission.
+        let pending = self
+            .budget
+            .try_hold(BudgetCharge::rebuild(transient, metadata))
+            .map_err(denied)?;
         let guard = BlockGuard::try_new(&self.alloc, plan.request).map_err(ReserveError::Alloc)?;
         // SAFETY: Matching plan and block. The tentative metadata is never
         // exposed as an initialized table until transfer completes.
@@ -696,8 +802,9 @@ impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
         let old = replace(&mut self.raw, next);
         guard.into_raw_parts();
         // SAFETY: All live pairs have moved to the published replacement.
-        drop(unsafe { old.guard(&self.alloc) });
+        drop(unsafe { old.guard(&self.alloc, &self.budget) });
         drop(mapping);
+        pending.commit(BudgetCharge::metadata(control));
         Ok(())
     }
 
@@ -708,7 +815,7 @@ impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
     fn retire_all(&mut self, keep_block: bool) {
         let mut old = take(&mut self.raw);
         // SAFETY: old is detached and only restored after disarming the guard.
-        let mut guard = unsafe { old.guard(&self.alloc) };
+        let mut guard = unsafe { old.guard(&self.alloc, &self.budget) };
         for i in 0..old.geometry.slots() {
             if !needs_drop::<(K, V)>() || old.len == 0 {
                 break;
@@ -780,7 +887,7 @@ impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
     }
 }
 
-impl<K, V, A: Release, B: Backend<K>> Drop for Table<K, V, A, B> {
+impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Drop for Table<K, V, A, B, P> {
     fn drop(&mut self) {
         self.retire_all(false);
     }

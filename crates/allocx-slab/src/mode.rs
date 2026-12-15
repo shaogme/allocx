@@ -6,11 +6,11 @@ use core::{
     slice::from_raw_parts_mut,
 };
 
-use allocx_core::{AllocError, AllocRequest, Release};
+use allocx_core::{AllocError, AllocRequest, BudgetCharge, BudgetHold, BudgetPort, Page, Release};
 use allocx_index::{Columns, Directory, Fork};
 
 #[cfg(feature = "window")]
-use allocx_source::{Extent, ExtentSource, SourceError};
+use allocx_source::{BoundedExtentSource, Extent, ExtentOffer, ExtentSource, SourceError};
 
 /// Ordinary allocator pages, addressed by their full page number.
 pub enum Indexed {}
@@ -73,13 +73,26 @@ pub trait Mode {
     fn remove(control: &mut Self::Control, view: &mut Self::View<'_>, key: usize) -> Option<usize>;
 }
 
+/// Confines page admission and release to the engine's actual page layout.
+/// Indexed pages charge the full upstream request. Window pages require
+/// `allocx_source::BoundedExtentSource` and charge the whole lease.
+/// Both charge [`crate::PageLayout::data_offset`] as embedded metadata.
+pub struct BudgetedPages<U, P> {
+    upstream: U,
+    port: P,
+}
+
 pub trait Supply<U>: Mode {
-    fn acquire(source: &mut U, request: AllocRequest) -> Result<Self::Owner, AllocError>;
+    fn acquire(
+        source: &mut U,
+        request: AllocRequest,
+        prefix: usize,
+    ) -> Result<Self::Owner, AllocError>;
 
     /// # Safety
     /// The owner is a unique lease from this source for exactly this
     /// request, with no derived live blocks or outstanding accesses.
-    unsafe fn release(source: &mut U, owner: Self::Owner, request: AllocRequest);
+    unsafe fn release(source: &mut U, owner: Self::Owner, request: AllocRequest, prefix: usize);
 }
 
 impl Mode for Indexed {
@@ -183,11 +196,11 @@ impl Mode for Indexed {
 }
 
 impl<A: Release> Supply<A> for Indexed {
-    fn acquire(source: &mut A, request: AllocRequest) -> Result<Self::Owner, AllocError> {
+    fn acquire(source: &mut A, request: AllocRequest, _: usize) -> Result<Self::Owner, AllocError> {
         source.try_allocate(request)
     }
 
-    unsafe fn release(source: &mut A, owner: Self::Owner, request: AllocRequest) {
+    unsafe fn release(source: &mut A, owner: Self::Owner, request: AllocRequest, _: usize) {
         // SAFETY: The original pointer, source and page request remain paired (C5).
         unsafe { source.release(owner, request) };
     }
@@ -244,14 +257,99 @@ impl Mode for Window {
 
 #[cfg(feature = "window")]
 impl<S: ExtentSource> Supply<S> for Window {
-    fn acquire(source: &mut S, request: AllocRequest) -> Result<Self::Owner, AllocError> {
+    fn acquire(source: &mut S, request: AllocRequest, _: usize) -> Result<Self::Owner, AllocError> {
         source
             .try_acquire(request)
             .map_err(SourceError::alloc_error)
     }
 
-    unsafe fn release(source: &mut S, owner: Self::Owner, _: AllocRequest) {
+    unsafe fn release(source: &mut S, owner: Self::Owner, _: AllocRequest, _: usize) {
         // SAFETY: Return the entire original extent, including any unused tail.
         unsafe { source.release_extent(owner) };
+    }
+}
+
+impl<U, P> BudgetedPages<U, P> {
+    /// Pairs a page provider with a retained/metadata port. Pass this as
+    /// the entire upstream to the usual indexed or window constructors.
+    pub const fn new(upstream: U, port: P) -> Self {
+        Self { upstream, port }
+    }
+
+    /// Returns both inputs after closing the engine or on failed setup.
+    pub fn into_parts(self) -> (U, P) {
+        (self.upstream, self.port)
+    }
+}
+
+impl<A: Release, P: BudgetPort<Page>> Supply<BudgetedPages<A, P>> for Indexed {
+    fn acquire(
+        source: &mut BudgetedPages<A, P>,
+        request: AllocRequest,
+        prefix: usize,
+    ) -> Result<Self::Owner, AllocError> {
+        let charge = BudgetCharge::storage(request.layout().size(), prefix);
+        let mut hold = source.port.try_hold(charge).map_err(|e| e.alloc_error())?;
+        hold.mark_started();
+        match source.upstream.try_allocate(request) {
+            Ok(page) => {
+                hold.commit(charge);
+                Ok(page)
+            }
+            Err(error) => {
+                hold.commit(BudgetCharge::ZERO);
+                Err(error)
+            }
+        }
+    }
+
+    unsafe fn release(
+        source: &mut BudgetedPages<A, P>,
+        owner: Self::Owner,
+        request: AllocRequest,
+        prefix: usize,
+    ) {
+        // SAFETY: This is the original page request, owner and layout.
+        // The entire page and its one prefix were charged in acquire;
+        // no slot can remain live when the caller hands it back.
+        unsafe {
+            source.upstream.release(owner, request);
+            source
+                .port
+                .release(BudgetCharge::storage(request.layout().size(), prefix));
+        }
+    }
+}
+
+#[cfg(feature = "window")]
+impl<S: BoundedExtentSource, P: BudgetPort<Page>> Supply<BudgetedPages<S, P>> for Window {
+    fn acquire(
+        source: &mut BudgetedPages<S, P>,
+        request: AllocRequest,
+        prefix: usize,
+    ) -> Result<Self::Owner, AllocError> {
+        ExtentOffer::prepare(&mut source.upstream, request)
+            .inspect_err(|error| {
+                if *error == SourceError::CorruptState {
+                    source.port.corrupt();
+                }
+            })
+            .and_then(|offer| offer.try_take_page(&source.port, prefix))
+            .map_err(SourceError::alloc_error)
+    }
+
+    unsafe fn release(
+        source: &mut BudgetedPages<S, P>,
+        owner: Self::Owner,
+        _: AllocRequest,
+        prefix: usize,
+    ) {
+        let charge = BudgetCharge::storage(owner.len(), prefix);
+        // SAFETY: The lease was acquired with this layout and port. The
+        // source has accepted the entire owner before either axis is freed.
+        unsafe {
+            source.upstream.release_extent(owner);
+            source.port.release(charge);
+        }
     }
 }
