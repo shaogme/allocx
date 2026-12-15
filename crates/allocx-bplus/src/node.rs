@@ -147,7 +147,9 @@ impl<K, V> BoundaryRef<K, V> {
     ///
     /// # Safety
     /// `leaf` must be live and non-empty, and its first key must remain initialized and at the
-    /// same address for as long as this boundary is active.
+    /// same address for as long as this boundary is active. During an exclusive edit that
+    /// moves out the first key, the boundary must not be read until the slot is refilled;
+    /// otherwise the boundary must be retired before the tree is exposed again.
     pub(crate) unsafe fn from_leaf(leaf: LeafPtr<K, V>) -> Self {
         Self {
             key: leaf.key_pointer(0),

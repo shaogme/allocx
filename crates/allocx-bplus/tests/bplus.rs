@@ -1566,6 +1566,54 @@ fn comparison_panic_does_not_change_the_tree() {
 }
 
 #[test]
+fn removing_a_separator_preserves_ownership_across_comparison_panic_and_merge() {
+    static PANIC: AtomicUsize = AtomicUsize::new(0);
+    let key = |value| PanicOrdKey {
+        value,
+        should_panic: &PANIC,
+    };
+    let capacity = test_leaf_capacity();
+    let first = (capacity / 2) as i32;
+    let drops = Arc::new(
+        (0..=capacity)
+            .map(|_| AtomicUsize::new(0))
+            .collect::<Vec<_>>(),
+    );
+    let mut map = BPlusTreeMap::new_in(allocator());
+    for id in 0..=capacity {
+        assert!(
+            map.try_insert(key(id as i32), tracked_drop_value(id, &drops))
+                .is_ok()
+        );
+    }
+    let before = inner_stats(map.allocator());
+    assert_eq!(before.live_blocks(), Some(3));
+    PANIC.store(1, AtomicOrdering::Relaxed);
+    let result = catch_unwind(AssertUnwindSafe(|| map.remove_entry(&key(first))));
+    PANIC.store(0, AtomicOrdering::Relaxed);
+    assert!(result.is_err());
+    assert_eq!(map.len(), capacity + 1);
+    assert!(drops.iter().all(|n| n.load(AtomicOrdering::Relaxed) == 0));
+
+    let (removed, value) = map.remove_entry(&key(first)).expect("right minimum");
+    assert_eq!(removed.value, first);
+    assert_eq!(value.id, first as usize);
+    assert_eq!(inner_stats(map.allocator()), before);
+    assert_eq!(
+        map.get(&key(first + 1)).map(|v| v.id),
+        Some(first as usize + 1)
+    );
+    assert!(map.remove(&key(first + 1)).is_some());
+    assert_eq!(inner_stats(map.allocator()).live_blocks(), Some(1));
+    map.clear();
+    // The model only retires allocations released with their exact original request.
+    assert_eq!(inner_stats(map.allocator()).live_blocks(), Some(0));
+    assert_eq!(drops[value.id].load(AtomicOrdering::Relaxed), 0);
+    drop(value);
+    assert!(drops.iter().all(|n| n.load(AtomicOrdering::Relaxed) == 1));
+}
+
+#[test]
 fn cloned_map_preserves_tree_order_without_comparing_keys() {
     struct CountedKey(i32, &'static AtomicUsize);
 
@@ -1969,6 +2017,83 @@ fn range_boundary_matrix_matches_std_and_double_ended_ranges_meet_once() {
     assert_eq!(meeting.next().map(|entry| *entry.0), Some(65));
     assert_eq!(meeting.next(), None);
     assert_eq!(meeting.next_back(), None);
+}
+
+#[test]
+fn borrowed_ranges_resolve_sparse_leaf_edges_and_empty_gaps_in_both_directions() {
+    let mut map = BPlusTreeMap::new_in(CountingAllocator::new());
+    let mut set = BPlusTreeSet::new_in(CountingAllocator::new());
+    let mut oracle = OracleMap::new();
+    // Even keys leave a hole on either side of each separator. Grow a second
+    // internal level, including the edge between its first two child subtrees.
+    for key in (2..=4_162).step_by(2) {
+        let text = format!("{key:05}");
+        map.try_insert(text.clone(), key).expect("map setup");
+        set.try_insert(text.clone()).expect("set setup");
+        oracle.insert(text, key);
+    }
+    let mut bounds = vec![Bound::Unbounded];
+    for key in [
+        0, 2, 63, 64, 65, 66, 67, 128, 129, 130, 2048, 2049, 2050, 4162, 4163,
+    ] {
+        bounds.extend([Bound::Included(key), Bound::Excluded(key)]);
+    }
+    for &start in &bounds {
+        for &end in &bounds {
+            let lower = start.map(|key| format!("{key:05}"));
+            let upper = end.map(|key| format!("{key:05}"));
+            let pair = (
+                lower.as_ref().map(String::as_str),
+                upper.as_ref().map(String::as_str),
+            );
+            if !bounds_are_valid(&start, &end) {
+                assert_eq!(
+                    map.try_range::<str, _>(pair).err(),
+                    Some(RangeError::InvalidBounds)
+                );
+                assert_eq!(
+                    map.try_range_mut::<str, _>(pair).err(),
+                    Some(RangeError::InvalidBounds)
+                );
+                assert_eq!(
+                    set.try_range::<str, _>(pair).err(),
+                    Some(RangeError::InvalidBounds)
+                );
+                continue;
+            }
+            let mut expected = oracle.range::<str, _>(pair);
+            assert!(
+                map.try_range::<str, _>(pair)
+                    .expect("valid map")
+                    .eq(expected.clone())
+            );
+            assert!(
+                set.try_range::<str, _>(pair)
+                    .expect("valid set")
+                    .rev()
+                    .eq(expected.clone().rev().map(|(k, _)| k))
+            );
+            let mut actual = map
+                .try_range_mut::<str, _>(pair)
+                .expect("valid mutable map");
+            while let Some((k, v)) = expected.next() {
+                assert_eq!(
+                    actual.next().map(|(key, value)| (key, &*value)),
+                    Some((k, v))
+                );
+                if let Some((k, v)) = expected.next_back() {
+                    assert_eq!(
+                        actual.next_back().map(|(key, value)| (key, &*value)),
+                        Some((k, v))
+                    );
+                }
+            }
+            assert_eq!(actual.size_hint(), (0, Some(0)));
+            assert!(actual.next_back().is_none());
+            assert!(actual.next().is_none());
+            assert!(actual.nth_back(1).is_none());
+        }
+    }
 }
 
 #[test]
