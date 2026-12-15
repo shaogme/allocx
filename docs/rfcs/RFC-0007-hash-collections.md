@@ -4,7 +4,7 @@
 
 ## 入口与能力
 
-`allocx-hash` 只以 `allocx-core` 为生产依赖，不链接 Rust `alloc`、`std`，也不替调用方选择种子或读取平台随机源。叶 crate 的默认 feature 为空；门面的 `hash-tpht`、`hash-simd`、`hash-diagnostics` 分别映射到 `tpht-chained`、`simd`、`diagnostics`。单开门面 `panic-api` 不拉入此 crate。
+`allocx-hash` 只以 `allocx-core` 为生产依赖，不链接 Rust `alloc`、`std`，也不替调用方选择种子或读取平台随机源。调用方所选 builder 自身可以取熵。叶 crate 的默认 feature 为空；门面的 `hash-tpht`、`hash-simd`、`hash-diagnostics` 分别映射到 `tpht-chained`、`simd`、`diagnostics`。单开门面 `panic-api` 不拉入此 crate。
 
 ```rust
 use allocx::{core::{Release, ReserveError}, hash::{HashMap, InsertOutcome}};
@@ -29,12 +29,23 @@ fn count<A: Release, S: BuildHasher>(alloc: A, builder: S) -> Result<(), Reserve
 | 查询、删除 | `get/get_key_value/get_mut/contains_key/remove/remove_entry` | `get/contains/remove/take` |
 | 写入 | `try_insert`；命中保留原键并返还输入键和旧值；失败 `into_inputs()` | 重复返还 `AlreadyPresent(K)`；失败 `into_value()` |
 | Entry | `try_entry` 先验证可表示性，Occupied 丢弃多余键并能取代、借用或删除；Vacant 到 `try_insert` 才申请，失败取回 K/V | 不暴露 Map Entry |
-| 容量、复制、批量 | `try_reserve/try_shrink_to_fit/clear`、`try_clone/try_clone_in`、`try_extend/try_from_iter_with_hasher_in` | 同左 |
+| 容量、复制、批量 | `try_reserve/try_shrink_to_fit/clear`、`try_clone/try_clone_in`、`try_extend/try_from_iter_with_hasher_in/try_from_iter_in` | 同左 |
 | 迭代 | 借用与消费、`iter/keys/values/iter_mut/values_mut`、`retain/extract_if` | 借用与消费、`iter`、`retain/extract_if` |
 | 集合操作 | 无 | 惰性并、交、差、对称差、子集与不相交检查；可跨后端、分配域、builder，交集返回左侧键 |
-| 标准接口 | `Debug/PartialEq/Eq`；`panic-api` 加 `insert/Extend/Index<&Q>/Entry::or_insert*/or_default` | `Debug/PartialEq/Eq`；`panic-api` 加 `insert/Extend` |
+| 标准接口 | `Debug/PartialEq/Eq`；`panic-api` 加 `insert/Extend/FromIterator/Index<&Q>/Entry::or_insert*/or_default` | `Debug/PartialEq/Eq`；`panic-api` 加 `insert/Extend/FromIterator` |
 
-两者实现 Core 的 `AllocatorAware/TryReserve/TryExtend/TryCloneIn/TryClone`。不提供没有 builder 参数的隐式构造、无条件深 `Clone`、范围操作、顺序比较或依赖物理次序的容器 `Hash`。预留重排要求 `K: Hash`，无须判等；深拷贝只在克隆当前域时要求 `A: Clone`，总是用目标 builder 重新散列克隆后的键。批量失败保留已提交前缀，返还失败项，剩余迭代器从下一项继续。
+两者实现 Core 的 `AllocatorAware/TryReserve/TryExtend/TryCloneIn/TryClone`。不提供默认的 builder 类型、无条件深 `Clone`、范围操作、顺序比较或依赖物理次序的容器 `Hash`。预留重排要求 `K: Hash`，无须判等；深拷贝只在克隆当前域时要求 `A: Clone`，总是用目标 builder 重新散列克隆后的键。批量失败保留已提交前缀，返还失败项，剩余迭代器从下一项继续。
+
+仅在迭代构造中允许省略 builder 实例。`S` 由调用方选定，`B: Backend<K>` 无需 `Default`。两类表和两个后端遵守同一规则：
+
+| 入口 | 句柄与 builder |
+| --- | --- |
+| `try_from_iter_with_hasher_in(input, builder, allocator)` | 原样保留两个实例，均无需 Default |
+| `TryFromIterIn::try_from_iter_in` 及同名固有方法 | 传入 allocator，调用一次 `S::default()` 后委托显式构造 |
+| `TryFromIterIn::try_from_iter`、`panic-api` 下的 `FromIterator` | 分别调用一次 `A::default()` 和 `S::default()` |
+| `try_extend`、`panic-api` 下的 `Extend` | 在已有表上追加，既不重建也不要求默认 allocator 或 builder |
+
+显式配置密钥、可恢复初始化或可复现实验应传入现成的 builder。`Default` 不保证安全性或可重复性。即使重建时的迁移槽号申请失败，部分表、被拒绝的键值与剩余输入仍按 RFC 0003 §4.4 恢复，不在恢复路径重新初始化 builder。
 
 不可信输入需要应用提供秘密种子的抗碰撞 builder。同一 builder 的输出应稳定，等价键及借用视图的相等关系与哈希必须一致。违反这些逻辑条件可能导致漏查或重复，不是内存安全的先决条件。String 和 Vec 按 `str`、`[T]` 实现跨分配域内容比较和哈希，不比较或散列句柄。
 

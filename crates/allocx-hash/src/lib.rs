@@ -5,6 +5,9 @@
 //! to scanning the pool. It is experimental, **not** a compressed-key format.
 //! Neither implementation chooses a hash function or an entropy source. For
 //! untrusted keys supply a collision-resistant, secretly seeded builder.
+//! [`HashMap::try_from_iter_in`] and [`HashSet::try_from_iter_in`] use
+//! the selected builder type's `Default` once. Neither that choice nor
+//! `panic-api` collection implies any particular randomness or security.
 //!
 //! A successful reserve covers that many consecutive fresh insertions without
 //! another allocation by the table. Rebuilding is synchronous and holds the old

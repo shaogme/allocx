@@ -303,3 +303,45 @@ fn panic_api_allocation_failures_unwind_without_corrupting_collections() {
         .is_err()
     );
 }
+
+#[test]
+fn extending_existing_collections_returns_the_rejected_item_after_committing_replacements() {
+    let domain = allocator_with_records(1);
+    let mut map = BPlusTreeMap::new_in(&domain);
+    let mut next = 0_u32;
+    while map.try_insert(next, next).is_ok() {
+        next += 1;
+    }
+    assert_ne!(next, 0);
+    let mut input = [(0, 1), (0, 2), (next, 3), (next + 1, 4)].into_iter();
+    let rejected = map.try_extend(&mut input).expect_err("full leaf");
+    assert_eq!(map.get(&0), Some(&2));
+    assert_eq!(map.len(), next as usize);
+    assert_eq!(rejected.into_value(), (next, 3));
+    assert_eq!(input.next(), Some((next + 1, 4)));
+    drop(map);
+
+    let mut set = BPlusTreeSet::new_in(&domain);
+    let mut next = 0_u32;
+    while set.try_insert(next).is_ok() {
+        next += 1;
+    }
+    assert_ne!(next, 0);
+    let mut input = [0, 0, next, next + 1].into_iter();
+    let rejected = set.try_extend(&mut input).expect_err("full leaf");
+    assert_eq!(set.len(), next as usize);
+    assert_eq!(rejected.into_value(), next);
+    assert_eq!(input.next(), Some(next + 1));
+}
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn standard_extension_uses_the_existing_borrowed_handle() {
+    let domain = allocator_with_records(8);
+    let mut map = BPlusTreeMap::new_in(&domain);
+    let mut set = BPlusTreeSet::new_in(&domain);
+    map.extend([(1, 2), (1, 3), (2, 4)]);
+    set.extend([1, 1, 2]);
+    assert_eq!(map.get(&1), Some(&3));
+    assert_eq!(set.len(), 2);
+}

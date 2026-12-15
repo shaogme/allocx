@@ -9,8 +9,9 @@ use core::{
 };
 
 use allocx_core::{
-    AllocRequest, AllocatorAware, BlockGuard, DomainMember, NewIn, PushError, Release,
-    ReserveError, SameDomain, TryClone, TryCloneIn, TryPushBack, TryPushFront, prove_same_domain,
+    AllocRequest, AllocatorAware, BlockGuard, CollectError, DomainMember, NewIn, PushError,
+    Release, ReserveError, SameDomain, TryClone, TryCloneIn, TryExtend, TryFromIterIn, TryPushBack,
+    TryPushFront, prove_same_domain,
 };
 
 #[cfg(test)]
@@ -388,6 +389,15 @@ impl<A: Release> Drop for NodeReleaseGuard<'_, A> {
     }
 }
 
+/// A partial LinkedList, the rejected element, and the iterator after that element.
+pub type LinkedListTryFromIterError<T, A, I> = CollectError<LinkedList<T, A>, T, I>;
+
+/// Consumes a LinkedList from either end. It keeps the original allocator
+/// and drops the remaining elements when iteration ends early.
+pub struct LinkedListIntoIter<T, A: Release> {
+    inner: LinkedList<T, A>,
+}
+
 impl<T, A: Release> AllocatorAware for LinkedList<T, A> {
     type Allocator = A;
 
@@ -430,7 +440,69 @@ impl<T, A: Release> TryPushFront<T> for LinkedList<T, A> {
     }
 }
 
+impl<T, A: Release> TryExtend<T> for LinkedList<T, A> {
+    fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
+        LinkedList::try_extend(self, input)
+    }
+}
+
+impl<T, A: Release> TryFromIterIn for LinkedList<T, A> {
+    type Item = T;
+    type Error<I: Iterator<Item = T>> = LinkedListTryFromIterError<T, A, I>;
+
+    fn try_from_iter_in<I: IntoIterator<Item = T>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, Self::Error<I::IntoIter>> {
+        let mut partial = Self::new_in(allocator);
+        let mut remaining = input.into_iter();
+        if let Err(error) = partial.try_extend(&mut remaining) {
+            return Err(CollectError::new(
+                error.error(),
+                partial,
+                error.into_value(),
+                remaining,
+            ));
+        }
+        Ok(partial)
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<T, A: Release + Default> FromIterator<T> for LinkedList<T, A> {
+    fn from_iter<I: IntoIterator<Item = T>>(input: I) -> Self {
+        <Self as TryFromIterIn>::try_from_iter(input)
+            .unwrap_or_else(|_| panic!("allocx: LinkedList::from_iter failed"))
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<T, A: Release> Extend<T> for LinkedList<T, A> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, input: I) {
+        TryExtend::try_extend(self, &mut input.into_iter())
+            .unwrap_or_else(|_| panic!("allocx: LinkedList::extend failed"));
+    }
+}
+
 impl<T, A: Release> LinkedList<T, A> {
+    /// Builds one item at a time, without reserving the iterator's size hint.
+    /// Failure returns the committed prefix, rejected item and unconsumed tail.
+    pub fn try_from_iter_in<I: IntoIterator<Item = T>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, LinkedListTryFromIterError<T, A, I::IntoIter>> {
+        <Self as TryFromIterIn>::try_from_iter_in(input, allocator)
+    }
+
+    /// Appends each item at the back, stopping at the first failure.
+    /// The prefix remains committed; `input` is just past the returned item.
+    pub fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
+        for item in input {
+            self.try_push_back(item)?;
+        }
+        Ok(())
+    }
+
     /// Creates an empty list that owns the allocator handle without allocating a sentinel.
     pub fn new_in(allocator: A) -> Self {
         let request = match AllocRequest::try_new(Layout::new::<Node<T>>()) {
@@ -660,6 +732,56 @@ impl<T, A: Release> Drop for LinkedList<T, A> {
         self.clear();
     }
 }
+
+impl<'a, T, A: Release> IntoIterator for &'a LinkedList<T, A> {
+    type Item = &'a T;
+    type IntoIter = LinkedListIter<'a, T, A>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a, T, A: Release> IntoIterator for &'a mut LinkedList<T, A> {
+    type Item = &'a mut T;
+    type IntoIter = LinkedListIterMut<'a, T, A>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl<T, A: Release> IntoIterator for LinkedList<T, A> {
+    type Item = T;
+    type IntoIter = LinkedListIntoIter<T, A>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        LinkedListIntoIter { inner: self }
+    }
+}
+
+impl<T, A: Release> Iterator for LinkedListIntoIter<T, A> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        self.inner.pop_front()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.inner.len();
+        (len, Some(len))
+    }
+}
+
+impl<T, A: Release> DoubleEndedIterator for LinkedListIntoIter<T, A> {
+    fn next_back(&mut self) -> Option<T> {
+        self.inner.pop_back()
+    }
+}
+
+impl<T, A: Release> ExactSizeIterator for LinkedListIntoIter<T, A> {}
+
+impl<T, A: Release> FusedIterator for LinkedListIntoIter<T, A> {}
 
 impl<'a, T, A: Release> Iterator for LinkedListIter<'a, T, A> {
     type Item = &'a T;

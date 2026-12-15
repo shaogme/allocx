@@ -546,3 +546,15 @@ fn panicking_owning_iterator_drop_still_releases_its_block() {
     assert!(outcome.is_err());
     assert_eq!(arena.try_reset(), Ok(()));
 }
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn extending_a_borrowed_vector_commits_the_fitting_prefix_before_panicking() {
+    let mut storage = [const { MaybeUninit::uninit() }; 4];
+    let allocator = arena(&mut storage);
+    let mut values = Vec::try_with_capacity_in(4, &allocator).expect("initial storage");
+    let mut input = 0_u8..6;
+    assert!(catch_unwind(AssertUnwindSafe(|| values.extend(&mut input))).is_err());
+    assert_eq!(values.as_slice(), [0, 1, 2, 3]);
+    assert_eq!(input.next(), Some(5));
+}

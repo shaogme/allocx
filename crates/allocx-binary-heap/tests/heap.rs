@@ -221,3 +221,33 @@ fn empty_heap_storage_and_clone_do_not_require_ordering() {
     assert!(heap.is_empty());
     assert_eq!(clone.iter().count(), 0);
 }
+
+#[test]
+fn streaming_extension_commits_each_push_before_the_next_comparison() {
+    let mut storage = [const { MaybeUninit::uninit() }; 2048];
+    let allocator = arena(&mut storage);
+    let panic_after = Rc::new(Cell::new(None));
+    let make = |value| CompareProbe {
+        value,
+        panic_after: Rc::clone(&panic_after),
+    };
+    let original = CompareProbe {
+        value: 4,
+        panic_after: Rc::new(Cell::new(None)),
+    };
+    let Ok(mut heap) = BinaryHeap::try_from_iter_in([original], &allocator) else {
+        panic!("initial heap");
+    };
+    let mut input = [4, 7, 1].into_iter().map(make);
+    panic_after.set(Some(1));
+    assert!(catch_unwind(AssertUnwindSafe(|| heap.try_extend(&mut input))).is_err());
+    assert_eq!(heap.len(), 2);
+    assert_eq!(input.len(), 1);
+    heap.try_extend(&mut input).expect("remaining item");
+    let first = heap.pop().expect("first maximum");
+    let second = heap.pop().expect("second maximum");
+    assert_eq!((first.value, second.value), (4, 4));
+    assert!(!Rc::ptr_eq(&first.panic_after, &second.panic_after));
+    assert_eq!(heap.pop().map(|v| v.value), Some(1));
+    assert!(heap.is_empty());
+}

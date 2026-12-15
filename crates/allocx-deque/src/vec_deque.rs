@@ -7,9 +7,9 @@ use core::{
 };
 
 use allocx_core::{
-    AllocatorAware, InsertError, InsertErrorKind, NewIn, PushError, RawBuffer, Release,
-    ReserveError, TryClone, TryCloneIn, TryInsertAt, TryPushBack, TryPushFront, TryReserve,
-    TryWithCapacityIn,
+    AllocatorAware, CollectError, InsertError, InsertErrorKind, NewIn, PushError, RawBuffer,
+    Release, ReserveError, TryClone, TryCloneIn, TryExtend, TryFromIterIn, TryInsertAt,
+    TryPushBack, TryPushFront, TryReserve, TryWithCapacityIn,
 };
 
 /// A double-ended sequence stored in a circular allocation.
@@ -17,6 +17,15 @@ pub struct VecDeque<T, A: Release> {
     buffer: RawBuffer<T, A>,
     head: usize,
     len: usize,
+}
+
+/// A partial VecDeque, the rejected element, and the iterator after that element.
+pub type VecDequeTryFromIterError<T, A, I> = CollectError<VecDeque<T, A>, T, I>;
+
+/// Consumes a VecDeque from either end. It keeps the original allocator
+/// and drops the remaining elements when iteration ends early.
+pub struct IntoIter<T, A: Release> {
+    inner: VecDeque<T, A>,
 }
 
 impl<T, A: Release> AllocatorAware for VecDeque<T, A> {
@@ -79,7 +88,69 @@ impl<T, A: Release> TryPushFront<T> for VecDeque<T, A> {
     }
 }
 
+impl<T, A: Release> TryExtend<T> for VecDeque<T, A> {
+    fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
+        VecDeque::try_extend(self, input)
+    }
+}
+
+impl<T, A: Release> TryFromIterIn for VecDeque<T, A> {
+    type Item = T;
+    type Error<I: Iterator<Item = T>> = VecDequeTryFromIterError<T, A, I>;
+
+    fn try_from_iter_in<I: IntoIterator<Item = T>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, Self::Error<I::IntoIter>> {
+        let mut partial = Self::new_in(allocator);
+        let mut remaining = input.into_iter();
+        if let Err(error) = partial.try_extend(&mut remaining) {
+            return Err(CollectError::new(
+                error.error(),
+                partial,
+                error.into_value(),
+                remaining,
+            ));
+        }
+        Ok(partial)
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<T, A: Release + Default> FromIterator<T> for VecDeque<T, A> {
+    fn from_iter<I: IntoIterator<Item = T>>(input: I) -> Self {
+        <Self as TryFromIterIn>::try_from_iter(input)
+            .unwrap_or_else(|_| panic!("allocx: VecDeque::from_iter failed"))
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<T, A: Release> Extend<T> for VecDeque<T, A> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, input: I) {
+        TryExtend::try_extend(self, &mut input.into_iter())
+            .unwrap_or_else(|_| panic!("allocx: VecDeque::extend failed"));
+    }
+}
+
 impl<T, A: Release> VecDeque<T, A> {
+    /// Builds one item at a time, without reserving the iterator's size hint.
+    /// Failure returns the committed prefix, rejected item and unconsumed tail.
+    pub fn try_from_iter_in<I: IntoIterator<Item = T>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, VecDequeTryFromIterError<T, A, I::IntoIter>> {
+        <Self as TryFromIterIn>::try_from_iter_in(input, allocator)
+    }
+
+    /// Appends each item at the back, stopping at the first failure.
+    /// The prefix remains committed; `input` is just past the returned item.
+    pub fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
+        for item in input {
+            self.try_push_back(item)?;
+        }
+        Ok(())
+    }
+
     /// Creates an empty deque without requesting storage.
     pub fn new_in(allocator: A) -> Self {
         Self {
@@ -493,6 +564,56 @@ impl<T, A: Release> VecDeque<T, A> {
         }
     }
 }
+
+impl<'a, T, A: Release> IntoIterator for &'a VecDeque<T, A> {
+    type Item = &'a T;
+    type IntoIter = Iter<'a, T, A>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a, T, A: Release> IntoIterator for &'a mut VecDeque<T, A> {
+    type Item = &'a mut T;
+    type IntoIter = IterMut<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl<T, A: Release> IntoIterator for VecDeque<T, A> {
+    type Item = T;
+    type IntoIter = IntoIter<T, A>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        IntoIter { inner: self }
+    }
+}
+
+impl<T, A: Release> Iterator for IntoIter<T, A> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        self.inner.pop_front()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.inner.len();
+        (len, Some(len))
+    }
+}
+
+impl<T, A: Release> DoubleEndedIterator for IntoIter<T, A> {
+    fn next_back(&mut self) -> Option<T> {
+        self.inner.pop_back()
+    }
+}
+
+impl<T, A: Release> ExactSizeIterator for IntoIter<T, A> {}
+
+impl<T, A: Release> FusedIterator for IntoIter<T, A> {}
 
 impl<'a, T, A: Release> Iterator for Iter<'a, T, A> {
     type Item = &'a T;

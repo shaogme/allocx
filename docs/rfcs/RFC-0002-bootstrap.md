@@ -485,11 +485,13 @@ impl<T, A: Release> Vec<T, A> {
 - `Drop` 对已初始化元素进行清理；raw-buffer owner 随后负责释放 backing block。每次调用用户 `Drop` 前先从 Vec 的初始化前缀移除该元素，避免 unwind 后重复析构。若元素析构 unwind，当前元素不再尝试析构，剩余未处理元素允许泄漏；Vec 的 raw-buffer 字段仍须在 unwind 清理期间恰好释放一次。`clear`/`truncate` unwind 时 Vec 继续持有 backing block，已移出逻辑长度的未处理元素允许泄漏。不得 double-drop、访问已释放存储或让活元素引用越过释放。
 - 借用迭代器只覆盖已初始化 slice。`IntoIter<T, A>` 接管 allocator、raw block 和前后游标；返回元素前推进游标，Drop 清理未消费元素并最终 release block。若析构元素 unwind，其他未消费元素允许泄漏，raw-buffer owner 仍须恰好释放一次。ZST 使用逻辑计数，不通过地址差计算长度。
 - `try_clone` 在 `T: Clone` 且 `A: Clone` 时将 Vec 深拷贝到克隆所得 allocator handle 的域；`try_clone_in` 仍用于显式选择另一个目标 allocator。两种方法都用初始化 guard 清理已成功 clone 的前缀；若 `Clone` unwind，源 Vec 不变。
-- Vec 实现 `Deref<Target = [T]>` 和 `DerefMut`，只暴露当前已初始化长度的 slice，不改变容量或初始化前缀。slice 索引越界仍会 panic；高安全应用可在自己的 crate 中启用 `clippy::indexing_slicing = "deny"`。Vec 不单独实现 `Index`/`IndexMut`、`FromIterator`、`Extend`、`drain`、`splice` 或 raw-parts 转移；显式 `try_from_iter_in` 与 `try_extend` 保持资源错误可见。
+- Vec 实现 `Deref<Target = [T]>` 和 `DerefMut`，只暴露当前已初始化长度的 slice，不改变容量或初始化前缀。slice 索引越界仍会 panic；高安全应用可在自己的 crate 中启用 `clippy::indexing_slicing = "deny"`。最初的 M1 Vec 不单独实现 `Index`/`IndexMut`、`FromIterator`、`Extend`、`drain`、`splice` 或 raw-parts 转移；显式 `try_from_iter_in` 与 `try_extend` 保持资源错误可见。
 
 该析构规则对 `panic = "unwind"` 的具体保证是：正在执行的元素不会重试析构，尚未处理的元素可泄漏；Vec 自身销毁时，raw-buffer owner 在 unwind 清理中释放 byte block 一次。`clear`/`truncate` 若元素析构 unwind，Vec 保持有效，已从 `len` 移除的元素不再由 Vec 析构。`panic = "abort"` 或双重 panic 会终止进程，不承诺进程继续后的资源清理；这些策略不改变不重复析构、不越界访问和 block 唯一释放的要求。
 
 M1 的 Vec 不提供 allocator 默认值，也不通过 facade 偷渡。集合的存活期不超过其按值持有的 allocator handle；若 handle 是 arena 借用，Rust 借用检查器同时约束 arena reset 和销毁。
+
+标准收集入口默认关闭。仅启用 `panic-api` 后，`Vec<T,A>` 以 `TryFromIterIn` 实现 `FromIterator<T>`（需调用者选定 `A: Default`），以 `TryExtend<T>` 实现 `Extend<T>`（无需 `A: Default`）。这不是为 Vec 选择隐式分配域；恢复行为和 feature 边界见 RFC 0003 §4.4。
 
 ## 10. `allocx`：选择性 facade
 

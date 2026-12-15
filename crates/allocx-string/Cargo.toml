@@ -20,4 +20,5 @@ serde_test.workspace = true
 
 [features]
 default = []
+panic-api = []
 serde = ["dep:serde"]

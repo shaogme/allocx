@@ -677,13 +677,15 @@ Core `AllocError` 是私有字段的固定大小、`Copy` 摘要结构体：`kin
 | Clone | `try_clone`, `try_clone_in` | 拥有型容器在克隆所得或显式给定的句柄域构造；失败清理目标，源不变 |
 | 释放 | `Drop`, `clear` | 无额外分配；用户析构 unwind 见安全章节 |
 
-`Vec::try_from_iter_in` 与 `String::try_from_iter_in` 也以 fallible 方式构造。失败时 Vec 错误保留 allocator、已提交前缀、可选失败项和未消费 iterator；String 错误保留合法 UTF-8 前缀、可选失败字符和未消费 iterator。初始预留失败时未调用 `next`，只有消费了一项后失败才返回 `Some`。两树的 Map/Set 逐项提交，失败项必有值。Serde seed 是边界例外：其 visitor 按 serde 错误模型报告分配失败，核心构造错误仍可恢复所有部分。
+`Vec::try_from_iter_in` 与 `String::try_from_iter_in` 也以 fallible 方式构造。失败时 Vec 错误保留 allocator、已提交前缀、可选失败项和未消费 iterator；String 错误保留合法 UTF-8 前缀、可选失败字符和未消费 iterator。初始预留失败时未调用 `next`，只有消费了一项后失败才返回 `Some`。`VecDeque`、`LinkedList`、`BinaryHeap`、两树及哈希 Map/Set 按单项原语逐项提交，失败项必有值。向已有容器 `try_extend(&mut it)` 时不整批预留；首个 `None` 结束，首个失败以 `PushError` 返还未提交项，`it` 停在它之后。重复键引发的成功替换也是提交，不要求长度增加。Serde seed 是边界例外：其 visitor 按 serde 错误模型报告分配失败，核心构造错误仍可恢复所有部分。
 
 强失败保证指正常 `Err`，不要求回滚 allocator 的峰值计数、已获取后又释放的缓存、arena bump 消耗或用户比较函数的副作用。对采用不可即时回收 arena 的 allocator，失败虽不泄漏逻辑活块，却可能永久消耗本 region 的部分物理空间，直至 reset；此行为必须文档化。
 
 ### 9.3 Panic feature
 
 默认不实现 `Index`/`IndexMut`、有分配的标准 `Clone`、`FromIterator`、`Extend`、`push`、`insert`（会失败的版本）等会隐藏资源失败的接口。`Vec` 的 `Deref<Target = [T]>` 仍让 Rust slice 索引语法可用，越界按 slice 语义 panic；`Deref` 本身不 panic。需要严格限制此语法的应用可在自己的 crate 配置 `clippy::indexing_slicing = "deny"`。仅 `#[cfg(feature = "panic-api")]` 的扩展模块/impl 可添加资源错误会 panic 的便利 API；不得改变 fallible API 原语或底层契约。不引入全局 allocator；经典树和 B+ 树可在显式选定的 `A: Default` 下使用 `Default`，并按 RFC 0003 §6.3.1、§6.5 在 `panic-api` 下提供标准收集入口。
+
+`panic-api` 下，Vec、String（字符）、双端序列、堆、两树及哈希 Map/Set 以相同可失败原语实现标准收集。只有 `FromIterator` 要求调用者所选的 `A: Default`（哈希另需 `S: Default`），`Extend` 不要求默认值。追加在资源错误时可保留成功前缀。完整矩阵与哈希构造限制分别见 RFC 0003 §4.4、RFC 0007。
 
 标准 `Clone` 只在类型所属 crate 中显式实现。共享句柄的 `panic-api` 适配器调用同一 `TryClone` 原语，溢出时 panic。深拷贝容器即使开启该 feature 仍不实现标准 `Clone`；要主动接受 panic 策略可用门面的 `PanicClone::new(value)`。反向适配 `ViaClone::new(value)` 的错误是 `Infallible`，并不拦截用户 `Clone` 的 panic。
 
@@ -1082,7 +1084,7 @@ repair_underflow(node, path):
 
 清空：先 detach root，并把 map 设为空（len=0, height=0），将旧根交给专有 `TreeDropGuard`。Guard 使用固定深度 DFS 后序遍历；每个 frame 维护剩余 child 和 key/value slot 的独立消费计数，拆除拥有边或标记对应 slot 已取出后，才执行析构。正常路径 O(n)，不调用 Ord；每个 typed slot 在调用其析构前先标记为已消费。若 K 或 V 的析构 panic，不能在 unwind 期间再调用其他用户析构；未处理 payload 可泄漏，guard 可释放其 raw node blocks，也可选择泄漏这些 blocks，但绝不能再次释放或把已移动节点整块当成已初始化结构 drop。`clear` panic 时 map 已为空；不承诺所有元素析构都完成。
 
-`BTreeSet` 复用 map 的所有 split/rotate/merge；Set 不额外申请 value storage（ZST），仍保留键的所有权。Set API 与失败保证由 RFC 0003 细化；不提供 `try_extend`；可恢复收集使用 `TryFromIterIn`，与向现有树批量追加的契约分开。`try_clone_in` 按源树形状递归复制节点与已初始化键值，复杂度 O(n)，不调用 `Ord`；部分节点 guard 分别记录初始化键值对数和已连接子节点数，保证分配失败或 `Clone` unwind 时只清理已构造对象，源不变。Entry、可变范围和持有型 iterator 见 RFC 0003 §6.3.1；排序批量 O(n) build、`append`、`split_off` 后续设计；不能用标准 B-tree 实现代替。
+`BTreeSet` 复用 map 的所有 split/rotate/merge；Set 不额外申请 value storage（ZST），仍保留键的所有权。Set API 与失败保证由 RFC 0003 细化；可恢复收集使用 `TryFromIterIn`，向现有树追加是独立的操作。`try_clone_in` 按源树形状递归复制节点与已初始化键值，复杂度 O(n)，不调用 `Ord`；部分节点 guard 分别记录初始化键值对数和已连接子节点数，保证分配失败或 `Clone` unwind 时只清理已构造对象，源不变。Entry、可变范围和持有型 iterator 见 RFC 0003 §6.3.1；有序批建、拆分及合并与逐项收集是独立的契约；不能用标准 B-tree 实现代替。
 
 ### 11.10 Complexity and failure bounds
 
@@ -1115,7 +1117,7 @@ repair_underflow(node, path):
 
 Map 还提供 `keys`、`values`、`values_mut` 和 `try_range_mut`；可变范围保持 `(&K, &mut V)` 输出并以双端游标阻止重复访问。Map 与 Set 提供消费型双端 `IntoIterator`，逐项删除条目并在迭代器提前 drop 时由析构 guard 释放剩余树。只读迭代器与范围在 `K: Sync, V: Sync` 时为 `Send + Sync`；可变迭代器与范围在 `K: Send, V: Send` 时为 `Send`，在 `K: Sync, V: Sync` 时为 `Sync`。Range 在同叶或相邻端点叶内可精确报告剩余长度；跨越更多叶时报告两个端点区间长度之和作为下界。SetRange 转发 `size_hint`，并覆盖 `count` 与 `last`。
 
-新增的集合 API 包括 Map `contains_key`/`try_entry`、无分配 `retain`/惰性 `extract_if`、集合 Debug/比较/Hash trait，以及 `A: Default` 下的 `Default`。Map 索引、`VacantEntry::insert`、`Entry::or_insert*` 和 Map/Set 的 `Extend`/`FromIterator` 仅在 `panic-api` feature 下提供；默认构建使用 fallible API。Vacant entry 缓存搜索路径，`VacantEntry::try_insert` 沿该路径预留必要 split 节点；fallible 批量构建错误保留部分集合、失败项和剩余迭代器。Set 还提供 union/intersection/difference/symmetric difference 与 subset/disjoint 检查。其输入恢复、回调 panic 和分配失败语义由 RFC 0003 §6.5 定义。
+新增的集合 API 包括 Map `contains_key`/`try_entry`、无分配 `retain`/惰性 `extract_if`、集合 Debug/比较/Hash trait，以及 `A: Default` 下的 `Default`。Map 索引、`VacantEntry::insert`、`Entry::or_insert*` 和 Map/Set 的 `Extend`/`FromIterator` 仅在 `panic-api` feature 下提供；默认构建使用 fallible API。`Extend` 与 `try_extend` 均直接使用已有树的句柄。Vacant entry 缓存搜索路径，`VacantEntry::try_insert` 沿该路径预留必要 split 节点；fallible 批量构建错误保留部分集合、失败项和剩余迭代器。Set 还提供 union/intersection/difference/symmetric difference 与 subset/disjoint 检查。其输入恢复、回调 panic 和分配失败语义由 RFC 0003 §6.5 定义。
 
 独立 crate 的功能与性能验收分开。公开 API 的失败、panic、所有权、ZST、超对齐、线程 bounds 与节点结构须按 RFC 0003 §6.5 验证。性能 workload 使用统一 tree runner 的 139 项矩阵（69 项 standard、70 项 layout）；每项分别判定配对 `allocx / std` 95% bootstrap 区间，只有完整 full/all 运行中 139 项上界均不高于 1.05 才通过性能 gate，同时必须公开空间成本。`allocx-btree` 与 `allocx-bplus` benchmark suite 分别只和 std 比较，不进行两种实现之间的配对比较。达到该 gate 前，crate 保持 opt-in，不能迁移 facade 默认入口或宣称性能验收通过。fanout、AoS/SoA、search 与分配策略测量按 [B+ tree crate plan](../plans/bplus-tree-crate.md) 记录；局部候选筛选结果不等同于完整 gate。
 
@@ -1237,7 +1239,7 @@ cache = ["dep:allocx-cache"]
 thread-cache = ["cache", "allocx-cache/thread-local"]
 remote-free = ["thread-cache", "allocx-cache/remote-free"]
 collections = ["vec", "btree"]
-panic-api = ["allocx-vec?/panic-api", "allocx-btree?/panic-api", "allocx-bplus?/panic-api"]
+panic-api = ["allocx-vec?/panic-api", "allocx-string?/panic-api", "allocx-deque?/panic-api", "allocx-binary-heap?/panic-api", "allocx-btree?/panic-api", "allocx-bplus?/panic-api", "allocx-hash?/panic-api", "allocx-rc?/panic-api", "allocx-arc?/panic-api"]
 serde = ["allocx-vec?/serde", "allocx-string?/serde"]
 ```
 
@@ -1420,7 +1422,7 @@ cargo +nightly miri test -p allocx-btree
 M2 的 B-tree v1 fanout 已由 [RFC 0003](RFC-0003-collections.md) 定为 `t = 8`；该类型不接受运行时或编译期 fanout 变体。
 
 1. [RFC 0008](RFC-0008-allocation-domain.md) 用可选借用锚点解决同域证明，不提供开放 ID。其他 typed owner token 和 usable-size 需求仍待评估。
-2. 经典 `allocx-btree` 的 `try_extend`、`RangeMut`、Entry、bulk build、`split_off` 仍不是 v1 承诺；独立 `allocx-bplus` 的 Entry、bulk build 和可变范围契约已由 RFC 0003 §6.5 定义。经典 B-tree 是否补齐这些 API 仍需单独评审。
+2. 两树均支持 Entry、可变范围和持有型迭代。对现有树的扩展与有序批建、拆分、合并不属于 `TryFromIterIn` 契约，见 RFC 0003 §6.3.1、§6.5。
 3. `ThreadCache` 基础策略按释放线程作为 cache owner；M4 Advanced 的 opt-in owner-directed `MPSC`、固定槽算法、owner metadata、ABA 回避及关闭协议见 RFC 0005。
 4. NUMA / VM 对严格 placement、commit 与 OS 释放失败的支持范围，须按实际平台验证。
 5. 是否引入单独的 allocation-free API marker、no-panic 静态验证工具或实时 backend 规范？不能在验证前承诺全程序无 panic 或硬实时。

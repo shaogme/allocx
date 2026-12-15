@@ -53,6 +53,8 @@ struct ScratchBytes([MaybeUninit<u8>; 64]);
 #[derive(Default)]
 struct FixtureHash(u64);
 
+type Builder = BuildHasherDefault<FixtureHash>;
+
 impl Hasher for FixtureHash {
     fn finish(&self) -> u64 {
         self.0
@@ -66,19 +68,22 @@ impl Hasher for FixtureHash {
 }
 
 fn hash_roundtrip<B: Backend<u32>, A: Release>(alloc: &A) -> bool {
-    let mut map = HashMap::<u32, u8, _, _, B>::with_hasher_in(
-        BuildHasherDefault::<FixtureHash>::default(),
-        alloc,
-    );
-    let mut set = HashSet::<u32, _, _, B>::with_hasher_in(
-        BuildHasherDefault::<FixtureHash>::default(),
-        alloc,
-    );
-    map.try_insert(1, 7).is_ok()
-        && map.try_reserve(124).is_ok()
+    let Ok(mut map) = HashMap::<u32, u8, _, Builder, B>::try_from_iter_in([(1, 7)], alloc) else {
+        return false;
+    };
+    let Ok(mut set) = HashSet::<u32, _, Builder, B>::try_from_iter_in([2], alloc) else {
+        return false;
+    };
+    #[cfg(feature = "panic-api")]
+    {
+        let empty: HashMap<u32, u8, CacheAllocator, Builder, B> = [].into_iter().collect();
+        let keys: HashSet<u32, CacheAllocator, Builder, B> = [].into_iter().collect();
+        map.extend(empty);
+        set.extend(keys);
+    }
+    map.try_reserve(124).is_ok()
         && map.get(&1) == Some(&7)
         && map.remove(&1) == Some(7)
-        && set.try_insert(2).is_ok()
         && set.contains(&2)
         && set.remove(&2)
 }
@@ -92,6 +97,7 @@ const CACHE_BACKING_SIZE: usize = 16384;
 #[repr(align(4096))]
 struct CacheBacking([MaybeUninit<u8>; CACHE_BACKING_SIZE]);
 
+#[cfg_attr(feature = "panic-api", derive(Default))]
 struct CacheAllocator;
 
 #[repr(align(16))]
@@ -235,6 +241,54 @@ fn linked_accounting() -> bool {
     stats
         .try_snapshot()
         .is_ok_and(|sample| sample.stats().live_blocks() == Some(0))
+}
+
+fn iterator_roundtrip<A: Release>(a: &A) -> bool {
+    let Ok(mut ring) = VecDeque::try_from_iter_in([1_u32, 2], a) else {
+        return false;
+    };
+    for item in &mut ring {
+        *item += 1;
+    }
+    let Ok(mut list) = LinkedList::try_from_iter_in(ring, a) else {
+        return false;
+    };
+    if list.try_extend(&mut [4].into_iter()).is_err() {
+        return false;
+    }
+    let Ok(mut heap) = BinaryHeap::try_from_iter_in(list, a) else {
+        return false;
+    };
+    if heap.try_extend(&mut [5].into_iter()).is_err() || heap.pop() != Some(5) {
+        return false;
+    }
+    #[cfg(feature = "panic-api")]
+    {
+        let mut text: String<CacheAllocator> = [].into_iter().collect();
+        let mut vector: Vec<(), CacheAllocator> = [()].into_iter().collect();
+        let mut ring: VecDeque<(), CacheAllocator> = [()].into_iter().collect();
+        let mut list: LinkedList<u32, CacheAllocator> = [].into_iter().collect();
+        let empty: BinaryHeap<u32, CacheAllocator> = [].into_iter().collect();
+        vector.extend([()]);
+        ring.extend(vector);
+        text.extend([]);
+        list.extend(empty);
+        heap.extend(list);
+        if ring.len() != 3 || !text.is_empty() {
+            return false;
+        }
+        let mut live = String::new_in(a);
+        live.extend(['a', '林']);
+        let mut queue = VecDeque::new_in(a);
+        queue.extend([6_u32]);
+        let mut nodes = LinkedList::new_in(a);
+        nodes.extend(queue);
+        heap.extend(nodes);
+        if live.as_str() != "a林" || heap.pop() != Some(6) {
+            return false;
+        }
+    }
+    heap.into_sorted_vec().as_slice() == [2, 3, 4]
 }
 
 fn linked_transfer<A: Release>(endpoint: A) -> bool {
@@ -393,6 +447,10 @@ pub extern "C" fn main() -> i32 {
     if !matches!(scoped, Ok(ScopeOutcome::Rewound(true))) || arena.used() != 0 {
         return -101;
     }
+    let iterated = arena.try_scope(|frame| iterator_roundtrip(frame));
+    if !matches!(iterated, Ok(ScopeOutcome::Rewound(true))) || arena.used() != 0 {
+        return -109;
+    }
     let swiss = arena.try_scope(|frame| hash_roundtrip::<Swiss, _>(frame));
     let chained = arena.try_scope(|frame| hash_roundtrip::<TphtChained, _>(frame));
     if !matches!(swiss, Ok(ScopeOutcome::Rewound(true)))
@@ -408,7 +466,10 @@ pub extern "C" fn main() -> i32 {
         }
     }
     let mut index = BTreeMap::new_in(&arena);
-    if index.try_insert(3_u32, 12_u32).is_err() {
+    if index
+        .try_extend(&mut [(3_u32, 12_u32)].into_iter())
+        .is_err()
+    {
         return -5;
     }
     if index.get(&3) != Some(&12) {
@@ -430,23 +491,24 @@ pub extern "C" fn main() -> i32 {
         return -73;
     }
     let mut keys = BTreeSet::new_in(&arena);
-    if keys.try_insert(17_u32).is_err() {
+    if keys.try_extend(&mut [17_u32].into_iter()).is_err() {
         return -7;
     }
     if !keys.contains(&17) {
         return -8;
     }
     let mut plus_index = BPlusTreeMap::new_in(&arena);
-    for key in 0_u32..96 {
-        if plus_index.try_insert(key, key * 2).is_err() {
-            return -67;
-        }
+    if plus_index
+        .try_extend(&mut (0_u32..96).map(|key| (key, key * 2)))
+        .is_err()
+    {
+        return -67;
     }
     if plus_index.get(&73) != Some(&146) || plus_index.iter().len() != 96 {
         return -68;
     }
     let mut plus_keys = BPlusTreeSet::new_in(&arena);
-    if plus_keys.try_insert(23_u32).is_err() || !plus_keys.contains(&23) {
+    if plus_keys.try_extend(&mut [23_u32].into_iter()).is_err() || !plus_keys.contains(&23) {
         return -69;
     }
     let boxed = match Box::try_new_in(19_u32, &arena) {

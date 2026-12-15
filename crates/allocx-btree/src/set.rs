@@ -12,8 +12,8 @@ use core::{
 };
 
 use allocx_core::{
-    AllocatorAware, CollectError, CollectParts, NewIn, Release, ReserveError, TryClone, TryCloneIn,
-    TryFromIterIn,
+    AllocatorAware, CollectError, CollectParts, NewIn, PushError, Release, ReserveError, TryClone,
+    TryCloneIn, TryExtend, TryFromIterIn,
 };
 
 use crate::{
@@ -106,6 +106,12 @@ impl<K, A: Release> NewIn for BTreeSet<K, A> {
     }
 }
 
+impl<K: Ord, A: Release> TryExtend<K> for BTreeSet<K, A> {
+    fn try_extend<I: Iterator<Item = K>>(&mut self, input: &mut I) -> Result<(), PushError<K>> {
+        BTreeSet::try_extend(self, input)
+    }
+}
+
 impl<K: Ord, A: Release> TryFromIterIn for BTreeSet<K, A> {
     type Item = K;
     type Error<I: Iterator<Item = Self::Item>> = TryFromIterError<I, K, A>;
@@ -116,12 +122,13 @@ impl<K: Ord, A: Release> TryFromIterIn for BTreeSet<K, A> {
     ) -> Result<Self, Self::Error<I::IntoIter>> {
         let mut set = Self::new_in(allocator);
         let mut remaining = input.into_iter();
-        while let Some(value) = remaining.next() {
-            if let Err(error) = set.try_insert(value) {
-                let reserve_error = error.error();
-                let value = error.into_value();
-                return Err(TryFromIterError::new(reserve_error, set, value, remaining));
-            }
+        if let Err(error) = set.try_extend(&mut remaining) {
+            return Err(TryFromIterError::new(
+                error.error(),
+                set,
+                error.into_value(),
+                remaining,
+            ));
         }
         Ok(set)
     }
@@ -175,16 +182,20 @@ impl<K, A: Release> BTreeSet<K, A> {
         I: IntoIterator<Item = K>,
         K: Ord,
     {
-        let mut set = Self::new_in(allocator);
-        let mut remaining = items.into_iter();
-        while let Some(value) = remaining.next() {
-            if let Err(error) = set.try_insert(value) {
-                let reserve_error = error.error();
-                let value = error.into_value();
-                return Err(TryFromIterError::new(reserve_error, set, value, remaining));
-            }
+        <Self as TryFromIterIn>::try_from_iter_in(items, allocator)
+    }
+
+    /// Retains the first instance of each key.
+    /// On failure, the committed prefix remains and `input` is just past the rejected item.
+    pub fn try_extend<I: Iterator<Item = K>>(&mut self, input: &mut I) -> Result<(), PushError<K>>
+    where
+        K: Ord,
+    {
+        for key in input {
+            self.try_insert(key)
+                .map_err(|error| PushError::new(error.error(), error.into_value()))?;
         }
-        Ok(set)
+        Ok(())
     }
 
     /// Inserts value, returning the unused input when it is already present.
@@ -441,17 +452,12 @@ where
 }
 
 #[cfg(feature = "panic-api")]
-impl<K, A: Release> Extend<K> for BTreeSet<K, A>
-where
-    K: Ord,
-    A: Default,
-{
+impl<K: Ord, A: Release> Extend<K> for BTreeSet<K, A> {
     fn extend<I: IntoIterator<Item = K>>(&mut self, iter: I) {
-        for value in iter {
-            if let Err(error) = self.try_insert(value) {
-                drop(error);
-                panic!("B-tree set extension failed to allocate a node");
-            }
+        let mut input = iter.into_iter();
+        if let Err(error) = self.try_extend(&mut input) {
+            drop(error);
+            panic!("B-tree set extension failed to allocate a node");
         }
     }
 }

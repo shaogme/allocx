@@ -1,7 +1,9 @@
 use std::{
     alloc::Layout,
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher},
+    iter::once,
     mem::MaybeUninit,
     num::NonZeroUsize,
 };
@@ -327,4 +329,138 @@ fn opt_in_conveniences_preserve_identity() {
     let mut s = HashSet::<u64, _, _>::with_hasher_in(Builder::default(), &a);
     s.extend([1, 2, 3]);
     assert_eq!(s.insert(2), SetInsertOutcome::AlreadyPresent(2));
+}
+
+thread_local! {
+    static BUILDS: Cell<usize> = const { Cell::new(0) };
+}
+
+struct Counted(usize);
+
+impl Default for Counted {
+    fn default() -> Self {
+        let id = BUILDS.get() + 1;
+        BUILDS.set(id);
+        Self(id)
+    }
+}
+
+impl BuildHasher for Counted {
+    type Hasher = Constant;
+
+    fn build_hasher(&self) -> Self::Hasher {
+        Constant
+    }
+}
+
+struct Explicit(u64);
+
+impl BuildHasher for Explicit {
+    type Hasher = DefaultHasher;
+
+    fn build_hasher(&self) -> Self::Hasher {
+        let mut hasher = DefaultHasher::new();
+        hasher.write_u64(self.0);
+        hasher
+    }
+}
+
+fn builder_lifetime<B: Backend<u64>>() {
+    let domain = allocator();
+    let Ok(mut map) =
+        HashMap::<u64, u64, _, _, B>::try_from_iter_with_hasher_in([(1, 1)], Explicit(7), &domain)
+    else {
+        panic!("explicit map")
+    };
+    let Ok(mut set) =
+        HashSet::<u64, _, _, B>::try_from_iter_with_hasher_in([1], Explicit(8), &domain)
+    else {
+        panic!("explicit set")
+    };
+    map.try_extend(&mut [(1, 2)].into_iter()).expect("replace");
+    set.try_extend(&mut [2].into_iter()).expect("append");
+    #[cfg(feature = "panic-api")]
+    {
+        map.extend([(1, 2)]);
+        set.extend([2]);
+    }
+    assert_eq!(map.get(&1), Some(&2));
+    assert!(set.contains(&2));
+    assert_eq!(map.hasher().0, 7);
+    assert_eq!(set.hasher().0, 8);
+}
+
+fn recover_collisions<B: Backend<u64>>() {
+    let mut probe = HashMap::<u64, u64, _, _, B>::with_hasher_in(Explicit(0), allocator());
+    probe.try_insert(0, 0).expect("first block");
+    let count = 2 * (probe.capacity() as u64 + 1);
+    drop(probe);
+    let pairs: Vec<_> = (0..count).map(|i| (i / 2, i)).collect();
+    let keys: Vec<_> = pairs.iter().map(|&(k, _)| k).collect();
+
+    macro_rules! sweep {
+        ($ty:ty, $items:expr, $verify:expr) => {{
+            let run = |request| {
+                let domain = allocator();
+                let alloc = FaultInjectingAllocator::new(&domain, NonZeroUsize::new(request));
+                let before = BUILDS.get();
+                let read = Cell::new(0_usize);
+                let source = $items.iter().copied().inspect(|_| read.set(read.get() + 1));
+                let result = <$ty>::try_from_iter_in(source, &alloc);
+                assert_eq!(result.is_err(), request != 0);
+                let table = match result {
+                    Ok(table) => table,
+                    Err(error) => {
+                        let parts = error.into_parts();
+                        let failed = read.get() - 1;
+                        assert_eq!(parts.failed, $items[failed]);
+                        assert_eq!(parts.partial.hasher().0, before + 1);
+                        let mut table = parts.partial;
+                        assert_eq!(table.len(), failed.div_ceil(2));
+                        let mut pending = once(parts.failed).chain(parts.remaining);
+                        table
+                            .try_extend(&mut pending)
+                            .expect("resume existing table");
+                        table
+                    }
+                };
+                assert_eq!(read.get(), $items.len());
+                assert_eq!(BUILDS.get(), before + 1);
+                assert_eq!(table.hasher().0, before + 1);
+                assert_eq!(table.len(), count as usize / 2);
+                for i in 0..count / 2 {
+                    ($verify)(&table, i);
+                }
+                drop(table);
+                assert_eq!(domain.inspect_stats().live_blocks(), Some(0));
+                alloc.requests_seen()
+            };
+            let total = run(0);
+            assert!(total >= 3);
+            for fail in 1..=total {
+                run(fail);
+            }
+        }};
+    }
+    sweep!(
+        HashMap<u64, u64, _, Counted, B>,
+        pairs,
+        |map: &HashMap<u64, u64, _, Counted, B>, i| assert_eq!(map.get(&i), Some(&(i * 2 + 1)))
+    );
+    sweep!(
+        HashSet<u64, _, Counted, B>,
+        keys,
+        |set: &HashSet<u64, _, Counted, B>, i| assert!(set.contains(&i))
+    );
+}
+
+#[test]
+fn iterator_construction_reuses_the_selected_builder_even_after_rehash_failure() {
+    builder_lifetime::<Swiss>();
+    recover_collisions::<Swiss>();
+    #[cfg(feature = "tpht-chained")]
+    {
+        builder_lifetime::<TphtChained>();
+        recover_collisions::<TphtChained>();
+    }
 }

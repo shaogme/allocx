@@ -407,3 +407,46 @@ fn aligned_zst_and_payload_lifetimes() {
     #[cfg(feature = "tpht-chained")]
     aligned::<TphtChained>();
 }
+
+#[test]
+fn streaming_panic_keeps_the_prefix_and_does_not_poll_for_another_item() {
+    let a = model();
+    let switch = Cell::new(None);
+    let key = |id, name| Key {
+        id,
+        name,
+        panic: &switch,
+    };
+    for stage in ["hash", "eq"] {
+        let mut map = HashMap::<_, _, _, Builder>::with_hasher_in(Builder::default(), &a);
+        let mut input = [
+            (key(7, "first"), 1),
+            (key(7, "second"), 2),
+            (key(8, "tail"), 3),
+        ]
+        .into_iter()
+        .inspect(|(k, _)| {
+            if k.name == "second" {
+                switch.set(Some(stage))
+            }
+        });
+        assert!(catch_unwind(AssertUnwindSafe(|| map.try_extend(&mut input))).is_err());
+        switch.set(None);
+        assert_eq!(map.get(&7), Some(&1));
+        assert_eq!(input.next().expect("tail").0.name, "tail");
+    }
+
+    let panic = Cell::new(true);
+    let mut map = HashMap::<u64, _, _, Builder>::with_hasher_in(Builder::default(), &a);
+    let mut input = [
+        (1, PanicDrop(&panic)),
+        (1, PanicDrop(&panic)),
+        (2, PanicDrop(&panic)),
+    ]
+    .into_iter();
+    assert!(catch_unwind(AssertUnwindSafe(|| map.try_extend(&mut input))).is_err());
+    assert!(map.contains_key(&1));
+    assert_eq!(input.next().expect("tail").0, 2);
+    drop(map);
+    assert_eq!(a.inspect_stats().live_blocks(), Some(0));
+}
