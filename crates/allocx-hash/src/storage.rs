@@ -20,6 +20,16 @@ use crate::backend::{Diagnostics, Probe};
 #[cfg(feature = "tpht-chained")]
 use crate::tpht::Chains;
 
+/// Two requests in a mutable batch resolved to the same live entry.
+/// Both fields are zero-based input positions, never storage indices.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DuplicateHit {
+    /// Position of the original request.
+    pub first: usize,
+    /// Earliest position repeating a hit.
+    pub second: usize,
+}
+
 struct Plan {
     geometry: Geometry,
     values: usize,
@@ -364,14 +374,18 @@ impl<K, V> Raw<K, V> {
         }
     }
 
-    fn pair(&self, i: usize) -> (&K, &V) {
+    fn check_live(&self, i: usize) {
         assert!(i < self.geometry.slots() && self.live(i));
+    }
+
+    fn pair(&self, i: usize) -> (&K, &V) {
+        self.check_live(i);
         // SAFETY: Only published tables use pair; occupancy tracks initialization.
         unsafe { (&*self.keys.as_ptr().add(i), &*self.values.as_ptr().add(i)) }
     }
 
     fn pair_mut(&mut self, i: usize) -> (&K, &mut V) {
-        assert!(i < self.geometry.slots() && self.live(i));
+        self.check_live(i);
         // SAFETY: Published live slot, exclusive access, disjoint K and V.
         unsafe {
             (
@@ -479,6 +493,28 @@ impl<K, V, A: Release, B: Backend<K>> Table<K, V, A, B> {
 
     pub(crate) fn pair_mut(&mut self, index: usize) -> (&K, &mut V) {
         self.raw.pair_mut(index)
+    }
+
+    pub(crate) fn disjoint_values_mut<const N: usize>(
+        &mut self,
+        slots: [Option<usize>; N],
+    ) -> Result<[Option<&mut V>; N], DuplicateHit> {
+        for (second, &slot) in slots.iter().enumerate() {
+            if let Some(i) = slot {
+                self.raw.check_live(i);
+                if let Some(first) = slots[..second].iter().position(|&prev| prev == slot) {
+                    return Err(DuplicateHit { first, second });
+                }
+            }
+        }
+
+        // SAFETY: All hits are in bounds, initialized and pairwise distinct by
+        // physical slot, independent of user equality or hashing. ZST slots may
+        // share an aligned address but no bytes. The exclusive table borrow
+        // keeps storage fixed; only these individual values are projected from
+        // one base pointer, with no subsequent callback or whole-pool reborrow.
+        let values = self.raw.values.as_ptr();
+        Ok(slots.map(|slot| slot.map(|i| unsafe { &mut *values.add(i) })))
     }
 
     pub(crate) fn find(&self, hash: u64, mut eq: impl FnMut(&K) -> bool) -> Search {

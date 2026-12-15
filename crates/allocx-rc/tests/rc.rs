@@ -1,14 +1,14 @@
 use core::ptr::{self, NonNull};
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc as StdRc,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use allocx_core::{AllocError, AllocRequest, Allocate, Release, ReserveError};
-use allocx_rc::{Rc, Weak};
+use allocx_core::{AllocError, AllocRequest, Allocate, Release, ReserveError, TryClone};
+use allocx_rc::{CyclicError, MakeMutError, Rc, Weak};
 use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
 
 struct CountingAllocator<'a> {
@@ -287,6 +287,300 @@ fn panic_api_clones_and_upgrades_without_cloning_the_payload() {
     drop(weak_clone);
     drop(weak);
     drop(clone);
+    drop(owner);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+#[test]
+fn cyclic_errors_recover_only_uncommitted_inputs_and_never_revive_weak_handles() {
+    let exhausted = make_allocator(1024, 0);
+    let allocator = make_allocator(1024, 2);
+    let called = Cell::new(false);
+    let attempt = Rc::try_new_cyclic_in(
+        |_| {
+            called.set(true);
+            Ok::<_, ()>(17)
+        },
+        &exhausted,
+    );
+    let Err(CyclicError::Allocate(error)) = attempt else {
+        panic!("reserve must fail");
+    };
+    let parts = error.into_parts();
+    assert_eq!(
+        parts.error,
+        ReserveError::Alloc(AllocError::metadata_exhausted())
+    );
+    assert!(ptr::eq(parts.allocator, &exhausted));
+    assert!(!called.get());
+    let owner = Rc::try_new_cyclic_in(parts.value, &allocator).expect("retry initializer");
+    assert!(called.get());
+    assert_eq!(*owner, 17);
+    drop(owner);
+
+    let result = Rc::<PanicsOnDrop, _>::try_new_cyclic_in(
+        |ticket| Err(ticket.try_clone().expect("escape in error")),
+        &allocator,
+    );
+    let Err(CyclicError::Init(weak)) = result else {
+        panic!("initializer should have failed");
+    };
+    assert_eq!((weak.strong_count(), weak.weak_count()), (0, 1));
+    assert!(matches!(weak.try_upgrade(), Ok(None)));
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(1));
+    drop(weak);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+
+    let mut escaped = None;
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        let _ = Rc::<PanicsOnDrop, _>::try_new_cyclic_in::<_, ()>(
+            |ticket| {
+                escaped = Some(ticket.try_clone().expect("escape before panic"));
+                panic!("initializer");
+            },
+            &allocator,
+        );
+    }));
+    assert!(panic.is_err());
+    let weak = escaped.expect("escaped");
+    assert_eq!((weak.strong_count(), weak.weak_count()), (0, 1));
+    assert!(matches!(weak.try_upgrade(), Ok(None)));
+    drop(weak);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+#[test]
+fn cyclic_self_reference_stays_on_the_original_block_after_a_move() {
+    #[repr(align(256))]
+    struct Node<'a> {
+        parent: Weak<Self, &'a ModelAllocator>,
+        value: usize,
+    }
+    impl TryClone for Node<'_> {
+        type Error = ();
+
+        fn try_clone(&self) -> Result<Self, Self::Error> {
+            Err(())
+        }
+    }
+
+    let allocator = make_allocator(4096, 2);
+    let mut owner = Rc::try_new_cyclic_in(
+        |ticket| {
+            assert_eq!((ticket.strong_count(), ticket.weak_count()), (0, 1));
+            assert!(matches!(ticket.try_upgrade(), Ok(None)));
+            Ok::<_, allocx_core::RefCountError>(Node {
+                parent: ticket.try_clone()?,
+                value: 7,
+            })
+        },
+        &allocator,
+    )
+    .expect("initialize");
+    assert_eq!((Rc::strong_count(&owner), Rc::weak_count(&owner)), (1, 1));
+    assert_eq!(
+        owner
+            .parent
+            .try_upgrade()
+            .expect("count")
+            .expect("live")
+            .value,
+        7
+    );
+    Rc::try_make_mut(&mut owner)
+        .expect("move rather than copy")
+        .value = 9;
+    assert_eq!(owner.value, 9);
+    assert!(matches!(owner.parent.try_upgrade(), Ok(None)));
+    assert_eq!(Rc::weak_count(&owner), 0);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(2));
+    drop(owner);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+#[derive(Debug, PartialEq)]
+struct Value(Option<u8>);
+
+impl TryClone for Value {
+    type Error = u8;
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        fn copy(n: u8) -> Value {
+            assert_ne!(n, 0, "clone panic");
+            Value(Some(n))
+        }
+        self.0.ok_or(13).map(copy)
+    }
+}
+
+#[test]
+fn cow_separates_domains_and_cleans_up_unpublished_copies_on_error_or_panic() {
+    let source = make_allocator(1024, 1);
+    let target = make_allocator(1024, 1);
+    for n in [None, Some(0), Some(1)] {
+        let mut owner = Rc::try_new_in(Value(n), &source).unwrap_or_else(|_| panic!("construct"));
+        // Only one record: a unique owner must not try to reserve another block.
+        Rc::try_make_mut(&mut owner).expect("in place");
+        let peer = owner.try_clone().expect("keep old owner");
+        let weak = owner.try_downgrade().expect("observer");
+        assert_eq!(
+            Rc::try_make_mut(&mut owner),
+            Err(MakeMutError::Reserve(ReserveError::Alloc(
+                AllocError::metadata_exhausted()
+            )))
+        );
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            Rc::try_make_mut_in(&mut owner, &target).map(|value| value.0 = Some(88))
+        }));
+        match n {
+            None => assert_eq!(result.expect("error"), Err(MakeMutError::Payload(13))),
+            Some(0) => assert!(result.is_err()),
+            Some(_) => assert_eq!(result.expect("copy"), Ok(())),
+        }
+        if n == Some(1) {
+            assert_eq!(owner.0, Some(88));
+            assert_eq!(target.inspect_stats().live_blocks(), Some(1));
+        } else {
+            assert!(ptr::eq(owner.get(), peer.get()));
+            assert_eq!(target.inspect_stats().live_blocks(), Some(0));
+        }
+        assert_eq!(peer.0, n);
+        assert_eq!(weak.try_upgrade().expect("count").expect("live").0, n);
+        drop((owner, peer, weak));
+        assert_eq!(source.inspect_stats().live_blocks(), Some(0));
+        assert_eq!(target.inspect_stats().live_blocks(), Some(0));
+    }
+}
+
+// A callback may reenter the original control block while a target is reserved.
+struct Reentrant {
+    inner: StdRc<ModelAllocator>,
+    before: Option<Box<dyn Fn()>>,
+    panic_on_drop: bool,
+}
+
+impl Clone for Reentrant {
+    fn clone(&self) -> Self {
+        panic!("unique owners must not clone the handle")
+    }
+}
+
+impl Drop for Reentrant {
+    fn drop(&mut self) {
+        assert!(!self.panic_on_drop, "original allocator dropped");
+    }
+}
+
+// SAFETY: The callback runs before requesting any storage. Successful requests
+// are forwarded unchanged to the model, which owns the allocation domain.
+unsafe impl Allocate for Reentrant {
+    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        if let Some(callback) = &self.before {
+            callback();
+        }
+        self.inner.try_allocate(request)
+    }
+}
+
+// SAFETY: The original exact layout and pointer go to the same model domain.
+unsafe impl Release for Reentrant {
+    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+        // SAFETY: The caller guarantees unique access to the exact live block.
+        unsafe { self.inner.release(ptr, request) };
+    }
+}
+
+#[test]
+fn cow_rechecks_after_a_reentrant_allocator_upgrades_the_old_weak() {
+    let inner = StdRc::new(make_allocator(1024, 2));
+    let source = Reentrant {
+        inner: inner.clone(),
+        before: None,
+        panic_on_drop: false,
+    };
+    let mut owner = Rc::try_new_in(Value(Some(2)), source).unwrap_or_else(|_| panic!("construct"));
+    Rc::try_make_mut(&mut owner).expect("does not clone allocator");
+    let weak = owner.try_downgrade().expect("downgrade");
+    let competing = StdRc::new(RefCell::new(None));
+    let captured = competing.clone();
+    let target = Reentrant {
+        inner: inner.clone(),
+        before: Some(Box::new(move || {
+            *captured.borrow_mut() = weak.try_upgrade().expect("upgrade");
+        })),
+        panic_on_drop: false,
+    };
+    Rc::try_make_mut_in(&mut owner, target)
+        .expect("copy after reentry")
+        .0 = Some(9);
+    let peer = competing.borrow_mut().take().expect("reentrant owner");
+    assert_eq!((peer.0, owner.0), (Some(2), Some(9)));
+    drop((peer, owner));
+    assert_eq!(inner.inspect_stats().live_blocks(), Some(0));
+}
+
+#[test]
+fn cow_installs_the_new_owner_before_an_old_allocator_can_panic() {
+    let inner = StdRc::new(make_allocator(1024, 2));
+    let source = Reentrant {
+        inner: inner.clone(),
+        before: None,
+        panic_on_drop: true,
+    };
+    let mut owner = Rc::try_new_in(Value(None), source).unwrap_or_else(|_| panic!("construct"));
+    let weak = RefCell::new(Some(owner.try_downgrade().expect("downgrade")));
+    let target = Reentrant {
+        inner: inner.clone(),
+        before: Some(Box::new(move || drop(weak.take()))),
+        panic_on_drop: false,
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let _ = Rc::try_make_mut_in(&mut owner, target);
+    }));
+    assert!(result.is_err());
+    assert_eq!(owner.0, None);
+    assert_eq!(Rc::strong_count(&owner), 1);
+    assert_eq!(inner.inspect_stats().live_blocks(), Some(1));
+    drop(owner);
+    assert_eq!(inner.inspect_stats().live_blocks(), Some(0));
+}
+
+#[test]
+fn cow_copy_commits_before_the_original_payload_panics_while_dropping() {
+    struct Payload<'a> {
+        peer: RefCell<Option<Rc<Self, &'a ModelAllocator>>>,
+        original: bool,
+    }
+    impl TryClone for Payload<'_> {
+        type Error = ();
+        fn try_clone(&self) -> Result<Self, Self::Error> {
+            drop(self.peer.take());
+            Ok(Self {
+                peer: RefCell::new(None),
+                original: false,
+            })
+        }
+    }
+    impl Drop for Payload<'_> {
+        fn drop(&mut self) {
+            assert!(!self.original, "original payload dropped");
+        }
+    }
+    let allocator = make_allocator(1024, 2);
+    let mut owner = Rc::try_new_in(
+        Payload {
+            peer: RefCell::new(None),
+            original: true,
+        },
+        &allocator,
+    )
+    .unwrap_or_else(|_| panic!("construct"));
+    *owner.peer.borrow_mut() = Some(owner.try_clone().expect("retain"));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let _ = Rc::try_make_mut(&mut owner);
+    }));
+    assert!(result.is_err());
+    assert!(!owner.original);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(1));
     drop(owner);
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
 }

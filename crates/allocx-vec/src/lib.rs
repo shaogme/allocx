@@ -5,14 +5,16 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod range;
+
 use core::{
     borrow::{Borrow, BorrowMut},
     convert::Infallible,
     hash::{Hash, Hasher},
     iter::FusedIterator,
     mem::{ManuallyDrop, forget, size_of},
-    ops::{Deref, DerefMut},
-    ptr::{NonNull, copy, copy_nonoverlapping, read},
+    ops::{Deref, DerefMut, Range},
+    ptr::{NonNull, copy, copy_nonoverlapping, read, swap_nonoverlapping},
     slice,
 };
 
@@ -35,6 +37,21 @@ use serde::{
     de::{DeserializeSeed, Error as DeError, SeqAccess, Visitor},
     ser::SerializeSeq,
 };
+
+pub use range::{Drain, RangeError, SpliceError};
+
+/// The capacity preference for one call to [`Vec::try_reserve_with`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Growth {
+    /// Use the normal geometric preference (currently doubling).
+    #[default]
+    Default,
+    /// Request only the required capacity. Frequent small growth may copy quadratically.
+    Exact,
+    /// Prefer the current capacity plus half of it, rounded up.
+    ThreeHalves,
+}
 
 /// An owning, double-ended iterator that releases its backing block on drop.
 pub struct IntoIter<T, A: Release> {
@@ -243,39 +260,41 @@ impl<T, A: Release> Vec<T, A> {
 
     /// Reserves enough space for `additional` elements using geometric growth.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        let required = self
-            .len
-            .checked_add(additional)
-            .ok_or(ReserveError::CapacityOverflow)?;
-        if required <= self.capacity() {
-            return Ok(());
-        }
-        if size_of::<T>() == 0 {
-            return Ok(());
-        }
-        let maximum = isize::MAX as usize / size_of::<T>();
-        if required > maximum {
-            return Err(ReserveError::CapacityOverflow);
-        }
-        let doubled = self.capacity().checked_mul(2).unwrap_or(maximum);
-        let candidate = doubled.max(4).min(maximum).max(required);
-        self.resize_storage(candidate)
+        self.try_reserve_with(additional, Growth::Default)
     }
 
     /// Reserves exactly the minimum additional capacity required by the request.
     pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), ReserveError> {
+        self.try_reserve_with(additional, Growth::Exact)
+    }
+
+    /// Reserves space using a preference that applies only to this request.
+    ///
+    /// Geometric preferences start at four elements, subject to layout limits.
+    /// A failed request is final: no fallback allocation or change in capacity.
+    pub fn try_reserve_with(
+        &mut self,
+        additional: usize,
+        growth: Growth,
+    ) -> Result<(), ReserveError> {
         let required = self
             .len
             .checked_add(additional)
             .ok_or(ReserveError::CapacityOverflow)?;
-        if required <= self.capacity() || size_of::<T>() == 0 {
+        let capacity = self.capacity();
+        if required <= capacity || size_of::<T>() == 0 {
             return Ok(());
         }
         let maximum = isize::MAX as usize / size_of::<T>();
         if required > maximum {
             return Err(ReserveError::CapacityOverflow);
         }
-        self.resize_storage(required)
+        let preferred = match growth {
+            Growth::Exact => return self.resize_storage(required),
+            Growth::Default => capacity.saturating_mul(2),
+            Growth::ThreeHalves => capacity.saturating_add(capacity.div_ceil(2)),
+        };
+        self.resize_storage(preferred.max(4).min(maximum).max(required))
     }
 
     fn resize_storage(&mut self, capacity: usize) -> Result<(), ReserveError> {
@@ -470,6 +489,86 @@ impl<T, A: Release> Vec<T, A> {
         };
         self.len -= 1;
         Some(value)
+    }
+
+    /// Removes a half-open range without allocation, returning its values in order.
+    ///
+    /// Invalid bounds leave the vector unchanged. For a nonempty interior range,
+    /// rotation takes linear time in the suffix starting at `range.start`. The
+    /// survivors are contiguous before the drain escapes, even if it is forgotten
+    /// or a destructor unwinds while dropping it.
+    pub fn try_drain(&mut self, range: Range<usize>) -> Result<Drain<'_, T, A>, RangeError> {
+        let old_len = self.len;
+        let removed = RangeError::checked_len(&range, old_len)?;
+        if removed != 0 && range.end != old_len && size_of::<T>() != 0 {
+            // The checked end guarantees removed <= the suffix length.
+            self.as_mut_slice()[range.start..].rotate_left(removed);
+        }
+        self.len -= removed;
+        // SAFETY: Rotation placed all removed elements in order after the new
+        // prefix. An empty range, suffix or ZST needs no physical movement.
+        Ok(unsafe { Drain::from_tail(&mut self.buffer, self.len, old_len) })
+    }
+
+    /// Drains a half-open range, panicking on invalid bounds.
+    #[cfg(feature = "panic-api")]
+    pub fn drain(&mut self, range: Range<usize>) -> Drain<'_, T, A> {
+        match self.try_drain(range) {
+            Ok(drain) => drain,
+            Err(_) => panic!("allocx: Vec::drain invalid bounds"),
+        }
+    }
+
+    /// Immediately exchanges a half-open range with the entire contents of `exchange`.
+    ///
+    /// On success, `exchange` contains the removed values in their original order.
+    /// Only the growing side may allocate; on error both vectors are unchanged.
+    /// Elements move between domains, but each buffer stays with its own allocator.
+    pub fn try_splice<B: Release>(
+        &mut self,
+        range: Range<usize>,
+        exchange: &mut Vec<T, B>,
+    ) -> Result<(), SpliceError> {
+        let removed = RangeError::checked_len(&range, self.len).map_err(SpliceError::Range)?;
+        let added = exchange.len;
+        let new_len = (self.len - removed)
+            .checked_add(added)
+            .ok_or(SpliceError::Reserve(ReserveError::CapacityOverflow))?;
+        if added > removed {
+            self.try_reserve(added - removed)
+                .map_err(SpliceError::Reserve)?;
+        } else if removed > added {
+            exchange
+                .try_reserve(removed - added)
+                .map_err(SpliceError::ExchangeReserve)?;
+        }
+
+        if size_of::<T>() != 0 {
+            let tail = self.len - range.end;
+            let start = range.start;
+            let end = new_len - tail;
+            let dst = self.buffer.as_mut_ptr();
+            let src = exchange.buffer.as_mut_ptr();
+            // SAFETY: Both bases were obtained after the sole possible resize.
+            // The checked range and capacities cover [start, range.end), [start,
+            // end), both tail placements and both exchange lengths. Independent
+            // live buffers cannot alias. Only a tail shift may overlap itself.
+            // Stale copies are retired by the two length stores; no user code,
+            // allocator operation or fallible step runs during the transfer.
+            unsafe {
+                swap_nonoverlapping(dst.add(start), src, removed.min(added));
+                if added > removed {
+                    copy(dst.add(range.end), dst.add(end), tail);
+                    copy_nonoverlapping(src.add(removed), dst.add(range.end), added - removed);
+                } else if removed > added {
+                    copy_nonoverlapping(dst.add(end), src.add(added), removed - added);
+                    copy(dst.add(range.end), dst.add(end), tail);
+                }
+            }
+        }
+        self.len = new_len;
+        exchange.len = removed;
+        Ok(())
     }
 
     /// Drops elements from the end until `len` remains.

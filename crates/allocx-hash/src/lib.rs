@@ -60,6 +60,7 @@ pub use self::{
         HashSet, SetExtractIf, SetInsertError, SetInsertOutcome, SetIntoIter, SetIter,
         SetTryFromIterError,
     },
+    storage::DuplicateHit,
 };
 
 #[cfg(feature = "diagnostics")]

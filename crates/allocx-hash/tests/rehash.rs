@@ -190,6 +190,44 @@ fn unwind_at_every_source<B: Backend<u64>>() {
     assert_eq!(model.inspect_stats().live_blocks(), Some(0));
 }
 
+fn batch_unwind<B: Backend<u64>>() {
+    let model = model();
+    let control = Control::default();
+    let mut m = HashMap::<_, _, _, _, B>::with_hasher_in(Builder(&control), &model);
+    m.try_insert(1, 41).expect("put");
+    let mut s = HashSet::<_, _, _, B>::with_hasher_in(Builder(&control), &model);
+    s.try_insert(1).expect("put");
+    control.stage.set("build");
+    control.position.set(1);
+    assert_eq!(m.get_many::<u64, 0>([]), []);
+    assert_eq!(m.try_get_disjoint_mut::<u64, 0>([]), Ok([]));
+    assert_eq!(s.get_many::<u64, 0>([]), []);
+    assert_eq!(s.contains_many::<u64, 0>([]), []);
+    assert_eq!(control.called.get(), 0);
+
+    // Even a conflict at index 1 does not skip later user callbacks.
+    for position in 1..=3 {
+        control.stage.set("write");
+        control.position.set(position);
+        control.called.set(0);
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            let _ = m.try_get_disjoint_mut([&1, &1, &3]);
+        }));
+        control.stage.set("");
+        assert!(panic.is_err());
+        assert_eq!(control.called.get(), position);
+        assert_eq!(m.get(&1), Some(&41));
+        assert_eq!(m.len(), 1);
+    }
+}
+
+#[test]
+fn batch_hash_panic_precedes_any_value_borrow() {
+    batch_unwind::<Swiss>();
+    #[cfg(feature = "tpht-chained")]
+    batch_unwind::<TphtChained>();
+}
+
 #[test]
 fn hasher_unwind_does_not_transfer_payloads() {
     unwind_at_every_source::<Swiss>();

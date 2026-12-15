@@ -232,6 +232,17 @@ impl<K, V, A: Release> Drop for PartialNodeGuard<'_, K, V, A> {
 pub(crate) struct TreeStorage;
 
 impl TreeStorage {
+    // The raw unwind path follows only owning child edges. Reserved and
+    // evacuated nodes have valid headers and edges, but no live payloads.
+    pub(crate) fn release_shells<K, V, A: Release>(allocator: &A, root: NodePtr<K, V>) {
+        let mut guard = TreeDropGuard::new(allocator);
+        if !guard.push(root) {
+            // SAFETY: Even if the derived frame bound were invalid the
+            // detached root belongs to this domain; leak descendants.
+            unsafe { root.release(allocator) };
+        }
+    }
+
     pub(crate) fn clone_subtree<K, V, A: Release>(
         allocator: &A,
         source: NodePtr<K, V>,

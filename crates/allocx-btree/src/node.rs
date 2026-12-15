@@ -399,6 +399,13 @@ impl<'a, K, V, A: Release> ReservedNode<'a, K, V, A> {
         self.node
     }
 
+    pub(crate) fn bytes(kind: NodeKind) -> usize {
+        match kind {
+            NodeKind::Leaf => Layout::new::<Leaf<K, V>>().size(),
+            NodeKind::Internal => Layout::new::<Internal<K, V>>().size(),
+        }
+    }
+
     fn request_for<T>() -> Result<AllocRequest, ReserveError> {
         let layout = Layout::new::<T>();
         AllocRequest::try_new(layout).map_err(|_| ReserveError::CapacityOverflow)

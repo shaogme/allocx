@@ -210,6 +210,55 @@ struct AlignedLargeStorage([MaybeUninit<u8>; 4096]);
 static mut LARGE_STORAGE: AlignedLargeStorage =
     AlignedLargeStorage([const { MaybeUninit::uninit() }; 4096]);
 
+fn linked_algorithms<A: Release>(a: &A) -> bool {
+    use allocx::core::ViaClone;
+
+    let mut data = [Some((1_u32, 2)), Some((3, 4))];
+    let Ok(mut index) = BTreeMap::try_from_sorted_slots_in(&mut data, a) else {
+        return false;
+    };
+    let Ok(mut right) = index.try_split_off_in(&2, a) else {
+        return false;
+    };
+    let mut keys = [Some(1_u32), Some(3)];
+    let Ok(mut set) = BPlusTreeSet::try_from_sorted_slots_in(&mut keys, a) else {
+        return false;
+    };
+    let Ok(mut rest) = set.try_split_off_in(&2, a) else {
+        return false;
+    };
+    if index.try_append(&mut right).is_err() || set.try_append(&mut rest).is_err() {
+        return false;
+    }
+    let mut text = String::new_in(a);
+    let mut list = LinkedList::new_in(a);
+    let mut batch = Vec::new_in(a);
+    let mut values = Vec::new_in(a);
+    if text.try_write_fmt(format_args!("{}", index.len())).is_err()
+        || text.as_str() != "2"
+        || list.cursor_front_mut().try_insert(set.len()).is_err()
+        || batch.try_push(5_u32).is_err()
+        || values.try_push(4_u32).is_err()
+        || values.try_drain(0..1).is_err()
+    {
+        return false;
+    }
+    let mut heap = BinaryHeap::from_vec(values);
+    let mut lookup = HashMap::<u32, u8, _, _, Swiss>::with_hasher_in(
+        BuildHasherDefault::<FixtureHash>::default(),
+        a,
+    );
+    let Ok(mut owner) = Arc::try_new_cyclic_in(|_| Ok::<_, ()>(ViaClone::new(7_u32)), a) else {
+        return false;
+    };
+    heap.try_append_batch(&mut batch, &mut [0]).is_ok()
+        && heap.pop() == Some(5)
+        && lookup.try_insert(1, 2).is_ok()
+        && lookup.get_many([&1, &0]) == [Some(&2), None]
+        && lookup.try_get_disjoint_mut([&1, &0]).is_ok()
+        && Arc::try_make_mut_in(&mut owner, a).is_ok()
+}
+
 fn linked_accounting() -> bool {
     let limits = QuotaLimits::new(1024, 8);
     let marks = Watermarks::new(QuotaLimits::new(128, 1), QuotaLimits::new(256, 2));
@@ -745,6 +794,9 @@ pub extern "C" fn main() -> i32 {
     }
     drop(values);
     drop(arena);
+    if !linked_algorithms(&CACHE_UPSTREAM) {
+        return -107;
+    }
     0
 }
 

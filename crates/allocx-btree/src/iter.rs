@@ -11,9 +11,12 @@ use core::{
     ops::{Bound, RangeBounds},
 };
 
+use allocx_core::Release;
+
 use crate::{
     map::RangeError,
     node::{MAX_HEIGHT, MAX_KEYS, NodePtr},
+    ops::TreeStorage,
 };
 
 struct EntryPointer<K, V> {
@@ -242,6 +245,45 @@ impl<K, V> Cursor<K, V> {
             }
         }
         false
+    }
+}
+
+// A detached tree has no public iterators. Its raw forward cursor can
+// therefore move each initialized pair once without balancing or comparing.
+// Traversal uses headers and owning edges only, never consumed key bytes.
+pub(crate) struct Evacuation<'a, K, V, A: Release> {
+    allocator: &'a A,
+    root: Option<NodePtr<K, V>>,
+    cursor: Cursor<K, V>,
+    remaining: usize,
+}
+
+impl<'a, K, V, A: Release> Evacuation<'a, K, V, A> {
+    pub(crate) fn detach(allocator: &'a A, root: &mut Option<NodePtr<K, V>>, len: usize) -> Self {
+        let root = root.take();
+        Self {
+            allocator,
+            root,
+            cursor: Cursor::edge::<false>(root),
+            remaining: len,
+        }
+    }
+
+    pub(crate) fn take(&mut self) -> Option<(K, V)> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        let slot = self.cursor.nth::<false>(0)?;
+        Some((
+            slot.node.take_key(slot.index),
+            slot.node.take_value(slot.index),
+        ))
+    }
+}
+
+impl<K, V, A: Release> Drop for Evacuation<'_, K, V, A> {
+    fn drop(&mut self) {
+        if let Some(root) = self.root.take() {
+            TreeStorage::release_shells(self.allocator, root);
+        }
     }
 }
 

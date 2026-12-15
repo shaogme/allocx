@@ -151,12 +151,32 @@ impl<K, A: Release, S: BuildHasher, B: Backend<K>> HashSet<K, A, S, B> {
         self.map.get_key_value(key).map(|(k, _)| k)
     }
 
+    /// Borrows the original stored keys in request order, including repeats.
+    ///
+    /// Misses yield `None`. No table allocation; O(N) stack. An empty batch
+    /// hashes nothing.
+    pub fn get_many<Q: Hash + Eq + ?Sized, const N: usize>(&self, keys: [&Q; N]) -> [Option<&K>; N]
+    where
+        K: Borrow<Q>,
+    {
+        keys.map(|key| self.get(key))
+    }
+
     /// Tests for a matching key.
     pub fn contains<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> bool
     where
         K: Borrow<Q>,
     {
         self.map.contains_key(key)
+    }
+
+    /// Tests membership in request order, including repeats, without allocating.
+    /// Uses O(N) stack. An empty batch hashes nothing.
+    pub fn contains_many<Q: Hash + Eq + ?Sized, const N: usize>(&self, keys: [&Q; N]) -> [bool; N]
+    where
+        K: Borrow<Q>,
+    {
+        keys.map(|key| self.contains(key))
     }
 
     /// Removes the stored key and returns it, if present.

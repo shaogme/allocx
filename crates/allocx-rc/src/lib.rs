@@ -9,8 +9,9 @@ extern crate std;
 use core::{
     alloc::Layout,
     cell::Cell,
+    fmt,
     marker::PhantomData,
-    mem::{ManuallyDrop, MaybeUninit},
+    mem::{self, ManuallyDrop, MaybeUninit},
     ops::Deref,
     ptr::{self, NonNull},
 };
@@ -25,6 +26,33 @@ pub use allocx_core::{
 #[cfg(test)]
 use std::assert_eq;
 
+/// A weak self-reference could not be constructed.
+pub enum CyclicError<F, A, E> {
+    /// Allocation failed before invoking the initializer. Both inputs are recoverable.
+    Allocate(SharedAllocError<F, A>),
+    /// The initializer returned an error. Any escaped weak handles keep the block alive.
+    Init(E),
+}
+
+// Initializers are normally closures, so do not require them to implement Debug.
+impl<F, A, E: fmt::Debug> fmt::Debug for CyclicError<F, A, E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Allocate(error) => f.debug_tuple("Allocate").field(&error.error()).finish(),
+            Self::Init(error) => f.debug_tuple("Init").field(error).finish(),
+        }
+    }
+}
+
+/// Failure before a copy-on-write operation could replace the current owner.
+#[derive(Debug, Eq, PartialEq)]
+pub enum MakeMutError<E> {
+    /// Reserving a new control block failed.
+    Reserve(ReserveError),
+    /// A shared payload could not be copied.
+    Payload(E),
+}
+
 struct ControlBlock<T, A> {
     strong: Cell<usize>,
     weak: Cell<usize>,
@@ -34,12 +62,52 @@ struct ControlBlock<T, A> {
 }
 
 /// A single-threaded shared owner allocated in an explicit allocator domain.
+///
+/// Even with a thread-safe payload and allocator, this handle cannot cross threads.
+///
+/// ```compile_fail,E0277
+/// use allocx_core::Release;
+/// use allocx_rc::Rc;
+/// fn check<A: Release + Send + Sync>() {
+///     fn require_send<H: Send>() {}
+///     require_send::<Rc<usize, A>>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use allocx_core::Release;
+/// use allocx_rc::Rc;
+/// fn check<A: Release + Send + Sync>() {
+///     fn require_sync<H: Sync>() {}
+///     require_sync::<Rc<usize, A>>();
+/// }
+/// ```
 pub struct Rc<T, A: Release> {
     pointer: NonNull<ControlBlock<T, A>>,
     marker: PhantomData<(*const (), ControlBlock<T, A>)>,
 }
 
 /// A non-owning handle that keeps an `Rc` control block alive.
+///
+/// Even with a thread-safe payload and allocator, this handle cannot cross threads.
+///
+/// ```compile_fail,E0277
+/// use allocx_core::Release;
+/// use allocx_rc::Weak;
+/// fn check<A: Release + Send + Sync>() {
+///     fn require_send<H: Send>() {}
+///     require_send::<Weak<usize, A>>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use allocx_core::Release;
+/// use allocx_rc::Weak;
+/// fn check<A: Release + Send + Sync>() {
+///     fn require_sync<H: Sync>() {}
+///     require_sync::<Weak<usize, A>>();
+/// }
+/// ```
 pub struct Weak<T, A: Release> {
     pointer: NonNull<ControlBlock<T, A>>,
     marker: PhantomData<(*const (), ControlBlock<T, A>)>,
@@ -66,6 +134,54 @@ unsafe fn weak_counter<'a, T, A>(pointer: NonNull<ControlBlock<T, A>>) -> &'a Ce
     // SAFETY: The caller guarantees the allocation is live, and the raw projection references
     // only the weak counter rather than creating a shared reference to the payload.
     unsafe { &*ptr::addr_of!((*pointer.as_ptr()).weak) }
+}
+
+// The only token entitled to initialize a payload and publish its first strong count.
+// Its ordinary Weak destructor rolls back on either initializer error or unwind.
+struct Pending<T, A: Release>(Weak<T, A>);
+
+impl<T, A: Release> Pending<T, A> {
+    fn reserve(allocator: A) -> Result<Self, (ReserveError, A)> {
+        let Ok(request) = AllocRequest::try_new(Layout::new::<ControlBlock<T, A>>()) else {
+            return Err((ReserveError::CapacityOverflow, allocator));
+        };
+        let allocation = match allocator.try_allocate(request) {
+            Ok(allocation) => allocation,
+            Err(error) => return Err((ReserveError::Alloc(error), allocator)),
+        };
+        let pointer = allocation.cast::<ControlBlock<T, A>>();
+        let control = ControlBlock {
+            strong: Cell::new(0),
+            weak: Cell::new(1),
+            request,
+            allocator: ManuallyDrop::new(allocator),
+            payload: MaybeUninit::uninit(),
+        };
+        // SAFETY: The unique block has the exact control layout. No handle has escaped yet.
+        unsafe { pointer.as_ptr().write(control) };
+        Ok(Self(Weak {
+            pointer,
+            marker: PhantomData,
+        }))
+    }
+
+    fn publish(self, value: T) -> Rc<T, A> {
+        // Convert the constructor's weak ticket into the implicit one without changing
+        // its count. Other weak handles can touch only the counters until publication.
+        let pointer = ManuallyDrop::new(self.0).pointer;
+        // SAFETY: Pending owns the uninitialized slot exclusively. Only this token can
+        // perform 0 -> 1; ordinary upgrades require a nonzero strong count.
+        unsafe {
+            ptr::addr_of_mut!((*pointer.as_ptr()).payload)
+                .cast::<T>()
+                .write(value);
+            strong_counter(pointer).set(1);
+        }
+        Rc {
+            pointer,
+            marker: PhantomData,
+        }
+    }
 }
 
 impl<T, A: Release> TryNewIn<T, A> for Rc<T, A> {
@@ -109,41 +225,102 @@ impl<T, A: Release> TryUpgrade for Weak<T, A> {
 impl<T, A: Release> Rc<T, A> {
     /// Allocates one control block and moves `value` into it.
     pub fn try_new_in(value: T, allocator: A) -> Result<Self, SharedAllocError<T, A>> {
-        let request = match AllocRequest::try_new(Layout::new::<ControlBlock<T, A>>()) {
-            Ok(request) => request,
-            Err(_) => {
-                return Err(SharedAllocError::new(
-                    ReserveError::CapacityOverflow,
-                    value,
-                    allocator,
-                ));
+        match Pending::reserve(allocator) {
+            Ok(pending) => Ok(pending.publish(value)),
+            Err((error, allocator)) => Err(SharedAllocError::new(error, value, allocator)),
+        }
+    }
+
+    /// Builds a payload that may store a weak reference to itself.
+    ///
+    /// The borrowed construction ticket counts as an explicit weak owner during
+    /// `init`. Upgrades return `Ok(None)` until successful initialization converts
+    /// it into the implicit ticket. This does not collect cycles of strong owners.
+    ///
+    /// Allocation failure returns the uncalled initializer and allocator. If `init`
+    /// fails or panics, escaped weak handles (even in the error) permanently fail to
+    /// upgrade and keep the allocator alive until the last such handle is dropped.
+    pub fn try_new_cyclic_in<F, E>(init: F, allocator: A) -> Result<Self, CyclicError<F, A, E>>
+    where
+        F: FnOnce(&Weak<T, A>) -> Result<T, E>,
+    {
+        let pending = match Pending::reserve(allocator) {
+            Ok(pending) => pending,
+            Err((error, allocator)) => {
+                return Err(CyclicError::Allocate(SharedAllocError::new(
+                    error, init, allocator,
+                )));
             }
         };
-        let allocation = match allocator.try_allocate(request) {
-            Ok(allocation) => allocation,
-            Err(error) => {
-                return Err(SharedAllocError::new(
-                    ReserveError::Alloc(error),
-                    value,
-                    allocator,
-                ));
-            }
-        };
-        let pointer = allocation.cast::<ControlBlock<T, A>>();
-        let control = ControlBlock {
-            strong: Cell::new(1),
-            weak: Cell::new(1),
-            request,
-            allocator: ManuallyDrop::new(allocator),
-            payload: MaybeUninit::new(value),
-        };
-        // SAFETY: `try_allocate` returned a unique block with this exact layout and alignment;
-        // writing the complete control block initializes its allocator, counters, and payload.
-        unsafe { pointer.as_ptr().write(control) };
-        Ok(Self {
-            pointer,
-            marker: PhantomData,
+        let value = init(&pending.0).map_err(CyclicError::Init)?;
+        Ok(pending.publish(value))
+    }
+
+    /// Makes the payload exclusive, using `allocator` only if separation is needed.
+    ///
+    /// A unique owner with no weak handles keeps its block. Otherwise this reserves
+    /// a fresh block, moving the payload if it can claim the last strong count or
+    /// calling [`TryClone::try_clone`] on the payload if still shared. Existing weak
+    /// handles (including those inside the payload) always refer to the old block.
+    ///
+    /// The supplied handle is consumed and dropped if unused or on failure.
+    /// Allocation or cloning failure leaves `this` pointing to its original block.
+    pub fn try_make_mut_in(this: &mut Self, allocator: A) -> Result<&mut T, MakeMutError<T::Error>>
+    where
+        T: TryClone,
+    {
+        Self::make_mut(this, |_| allocator)
+    }
+
+    /// Like [`Self::try_make_mut_in`], cloning the stored allocator handle only
+    /// if separation is needed.
+    pub fn try_make_mut(this: &mut Self) -> Result<&mut T, MakeMutError<T::Error>>
+    where
+        T: TryClone,
+        A: Clone,
+    {
+        Self::make_mut(this, |owner| {
+            // SAFETY: Our strong ticket keeps the allocator field initialized. Only
+            // this field is borrowed.
+            let allocator = unsafe { &*ptr::addr_of!((*owner.pointer.as_ptr()).allocator) };
+            A::clone(allocator)
         })
+    }
+
+    fn make_mut(
+        this: &mut Self,
+        allocator: impl FnOnce(&Self) -> A,
+    ) -> Result<&mut T, MakeMutError<T::Error>>
+    where
+        T: TryClone,
+    {
+        if Self::is_unique(this) {
+            drop(allocator);
+        } else {
+            let pending = Pending::reserve(allocator(this))
+                .map_err(|(error, _)| MakeMutError::Reserve(error))?;
+            // SAFETY: Recheck strong ownership *after* all allocator callbacks.
+            // On success we immediately retire this handle without running its Drop.
+            if let Some(value) = unsafe { this.take_if_last() } {
+                let old = ManuallyDrop::new(mem::replace(this, pending.publish(value)));
+                // SAFETY: The payload moved. Consume its implicit ticket exactly once,
+                // only after installing the new owner in case the old allocator panics.
+                unsafe { release_weak(old.pointer) };
+            } else {
+                let value = T::try_clone(this.get()).map_err(MakeMutError::Payload)?;
+                // The old owner can become the last one during the callback.
+                drop(mem::replace(this, pending.publish(value)));
+            }
+        }
+        // SAFETY: Either the original block was exclusive, or the new one has
+        // never been shared. No weak handle can create another owner. Project
+        // only the initialized payload for the exclusive lifetime of this borrow.
+        unsafe { Ok(&mut *ptr::addr_of_mut!((*this.pointer.as_ptr()).payload).cast::<T>()) }
+    }
+
+    fn is_unique(this: &mut Self) -> bool {
+        // No thread or user callback can change the counts between these reads.
+        Self::strong_count(this) == 1 && Self::weak_count(this) == 0
     }
 
     /// Returns a shared reference to the payload.
@@ -199,19 +376,32 @@ impl<T, A: Release> Rc<T, A> {
 
     /// Takes the payload if this is the only strong owner, preserving this handle otherwise.
     pub fn try_unwrap(this: Self) -> Result<T, Self> {
-        let control_pointer = this.pointer.as_ptr();
-        // SAFETY: `this` owns a strong count, so the control block is live.
-        if unsafe { (*control_pointer).strong.get() } != 1 {
+        // SAFETY: This consumes the owner. Success suppresses its ordinary Drop below.
+        let Some(value) = (unsafe { this.take_if_last() }) else {
             return Err(this);
-        }
-        // SAFETY: The consumed `this` is the unique strong owner, so no other Rc can race this set.
-        unsafe { (*control_pointer).strong.set(0) };
+        };
         let this = ManuallyDrop::new(this);
-        // SAFETY: The unique strong count was set to zero, and the payload is still initialized.
-        let value = unsafe { ptr::read(ptr::addr_of!((*control_pointer).payload).cast::<T>()) };
         // SAFETY: The sentinel is still one live weak count and this call consumes it exactly once.
         unsafe { release_weak(this.pointer) };
         Ok(value)
+    }
+
+    /// # Safety
+    /// The caller exclusively owns this handle. On success, it must not access
+    /// the payload or drop the handle, and must release the implicit weak once.
+    unsafe fn take_if_last(&self) -> Option<T> {
+        // SAFETY: Our strong ticket keeps the counter live.
+        let strong = unsafe { strong_counter(self.pointer) };
+        if strong.get() != 1 {
+            return None;
+        }
+        strong.set(0);
+        // SAFETY: No other strong owner remains, and no upgrade can succeed.
+        Some(unsafe {
+            ptr::addr_of!((*self.pointer.as_ptr()).payload)
+                .cast::<T>()
+                .read()
+        })
     }
 }
 
@@ -222,7 +412,8 @@ impl<T, A: Release> Weak<T, A> {
         unsafe { strong_counter(self.pointer).get() }
     }
 
-    /// Returns the number of explicit weak owners in this control block.
+    /// Returns a snapshot of the explicit weak count, including the borrowed
+    /// constructor ticket during cyclic initialization.
     pub fn weak_count(&self) -> usize {
         // SAFETY: This `Weak` keeps the control block allocated.
         let count = unsafe { weak_counter(self.pointer).get() };
@@ -248,7 +439,7 @@ impl<T, A: Release> Weak<T, A> {
         })
     }
 
-    /// Creates a strong owner if the payload has not begun destruction.
+    /// Creates a strong owner only after initialization and before destruction.
     pub fn try_upgrade(&self) -> Result<Option<Rc<T, A>>, RefCountError> {
         <Self as TryUpgrade>::try_upgrade(self)
     }
@@ -270,6 +461,12 @@ impl<T, A: Release> Weak<T, A> {
 #[cfg(test)]
 #[test]
 fn increment_respects_an_injected_small_limit() {
+    let full = Cell::new(usize::MAX);
+    assert_eq!(
+        increment(&full, usize::MAX, RefCountError::WeakCountOverflow),
+        Err(RefCountError::WeakCountOverflow)
+    );
+    assert_eq!(full.get(), usize::MAX);
     let counter = Cell::new(1);
     assert_eq!(
         increment(&counter, 2, RefCountError::StrongCountOverflow),

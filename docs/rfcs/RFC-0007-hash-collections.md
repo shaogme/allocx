@@ -27,6 +27,7 @@ fn count<A: Release, S: BuildHasher>(alloc: A, builder: S) -> Result<(), Reserve
 | 构造 | `with_hasher_in`、`try_with_capacity_and_hasher_in`；后者失败返还 builder 和 A | 同左 |
 | 观察 | `allocator/hasher/len/is_empty/capacity`；可选 `diagnostics/probe` | 同左 |
 | 查询、删除 | `get/get_key_value/get_mut/contains_key/remove/remove_entry` | `get/contains/remove/take` |
+| 批量查询 | `get_many`、`try_get_disjoint_mut`；重复命中同一槽位返回 `DuplicateHit` | `get_many` 返回原键、`contains_many` 返回成员标记；不交出可变键 |
 | 写入 | `try_insert`；命中保留原键并返还输入键和旧值；失败 `into_inputs()` | 重复返还 `AlreadyPresent(K)`；失败 `into_value()` |
 | Entry | `try_entry` 先验证可表示性，Occupied 丢弃多余键并能取代、借用或删除；Vacant 到 `try_insert` 才申请，失败取回 K/V | 不暴露 Map Entry |
 | 容量、复制、批量 | `try_reserve/try_shrink_to_fit/clear`、`try_clone/try_clone_in`、`try_extend/try_from_iter_with_hasher_in` | 同左 |
@@ -37,6 +38,27 @@ fn count<A: Release, S: BuildHasher>(alloc: A, builder: S) -> Result<(), Reserve
 两者实现 Core 的 `AllocatorAware/TryReserve/TryExtend/TryCloneIn/TryClone`。不提供没有 builder 参数的隐式构造、无条件深 `Clone`、范围操作、顺序比较或依赖物理次序的容器 `Hash`。预留重排要求 `K: Hash`，无须判等；深拷贝只在克隆当前域时要求 `A: Clone`，总是用目标 builder 重新散列克隆后的键。批量失败保留已提交前缀，返还失败项，剩余迭代器从下一项继续。
 
 不可信输入需要应用提供秘密种子的抗碰撞 builder。同一 builder 的输出应稳定，等价键及借用视图的相等关系与哈希必须一致。违反这些逻辑条件可能导致漏查或重复，不是内存安全的先决条件。String 和 Vec 按 `str`、`[T]` 实现跨分配域内容比较和哈希，不比较或散列句柄。
+
+## 借用键批查
+
+`K: Borrow<Q>`、`Q: Hash + Eq + ?Sized`。输入为 `[&Q; N]`，输出按请求顺序排列。Map 和 Set 的 `get_many` 分别返回 `[Option<&V>; N]` 和 `[Option<&K>; N]`，允许重复，缺失为 `None`。Set 的 `contains_many` 返回 `[bool; N]`。每项走当前表的单键查找；N=0 不调用 builder。表不额外申请存储，栈占用 O(N)，大批请求宜分块。
+
+`HashMap::try_get_disjoint_mut` 返回 `Result<[Option<&mut V>; N], DuplicateHit>`，只在不同请求命中同一活槽时拒绝交出引用。重复未命中不冲突。`DuplicateHit { first, second }` 是从零起算的**请求下标**，按输入顺序取最早重复的 `second` 及其首个命中位置 `first`，不泄露物理槽。例如 `[&b, &a, &a, &b]` 都命中且 a、b 不同时，报告 `(1, 2)`。
+
+1. 在一次排他借用内先完成全部查询，保存物理槽号或缺失。即便早先的请求已重复，后续 Hash、Borrow、Eq 仍会运行；回调 panic 时表未编辑，不撤销用户自身的副作用。
+2. 在形成任何 `&mut V` 前检查命中的边界、活位与两两不同，最坏 O(N²) 次槽号比较。不依赖哈希、请求等价性、TPHT 入边、Swiss 空位或载荷地址。失序的 Eq 也不能让同一活槽产生两个可变引用。
+3. 不再执行回调或改表，从同一个值区基址逐槽投影。不同非零大小元素的字节区间不重叠；ZST 即使同址也按不同逻辑槽处理。返回值借用表，排除同时移除、增长或重建。
+
+### 预计算和预留的选择
+
+纯读同一键时保留一次 `get` 结果，读改同一键优先使用 `try_entry`。未开放跨表散列凭证：同一 builder 类型乃至 `Clone` 都不证明种子相同。若实验表内缓存散列值，仍须按当前几何重新查找并做完整键匹配，不能在重建后复用旧槽。
+
+单机筛选（Ryzen 9 7950X、Rust 1.100.1 release、标量、ModelAllocator、2,048 个 u64 键值对）比较 N=0/1/4/8/16/32、非空批次命中率 0/50/100%、1 或 24 轮整数混合。每格 24 轮正逆序交错、同实现对照；以下为逐轮比值中位数和配对重采样的 95% 区间，非整表性能承诺：
+
+- 24 轮混合、N=16、半数命中时，先算整批散列再探测相对顺序批查，Swiss 为 0.907 [0.904, 0.908]，Chained 为 0.809 [0.787, 0.824]。同一组 2,048 次查询分别访问 2,048 组、比较 1,106 次，及比较 4,057 次、无溢出扫描。普通 1 轮混合下相应比值 0.994 [0.990, 1.005] 和 0.988 [0.964, 1.010]。分阶段查询改变回调交错并增加暂存，先保留逐键路径。
+- 同一命中键连读三次时，24 轮混合下仅缓存散列再探测，相对保留 Entry 的耗时比为 1.361 [1.361, 1.362]、1.461 [1.460, 1.462]。不据此添加公开预哈希会话。独占批查用于同时持有引用，不是标量提速：1 轮混合、N=32、全部命中时，Swiss 独占与普通批查之比为 1.638 [1.633, 1.643]。
+
+一次性额外余量不另设策略类型：先算 `additional.checked_add(extra).ok_or(ReserveError::CapacityOverflow)?`，再将结果传给 Map 或 Set 的 `try_reserve`。这与一次请求总量的成功承诺及失败边界相同，不更改长期装载率。额外 1 项也可能改变临时索引宽度。实测 u64/u64 Map 从 28,672 项预留到 57,344 或 57,345 项，Swiss 目的槽数 65,536 → 131,072，请求峰值 1,728,512 → 2,899,968 B；Chained 从 31,700 项预留到 63,893 或 63,894 项，目的槽数 65,532 → 65,659，峰值 1,772,232 → 1,837,808 B。两者的迁移索引都从每项 2 B 变为 4 B。
 
 ## 容量与所有权协议
 

@@ -4,6 +4,8 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod write_fmt;
+
 use core::{
     borrow::{Borrow, BorrowMut},
     fmt::{self, Display, Formatter},
@@ -18,6 +20,8 @@ use allocx_core::{
     TryPush, TryReserve, TryWithCapacityIn,
 };
 use allocx_vec::Vec;
+use write_fmt::FmtSink;
+pub use write_fmt::{WriteFmtCause, WriteFmtError};
 
 #[cfg(feature = "serde")]
 use serde::{
@@ -297,6 +301,20 @@ impl<A: Release> String<A> {
     /// Appends a UTF-8 string, reserving all required bytes before changing the contents.
     pub fn try_push_str(&mut self, text: &str) -> Result<(), ReserveError> {
         self.bytes.try_extend_from_slice(text.as_bytes())
+    }
+
+    /// Appends formatted text in a single pass, committing complete UTF-8 fragments.
+    ///
+    /// A storage error stops all subsequent writes, even if a formatter ignores the
+    /// error. The first such error takes precedence over a formatter's return value.
+    /// Fragment boundaries are chosen by the formatter and are not stable offsets
+    /// in the format string. Callbacks are never replayed.
+    ///
+    /// On failure the caller may keep the prefix or use [`Self::truncate`] with
+    /// [`WriteFmtError::original_len`] to undo the append without shrinking capacity.
+    /// If a formatter panics the panic propagates; committed fragments remain valid.
+    pub fn try_write_fmt(&mut self, args: fmt::Arguments<'_>) -> Result<(), WriteFmtError> {
+        FmtSink::append(self, args)
     }
 
     /// Appends one Unicode scalar value, returning it on failure.

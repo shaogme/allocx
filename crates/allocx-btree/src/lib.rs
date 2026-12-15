@@ -24,18 +24,21 @@
 #[cfg(test)]
 extern crate std;
 
+mod build;
 #[cfg(feature = "diagnostics")]
 mod diagnostics;
 mod entry;
 mod filter;
 mod iter;
 mod map;
+mod merge;
 mod node;
 mod ops;
 mod search;
 mod set;
 
 pub use self::{
+    build::{SortedBuildCause, SortedBuildError},
     entry::{Entry, OccupiedEntry, TryEntryError, VacantEntry},
     filter::ExtractIf,
     iter::{IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},

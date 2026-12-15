@@ -1,6 +1,9 @@
 #![cfg(target_has_atomic = "ptr")]
 
-use core::ptr::NonNull;
+use core::{
+    cell::Cell,
+    ptr::{self, NonNull},
+};
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -12,10 +15,10 @@ use std::{
     vec::Vec,
 };
 
-use allocx_arc::Arc;
+use allocx_arc::{Arc, CyclicError, MakeMutError, Weak};
 use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, Release,
-    ReserveError,
+    ReserveError, TryClone,
 };
 use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
 
@@ -368,5 +371,245 @@ fn panic_api_clones_and_upgrades_without_cloning_the_payload() {
     drop(weak);
     drop(clone);
     drop(owner);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+#[test]
+fn cyclic_errors_recover_only_uncommitted_inputs_and_never_revive_weak_handles() {
+    let exhausted = make_allocator(1024, 0);
+    let allocator = make_allocator(1024, 2);
+    let called = Cell::new(false);
+    let attempt = Arc::try_new_cyclic_in(
+        |_| {
+            called.set(true);
+            Ok::<_, ()>(17)
+        },
+        &exhausted,
+    );
+    let Err(CyclicError::Allocate(error)) = attempt else {
+        panic!("reserve must fail");
+    };
+    let parts = error.into_parts();
+    assert_eq!(
+        parts.error,
+        ReserveError::Alloc(AllocError::metadata_exhausted())
+    );
+    assert!(ptr::eq(parts.allocator, &exhausted));
+    assert!(!called.get());
+    let owner = Arc::try_new_cyclic_in(parts.value, &allocator).expect("retry initializer");
+    assert!(called.get());
+    assert_eq!(*owner, 17);
+    drop(owner);
+
+    let result = Arc::<PanicsOnDrop, _>::try_new_cyclic_in(
+        |ticket| Err(ticket.try_clone().expect("escape in error")),
+        &allocator,
+    );
+    let Err(CyclicError::Init(weak)) = result else {
+        panic!("initializer should have failed");
+    };
+    assert_eq!((weak.strong_count(), weak.weak_count()), (0, 1));
+    assert!(matches!(weak.try_upgrade(), Ok(None)));
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(1));
+    drop(weak);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+
+    let mut escaped = None;
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        let _ = Arc::<PanicsOnDrop, _>::try_new_cyclic_in::<_, ()>(
+            |ticket| {
+                escaped = Some(ticket.try_clone().expect("escape before panic"));
+                panic!("initializer");
+            },
+            &allocator,
+        );
+    }));
+    assert!(panic.is_err());
+    let weak = escaped.expect("escaped");
+    assert_eq!((weak.strong_count(), weak.weak_count()), (0, 1));
+    assert!(matches!(weak.try_upgrade(), Ok(None)));
+    drop(weak);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+#[test]
+fn cyclic_self_reference_stays_on_the_original_block_after_a_move() {
+    #[repr(align(256))]
+    struct Node<'a> {
+        parent: Weak<Self, &'a ThreadSafeModelAllocator>,
+        value: usize,
+    }
+    impl TryClone for Node<'_> {
+        type Error = ();
+
+        fn try_clone(&self) -> Result<Self, Self::Error> {
+            Err(())
+        }
+    }
+
+    let allocator = make_allocator(4096, 2);
+    let mut owner = Arc::try_new_cyclic_in(
+        |ticket| {
+            assert_eq!((ticket.strong_count(), ticket.weak_count()), (0, 1));
+            assert!(matches!(ticket.try_upgrade(), Ok(None)));
+            Ok::<_, allocx_core::RefCountError>(Node {
+                parent: ticket.try_clone()?,
+                value: 7,
+            })
+        },
+        &allocator,
+    )
+    .expect("initialize");
+    assert_eq!((Arc::strong_count(&owner), Arc::weak_count(&owner)), (1, 1));
+    assert_eq!(
+        owner
+            .parent
+            .try_upgrade()
+            .expect("count")
+            .expect("live")
+            .value,
+        7
+    );
+    Arc::try_make_mut(&mut owner)
+        .expect("move rather than copy")
+        .value = 9;
+    assert_eq!(owner.value, 9);
+    assert!(matches!(owner.parent.try_upgrade(), Ok(None)));
+    assert_eq!(Arc::weak_count(&owner), 0);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(2));
+    drop(owner);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+#[derive(Debug, PartialEq)]
+struct Value(Option<u8>);
+
+impl TryClone for Value {
+    type Error = u8;
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        fn copy(n: u8) -> Value {
+            assert_ne!(n, 0, "clone panic");
+            Value(Some(n))
+        }
+        self.0.ok_or(13).map(copy)
+    }
+}
+
+#[test]
+fn cow_separates_domains_and_cleans_up_unpublished_copies_on_error_or_panic() {
+    let source = make_allocator(1024, 1);
+    let target = make_allocator(1024, 1);
+    for n in [None, Some(0), Some(1)] {
+        let mut owner = Arc::try_new_in(Value(n), &source).unwrap_or_else(|_| panic!("construct"));
+        // Only one record: a unique owner must not try to reserve another block.
+        Arc::try_make_mut(&mut owner).expect("in place");
+        let peer = owner.try_clone().expect("keep old owner");
+        let weak = owner.try_downgrade().expect("observer");
+        assert_eq!(
+            Arc::try_make_mut(&mut owner),
+            Err(MakeMutError::Reserve(ReserveError::Alloc(
+                AllocError::metadata_exhausted()
+            )))
+        );
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            Arc::try_make_mut_in(&mut owner, &target).map(|value| value.0 = Some(88))
+        }));
+        match n {
+            None => assert_eq!(result.expect("error"), Err(MakeMutError::Payload(13))),
+            Some(0) => assert!(result.is_err()),
+            Some(_) => assert_eq!(result.expect("copy"), Ok(())),
+        }
+        if n == Some(1) {
+            assert_eq!(owner.0, Some(88));
+            assert_eq!(target.inspect_stats().live_blocks(), Some(1));
+        } else {
+            assert!(ptr::eq(owner.get(), peer.get()));
+            assert_eq!(target.inspect_stats().live_blocks(), Some(0));
+        }
+        assert_eq!(peer.0, n);
+        assert_eq!(weak.try_upgrade().expect("count").expect("live").0, n);
+        drop((owner, peer, weak));
+        assert_eq!(source.inspect_stats().live_blocks(), Some(0));
+        assert_eq!(target.inspect_stats().live_blocks(), Some(0));
+    }
+}
+
+#[test]
+fn cow_explicit_domain_still_supports_send_but_not_sync_allocators() {
+    struct SendOnly<'a>(&'a ThreadSafeModelAllocator, Cell<usize>);
+
+    // SAFETY: Accounting stays local to each handle. All storage is provided by the model.
+    unsafe impl Allocate for SendOnly<'_> {
+        fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+            self.1.set(self.1.get() + 1);
+            self.0.try_allocate(request)
+        }
+    }
+    // SAFETY: Exact requests are forwarded to their original domain.
+    unsafe impl Release for SendOnly<'_> {
+        unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+            // SAFETY: The caller owns this live block with the original request.
+            unsafe { self.0.release(ptr, request) };
+        }
+    }
+
+    assert_send_sync::<Arc<Value, SendOnly<'_>>>();
+    assert_send_sync::<Weak<Value, SendOnly<'_>>>();
+    let allocator = make_allocator(1024, 2);
+    let handle = || SendOnly(&allocator, Cell::new(0));
+    let mut owner =
+        Arc::try_new_in(Value(Some(7)), handle()).unwrap_or_else(|_| panic!("construct"));
+    let peer = owner.try_clone().expect("peer");
+    thread::scope(|scope| {
+        let observer = scope.spawn(move || {
+            let weak = peer.try_downgrade().expect("downgrade");
+            drop(peer);
+            weak.try_upgrade().expect("upgrade")
+        });
+        Arc::try_make_mut_in(&mut owner, handle())
+            .expect("exclusive")
+            .0 = Some(8);
+        if let Some(old) = observer.join().expect("observer") {
+            assert_eq!(old.0, Some(7));
+        }
+    });
+    assert_eq!(owner.0, Some(8));
+    drop(owner);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+#[test]
+fn cyclic_publication_and_drop_cross_thread_boundaries() {
+    let allocator = make_allocator(1024, 2);
+    let drops = AtomicUsize::new(0);
+    let allocator_drops = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        let mut escaped = None;
+        let observed = &drops;
+        let handle = CountingAllocator {
+            inner: &allocator,
+            drops: &allocator_drops,
+        };
+        let owner = Arc::try_new_cyclic_in(
+            |ticket: &Weak<DropCount<'_>, CountingAllocator<'_>>| {
+                let weak = ticket.try_clone()?;
+                scope.spawn(move || {
+                    if let Some(old) = weak.try_upgrade().expect("count") {
+                        assert!(ptr::eq(old.0, observed));
+                    }
+                });
+                escaped = Some(ticket.try_clone()?);
+                Ok::<_, allocx_core::RefCountError>(DropCount(&drops))
+            },
+            handle,
+        )
+        .expect("construct");
+        let weak = escaped.expect("escaped");
+        drop(owner);
+        assert_eq!(allocator_drops.load(Ordering::SeqCst), 0);
+        scope.spawn(move || drop(weak));
+    });
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(allocator_drops.load(Ordering::SeqCst), 1);
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
 }

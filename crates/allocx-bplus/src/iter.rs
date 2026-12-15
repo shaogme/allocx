@@ -7,7 +7,9 @@ use self::cursor::{Position, TreeCursor};
 
 use core::{borrow::Borrow, iter::FusedIterator, marker::PhantomData, ops::RangeBounds};
 
-use crate::{map::RangeError, node::NodePtr};
+use allocx_core::Release;
+
+use crate::{map::RangeError, node::NodePtr, storage::TreeStorage};
 
 struct RawIter<K, V> {
     front: Option<Position<K, V>>,
@@ -92,6 +94,44 @@ impl<K, V> Clone for RawIter<K, V> {
             front: self.front,
             back: self.back,
             remaining: self.remaining,
+        }
+    }
+}
+
+// A detached tree has no public iterators. Its raw forward cursor can
+// therefore move each initialized pair once without balancing or comparing.
+// Traversal uses headers and owning edges only, never consumed key bytes.
+pub(crate) struct Evacuation<'a, K, V, A: Release> {
+    allocator: &'a A,
+    root: Option<NodePtr<K, V>>,
+    cursor: RawIter<K, V>,
+}
+
+impl<'a, K, V, A: Release> Evacuation<'a, K, V, A> {
+    pub(crate) fn detach(allocator: &'a A, root: &mut Option<NodePtr<K, V>>, len: usize) -> Self {
+        let root = root.take();
+        Self {
+            allocator,
+            root,
+            cursor: RawIter::new(root, len),
+        }
+    }
+
+    pub(crate) fn take(&mut self) -> Option<(K, V)> {
+        let slot = self.cursor.next()?;
+        let leaf = slot.leaf();
+        let i = slot.index();
+        // SAFETY: Advancing the bounded cursor retires the logical slot.
+        // The detached leaf still owns both its dense key and numbered
+        // payload, and no other slot maps to the same live payload.
+        unsafe { Some((leaf.key_pointer(i).read(), leaf.value_pointer(i).read())) }
+    }
+}
+
+impl<K, V, A: Release> Drop for Evacuation<'_, K, V, A> {
+    fn drop(&mut self) {
+        if let Some(root) = self.root.take() {
+            TreeStorage::release_shells(self.allocator, root);
         }
     }
 }
