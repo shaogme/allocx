@@ -8,7 +8,7 @@ use core::{
 
 use allocx_core::{
     AllocatorAware, BuildError, CollectError, PushError, Release, ReserveError, TryClone,
-    TryCloneIn, TryExtend, TryReserve,
+    TryCloneIn, TryExtend, TryFromIterIn, TryReserve,
 };
 
 use crate::{
@@ -447,6 +447,18 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher, B: Backend<K>> HashMap<K, V, A
         Ok(map)
     }
 
+    /// Uses one default instance of the caller-selected builder type.
+    /// Use [`Self::try_from_iter_with_hasher_in`] for explicit seeds or state.
+    pub fn try_from_iter_in<I: IntoIterator<Item = (K, V)>>(
+        input: I,
+        allocator: A,
+    ) -> BuildResult<Self, K, V, I::IntoIter>
+    where
+        S: Default,
+    {
+        <Self as TryFromIterIn>::try_from_iter_in(input, allocator)
+    }
+
     /// Like `try_insert`, but panics on resource failure.
     #[cfg(feature = "panic-api")]
     pub fn insert(&mut self, key: K, value: V) -> InsertOutcome<K, V> {
@@ -486,6 +498,20 @@ impl<K: Clone + Hash, V: Clone, A: Release + Clone, S: BuildHasher + Clone, B: B
 
     fn try_clone(&self) -> Result<Self, ReserveError> {
         self.try_clone()
+    }
+}
+
+impl<K: Hash + Eq, V, A: Release, S: BuildHasher + Default, B: Backend<K>> TryFromIterIn
+    for HashMap<K, V, A, S, B>
+{
+    type Item = (K, V);
+    type Error<I: Iterator<Item = Self::Item>> = MapTryFromIterError<I, K, V, A, S, B>;
+
+    fn try_from_iter_in<I: IntoIterator<Item = Self::Item>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, Self::Error<I::IntoIter>> {
+        Self::try_from_iter_with_hasher_in(input, S::default(), allocator)
     }
 }
 
@@ -590,5 +616,15 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher, B: Backend<K>> Extend<(K, V)>
     fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, input: I) {
         self.try_extend(&mut input.into_iter())
             .unwrap_or_else(|_| panic!("hash extension failed"));
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<K: Hash + Eq, V, A: Release + Default, S: BuildHasher + Default, B: Backend<K>>
+    FromIterator<(K, V)> for HashMap<K, V, A, S, B>
+{
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(input: I) -> Self {
+        <Self as TryFromIterIn>::try_from_iter(input)
+            .unwrap_or_else(|_| panic!("allocx: HashMap::from_iter failed"))
     }
 }

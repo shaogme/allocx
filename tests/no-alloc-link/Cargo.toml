@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+panic-api = ["allocx/panic-api"]
 default = ["allocx/hash-tpht", "allocx/hash-simd"]
 
 [dependencies]

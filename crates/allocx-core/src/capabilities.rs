@@ -133,7 +133,9 @@ pub trait TryInsertAt<T> {
 
 /// Extends a collection while borrowing the caller's iterator.
 pub trait TryExtend<T> {
-    /// On failure retains the prefix, returns the rejected item and leaves input just after it.
+    /// Stops on the first `None`. On failure retains the prefix, returns
+    /// the rejected item and leaves input just after it. Successful
+    /// replacements count as committed items, even if length is unchanged.
     fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>>;
 }
 

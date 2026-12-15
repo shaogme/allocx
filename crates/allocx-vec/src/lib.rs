@@ -169,6 +169,22 @@ impl<T, A: Release> TryExtend<T> for Vec<T, A> {
     }
 }
 
+#[cfg(feature = "panic-api")]
+impl<T, A: Release + Default> FromIterator<T> for Vec<T, A> {
+    fn from_iter<I: IntoIterator<Item = T>>(input: I) -> Self {
+        <Self as TryFromIterIn>::try_from_iter(input)
+            .unwrap_or_else(|_| panic!("allocx: Vec::from_iter failed"))
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<T, A: Release> Extend<T> for Vec<T, A> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, input: I) {
+        TryExtend::try_extend(self, &mut input.into_iter())
+            .unwrap_or_else(|_| panic!("allocx: Vec::extend failed"));
+    }
+}
+
 impl<'a, T: Clone, A: Release + ?Sized> TryFromBorrowedIn<[T], &'a A> for Vec<T, &'a A> {
     fn try_from_borrowed_in(value: &[T], allocator: &'a A) -> Result<Self, BuildInError<&'a A>> {
         Self::clone_slice_in(value, allocator).map_err(|error| BuildInError::new(error, allocator))

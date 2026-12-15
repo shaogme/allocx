@@ -12,8 +12,8 @@ use core::{
 
 use allocx_core::BuildInError;
 use allocx_core::{
-    AllocatorAware, CollectError, CollectParts, NewIn, Release, ReserveError, TryClone, TryCloneIn,
-    TryFromIterIn,
+    AllocatorAware, CollectError, CollectParts, NewIn, PushError, Release, ReserveError, TryClone,
+    TryCloneIn, TryExtend, TryFromIterIn,
 };
 
 use crate::{
@@ -124,6 +124,15 @@ impl<K, V, A: Release> NewIn for BPlusTreeMap<K, V, A> {
     }
 }
 
+impl<K: Ord, V, A: Release> TryExtend<(K, V)> for BPlusTreeMap<K, V, A> {
+    fn try_extend<I: Iterator<Item = (K, V)>>(
+        &mut self,
+        input: &mut I,
+    ) -> Result<(), PushError<(K, V)>> {
+        BPlusTreeMap::try_extend(self, input)
+    }
+}
+
 impl<K: Ord, V, A: Release> TryFromIterIn for BPlusTreeMap<K, V, A> {
     type Item = (K, V);
     type Error<I: Iterator<Item = Self::Item>> = TryFromIterError<I, K, V, A>;
@@ -134,17 +143,13 @@ impl<K: Ord, V, A: Release> TryFromIterIn for BPlusTreeMap<K, V, A> {
     ) -> Result<Self, Self::Error<I::IntoIter>> {
         let mut map = Self::new_in(allocator);
         let mut remaining = input.into_iter();
-        while let Some((key, value)) = remaining.next() {
-            if let Err(error) = map.try_insert(key, value) {
-                let reserve_error = error.error();
-                let (key, value) = error.into_inputs();
-                return Err(TryFromIterError::new(
-                    reserve_error,
-                    map,
-                    (key, value),
-                    remaining,
-                ));
-            }
+        if let Err(error) = map.try_extend(&mut remaining) {
+            return Err(TryFromIterError::new(
+                error.error(),
+                map,
+                error.into_value(),
+                remaining,
+            ));
         }
         Ok(map)
     }
@@ -210,21 +215,23 @@ impl<K, V, A: Release> BPlusTreeMap<K, V, A> {
         I: IntoIterator<Item = (K, V)>,
         K: Ord,
     {
-        let mut map = Self::new_in(allocator);
-        let mut remaining = items.into_iter();
-        while let Some((key, value)) = remaining.next() {
-            if let Err(error) = map.try_insert(key, value) {
-                let reserve_error = error.error();
-                let (key, value) = error.into_inputs();
-                return Err(TryFromIterError::new(
-                    reserve_error,
-                    map,
-                    (key, value),
-                    remaining,
-                ));
-            }
+        <Self as TryFromIterIn>::try_from_iter_in(items, allocator)
+    }
+
+    /// Retains the first equal key and the last successful value.
+    /// On failure, the committed prefix remains and `input` is just past the rejected item.
+    pub fn try_extend<I: Iterator<Item = (K, V)>>(
+        &mut self,
+        input: &mut I,
+    ) -> Result<(), PushError<(K, V)>>
+    where
+        K: Ord,
+    {
+        for (key, value) in input {
+            self.try_insert(key, value)
+                .map_err(|error| PushError::new(error.error(), error.into_inputs()))?;
         }
-        Ok(map)
+        Ok(())
     }
 
     /// Returns the value associated with key, if present.
@@ -709,17 +716,12 @@ where
 }
 
 #[cfg(feature = "panic-api")]
-impl<K, V, A: Release> Extend<(K, V)> for BPlusTreeMap<K, V, A>
-where
-    K: Ord,
-    A: Default,
-{
+impl<K: Ord, V, A: Release> Extend<(K, V)> for BPlusTreeMap<K, V, A> {
     fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
-        for (key, value) in iter {
-            if let Err(error) = self.try_insert(key, value) {
-                drop(error);
-                panic!("B+ tree map extension failed to allocate a node");
-            }
+        let mut input = iter.into_iter();
+        if let Err(error) = self.try_extend(&mut input) {
+            drop(error);
+            panic!("B+ tree map extension failed to allocate a node");
         }
     }
 }

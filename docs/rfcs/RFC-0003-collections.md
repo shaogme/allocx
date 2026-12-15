@@ -76,7 +76,7 @@ RFC 0000 定义了分配器组合框架和 B-tree 算法；RFC 0002 初版定义
 
 - 哈希集合 `HashMap`、`HashSet` 见 [RFC 0007](RFC-0007-hash-collections.md)。本 RFC 不定义固定容量 inline 容器、`Vec`、allocator backend、全局默认堆或标准 allocator API 适配器。
 - 不要求布局、ABI、节点格式、迭代器类型或边界行为与 Rust 标准库完全相同；只在明确列出的稳定语义上对齐。
-- 不要求所有集合提供 `Deref`、索引、`FromIterator`、`Extend`、entry API、`drain`、`splice`、持有型迭代器、serde、格式化宏或所有标准库便利 trait。`Vec`/`String` 的 slice/string 解引用和 Vec/String 的可选 serde 支持是本 RFC 明列的例外；非连续集合不因此获得切片视图。独立 `allocx-bplus` crate 的额外集合 API 按 §6.5 单独规定。
+- 迭代协议的适用范围见 §4.4。不要求所有集合提供 `Deref`、索引、entry API、`drain`、`splice`、持有型迭代器、serde、格式化宏或所有标准库便利 trait。`Vec`/`String` 的 slice/string 解引用和 Vec/String 的可选 serde 支持是本 RFC 明列的例外；非连续集合不因此获得切片视图。独立 `allocx-bplus` crate 的额外集合 API 按 §6.5 单独规定。
 - 不保证用户回调不 panic，不保证 `panic = "abort"` 后继续运行，也不保证操作系统在 overcommit/OOM 下同步提供可恢复错误。
 - 不允许安全 API 暴露裸 parts 导入/导出、通过整数地址猜测分配归属、跨分配域零拷贝拼接或隐式选择 allocator。
 
@@ -103,7 +103,7 @@ RFC 0000 定义了分配器组合框架和 B-tree 算法；RFC 0002 初版定义
 
 `allocx` facade 为每个 package 提供独立可选 feature：`btree`、`bplus`、`box`、`string`、`deque`、`binary-heap`、`cow`、`rc` 和 `arc`。每个 feature 只启用对应依赖并 re-export crate；`cow` 可启用 `vec` 和 `string` 作为内部所需依赖，但不因此重新导出未被用户选择的模块。`bootstrap` 仍仅表示 RFC 0002 的 `M1` 功能。
 
-所有生产 package `default = []`。`panic-api` 为可选附加 feature，采用 facade 弱转发，只改变便利 API 的可见性，不改变任何类型布局、安全契约或错误语义。`allocx-vec` 和 `allocx-string` 的可选 `serde` feature 关闭 serde 默认 features；facade `serde` 只弱转发给已选择的 vec/string crate，不单独启用集合。无原子目标上，`allocx-arc` 的公共类型必须由 `target_has_atomic = "ptr"` 条件隔离；不能在不支持指针宽度原子的目标上伪造 `Arc`。
+所有生产 package `default = []`。`panic-api` 为可选附加 feature，采用 facade 弱转发（含 `allocx-string?/panic-api`，String 自身不向 Vec 传递该 feature），只改变便利 API 的可见性，不改变任何类型布局、安全契约或错误语义。`allocx-vec` 和 `allocx-string` 的可选 `serde` feature 关闭 serde 默认 features；facade `serde` 只弱转发给已选择的 vec/string crate，不单独启用集合。无原子目标上，`allocx-arc` 的公共类型必须由 `target_has_atomic = "ptr"` 条件隔离；不能在不支持指针宽度原子的目标上伪造 `Arc`。
 
 #### Feature 与目标兼容矩阵
 
@@ -120,7 +120,7 @@ RFC 0000 定义了分配器组合框架和 B-tree 算法；RFC 0002 初版定义
 | `rc` | 直接启用 `allocx-rc` | 导出 `rc` |
 | `arc` 且 `target_has_atomic = "ptr"` | 直接启用 `allocx-arc` | 导出原子 `arc` 模块 |
 | `bootstrap` | 等价启用 `buffer`、`arena`、`vec`，并传递启用 `source` 和 `allocx-source` | 仍只代表 RFC 0002 的 M1 功能 |
-| `panic-api` 与集合 features | 对已选且提供 panic convenience 的可选依赖做弱转发；不单独启用集合依赖 | 提供 `PanicClone<T: TryClone>` 的 `Clone` 实现，并增加 `Vec::{push, insert}`、`VecDeque::{push_front, push_back}`、`BinaryHeap::push`、经典树与 B+ Map 的 `Index`/`VacantEntry::insert`/`Entry::or_insert*`/`Entry::or_default` 和 Map/Set 的 `Extend`/`FromIterator`，以及 `Rc`/`Arc`/`Weak` 的 `Clone`、`downgrade`、`upgrade` 便利入口 |
+| `panic-api` 与集合 features | 对已选且提供 panic convenience 的可选依赖做弱转发；不单独启用集合依赖 | 提供 `PanicClone<T: TryClone>` 的 `Clone` 实现，并增加 `Vec::{push, insert}`、`VecDeque::{push_front, push_back}`、`BinaryHeap::push`、经典树与 B+ Map 的 `Index`/`VacantEntry::insert`/`Entry::or_insert*`/`Entry::or_default`、§4.4 各集合的 `Extend`/`FromIterator`，以及 `Rc`/`Arc`/`Weak` 的 `Clone`、`downgrade`、`upgrade` 便利入口 |
 | `serde` 与 `vec`/`string` | 对已选的 `allocx-vec` / `allocx-string` 做弱转发；serde 依赖关闭默认 features | Vec 序列与 String 字符串的 `Serialize`；通过显式 allocator seed 反序列化，不为容器提供普通 `Deserialize` |
 | `arc` 且目标不满足 `target_has_atomic = "ptr"` | Cargo 的目标依赖被排除，facade 的 cfg 导出不生效；其余所选集合照常构建 | `arc` feature 名称可用于统一 feature 配置，但不会提供 `arc` 模块或类型 |
 
@@ -192,7 +192,7 @@ RFC 0000 定义了分配器组合框架和 B-tree 算法；RFC 0002 初版定义
 | `TryClone` | 上述十个容器在 `A: Clone` 下返回 `ReserveError`；Rc/Arc 和两种 Weak 返回同一个 `RefCountError`，不克隆输入或重新分配 |
 | `NewIn`、`TryWithCapacityIn`、`TryReserve` | 九个有空态的容器可无分配构造。Vec、String、VecDeque 和 BinaryHeap 支持容量构造；前三种支持预留。String 的容量单位是字节 |
 | `TryPush<T>`、`TryPushFront<T>`、`TryPushBack<T>`、`TryInsertAt<T>` | 单项接受适用于 Vec、String（char）、BinaryHeap（`T: Ord`）；双端适用于 VecDeque、LinkedList。`try_insert_at` 仅按 Vec、VecDeque 的元素下标插入；字符边界和树键另有专用接口 |
-| `TryExtend<T>`、`TryFromIterIn` | Vec/String 借用迭代器追加；支持按值收集的还包括两树 Map/Set（`K: Ord`）。仅缺省构造方法 `try_from_iter` 需要 `A: Default` |
+| `TryExtend<T>`、`TryFromIterIn` | Vec、String、VecDeque、LinkedList、BinaryHeap 及两树 Map/Set 都支持借用迭代器追加和可恢复构造。哈希构造的 builder 约束见下表与 RFC 0007 |
 | `TryNewIn<T,A>`、`TryDowngrade`、`TryUpgrade` | Box、Rc、Arc 失败返还 value 和原句柄；两种强弱句柄以关联类型互相约束，失效为 `Ok(None)`，不能与计数溢出合并。解包失败仍返还原 owner |
 | `TryFromBorrowedIn<B,A>` | str 和切片的拥有者用借用句柄构造，失败返还原句柄。自定义映射见 §11 |
 
@@ -223,6 +223,24 @@ fn rebind<T: TryCloneIn, B: Release>(x: &T, b: B) -> Result<T::Cloned<B>, Reserv
 | Map/Set 的 `map`、`set` 和 `key`/`value` | `partial` 和 `failed`；失败项必为 `(K,V)` 或 `K`，不包 Option。前缀保留第一个等价键，Map 用最后提交的值 |
 
 `TryFromIterIn::Error<I>` 实现 `RecoverBuild`。泛型调用方用 `into_parts()` 取出 `error`、`partial`、`failed` 和 `remaining`，可把 `failed` 转成 `Option<Item>` 并接回尾部，不能重放已提交的前缀。在 serde visitor 内仅将原因映射到反序列化器错误，不改变原生恢复协议。
+
+#### 迭代构造与追加
+
+下表的每类容器都提供 `try_from_iter_in(input, allocator)` 和 `try_extend(&mut input)`。前者实现 `TryFromIterIn`，后者实现 `TryExtend<Item>`，均不依赖 `panic-api`。所有句柄须支持 `Release`，借用句柄可以不是 `Default`。
+
+| 容器 | 输入 Item 与写入约束 | `CollectError` 的失败项 | `IntoIterator` |
+| --- | --- | --- | --- |
+| `Vec` / `String` | `T` / `char` | `Option<Item>`：预留失败为 `None`，消费后失败为 `Some(item)` | Vec 支持共享、可变和按值；String 不提供 |
+| `VecDeque` / `LinkedList` | `T` | `T` | 共享、可变和按值 |
+| `BinaryHeap` | `T: Ord` | `T` | 共享和按值，不公开可变元素 |
+| B-tree 和 B+ Map / Set | `(K,V)` / `K`，`K: Ord` | `Item` | 共享和按值，Map 另支持可变值 |
+| HashMap / HashSet | `(K,V)` / `K`，`K: Hash + Eq`、`S: BuildHasher`；省略 builder 的构造另需 `S: Default` | `Item` | 同上 |
+
+构造只调用一次 `into_iter()`，错误保留原迭代器（类型 `I::IntoIter`），部分集合持有原句柄。仅 Vec 和 String 按 `size_hint().0` 预留，String 视字符个数下界为最少字节数。其余构造不预留整批。对所有容器，追加均不整批预留，遇到首个 `None` 即结束；每项只尝试一次，失败以 `PushError<Item>` 返还原因和失败项，迭代器停在失败项之后。已提交的元素和替换不回滚，用户回调 panic 不转换成资源错误。有序装载不属于这个流式契约。
+
+重试使用 `let first: Option<C::Item> = parts.failed.into();`，随后仅对 `first.into_iter().chain(parts.remaining)` 重试追加；调用者保留该迭代器以便再次恢复。`Item = Option<U>` 的失败项 `None` 转换为 `Some(None)`，不要 `flatten`。隐式句柄构造用 `<C as TryFromIterIn>::try_from_iter(input)`，须 `C::Allocator: Default`。如调用方的扩展 trait 同名，可用 `TryExtend::try_extend(&mut dest, &mut it)` 或 UFCS 选择构造入口。
+
+仅 `panic-api` 提供对应的 `FromIterator<Item>` 和 `Extend<Item>`：前者调用默认句柄构造，后者在已有实例上追加，**不要求 allocator 或 builder 支持 Default**。资源错误转为 panic，不向调用者交还失败项；不额外要求输入或迭代器实现 Clone、Debug。
 
 ## 5. `Box`
 
@@ -310,7 +328,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
 
 `try_clone_in` 保留源树形状，逐节点复制已初始化的键和值，时间复杂度为 O(n)，不调用 `Ord`。`try_clone` 克隆 allocator handle 后委托给该路径。部分初始化 guard 独立记录有效键值对和已连接子节点；分配失败或 `Clone` unwind 时清理目标部分，源树保持不变。
 
-`BTreeMap` v1 不提供 `try_extend`；逐项插入已可组合实现，从迭代器新建集合的失败恢复见 §6.3.1，不等同于向现有集合批量追加。
+`BTreeMap::try_extend` 以已有分配域逐项插入，失败时保留替换与插入成功的前缀，返回 `PushError<(K,V)>`，迭代器停在被拒绝项之后。新建集合的恢复协议见 §6.3.1。
 
 ### 6.3 Set API
 
@@ -354,10 +372,10 @@ impl<K: Ord, A: Release> BTreeSet<K, A> {
 经典树保持独立实现和原有 allocator 边界。以下能力以两树相同的调用语义为目标，不共享节点表示、公开类型或运行时依赖。上面示意签名中的 `Ord` 应按方法理解：构造、遍历、首尾、复制和清理不额外限制键顺序；借用查找与范围只要求 `K: Borrow<Q>, Q: Ord + ?Sized`。
 
 - **一次搜索的 Entry**：Map 增加 `contains_key` 和 `try_entry`。后者以独占借用保存路径及容量检查结果，容量错误由 `TryEntryError::into_key` 返还键。命中保留原键并丢弃未用输入；`OccupiedEntry` 替换、移除不再比较。空位取回键或放弃不申请节点；`VacantEntry::try_insert` 先预留全部节点，失败通过 `TreeInsertError` 返还键值且树不变。成功时即使新键经过多次中位晋升也必须指向最终值槽。仅消费句柄的 `into_mut` 或插入成功可返回原树借用期的可变值。
-- **可恢复收集**：两种集合的 `try_from_iter_in(items, allocator)` 逐项调用 `try_insert`，重复键保留第一个键、Map 采用最后的值；`try_from_iter` 仅在 `A: Default` 时创建句柄。失败用 `MapTryFromIterError` 或 `SetTryFromIterError` 的 `into_parts` 取回错误、已成功处理的集合、失败项和其后的剩余迭代器，不回滚前缀。
+- **可恢复收集**：两种集合的 `try_from_iter_in(items, allocator)` 经 `try_extend` 逐项调用 `try_insert`，重复键保留第一个键、Map 采用最后的值；`try_from_iter` 仅在 `A: Default` 时创建句柄。失败用 `MapTryFromIterError` 或 `SetTryFromIterError` 的 `into_parts` 取回错误、已成功处理的集合、失败项和其后的剩余迭代器，不回滚前缀。
 - **迭代**：支持 `&Map`、`&mut Map`、`&Set` 和两种集合按值的 `IntoIterator`。持有型双端迭代逐个弹出端点，提前结束时释放剩余树。Map 增加 `keys`、`values`、`values_mut`、`try_range_mut`；共享视图可复制游标，不要求元素 Clone。可变视图不可克隆，前后交错时同一逻辑槽仅交付一次。范围双端、融合但不保证精确长度：同一叶内或首尾相遇时计算精确提示，否则保守估计，不套用 B+ 的叶链接算法。共享游标的 Send/Sync 均要求有效载荷 Sync，可变游标的 Send 和 Sync 分别要求有效载荷 Send、Sync；不移动 allocator。
 - **过滤与代数**：`retain` 保留真值，`extract_if` 惰性移出真值。升序逐项访问；回调 panic 时当前项仍在，先前删除和已写入的值不回滚；提前丢弃不处理尾部。Set 以只读有序归并实现 `union`、`intersection`、`difference`、`symmetric_difference`、`is_subset`、`is_disjoint`，允许不同 allocator 类型，并与交相等时取左侧实例。
-- **标准 trait 与门面**：提供 `Default`（`A: Default`）、`Debug`、`PartialEq/Eq`、`PartialOrd/Ord`、`Hash`，比较和哈希按有序内容而非树形或 allocator。仅默认关闭的 `panic-api` 启用 Map 的 `Index<&Q>`、`VacantEntry::insert`、`Entry::or_insert`、`or_insert_with`、`or_default` 及 Map/Set 的 `Extend`、`FromIterator`（均需 `K: Ord, A: Default`）。缺键索引或分配失败可 panic，Extend 可留下成功前缀；显式 allocator 使用者优先选择可失败接口。门面采用 `allocx-btree?/panic-api`，不单独启用树。
+- **标准 trait 与门面**：提供 `Default`（`A: Default`）、`Debug`、`PartialEq/Eq`、`PartialOrd/Ord`、`Hash`，比较和哈希按有序内容而非树形或 allocator。仅默认关闭的 `panic-api` 启用 Map 的 `Index<&Q>`、`VacantEntry::insert`、`Entry::or_insert`、`or_insert_with`、`or_default` 及 Map/Set 的 `Extend`、`FromIterator`（均需 `K: Ord`，只有 `FromIterator` 另需 `A: Default`）。缺键索引或分配失败可 panic，Extend 可留下成功前缀；显式 allocator 使用者优先选择可失败接口。门面采用 `allocx-btree?/panic-api`，不单独启用树。
 - **诊断**：`diagnostics` 保留全局 `BTreeMutationCounts`；新增两种集合的单树 `diagnostic_structure()`，`BTreeStructure.entries` 等于叶与内节点有效项之和。空树及单叶高度为零。
 
 #### 两树的严格批建、分裂与合并
@@ -398,7 +416,7 @@ Map 另提供 `keys`、`values`、`values_mut` 和可变范围 `try_range_mut`�
 
 `allocx-bplus` 的 `panic-api` 默认关闭。默认公共 API 对可预见的容量和 allocator 失败使用 `Result`/`Option`，不得显式调用 `panic!`、`unwrap` 或 `expect`；集合自身因资源失败而 panic 的便利入口只能在该 feature 下编译。用户提供的 `Ord`、`Clone`、`Drop`、迭代器和 entry 默认值回调仍可能 unwind，不属于此保证。
 
-Map/Set 在 `A: Default` 时实现 `Default`、`Extend` 和 `FromIterator`；Map 另实现 `Index<&Q>`。两种集合均实现 `Debug`、`PartialEq`、`Eq`、`PartialOrd`、`Ord` 和 `Hash`，并支持借用迭代。标准 `Extend`/`FromIterator` 没有错误返回通道，节点分配失败时会 panic；显式 allocator 调用方应使用 `try_from_iter_in`，或在 `A: Default` 时使用 `try_from_iter`。若构建失败，错误保留成功构建的前缀集合、失败项和剩余输入迭代器，供调用方恢复。
+Map/Set 在 `A: Default` 时实现 `Default`。开启 `panic-api` 后，`K: Ord` 即可用 `Extend`，`FromIterator` 另需 `A: Default`；Map 另提供 `Index<&Q>`。两种构造与追加共用 `try_extend` 的逐项提交循环，重复键保留原键，Map 采用最后成功的值。两种集合均实现 `Debug`、`PartialEq`、`Eq`、`PartialOrd`、`Ord` 和 `Hash`，并支持借用迭代。标准 `Extend`/`FromIterator` 没有错误返回通道，节点分配失败时会 panic；显式 allocator 调用方应使用 `try_from_iter_in`，或在 `A: Default` 时使用 `try_from_iter`。若构建失败，错误保留成功构建的前缀集合、失败项和剩余输入迭代器，供调用方恢复。
 
 Map 和 Set 提供无额外缓冲区的 `retain` 与惰性 `extract_if`。Set 另提供按排序迭代器合并实现的 `union`、`intersection`、`difference`、`symmetric_difference`、`is_subset` 和 `is_disjoint`；代数迭代器不分配并按升序产生结果。过滤回调 panic 时，已完成的删除维持树结构，当前未提交的条目仍在树内；`extract_if` 提前 drop 时保留尚未访问的条目。
 
@@ -447,7 +465,7 @@ impl<A: Release> String<A> {
 }
 ~~~
 
-`try_push_str` 先一次性 reserve 全部追加字节，再用 Vec 的 Copy slice API 复制并一次提交长度；资源错误时内容和 `UTF-8` 不变量不变。`try_insert_str` 先验证字节索引和字符边界，再一次 reserve，将后缀整体右移一次、复制插入字节并提交长度。`remove` 先验证边界并读取完整字符，再整体左移后缀一次并截短；尾部编辑不搬移后缀。空追加和空插入不改变内容。提交阶段不再分配，容量错误时已提交内容保持不变。`try_from_str_in` 使用显式 allocator 复制字符串。`try_extend` 和 `try_from_iter_in` 按字符 fallible append；失败时返回已构造的有效字符串、失败字符和未消费 iterator，初次 reserve 失败则 iterator 保持完整。`try_clone` 克隆 allocator handle 后执行深拷贝。所有以 `byte index` 修改字符串的 `API` 都验证范围和字符边界，错误返回位置，不 panic。`try_from_utf8` 成功时无复制转移底层 `Vec`；失败时返回原 `Vec` 和 `core::str::Utf8Error`，不丢弃字节。`String::from_utf8_lossy` 因替换非法序列可能增长，不属于 v1。
+`try_push_str` 先一次性 reserve 全部追加字节，再用 Vec 的 Copy slice API 复制并一次提交长度；资源错误时内容和 `UTF-8` 不变量不变。`try_insert_str` 先验证字节索引和字符边界，再一次 reserve，将后缀整体右移一次、复制插入字节并提交长度。`remove` 先验证边界并读取完整字符，再整体左移后缀一次并截短；尾部编辑不搬移后缀。空追加和空插入不改变内容。提交阶段不再分配，容量错误时已提交内容保持不变。`try_from_str_in` 使用显式 allocator 复制字符串。`try_extend` 只接受 `char`，失败时目标仍是有效 UTF-8，返还完整字符，未消费尾部留给调用方。`try_from_iter_in` 另把部分字符串和迭代器一起交还，首次预留失败时未读取输入。遍历显式选 `.chars()` 或 `.bytes()`，不实现 `IntoIterator`。`try_clone` 克隆 allocator handle 后执行深拷贝。所有以 `byte index` 修改字符串的 `API` 都验证范围和字符边界，错误返回位置，不 panic。`try_from_utf8` 成功时无复制转移底层 `Vec`；失败时返回原 `Vec` 和 `core::str::Utf8Error`，不丢弃字节。`String::from_utf8_lossy` 因替换非法序列可能增长，不属于 v1。
 
 ### 7.2 展示与格式化
 
@@ -502,6 +520,8 @@ impl<T, A: Release> VecDeque<T, A> {
 
 标准索引、`drain`、`splice`、`rotate`、零拷贝双段视图、`append` 和 `split_off` 初版延后。借用迭代器双向混用时以剩余元素数防止重复产出。
 
+队列使用 `try_push_back` 按逻辑顺序逐项追加，不因迭代而线性化。标准借用迭代复用 `iter/iter_mut`。`IntoIter<T,A>` 持有整个队列，由 `pop_front/pop_back` 取出元素；未消费槽及 backing block 由队列析构处理，耗尽时不必立即释放。
+
 ## 9. `LinkedList`
 
 ### 9.1 节点和 allocator 域
@@ -537,6 +557,10 @@ impl<T, A: Release> LinkedList<T, A> {
 ~~~
 
 `try_push_front`/`try_push_back` 使用链表缓存的精确 request 分配并完整初始化新节点，再修改现有 `head`/`tail` 链接和 `len`；错误返还输入 `T`，原列表不变。`pop_front`/`pop_back` 先解除唯一拥有边并更新首尾和 `len`，再读出 `T` 并以同一 request `release` 节点。借用迭代器从两端推进，以剩余数防止重复。
+
+标准借用迭代复用 `iter/iter_mut`。`LinkedListIntoIter<T,A>` 持有原表，每次取值先摘链并释放对应节点。普通 `try_extend` 总是逐项 `try_push_back`，即使输入恰好来自另一链表也不直接接管节点。
+
+两类双端序列的按值迭代器均不另行分配，支持双端、精确长度和融合迭代。提前结束或消费者 unwind 时，若元素析构不 panic，原容器使用原句柄和请求清理所有剩余项；已交付项归调用方。若元素析构本身 panic，未处理项可能泄漏，但不得重析构或使用已释放存储。
 
 `try_clone` 克隆 allocator handle 后执行逐节点深拷贝；分配失败或元素 `Clone` unwind 时，源列表不变且目标已构造节点被清理。
 
@@ -576,6 +600,8 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
 `try_push` 先 `reserve`，再基于 value 与父节点比较计算最终上浮路径，比较阶段不修改堆；随后无分配地移位并提交 value。`pop` 先只读地沿较大子节点走到叶层，再由叶层向上比较末项以确定最终深度；随后无分配地移位并提交根值转移。固定栈路径记录比较结果，所有 `Ord` 调用都在任何元素移动之前完成。比较 panic 不得留下部分移动或未初始化 slot；`try_push` 中已成功完成的 reserve 可以使容量增长，但元素、长度和堆序保持不变。若实现无法在固定栈路径中预先完成比较，应改用有守卫的恢复方案并给出可证明的不变量。
 
 `try_clone` 克隆 allocator handle 后复制底层 Vec；该复制保留堆的内部顺序，不调用 `Ord`。
+
+从迭代器构造和追加都逐项 `try_push`，为成功前缀维持堆序；向大小 n 的堆追加 m 项最坏比较次数为 O(m log(n+m+1))。不先填满底层 Vec 再一次建堆，不为普通迭代提供任意可写的元素引用。
 
 `peek_mut`、`retain`、`append`、迭代中排序、min-heap 包装及 bulk heapify 初版延后。迭代器不承诺有序；`into_sorted_vec` 为 `O(n log n)`，可复用原 `Vec` allocation，不因转换隐式改换 allocator。
 

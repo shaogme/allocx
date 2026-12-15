@@ -7,7 +7,7 @@ use core::{
 
 use allocx_core::{
     AllocatorAware, BuildError, CollectError, PushError, Release, ReserveError, TryClone,
-    TryCloneIn, TryExtend, TryReserve,
+    TryCloneIn, TryExtend, TryFromIterIn, TryReserve,
 };
 
 use crate::{
@@ -268,6 +268,18 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>> HashSet<K, A, S, B
         Ok(set)
     }
 
+    /// Uses one default instance of the caller-selected builder type.
+    /// Use [`Self::try_from_iter_with_hasher_in`] for explicit seeds or state.
+    pub fn try_from_iter_in<I: IntoIterator<Item = K>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, SetTryFromIterError<I::IntoIter, K, A, S, B>>
+    where
+        S: Default,
+    {
+        <Self as TryFromIterIn>::try_from_iter_in(input, allocator)
+    }
+
     /// Iterates the stored left keys present in both sets.
     pub fn intersection<'a, D: Release, T: BuildHasher, C: Backend<K>>(
         &'a self,
@@ -355,6 +367,20 @@ impl<K: Clone + Hash, A: Release + Clone, S: BuildHasher + Clone, B: Backend<K>>
 
     fn try_clone(&self) -> Result<Self, ReserveError> {
         self.try_clone()
+    }
+}
+
+impl<K: Hash + Eq, A: Release, S: BuildHasher + Default, B: Backend<K>> TryFromIterIn
+    for HashSet<K, A, S, B>
+{
+    type Item = K;
+    type Error<I: Iterator<Item = Self::Item>> = SetTryFromIterError<I, K, A, S, B>;
+
+    fn try_from_iter_in<I: IntoIterator<Item = Self::Item>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, Self::Error<I::IntoIter>> {
+        Self::try_from_iter_with_hasher_in(input, S::default(), allocator)
     }
 }
 
@@ -447,5 +473,15 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>> Extend<K> for Hash
     fn extend<I: IntoIterator<Item = K>>(&mut self, input: I) {
         self.try_extend(&mut input.into_iter())
             .unwrap_or_else(|_| panic!("hash set extension failed"));
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<K: Hash + Eq, A: Release + Default, S: BuildHasher + Default, B: Backend<K>> FromIterator<K>
+    for HashSet<K, A, S, B>
+{
+    fn from_iter<I: IntoIterator<Item = K>>(input: I) -> Self {
+        <Self as TryFromIterIn>::try_from_iter(input)
+            .unwrap_or_else(|_| panic!("allocx: HashSet::from_iter failed"))
     }
 }

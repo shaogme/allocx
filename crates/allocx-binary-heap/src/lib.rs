@@ -12,7 +12,8 @@ use core::{
 
 pub use allocx_core::PushError;
 use allocx_core::{
-    AllocatorAware, NewIn, Release, ReserveError, TryClone, TryCloneIn, TryPush, TryWithCapacityIn,
+    AllocatorAware, CollectError, NewIn, Release, ReserveError, TryClone, TryCloneIn, TryExtend,
+    TryFromIterIn, TryPush, TryWithCapacityIn,
 };
 use allocx_vec::{IntoIter, SpliceError, Vec};
 
@@ -35,6 +36,9 @@ pub enum BatchError {
 pub struct BinaryHeap<T, A: Release> {
     values: Vec<T, A>,
 }
+
+/// A partial BinaryHeap, the rejected element, and the iterator after that element.
+pub type TryFromIterError<T, A, I> = CollectError<BinaryHeap<T, A>, T, I>;
 
 impl<T, A: Release> AllocatorAware for BinaryHeap<T, A> {
     type Allocator = A;
@@ -149,7 +153,69 @@ impl<T, A: Release> BinaryHeap<T, A> {
     }
 }
 
+impl<T: Ord, A: Release> TryExtend<T> for BinaryHeap<T, A> {
+    fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
+        BinaryHeap::try_extend(self, input)
+    }
+}
+
+impl<T: Ord, A: Release> TryFromIterIn for BinaryHeap<T, A> {
+    type Item = T;
+    type Error<I: Iterator<Item = T>> = TryFromIterError<T, A, I>;
+
+    fn try_from_iter_in<I: IntoIterator<Item = T>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, Self::Error<I::IntoIter>> {
+        let mut partial = Self::new_in(allocator);
+        let mut remaining = input.into_iter();
+        if let Err(error) = partial.try_extend(&mut remaining) {
+            return Err(CollectError::new(
+                error.error(),
+                partial,
+                error.into_value(),
+                remaining,
+            ));
+        }
+        Ok(partial)
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<T: Ord, A: Release + Default> FromIterator<T> for BinaryHeap<T, A> {
+    fn from_iter<I: IntoIterator<Item = T>>(input: I) -> Self {
+        <Self as TryFromIterIn>::try_from_iter(input)
+            .unwrap_or_else(|_| panic!("allocx: BinaryHeap::from_iter failed"))
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<T: Ord, A: Release> Extend<T> for BinaryHeap<T, A> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, input: I) {
+        TryExtend::try_extend(self, &mut input.into_iter())
+            .unwrap_or_else(|_| panic!("allocx: BinaryHeap::extend failed"));
+    }
+}
+
 impl<T: Ord, A: Release> BinaryHeap<T, A> {
+    /// Builds one item at a time, without reserving the iterator's size hint.
+    /// Failure returns the committed prefix, rejected item and unconsumed tail.
+    pub fn try_from_iter_in<I: IntoIterator<Item = T>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, TryFromIterError<T, A, I::IntoIter>> {
+        <Self as TryFromIterIn>::try_from_iter_in(input, allocator)
+    }
+
+    /// Pushes items in input order, restoring heap order after every push.
+    /// The prefix remains committed; `input` is just past the returned item.
+    pub fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
+        for item in input {
+            self.try_push(item)?;
+        }
+        Ok(())
+    }
+
     /// Returns the greatest element, if present.
     pub fn peek(&self) -> Option<&T> {
         self.values.first()

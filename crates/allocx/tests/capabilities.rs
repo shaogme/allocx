@@ -10,7 +10,18 @@
     feature = "cow",
 ))]
 
-use core::{cell::Cell, cmp::Ordering, num::NonZeroUsize, ptr};
+use core::{
+    cell::Cell,
+    cmp::Ordering,
+    fmt::Debug,
+    iter::{from_fn, once},
+    num::NonZeroUsize,
+    ptr,
+};
+use std::{
+    collections::{BTreeMap as StdMap, BTreeSet as StdSet},
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 use allocx::{
     ViaClone,
@@ -37,8 +48,6 @@ use allocx::arc::Arc;
 
 #[cfg(feature = "panic-api")]
 use allocx::PanicClone;
-#[cfg(feature = "panic-api")]
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn domain() -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
@@ -333,4 +342,136 @@ fn panic_adapter_calls_the_fallible_operation_once_without_formatting_its_error(
     assert_eq!(wrapped.clone().get().0.get(), 1);
     assert!(catch_unwind(AssertUnwindSafe(|| wrapped.clone())).is_err());
     assert_eq!(calls.get(), 2);
+}
+
+fn exercise_build<C, T>(
+    allocator: C::Allocator,
+    data: &[T],
+    expect_failure: bool,
+    verify: impl Fn(&C, &[T]),
+) where
+    C: TryFromIterIn<Item = T> + TryExtend<T>,
+    T: Copy + Eq + Debug,
+{
+    let read = Cell::new(0_usize);
+    let input = data
+        .iter()
+        .copied()
+        .filter(|_| true)
+        .inspect(|_| read.set(read.get() + 1));
+    let result = C::try_from_iter_in(input, allocator);
+    assert_eq!(result.is_err(), expect_failure);
+    let mut collection = match result {
+        Ok(collection) => collection,
+        Err(error) => {
+            let parts = RecoverBuild::into_parts(error);
+            let failed: Option<T> = parts.failed.into();
+            let index = read.get().checked_sub(1).expect("the lower bound is zero");
+            assert_eq!(parts.error, ReserveError::Alloc(AllocError::exhausted()));
+            assert_eq!(failed, Some(data[index]));
+            verify(&parts.partial, &data[..index]);
+            let mut remaining = parts.remaining;
+            let next = remaining.next();
+            assert_eq!(next, data.get(index + 1).copied());
+            let mut pending = failed.into_iter().chain(next).chain(remaining);
+            let mut partial = parts.partial;
+            TryExtend::try_extend(&mut partial, &mut pending).expect("retry");
+            partial
+        }
+    };
+    assert_eq!(read.get(), data.len());
+    verify(&collection, data);
+    let mut polls = 0;
+    let mut paused = from_fn(|| {
+        polls += 1;
+        (polls == 2).then(|| data[0])
+    });
+    TryExtend::try_extend(&mut collection, &mut paused).expect("stop at first None");
+    assert_eq!(paused.next(), Some(data[0]));
+    verify(&collection, data);
+}
+
+#[test]
+fn every_observed_allocation_can_fail_without_losing_the_prefix_or_pending_input() {
+    macro_rules! sweep {
+        ($container:ty, $items:expr, $verify:expr) => {{
+            let run = |request| {
+                let allocator = domain();
+                let fault = FaultInjectingAllocator::new(&allocator, NonZeroUsize::new(request));
+                exercise_build::<$container, _>(&fault, $items, request != 0, $verify);
+                assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+                fault.requests_seen()
+            };
+            let total = run(0);
+            assert!(total > 1);
+            for request in 1..=total {
+                run(request);
+            }
+        }};
+    }
+
+    let numbers: Vec<_> = (0_u8..23).map(|i| (17 * u16::from(i) % 23) as u8).collect();
+    sweep!(DomainVec<_, _>, &numbers, |v, s| assert_eq!(v.as_slice(), s));
+    sweep!(VecDeque<_, _>, &numbers, |v, s| assert!(v.iter().eq(s)));
+    sweep!(LinkedList<_, _>, &numbers, |v, s| assert!(v.iter().eq(s)));
+    sweep!(BinaryHeap<_, _>, &numbers, |heap, s| {
+        let mut copy = heap.try_clone_in(domain()).expect("clone");
+        let mut sorted = s.to_vec();
+        sorted.sort_unstable();
+        for value in sorted.into_iter().rev() {
+            assert_eq!(copy.pop(), Some(value));
+        }
+        assert!(copy.is_empty());
+    });
+    let chars: Vec<_> = "hello 世界🌲αβγ🌿".chars().collect();
+    sweep!(DomainString<_>, &chars, |text, s| assert!(
+        text.chars().eq(s.iter().copied())
+    ));
+    let pairs: Vec<_> = (0_u16..200).map(|i| (i / 2, i)).collect();
+    let keys: Vec<_> = pairs.iter().map(|&(k, _)| k).collect();
+    macro_rules! trees {
+        ($map:ident, $set:ident) => {{
+            sweep!($map<_, _, _>, &pairs, |map, s| {
+                let reference: StdMap<_, _> = s.iter().copied().collect();
+                assert!(map.iter().eq(reference.iter()));
+            });
+            sweep!($set<_, _>, &keys, |set, s| {
+                let reference: StdSet<_> = s.iter().copied().collect();
+                assert!(set.iter().eq(reference.iter()));
+            });
+        }};
+    }
+    trees!(BTreeMap, BTreeSet);
+    trees!(BPlusTreeMap, BPlusTreeSet);
+}
+
+#[test]
+fn an_optional_item_is_not_a_failed_reservation_and_repeated_retries_do_not_replay() {
+    let allocator = domain();
+    let inner = FaultInjectingAllocator::new(&allocator, NonZeroUsize::new(2));
+    let outer = FaultInjectingAllocator::new(&inner, NonZeroUsize::new(2));
+    let data = [Some(1), None, Some(3)];
+    let parts = recover::<LinkedList<_, _>, _>(data.into_iter(), &outer);
+    assert_eq!(parts.failed, Some(None));
+    let mut list = parts.partial;
+    let mut pending = parts.failed.into_iter().chain(parts.remaining);
+    let error = list.try_extend(&mut pending).expect_err("second failure");
+    assert_eq!(list.len(), 1);
+    let failed = error.into_value();
+    assert_eq!(failed, None);
+    assert_eq!(pending.size_hint().0, 1);
+    list.try_extend(&mut once(failed).chain(pending))
+        .expect("resume once");
+    assert!(list.into_iter().eq(data));
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+#[test]
+fn a_panicking_iterator_does_not_undo_previous_appends() {
+    let allocator = domain();
+    let mut queue = VecDeque::new_in(&allocator);
+    let mut stream = (0..5).inspect(|item| assert_ne!(*item, 3));
+    assert!(catch_unwind(AssertUnwindSafe(|| queue.try_extend(&mut stream))).is_err());
+    assert!(queue.into_iter().eq(0..3));
+    assert_eq!(stream.next(), Some(4));
 }

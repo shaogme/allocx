@@ -234,3 +234,17 @@ fn serde_string_seed_maps_allocation_failure_without_leaking_a_block() {
     drop(result);
     assert_eq!(arena.try_reset(), Ok(()));
 }
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn extending_with_chars_never_partially_writes_a_codepoint_on_failure() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut storage = [const { MaybeUninit::uninit() }; 4];
+    let allocator = arena(&mut storage);
+    let mut text = String::try_with_capacity_in(4, &allocator).expect("initial storage");
+    let mut input = ['é', 'a', '界', 'b'].into_iter();
+    assert!(catch_unwind(AssertUnwindSafe(|| text.extend(&mut input))).is_err());
+    assert_eq!(text.as_str(), "éa");
+    assert_eq!(input.next(), Some('b'));
+}

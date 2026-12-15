@@ -189,6 +189,22 @@ impl<A: Release> TryExtend<char> for String<A> {
     }
 }
 
+#[cfg(feature = "panic-api")]
+impl<A: Release + Default> FromIterator<char> for String<A> {
+    fn from_iter<I: IntoIterator<Item = char>>(input: I) -> Self {
+        <Self as TryFromIterIn>::try_from_iter(input)
+            .unwrap_or_else(|_| panic!("allocx: String::from_iter failed"))
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<A: Release> Extend<char> for String<A> {
+    fn extend<I: IntoIterator<Item = char>>(&mut self, input: I) {
+        TryExtend::try_extend(self, &mut input.into_iter())
+            .unwrap_or_else(|_| panic!("allocx: String::extend failed"));
+    }
+}
+
 impl<'a, A: Release + ?Sized> TryFromBorrowedIn<str, &'a A> for String<&'a A> {
     fn try_from_borrowed_in(value: &str, allocator: &'a A) -> Result<Self, BuildInError<&'a A>> {
         let mut owned = Self::try_with_capacity_in(value.len(), allocator)

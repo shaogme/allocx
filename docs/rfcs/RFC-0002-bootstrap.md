@@ -510,6 +510,8 @@ impl<T, A: Release> Vec<T, A> {
 
 M1 的 Vec 不提供 allocator 默认值，也不通过 facade 偷渡。集合的存活期不超过其按值持有的 allocator handle；若 handle 是 arena 借用，Rust 借用检查器同时约束 arena reset 和销毁。
 
+标准收集入口默认关闭。仅启用 `panic-api` 后，`Vec<T,A>` 以 `TryFromIterIn` 实现 `FromIterator<T>`（需调用者选定 `A: Default`），以 `TryExtend<T>` 实现 `Extend<T>`（无需 `A: Default`）。这不是为 Vec 选择隐式分配域；恢复行为和 feature 边界见 RFC 0003 §4.4。
+
 ## 10. `allocx`：选择性 facade
 
 ### 10.1 公开面

@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export CARGO_TERM_COLOR=never
 
 manifest=tests/traits-contract/Cargo.toml
 target=thumbv6m-none-eabi
@@ -56,3 +57,38 @@ reject rc_without_panic E0277 --features rc
 reject wrapper_without_panic E0277
 reject deep_clone E0277 --features vec,panic-api
 reject arc_without_atomics E0432 --target "$target" --features arc
+
+# A workspace --all-features run cannot detect accidentally unified feature flags.
+for feature in vec string deque binary-heap btree bplus hash; do
+    check --example iterator_standard --features "$feature,panic-api"
+    reject iterator_standard E0277 --features "$feature"
+    case "$feature" in
+        vec|string|binary-heap) expected_failures=2 ;;
+        *) expected_failures=4 ;;
+    esac
+    if [ "$(rg -c '^error\[E0277\]' "$diagnostic_file")" -ne "$expected_failures" ] \
+        || ! rg -q 'trait .FromIterator<' "$diagnostic_file" \
+        || ! rg -q 'trait .Extend<' "$diagnostic_file"; then
+        cat "$diagnostic_file" >&2
+        echo "missing independent FromIterator or Extend rejection for $feature" >&2
+        exit 1
+    fi
+done
+check --features string,serde
+check --features string,serde,panic-api
+check --example iterator_standard --features string,serde,panic-api
+reject iterator_standard FromIterator --features string,serde
+reject iterator_missing_allocator_default 'A: Default' --features deque,panic-api
+reject iterator_missing_builder_default 'S: Default' --features hash,panic-api
+rg -qF 'FromIterator' "$diagnostic_file"
+reject iterator_string IntoIterator --features string,panic-api
+reject iterator_heap_mut IntoIterator --features binary-heap,panic-api
+reject iterator_borrowed E0502 --features deque
+rg -qF E0499 "$diagnostic_file"
+reject iterator_escape E0515 --features deque
+
+string_tree=$(cargo tree --locked --manifest-path "$manifest" --features string,panic-api -e normal,features -i allocx-vec)
+if printf '%s\n' "$string_tree" | rg -q 'allocx-vec feature "panic-api"'; then
+    echo "String enabled the Vec panic API" >&2
+    exit 1
+fi

@@ -9,44 +9,12 @@ fi
 target=${1:-}
 manifest=tests/no-alloc-link/Cargo.toml
 
-if [ -z "$target" ]; then
-    RUSTFLAGS="-C link-arg=-nostartfiles -C link-arg=-Wl,-e,_start" \
-        cargo build --manifest-path "$manifest"
-else
-    case "$target" in
-        x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|aarch64-linux-android)
-            RUSTFLAGS="-C link-arg=-nostartfiles -C link-arg=-Wl,-e,_start" \
-                cargo build --manifest-path "$manifest" --target "$target"
-            ;;
-        x86_64-pc-windows-gnu)
-            cargo build --manifest-path "$manifest" --target "$target"
-            ;;
-        x86_64-pc-windows-msvc)
-            RUSTFLAGS="-C link-arg=/ENTRY:_start \
-                -C link-arg=/SUBSYSTEM:CONSOLE \
-                -C link-arg=/DEFAULTLIB:vcruntime.lib \
-                -C link-arg=/DEFAULTLIB:ucrt.lib" \
-                cargo build --manifest-path "$manifest" --target "$target"
-            ;;
-        *)
-            echo "no-alloc link check is not defined for target $target" >&2
-            exit 2
-            ;;
-    esac
-fi
-
-if [ -n "$target" ]; then
-    target_root=$(cargo metadata --manifest-path "$manifest" --format-version 1 --no-deps \
-        | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-    case "$target" in
-        *windows*) binary_suffix=.exe ;;
-        *) binary_suffix= ;;
-    esac
-else
-    target_root=$(cargo metadata --manifest-path "$manifest" --format-version 1 --no-deps \
-        | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-    binary_suffix=
-fi
+target_root=$(cargo metadata --manifest-path "$manifest" --format-version 1 --no-deps \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+case "$target" in
+    *windows*) binary_suffix=.exe ;;
+    *) binary_suffix= ;;
+esac
 binary="$target_root/${target:+$target/}debug/allocx-no-alloc-link$binary_suffix"
 
 if [ "$target" = x86_64-pc-windows-msvc ]; then
@@ -74,27 +42,59 @@ fi
 
 symbol_file=$(mktemp)
 trap 'rm -f "$symbol_file"' EXIT
-"$symbol_tool" --defined-only --demangle "$binary" >"$symbol_file"
-if rg -q '__rust_(alloc|dealloc|realloc|alloc_zeroed|alloc_error_handler)|(^|[[:space:]])(alloc|std)::' "$symbol_file"; then
-    echo "no-alloc link contains Rust alloc or std symbols: $binary" >&2
-    rg '__rust_(alloc|dealloc|realloc|alloc_zeroed|alloc_error_handler)|(^|[[:space:]])(alloc|std)::' "$symbol_file" >&2
-    exit 1
-fi
 
-# The native fixture retains demangled names; PE images may discard them.
-if [ -z "$target" ] && ! rg -q 'allocx::try_with_vec' "$symbol_file"; then
-    echo "no-alloc fixture did not link the temporary Arena vector" >&2
-    exit 1
-fi
+build_and_inspect() {
+    mode=$1
+    shift
+    if [ -n "$target" ]; then
+        set -- --target "$target" "$@"
+    fi
+    case "$target" in
+        ""|x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|aarch64-linux-android)
+            RUSTFLAGS="-C link-arg=-nostartfiles -C link-arg=-Wl,-e,_start" \
+                cargo build --locked --manifest-path "$manifest" "$@"
+            ;;
+        x86_64-pc-windows-gnu)
+            cargo build --locked --manifest-path "$manifest" "$@"
+            ;;
+        x86_64-pc-windows-msvc)
+            RUSTFLAGS="-C link-arg=/ENTRY:_start \
+                -C link-arg=/SUBSYSTEM:CONSOLE \
+                -C link-arg=/DEFAULTLIB:vcruntime.lib \
+                -C link-arg=/DEFAULTLIB:ucrt.lib" \
+                cargo build --locked --manifest-path "$manifest" "$@"
+            ;;
+        *)
+            echo "no-alloc link check is not defined for target $target" >&2
+            exit 2
+            ;;
+    esac
 
-if [ -z "$target" ] && ! rg -q 'allocx_hash::' "$symbol_file"; then
-    echo "no-alloc fixture did not link the hash collection probes" >&2
-    exit 1
-fi
+    "$symbol_tool" --defined-only --demangle "$binary" >"$symbol_file"
+    if rg -q '__rust_(alloc|dealloc|realloc|alloc_zeroed|alloc_error_handler)|(^|[[:space:]])(alloc|std)::' "$symbol_file"; then
+        echo "no-alloc link contains Rust alloc or std symbols: $binary" >&2
+        rg '__rust_(alloc|dealloc|realloc|alloc_zeroed|alloc_error_handler)|(^|[[:space:]])(alloc|std)::' "$symbol_file" >&2
+        exit 1
+    fi
 
-if [ -z "$target" ] && ! rg -q 'allocx_deque::.*try_splice_range' "$symbol_file"; then
-    echo "no-alloc fixture did not link the domain transfer probe" >&2
-    exit 1
-fi
+    # The native fixture retains demangled names; PE images may discard them.
+    if [ -z "$target" ] && ! rg -q 'allocx::try_with_vec' "$symbol_file"; then
+        echo "no-alloc fixture did not link the temporary Arena vector" >&2
+        exit 1
+    fi
 
-echo "no-alloc link passed: target=${target:-host} binary=$binary symbols=$symbol_tool"
+    if [ -z "$target" ] && ! rg -q 'allocx_hash::' "$symbol_file"; then
+        echo "no-alloc fixture did not link the hash collection probes" >&2
+        exit 1
+    fi
+
+    if [ -z "$target" ] && ! rg -q 'allocx_deque::.*try_splice_range' "$symbol_file"; then
+        echo "no-alloc fixture did not link the domain transfer probe" >&2
+        exit 1
+    fi
+
+    echo "no-alloc link passed: mode=$mode target=${target:-host} binary=$binary symbols=$symbol_tool"
+}
+
+build_and_inspect default
+build_and_inspect panic-api --features panic-api

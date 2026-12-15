@@ -1,7 +1,7 @@
 #![no_std]
 
 use ax::core::TryClone;
-use kernel::{Release, ReserveError, TryCloneIn};
+use kernel::{RecoverBuild, Release, ReserveError, TryCloneIn, TryExtend, TryFromIterIn};
 
 #[cfg(feature = "cow")]
 use ax::cow::{Cow, ToOwnedIn};
@@ -13,6 +13,21 @@ use kernel::{BuildInError, TryFromBorrowedIn};
 #[cfg(feature = "vec")]
 use ax::vec::Vec;
 
+#[cfg(all(feature = "string", feature = "panic-api"))]
+use ax::string::String;
+
+#[cfg(all(feature = "binary-heap", feature = "panic-api"))]
+use ax::binary_heap::BinaryHeap;
+
+#[cfg(all(feature = "btree", feature = "panic-api"))]
+use ax::btree::{BTreeMap, BTreeSet};
+
+#[cfg(all(feature = "bplus", feature = "panic-api"))]
+use ax::bplus::{BPlusTreeMap, BPlusTreeSet};
+
+#[cfg(feature = "deque")]
+use ax::deque::{IntoIter, LinkedList, LinkedListIntoIter, VecDeque};
+
 #[cfg(feature = "panic-api")]
 use ax::PanicClone;
 
@@ -21,7 +36,7 @@ use ax::hash::{HashMap, HashSet};
 #[cfg(feature = "hash")]
 use core::hash::BuildHasher;
 #[cfg(feature = "hash")]
-use kernel::{TryExtend, TryReserve};
+use kernel::TryReserve;
 
 #[cfg(feature = "hash-tpht")]
 use ax::hash::ChainedMap;
@@ -127,4 +142,86 @@ pub fn hash_chain<A: Release, S: BuildHasher>(builder: S, alloc: A) -> Result<()
     map.try_insert(4, 5).map_err(|e| e.error())?;
     let _removed = map.remove(&4);
     Ok(())
+}
+
+pub fn streaming<C, T>(allocator: C::Allocator, first: T, second: T) -> Result<C, ReserveError>
+where
+    C: TryFromIterIn<Item = T> + TryExtend<T>,
+{
+    let mut out = <C as TryFromIterIn>::try_from_iter_in([first], allocator)
+        .map_err(|error| error.into_parts().error)?;
+    TryExtend::try_extend(&mut out, &mut [second].into_iter()).map_err(|error| error.error())?;
+    Ok(out)
+}
+
+#[cfg(feature = "deque")]
+pub fn walk<A: Release>(alloc: &A) -> Result<u32, ReserveError> {
+    let mut ring = streaming::<VecDeque<u32, _>, _>(alloc, 1, 2)?;
+    let mut list = LinkedList::try_from_iter_in([1, 2], alloc).map_err(|e| e.error())?;
+    list.try_extend(&mut [3].into_iter())
+        .map_err(|e| e.error())?;
+    for i in &mut list {
+        *i += 1;
+    }
+    for i in &mut ring {
+        *i += 1;
+    }
+    for &i in &ring {
+        list.try_push_back(i).map_err(|e| e.error())?;
+    }
+    for &i in &list {
+        ring.try_push_back(i).map_err(|e| e.error())?;
+    }
+    let left: IntoIter<_, _> = ring.into_iter();
+    let right: LinkedListIntoIter<_, _> = list.into_iter();
+    Ok(left.rev().chain(right).sum())
+}
+
+#[cfg(feature = "hash")]
+pub fn supplied_hash<A: Release, S: BuildHasher>(
+    a: A,
+    s: S,
+) -> Result<HashMap<u32, u32, A, S>, ReserveError> {
+    let mut out = HashMap::<_, _, _, _>::try_from_iter_with_hasher_in([(1, 2)], s, a)
+        .map_err(|e| e.error())?;
+    out.try_extend(&mut [(2, 3)].into_iter())
+        .map_err(|e| e.error())?;
+    #[cfg(feature = "panic-api")]
+    out.extend([(3, 4)]);
+    Ok(out)
+}
+
+#[cfg(all(
+    feature = "panic-api",
+    any(
+        feature = "vec",
+        feature = "string",
+        feature = "deque",
+        feature = "binary-heap",
+        feature = "btree",
+        feature = "bplus",
+    )
+))]
+pub fn append_in<A: Release>(a: &A) {
+    #[cfg(feature = "vec")]
+    Vec::new_in(a).extend([1]);
+    #[cfg(feature = "string")]
+    String::new_in(a).extend(['a']);
+    #[cfg(feature = "deque")]
+    {
+        VecDeque::new_in(a).extend([1]);
+        LinkedList::new_in(a).extend([1]);
+    }
+    #[cfg(feature = "binary-heap")]
+    BinaryHeap::new_in(a).extend([1]);
+    #[cfg(feature = "btree")]
+    {
+        BTreeMap::new_in(a).extend([(1, 1)]);
+        BTreeSet::new_in(a).extend([1]);
+    }
+    #[cfg(feature = "bplus")]
+    {
+        BPlusTreeMap::new_in(a).extend([(1, 1)]);
+        BPlusTreeSet::new_in(a).extend([1]);
+    }
 }
