@@ -267,3 +267,128 @@ fn fair_mutex_uses_the_same_allocator_capability_contract() {
         Some("allocx-sync::FairAllocMutex")
     );
 }
+
+#[cfg(feature = "inspect-ext")]
+#[test]
+fn detail_profiles_are_local_and_readable_while_held() {
+    use allocx_core::diagnostics::{DiagnosticRequest, Reading, Window};
+    use allocx_sync::{ProfiledFairMutex, ProfiledMutex, lock_diag::*};
+    let counts = |v: &dyn Inspect| {
+        let mut nodes = [None];
+        let mut fields = [None; 3];
+        let defs = [LOCK, TRY, FAILED];
+        let mut out = InspectOutput::with_diagnostics(
+            &mut nodes,
+            &mut [],
+            &mut fields,
+            DiagnosticRequest::selected(&defs),
+        )
+        .expect("out");
+        out.capture(v);
+        defs.map(|def| {
+            out.diagnostics()
+                .iter()
+                .flatten()
+                .find(|r| r.def == &def && r.window == Window::Independent)
+                .expect("field")
+                .value
+        })
+    };
+    let first = ProfiledMutex::new(0);
+    let second = ProfiledFairMutex::new(0);
+    let guard = first.lock();
+    assert!(first.try_lock().is_none());
+    assert_eq!(counts(&first.view()), [Reading::Exact(1); 3]);
+    assert_eq!(counts(&first.view()), [Reading::Exact(1); 3]);
+    assert_eq!(counts(&second.view()), [Reading::Exact(0); 3]);
+    drop(guard);
+    let guard = second.lock();
+    assert!(second.try_lock().is_none());
+    assert_eq!(counts(&second.view()), [Reading::Exact(1); 3]);
+    drop(guard);
+}
+
+#[cfg(all(feature = "inspect-ext", not(miri)))]
+#[test]
+fn detail_contention_preserves_mutual_exclusion_and_distinguishes_failed_merges() {
+    use allocx_core::diagnostics::{DiagnosticRequest, Reading};
+    use allocx_sync::{ProfiledFairMutex, ProfiledMutex, lock_diag::*};
+    macro_rules! exercise {
+        ($lock:ident) => {{
+            let lock = $lock::new(0usize);
+            let start = std::sync::Barrier::new(4);
+            thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        start.wait();
+                        for _ in 0..2048 {
+                            *lock.lock() += 1;
+                        }
+                    });
+                }
+            });
+            let mut nodes = [None];
+            let mut detail = [None; 10];
+            let mut o = InspectOutput::with_diagnostics(
+                &mut nodes,
+                &mut [],
+                &mut detail,
+                DiagnosticRequest::cheap(),
+            )
+            .expect("out");
+            o.capture(&lock.view());
+            let value = |def| {
+                o.diagnostics()
+                    .iter()
+                    .flatten()
+                    .find(|r| r.def == def)
+                    .expect("counter")
+                    .value
+            };
+            assert_eq!(value(&LOCK), Reading::Exact(8192));
+            assert_eq!(value(&TRY), Reading::Exact(0));
+            assert_eq!(lock.into_inner(), 8192);
+        }};
+    }
+    exercise!(ProfiledMutex);
+    exercise!(ProfiledFairMutex);
+}
+
+#[cfg(feature = "inspect-ext")]
+#[test]
+fn detail_allocator_lock_inspection_uses_an_unmetered_guard() {
+    use allocx_core::diagnostics::{DiagnosticRequest, Reading};
+    use allocx_sync::{ProfiledAllocMutex, ProfiledFairAllocMutex, lock_diag::LOCK};
+    macro_rules! exercise {
+        ($kind:ident) => {{
+            let lock = $kind::new(FixedAllocator::new());
+            let req = request(8);
+            let p = lock.try_allocate(req).expect("live");
+            for _ in 0..2 {
+                let mut nodes = [None; 2];
+                let mut detail = [None];
+                let defs = [LOCK];
+                let mut out = InspectOutput::with_diagnostics(
+                    &mut nodes,
+                    &mut [],
+                    &mut detail,
+                    DiagnosticRequest::selected(&defs),
+                )
+                .expect("out");
+                assert_eq!(out.capture(&lock).nodes_written(), 2);
+                assert_eq!(
+                    out.diagnostics()[0].expect("calls").value,
+                    Reading::Exact(1)
+                );
+                assert_eq!(
+                    out.nodes()[1].expect("child").stats().live_blocks(),
+                    Some(1)
+                );
+            }
+            // SAFETY: Exact request and unique live block in this domain.
+            unsafe { lock.release(p, req) };
+        }};
+    }
+    exercise!(ProfiledAllocMutex);
+    exercise!(ProfiledFairAllocMutex);
+}

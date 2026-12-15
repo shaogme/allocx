@@ -102,8 +102,18 @@ build_and_inspect() {
         exit 1
     fi
 
+    if [ -z "$target" ] && [ "$mode" = "inspect-ext" ]; then
+        for probe in 'allocx_core::.*with_diagnostics' 'allocx_lock::.*ProfiledFifoRawMutex' 'allocx_cache::.*ClassEvents'; do
+            if ! rg -q "$probe" "$symbol_file"; then
+                echo "no-alloc fixture did not link the diagnostic probe: $probe" >&2
+                exit 1
+            fi
+        done
+    fi
+
     echo "no-alloc link passed: mode=$mode target=${target:-host} binary=$binary symbols=$symbol_tool"
 }
 
 build_and_inspect default
 build_and_inspect panic-api --features panic-api
+build_and_inspect inspect-ext --features inspect-ext

@@ -361,3 +361,37 @@ fn exhaustive_small_quiescent_two_owner_transitions_match_a_serial_ledger() {
     small_states::<2>();
     small_states::<3>();
 }
+
+#[cfg(feature = "inspect-ext")]
+#[test]
+fn detail_sharded_snapshot_reuses_the_same_read() {
+    use allocx_core::{
+        InspectOutput,
+        diagnostics::{DiagnosticRequest, Reading},
+    };
+    let q = ShardedQuota::<_, 2>::try_new(model(), QuotaLimits::new(16, 2), Watermarks::GLOBAL)
+        .expect("quota");
+    let req = request(8, 1);
+    let p = q.try_allocate(req).expect("charged");
+    let mut nodes = [None; 2];
+    let mut details = [None];
+    let mut out = InspectOutput::with_diagnostics(
+        &mut nodes,
+        &mut [],
+        &mut details,
+        DiagnosticRequest::cheap(),
+    )
+    .expect("out");
+    let report = out.capture(&q);
+    assert_eq!(report.nodes_written(), 2);
+    assert!(report.counters_truncated());
+    assert_eq!(
+        out.nodes()[0].expect("node").stats().live_requested_bytes(),
+        Some(8)
+    );
+    let row = out.diagnostics()[0].expect("status");
+    assert_eq!(row.def, &allocx_quota::diag::SNAPSHOT);
+    assert_eq!(row.value, Reading::Exact(1));
+    // SAFETY: Same live address and exact request.
+    unsafe { q.release(p, req) };
+}

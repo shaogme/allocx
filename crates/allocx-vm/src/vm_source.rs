@@ -1037,6 +1037,10 @@ impl<P: BudgetPort<Vm>> Inspect for VmSource<'_, P> {
         );
         let Some(node) = node else { return };
         let bounds = self.commit_bounds();
+        #[cfg(feature = "inspect-ext")]
+        if output.diagnostic_report().is_some() {
+            self.export(output, node);
+        }
         for (name, value) in [
             ("allocx-vm::page_size", self.page_size),
             (
@@ -1203,5 +1207,114 @@ mod native {
                 .unwrap_or_else(|_| panic!("test layout must be valid")),
         )
         .unwrap_or_else(|_| panic!("test request must be valid"))
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+impl<P: BudgetPort<Vm>> VmSource<'_, P> {
+    fn export(&self, out: &mut InspectOutput<'_>, node: InspectNodeIndex) {
+        use crate::diag::*;
+        use allocx_core::diagnostics::{Cost, Reading::*, Reason, Window::Node};
+        let bounds = self.commit_bounds();
+        out.record(
+            node,
+            &BOUNDS,
+            Bounds {
+                low: bounds.lower,
+                high: bounds.upper,
+            },
+            Node,
+        );
+        if out.requested(&LONGEST, false) {
+            if !self.mapping.live() {
+                out.record(node, &LONGEST, Unavailable(Reason::InvalidState), Node);
+            } else {
+                let default = [self.page_size];
+                let alignments = if out.alignments().is_empty() {
+                    &default[..]
+                } else {
+                    out.alignments()
+                };
+                let mut rows = [(None, Exact(0)); 8];
+                let mut missing = 0usize;
+                for (i, &alignment) in alignments.iter().enumerate() {
+                    let step = (alignment / self.page_size).max(1);
+                    let value = self.pages.indexed_longest(step).map_or_else(
+                        || {
+                            missing += 1;
+                            Unavailable(Reason::ScanDenied)
+                        },
+                        Exact,
+                    );
+                    rows[i] = (Some(alignment), value);
+                }
+                let cost = if missing == 0 {
+                    Cost::Cheap
+                } else {
+                    missing
+                        .checked_mul(self.pages.len())
+                        .map_or(Cost::Unbounded, Cost::Scan)
+                };
+                let rows = &mut rows[..alignments.len()];
+                if let Some(batch) = out.prepare(node, &LONGEST, rows.len(), cost) {
+                    rows.sort_unstable_by_key(|r| r.0);
+                    for (alignment, value) in rows.iter_mut() {
+                        if matches!(value, Unavailable(_)) {
+                            *value = Exact(
+                                self.pages
+                                    .longest_run((alignment.unwrap_or(1) / self.page_size).max(1)),
+                            );
+                        }
+                    }
+                    batch.write(rows, Node, allocx_core::diagnostics::Coverage::Whole);
+                }
+            }
+        }
+        let fields = [
+            &COMMITS, &DECOMMITS, &REPAIRS, &FAILURES, &ISOLATED, &REPAIRED, &PEAK_FREE, &PEAK_Q,
+        ];
+        #[cfg(feature = "diagnostics")]
+        {
+            let a = self.activity();
+            let vals = [
+                a.commits,
+                a.decommits,
+                a.repairs,
+                a.failures,
+                a.isolated,
+                a.repaired,
+                a.peak_free,
+                a.peak_quarantined,
+            ];
+            for (i, (def, v)) in fields.into_iter().zip(vals).enumerate() {
+                out.record(
+                    node,
+                    def,
+                    if i < 6 && self.activity.exceeded(i) {
+                        Saturated
+                    } else {
+                        Exact(v)
+                    },
+                    Node,
+                );
+            }
+            if let Some(batch) = out.prepare(node, &WIDTHS, 4, Cost::Cheap) {
+                let rows: [_; 4] = core::array::from_fn(|i| {
+                    (
+                        Some(i),
+                        if self.activity.exceeded(6 + i) {
+                            Saturated
+                        } else {
+                            Exact(a.widths[i])
+                        },
+                    )
+                });
+                batch.write(&rows, Node, allocx_core::diagnostics::Coverage::Whole);
+            }
+        }
+        #[cfg(not(feature = "diagnostics"))]
+        for def in fields.into_iter().chain([&WIDTHS]) {
+            out.record(node, def, Unavailable(Reason::Disabled), Node);
+        }
     }
 }

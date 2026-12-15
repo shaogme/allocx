@@ -386,3 +386,12 @@ fn usage_near_usize_max_rejects_overflowing_request_before_inner_call() {
     assert_eq!(quota.stats().live_requested_bytes(), usize::MAX - 2);
     assert_eq!(quota.stats().live_blocks(), 2);
 }
+
+#[cfg(feature = "inspect-ext")]
+/// Status of the existing coherent quota snapshot: code 1 for success,
+/// otherwise an unavailable reading describing the snapshot error.
+pub mod diag {
+    allocx_core::diagnostic_metrics! {"allocx-quota";
+        SNAPSHOT:"snapshot",Category,Code,Scalar,Current;
+    }
+}

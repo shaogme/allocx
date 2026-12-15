@@ -89,6 +89,8 @@ impl TailPolicy for TailResize {}
 impl TailPolicy for TailReclaim {}
 
 pub(crate) struct Mark {
+    #[cfg(feature = "diagnostic-events")]
+    pub(crate) padding: Option<usize>,
     pub(crate) top: Option<usize>,
     pub(crate) cursor: usize,
     pub(crate) used: usize,

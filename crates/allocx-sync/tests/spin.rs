@@ -241,3 +241,34 @@ fn passes_allocx_testkit_allocation_and_release_conformance() {
     assert!(report.failures.is_empty());
     assert!(report.skipped_cases.is_empty());
 }
+
+#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
+#[test]
+fn detail_spin_payload_inspection_does_not_meter_itself() {
+    use allocx_core::diagnostics::{DiagnosticRequest, Reading};
+    use allocx_sync::{ProfiledSpinLock, spin_diag};
+    let lock = ProfiledSpinLock::new(Leaf::new());
+    let req = request(8);
+    let pointer = lock.try_allocate(req).expect("block");
+    for _ in 0..2 {
+        let mut nodes = [None; 2];
+        let mut detail = [None; 3];
+        let mut o = InspectOutput::with_diagnostics(
+            &mut nodes,
+            &mut [],
+            &mut detail,
+            DiagnosticRequest::cheap(),
+        )
+        .expect("out");
+        assert_eq!(o.capture(&lock).nodes_written(), 2);
+        let calls = o
+            .diagnostics()
+            .iter()
+            .flatten()
+            .find(|r| r.def == &spin_diag::LOCK)
+            .expect("calls");
+        assert_eq!(calls.value, Reading::Exact(1));
+    }
+    // SAFETY: Same live address and exact request.
+    unsafe { lock.release(pointer, req) };
+}

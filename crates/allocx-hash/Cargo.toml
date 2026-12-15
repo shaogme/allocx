@@ -22,6 +22,8 @@ allocx-string.workspace = true
 allocx-vec.workspace = true
 
 [features]
+inspect-ext = ["allocx-core/inspect-ext"]
+diagnostic-events = ["allocx-core/diagnostic-events"]
 default = []
 tpht-chained = []
 simd = []

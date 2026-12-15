@@ -228,7 +228,7 @@ impl Chains {
         }
     }
 
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "inspect-ext", feature = "diagnostics"))]
     pub(crate) fn lengths(meta: &[u8], g: Geometry) -> (usize, usize) {
         let mut marks = 0;
         let mut longest = 0;

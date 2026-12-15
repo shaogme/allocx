@@ -19,6 +19,7 @@ allocx-sync.workspace = true
 allocx-testkit.workspace = true
 
 [features]
+inspect-ext = ["allocx-core/inspect-ext"]
 default = []
 shared-book = []
 sharded = ["dep:allocx-observe"]

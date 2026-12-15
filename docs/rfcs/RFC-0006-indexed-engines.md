@@ -164,3 +164,11 @@ let outcome = allocx::scratch::try_with_vec(&mut scratch, |v| {
 5. 分根按 `metadata_plan` 预留全部目录、位图及索引，VM 另计最多根长减一页的对齐余量。16 MiB 总容量、16 B 最小块，单根/16×1 MiB/256×64 KiB 在仅一根存活时分别可交还 0/15/15.9375 MiB；每根都被钉住时均为 0。大于根的对象独立取得完整租约，绝不拼接。三种链接编码的空闲节点都可能驻留在租约内，单靠空闲位图不能证明可打洞。见 [VM 复核](../benchmarks/vm-range.md)。
 
 测试入口见 `crates/allocx/tests/vm_retention.rs`、`crates/allocx/tests/engines.rs`、三引擎和索引 crate 测试、`tests/compile-fail/arena-reset`。性能和验收数据见[基准记录](../benchmarks/indexed-engines.md)。
+
+## 附录：有界引擎观察（`inspect-ext`）
+
+所有数据来自一次非阻塞状态借用，忙时只报告 Busy。可选 `diagnostic-events` 仅给控制区增加局部历史或请求账，不给客户块加头，不挤占目录、位图或 extent 名额。
+
+- **Buddy**：`largest_block_bytes` 用非空掩码；`free_blocks[order]` 用绝对字节阶，`free_block_bytes` 是各阶总和而非可拼接空间。根阶 H、阶 j 的位区间为 `[w−1, 2w−2]`，w = 2^(H−j)。预扣目录长度 + 已绑定根数 × 各阶触及的位图字节总和（相邻阶共享字节重复计）。两项共享一次扫描，临时计数至多 usize::BITS 个字，不走 intrusive 链。split/merge 按成功层数计；`engine-diagnostics` 下 membership checks 和 lookup branches 保留原义并另记逐字段溢出。
+- **Slab**：预扣实际目录槽数，只读已发布页的 live 前缀，跳过窗口洞。六桶是 0、(0,25%]、(25%,50%]、(50%,75%]、(75%,100%)、100%，第一桶即空页。D 页、L 活槽、步长 T、每页 S 槽、原请求之和 R：空槽容量 = (DS−L)T，活槽内部碎片 = LT−R；无事件时只给 [L(T−slot_size),L(T−1)]。页前缀和页尾间隙另计。
+- **Arena**：`used = live_request_bytes + padding_bytes + dead_bytes`，其中 dead 不含对齐。每段与 Mark 记录 padding；原地 resize 只改请求，TailReclaim 命中才撤销前置空隙。成功回滚恢复 Mark 的游标与 padding，不恢复父块可能已变的活请求。忘记的活块仍算 live；阻断仍向祖先传播，blocked_scopes 是历史帧数。padding/dead 共扫至多 N 个段槽，不可证时返回 InvalidState。

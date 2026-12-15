@@ -191,3 +191,60 @@ fn separated_lane_high_water_marks_are_not_summed() {
     assert_eq!(sample.stats().peak_live_bytes(), Some(64));
     assert_eq!(sample.stats().live_requested_bytes(), Some(0));
 }
+
+#[cfg(feature = "inspect-ext")]
+#[test]
+fn detail_busy_is_reported_without_hiding_children_or_retrying() {
+    use allocx_core::diagnostics::{DiagnosticRequest, Reading, Reason};
+    use std::sync::Barrier;
+    struct Paused(Barrier);
+    // SAFETY: Always fails without publishing any block.
+    unsafe impl Allocate for Paused {
+        fn try_allocate(&self, _: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+            self.0.wait();
+            self.0.wait();
+            Err(AllocError::exhausted())
+        }
+    }
+    // SAFETY: No successful allocation exists.
+    unsafe impl Release for Paused {
+        unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {}
+    }
+    impl Inspect for Paused {
+        fn inspect(&self, out: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
+            out.push_node("test::paused", None, parent, MemoryStats::default());
+        }
+    }
+    let inner = Paused(Barrier::new(2));
+    let a = AtomicStats::<_, 1>::try_new(&inner, PeakMode::Exact).expect("stats");
+    let capture = || {
+        let mut nodes = [None; 2];
+        let mut details = [None];
+        let mut counters = [None; 10];
+        let mut out = InspectOutput::with_diagnostics(
+            &mut nodes,
+            &mut counters,
+            &mut details,
+            DiagnosticRequest::cheap(),
+        )
+        .expect("out");
+        let report = out.capture(&a);
+        (report.nodes_written(), out.diagnostics()[0], out.nodes()[0])
+    };
+    let (n, row, node) = std::thread::scope(|s| {
+        let writer = s.spawn(|| a.try_allocate(request(8, 1)).is_err());
+        inner.0.wait();
+        let result = capture();
+        inner.0.wait();
+        assert!(writer.join().expect("worker"));
+        result
+    });
+    assert_eq!(n, 2);
+    let row = row.expect("status");
+    assert_eq!(row.def, &allocx_stats::diag::SNAPSHOT);
+    assert_eq!(row.value, Reading::Unavailable(Reason::Busy));
+    assert_eq!(node.expect("node").stats().failed_requests(), None);
+    let (_, row, node) = capture();
+    assert_eq!(row.expect("status").value, Reading::Exact(1));
+    assert_eq!(node.expect("node").stats().failed_requests(), Some(1));
+}

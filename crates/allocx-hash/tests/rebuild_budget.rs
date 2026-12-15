@@ -444,6 +444,42 @@ fn swiss_scratch_width_and_pre_admission_are_exact_at_the_65536_slot_boundary() 
         let old = ptr::from_ref(map.get(&0).expect("old key"));
         let result = map.try_insert(57_344, !57_344);
         let snapshot = book.snapshot();
+        #[cfg(all(feature = "diagnostic-events", feature = "inspect-ext"))]
+        {
+            use allocx_core::{
+                InspectOutput,
+                diagnostics::{DiagnosticRequest, Reading::Exact},
+            };
+            use allocx_hash::diag::{COMPLETED, HELD_PEAK, PLAN_PEAK};
+            let defs = [PLAN_PEAK, HELD_PEAK, COMPLETED];
+            let mut nodes = [None];
+            let mut details = [None; 3];
+            let mut out = InspectOutput::with_diagnostics(
+                &mut nodes,
+                &mut [],
+                &mut details,
+                DiagnosticRequest::selected(&defs),
+            )
+            .expect("capture");
+            out.capture(&map);
+            for (def, n) in [
+                (&PLAN_PEAK, O),
+                (
+                    &HELD_PEAK,
+                    model.inspect_stats().peak_live_bytes().expect("model held"),
+                ),
+                (&COMPLETED, usize::from(result.is_ok())),
+            ] {
+                assert!(
+                    out.diagnostics()
+                        .iter()
+                        .flatten()
+                        .any(|r| r.def == def && r.value == Exact(n)),
+                    "{def:?}: expected {n}, got {:?}",
+                    out.diagnostics()
+                );
+            }
+        }
         assert_eq!(snapshot.transient.attempted, S);
         assert_eq!(snapshot.metadata.attempted, M);
         if transient < S || metadata < M || overlap < O || blocks < 3 {
@@ -630,4 +666,189 @@ fn first_control_charge_is_required_for_construction_insertion_and_clone() {
     assert_eq!(gate.requests_seen(), 0);
     assert_eq!(book.snapshot().metadata.rejected, 3);
     stable(&book, 0);
+}
+
+#[cfg(feature = "inspect-ext")]
+#[test]
+fn detail_same_probe_map_and_set() {
+    use allocx_core::{
+        InspectOutput,
+        diagnostics::{Coverage, DiagnosticRequest, Reading::Exact},
+    };
+    use allocx_hash::{LookupSamples, diag::*};
+    fn run<B: Backend<u64>>(chained: bool) {
+        let m = model();
+        let mut map = HashMap::<u64, u64, _, _, B>::with_hasher_in(Builder::default(), &m);
+        let mut set = HashSet::<u64, _, _, B>::with_hasher_in(Builder::default(), &m);
+        let mut ms = LookupSamples::new(2).expect("map samples");
+        let mut ss = LookupSamples::new(2).expect("set samples");
+        assert!(LookupSamples::<B>::new(0).is_none());
+        for k in 0..8 {
+            map.try_insert(k, k).expect("insert");
+            set.try_insert(k).expect("insert");
+        }
+        for k in 0..16 {
+            assert_eq!(map.get_observed(&k, &mut ms), map.get(&k));
+            assert_eq!(set.get_observed(&k, &mut ss), set.get(&k));
+        }
+        for sample in [&ms as &dyn allocx_core::Inspect, &ss] {
+            let mut nodes = [None];
+            let mut details = [None; 40];
+            let mut out = InspectOutput::with_diagnostics(
+                &mut nodes,
+                &mut [],
+                &mut details,
+                DiagnosticRequest::cheap(),
+            )
+            .expect("out");
+            out.capture(sample);
+            let rows = out.diagnostics();
+            for (def, value) in [
+                (&BACKEND, usize::from(chained)),
+                (&ELIGIBLE, 16),
+                (&SAMPLED, 8),
+                (&STRIDE, 2),
+            ] {
+                assert!(
+                    rows.iter()
+                        .flatten()
+                        .any(|r| r.def == def && r.value == Exact(value))
+                );
+            }
+            for def in [
+                if chained { &HIT_SCAN } else { &HIT_GROUPS },
+                if chained { &MISS_SCAN } else { &MISS_GROUPS },
+                &HIT_CMP,
+                &MISS_CMP,
+            ] {
+                let mut sum = 0;
+                for r in rows.iter().flatten().filter(|r| r.def == def) {
+                    assert!(matches!(
+                        r.coverage,
+                        Coverage::Sample {
+                            taken: 8,
+                            eligible: Some(16),
+                            ..
+                        }
+                    ));
+                    let Exact(v) = r.value else { panic!("sample") };
+                    sum += v;
+                }
+                assert_eq!(sum, 4);
+            }
+        }
+    }
+    run::<Swiss>(false);
+    #[cfg(feature = "tpht-chained")]
+    run::<TphtChained>(true);
+}
+
+#[cfg(feature = "inspect-ext")]
+#[test]
+fn detail_capture_has_no_hash_or_equality_callbacks_and_observed_looks_up_once() {
+    use allocx_core::{InspectOutput, diagnostics::DiagnosticRequest};
+    use allocx_hash::LookupSamples;
+    #[derive(Debug)]
+    struct Key<'a>(&'a Cell<usize>, &'a Cell<usize>);
+    impl std::hash::Hash for Key<'_> {
+        fn hash<H: Hasher>(&self, h: &mut H) {
+            self.0.set(self.0.get() + 1);
+            h.write_u64(1)
+        }
+    }
+    impl PartialEq for Key<'_> {
+        fn eq(&self, _: &Self) -> bool {
+            self.1.set(self.1.get() + 1);
+            true
+        }
+    }
+    impl Eq for Key<'_> {}
+    let m = model();
+    let (h, e) = (Cell::new(0), Cell::new(0));
+    let mut map = HashMap::<Key<'_>, u64, _, _>::with_hasher_in(Builder::default(), &m);
+    map.try_insert(Key(&h, &e), 1).expect("insert");
+    h.set(0);
+    e.set(0);
+    let mut samples = LookupSamples::new(1).expect("always");
+    assert_eq!(map.get_observed(&Key(&h, &e), &mut samples), Some(&1));
+    let mut nodes = [None; 2];
+    let mut records = [None; 64];
+    let mut out = InspectOutput::with_diagnostics(
+        &mut nodes,
+        &mut [],
+        &mut records,
+        DiagnosticRequest::cheap(),
+    )
+    .expect("out");
+    out.capture(&map);
+    out.capture(&samples);
+    assert_eq!((h.get(), e.get()), (1, 1));
+}
+
+#[cfg(all(
+    feature = "inspect-ext",
+    feature = "tpht-chained",
+    feature = "diagnostics"
+))]
+#[test]
+fn detail_chained_structure_prepays_once_and_does_not_guess_the_backend_of_empty_tables() {
+    use allocx_core::{
+        InspectOutput,
+        diagnostics::{DiagnosticRequest, Reading::*, Reason},
+    };
+    use allocx_hash::diag::{BACKEND, DELETED, LONGEST, MARKED};
+    let mem = model();
+    let mut table = HashMap::<u64, u64, _, _, TphtChained>::with_hasher_in(
+        BuildHasherDefault::<Identity>::default(),
+        &mem,
+    );
+    for seeded in [false, true] {
+        if seeded {
+            for k in 0..9 {
+                table.try_insert(k, k + 1).expect("seed");
+            }
+        }
+        let fields = [BACKEND, DELETED, MARKED, LONGEST];
+        let expected = table.diagnostics();
+        let cost = expected.slots + expected.heads;
+        for budget in [cost.saturating_sub(1), cost] {
+            let mut nodes = [None];
+            let mut rows = [None; 4];
+            let mut out = InspectOutput::with_diagnostics(
+                &mut nodes,
+                &mut [],
+                &mut rows,
+                DiagnosticRequest::selected(&fields).with_scan_budget(budget),
+            )
+            .expect("out");
+            out.capture(&table);
+            let read = |def| {
+                out.diagnostics()
+                    .iter()
+                    .flatten()
+                    .find(|r| r.def == def)
+                    .expect("row")
+                    .value
+            };
+            assert_eq!(read(&BACKEND), Exact(1));
+            assert_eq!(read(&DELETED), Unavailable(Reason::NotApplicable));
+            for (def, v) in [
+                (&MARKED, expected.marked_heads),
+                (&LONGEST, expected.longest_chain),
+            ] {
+                assert_eq!(
+                    read(def),
+                    if budget < cost {
+                        Unavailable(Reason::ScanDenied)
+                    } else {
+                        Exact(v)
+                    }
+                );
+            }
+            assert_eq!(
+                out.diagnostic_report().expect("summary").scan_used,
+                if budget < cost { 0 } else { cost }
+            );
+        }
+    }
 }

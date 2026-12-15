@@ -212,11 +212,10 @@ impl<const C: usize> Counters<C> {
 
     pub(super) fn inspect(
         &self,
-        ledger: &Ledger<C>,
+        snap: &CacheSnapshot<C>,
         output: &mut InspectOutput<'_>,
         parent: Option<InspectNodeIndex>,
     ) -> Option<InspectNodeIndex> {
-        let snap = self.snapshot(ledger);
         let stats = MemoryStats::from_parts(MemoryStatsParts {
             retained_bytes: Some(snap.retained_bytes),
             counters_saturated: snap.saturated,
@@ -263,7 +262,9 @@ fn saturated_thread_cache_counters_are_reported_and_aggregated() {
     let mut nodes = [None; 1];
     let mut counters = [None; 16];
     let mut output = InspectOutput::new(&mut nodes, &mut counters).expect("empty output");
-    metrics.inspect(&ledger, &mut output, None).expect("node");
+    metrics
+        .inspect(&metrics.snapshot(&ledger), &mut output, None)
+        .expect("node");
     assert!(
         output.nodes()[0]
             .as_ref()

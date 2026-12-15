@@ -19,5 +19,7 @@ allocx-quota.workspace = true
 allocx-testkit.workspace = true
 
 [features]
+inspect-ext = ["allocx-core/inspect-ext"]
+diagnostic-events = ["allocx-core/diagnostic-events"]
 default = []
 diagnostics = []

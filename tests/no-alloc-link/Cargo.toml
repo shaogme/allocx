@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+inspect-ext = ["allocx/inspect-ext", "allocx/diagnostic-events", "allocx/vm-diagnostics"]
 panic-api = ["allocx/panic-api"]
 default = ["allocx/hash-tpht", "allocx/hash-simd", "allocx/sharded-pools", "allocx/shard-owner-table"]
 

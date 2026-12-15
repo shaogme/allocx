@@ -127,6 +127,8 @@ pub struct MetadataUsage {
 }
 
 struct Control<I: Mode> {
+    #[cfg(feature = "diagnostic-events")]
+    requests: Option<usize>,
     index: I::Control,
     queues: Heads<3>,
     limit: usize,
@@ -244,6 +246,8 @@ impl<I: Mode, T: Store<I>> State<I, T> {
                 limit,
                 count: 0,
                 live: 0,
+                #[cfg(feature = "diagnostic-events")]
+                requests: Some(0),
                 retained: 0,
                 work: Work::default(),
             }
@@ -260,7 +264,12 @@ impl<I: Mode, T: Store<I>> State<I, T> {
     }
 
     #[inline]
-    fn occupy(&mut self, i: usize, page: &PageLayout) -> Result<NonNull<u8>, AllocError> {
+    fn occupy(
+        &mut self,
+        i: usize,
+        page: &PageLayout,
+        _bytes: usize,
+    ) -> Result<NonNull<u8>, AllocError> {
         let mut tables = self.storage.tables();
         let owner = tables.pages[i]
             .as_ref()
@@ -275,6 +284,10 @@ impl<I: Mode, T: Store<I>> State<I, T> {
             c.queues.push(&mut tables.links, PARTIAL, i);
         }
         c.live += 1;
+        #[cfg(feature = "diagnostic-events")]
+        {
+            c.requests = c.requests.and_then(|n| n.checked_add(_bytes));
+        }
         Ok(pointer)
     }
 
@@ -283,6 +296,7 @@ impl<I: Mode, T: Store<I>> State<I, T> {
         owner: I::Owner,
         page: &PageLayout,
         size: usize,
+        _bytes: usize,
     ) -> Result<NonNull<u8>, I::Owner> {
         let c = &mut self.control;
         let base = I::base(&owner);
@@ -324,12 +338,16 @@ impl<I: Mode, T: Store<I>> State<I, T> {
         );
         c.count += 1;
         c.live += 1;
+        #[cfg(feature = "diagnostic-events")]
+        {
+            c.requests = c.requests.and_then(|n| n.checked_add(_bytes));
+        }
         c.retained = retained;
         Ok(pointer)
     }
 
     #[inline]
-    fn release(&mut self, address: usize, size: usize, page: &PageLayout) {
+    fn release(&mut self, address: usize, size: usize, page: &PageLayout, _bytes: usize) {
         let c = &mut self.control;
         let mut tables = self.storage.tables();
         // Integer arithmetic selects a descriptor, never a dereferenceable
@@ -358,6 +376,10 @@ impl<I: Mode, T: Store<I>> State<I, T> {
             return;
         };
         c.live -= 1;
+        #[cfg(feature = "diagnostic-events")]
+        {
+            c.requests = c.requests.and_then(|n| n.checked_sub(_bytes));
+        }
         if live == 0 {
             c.queues.push(&mut tables.links, EMPTY, i);
         } else if live + 1 == page.slots() {
@@ -533,7 +555,7 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
             && request.layout().align() <= self.options.slot_align
     }
 
-    fn acquire_page(&self, upstream: &mut A) -> Result<NonNull<u8>, AllocError> {
+    fn acquire_page(&self, upstream: &mut A, bytes: usize) -> Result<NonNull<u8>, AllocError> {
         // Upstream code may release an existing slot via a shared alias.
         // Do not borrow the state, or a view into any column, across callbacks.
         let owner = I::acquire(upstream, self.request, self.page.data_offset())?;
@@ -546,7 +568,7 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
         let (owner, reuse) = if state.available().is_some() {
             (owner, true)
         } else {
-            match state.publish(owner, &self.page, self.options.slab_size) {
+            match state.publish(owner, &self.page, self.options.slab_size, bytes) {
                 Ok(pointer) => return Ok(pointer),
                 Err(owner) => (owner, false),
             }
@@ -565,7 +587,7 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
         }
         let mut state = self.state.borrow_mut();
         let i = state.available().ok_or(AllocError::corrupt_state())?;
-        state.occupy(i, &self.page)
+        state.occupy(i, &self.page, bytes)
     }
 
     /// Exact handle, directory and data lease accounting for the chosen mode.
@@ -666,13 +688,13 @@ unsafe impl<A, I: Supply<A>, M: Factory<I>> Allocate for Engine<A, I, M> {
         {
             let mut state = self.state.borrow_mut();
             if let Some(i) = state.available() {
-                return state.occupy(i, &self.page);
+                return state.occupy(i, &self.page, request.layout().size());
             }
             if state.control.count == state.control.limit {
                 return Err(AllocError::metadata_exhausted());
             }
         }
-        self.acquire_page(upstream)
+        self.acquire_page(upstream, request.layout().size())
     }
 }
 
@@ -685,6 +707,7 @@ unsafe impl<A, I: Supply<A>, M: Factory<I>> Release for Engine<A, I, M> {
                 pointer.addr().get(),
                 self.options.slab_size,
                 &self.page,
+                request.layout().size(),
             );
         }
     }
@@ -725,7 +748,27 @@ unsafe impl<A, I: Supply<A>, M: Factory<I>> Trim for Engine<A, I, M> {
 
 impl<A, I: Supply<A>, M: Factory<I>> Inspect for Engine<A, I, M> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
-        let state = self.state.borrow();
+        #[cfg(feature = "inspect-ext")]
+        let state = self.state.try_borrow_mut();
+        #[cfg(not(feature = "inspect-ext"))]
+        let state = self.state.try_borrow();
+        let Ok(state) = state else {
+            let _node = output.push_node("allocx-slab::Slab", None, parent, MemoryStats::default());
+            #[cfg(feature = "inspect-ext")]
+            if let Some(node) = _node {
+                use allocx_core::diagnostics::{Reading, Reason, Window};
+                use diag::*;
+                for def in [&WASTE, &VACANT, &PREFIX, &TAIL, &REQUESTED] {
+                    output.record(node, def, Reading::Unavailable(Reason::Busy), Window::Node);
+                }
+                for def in [&OCCUPANCY, &EMPTY_PAGES] {
+                    if output.requested(def, true) {
+                        output.record(node, def, Reading::Unavailable(Reason::Busy), Window::Node);
+                    }
+                }
+            }
+            return;
+        };
         let c = &state.control;
         let stats = MemoryStats::from_parts(MemoryStatsParts {
             live_blocks: Some(c.live),
@@ -736,6 +779,11 @@ impl<A, I: Supply<A>, M: Factory<I>> Inspect for Engine<A, I, M> {
             return;
         };
         output.push_counter(node, "allocx-slab::pages", c.count, false);
+        #[cfg(feature = "inspect-ext")]
+        if output.diagnostic_report().is_some() {
+            let mut state = state;
+            state.export(output, node, &self.page, &self.options);
+        }
     }
 }
 
@@ -775,4 +823,113 @@ fn close_detects_incomplete_retirement_and_preserves_progress() {
         panic!("the consumed page must not be returned twice")
     };
     assert!(!source.is_leased());
+}
+
+#[cfg(feature = "inspect-ext")]
+/// Slab occupancy and fragmentation. The six occupancy bins represent empty,
+/// (0,25%], (25%,50%], (50%,75%], (75%,100%), and full pages. Vacant slots are
+/// not live-object waste. Without request accounting the live-slot waste
+/// reading is bounded, not exact.
+pub mod diag {
+    allocx_core::diagnostic_metrics! {"allocx-slab";
+        OCCUPANCY:"occupancy_pages",Bucket,Pages,Bin,Current;
+        EMPTY_PAGES:"empty_pages",Gauge,Pages,Scalar,Current;
+        WASTE:"live_internal_waste_bytes",Gauge,Bytes,Scalar,Current;
+        VACANT:"vacant_slot_bytes",Gauge,Bytes,Scalar,Current;
+        PREFIX:"page_prefix_bytes",Gauge,Bytes,Scalar,Current;
+        TAIL:"page_tail_bytes",Gauge,Bytes,Scalar,Current;
+        REQUESTED:"live_request_bytes",Gauge,Bytes,Scalar,Current;
+    }
+}
+#[cfg(feature = "inspect-ext")]
+impl<I: Mode, T: Store<I>> State<I, T> {
+    fn export(
+        &mut self,
+        out: &mut InspectOutput<'_>,
+        node: InspectNodeIndex,
+        page: &PageLayout,
+        opts: &SlabOptions,
+    ) {
+        use allocx_core::diagnostics::{
+            Cost, Coverage,
+            Reading::{self, Exact},
+            Window::Node,
+        };
+        use diag::*;
+        let c = &self.control;
+        let (d, l, s, t, o) = (
+            c.count,
+            c.live,
+            page.slots(),
+            page.stride(),
+            page.data_offset(),
+        );
+        // PageLayout validates slot arithmetic; registered lengths fit retained bytes.
+        out.record(node, &VACANT, Exact((d * s - l) * t), Node);
+        out.record(node, &PREFIX, Exact(d * o), Node);
+        out.record(node, &TAIL, Exact(d * (opts.slab_size - o - s * t)), Node);
+        #[cfg(feature = "diagnostic-events")]
+        let (waste, requested) = (
+            Reading::checked(c.requests.and_then(|r| (l * t).checked_sub(r))),
+            Reading::checked(c.requests),
+        );
+        #[cfg(not(feature = "diagnostic-events"))]
+        let (waste, requested) = (
+            Reading::Bounds {
+                low: l * (t - opts.slot_size),
+                high: l * (t - 1),
+            },
+            Reading::Unavailable(allocx_core::diagnostics::Reason::Disabled),
+        );
+        out.record(node, &WASTE, waste, Node);
+        out.record(node, &REQUESTED, requested, Node);
+        if !out.requested(&OCCUPANCY, true) && !out.requested(&EMPTY_PAGES, true) {
+            return;
+        }
+        let tables = self.storage.tables();
+        let mut bins = None;
+        for (def, n) in [(&OCCUPANCY, 6), (&EMPTY_PAGES, 1)] {
+            let Some(batch) = out.prepare(
+                node,
+                def,
+                n,
+                Cost::Scan(if bins.is_some() {
+                    0
+                } else {
+                    tables.pages.len()
+                }),
+            ) else {
+                continue;
+            };
+            let data = bins.get_or_insert_with(|| {
+                let mut a = [0usize; 6];
+                for owner in tables.pages.iter().flatten() {
+                    // SAFETY: The directory borrow pins published owners; each
+                    // initialized prefix precedes and is disjoint from all slots.
+                    let m = unsafe { I::base(owner).cast::<usize>().read() };
+                    let j = if m == 0 {
+                        0
+                    } else if m == s {
+                        5
+                    } else if m <= s / 4 {
+                        1
+                    } else if m <= s / 2 {
+                        2
+                    } else if m <= s - s.div_ceil(4) {
+                        3
+                    } else {
+                        4
+                    };
+                    a[j] += 1;
+                }
+                a
+            });
+            if n == 1 {
+                batch.scalar(Exact(data[0]), Node);
+            } else {
+                let records: [_; 6] = core::array::from_fn(|j| (Some(j), Exact(data[j])));
+                batch.write(&records, Node, Coverage::Whole);
+            }
+        }
+    }
 }

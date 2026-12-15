@@ -113,23 +113,37 @@ pub(crate) trait Parking: Send + Sync + 'static {
 
     fn fatal(info: FatalInfo) -> !;
 
+    #[cfg(test)]
     fn arm_and_wait(lock: FatalLock, event: &Self::Event) {
+        Self::arm_traced(lock, event, &mut ());
+    }
+    fn arm_traced(lock: FatalLock, event: &Self::Event, events: &mut impl crate::profile::Trace) {
         match Self::event_compare_exchange(event, 0, 1, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) | Err(2 | 3) => Self::wait_until_released(lock, event),
+            Ok(_) | Err(2 | 3) => Self::wait_traced(lock, event, events),
             Err(value) => Self::fatal(lock.failure(FatalOperation::Arm, FatalResult::Event(value))),
         }
     }
 
+    #[cfg(test)]
     fn wait_until_released(lock: FatalLock, event: &Self::Event) {
+        Self::wait_traced(lock, event, &mut ());
+    }
+    fn wait_traced(lock: FatalLock, event: &Self::Event, events: &mut impl crate::profile::Trace) {
         loop {
             match Self::event_load(event, Ordering::Acquire) {
-                1 => match Self::wait(event) {
-                    Ok(Recheck) => {}
-                    Err(BackendFailure(result)) => {
-                        Self::fatal(lock.failure(FatalOperation::Wait, result))
+                1 => {
+                    events.tick(crate::profile::Event::Park);
+                    match Self::wait(event) {
+                        Ok(Recheck) => {}
+                        Err(BackendFailure(result)) => {
+                            Self::fatal(lock.failure(FatalOperation::Wait, result))
+                        }
                     }
-                },
-                2 => Self::spin_loop(),
+                }
+                2 => {
+                    events.tick(crate::profile::Event::WakeSpin);
+                    Self::spin_loop()
+                }
                 3 => return,
                 value => {
                     Self::fatal(lock.failure(FatalOperation::Observe, FatalResult::Event(value)))
@@ -522,5 +536,41 @@ fn fatal_terminates_entire_process() {
             }
             thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+#[cfg(all(test, feature = "diagnostic-events"))]
+#[test]
+fn detail_wait_and_wake_count_os_branches_not_notification_intent() {
+    use crate::profile::{Counters, Delta, Event, LockCount::Exact, Trace};
+    for algorithm in [FatalLock::Lifo, FatalLock::Fifo] {
+        let mut d = Delta::default();
+        let counters = Counters::new();
+        {
+            let mut event = Scripted::event_new(0);
+            event.raw = -4;
+            Scripted::arm_traced(algorithm, &event, &mut d);
+            event.check(&[
+                EXPECTED_ARM,
+                Access::Read(1),
+                Access::Wait,
+                Access::Read(1),
+                Access::Wait,
+                Access::Read(2),
+                Access::Read(3),
+            ]);
+        }
+        for armed in [0, 1] {
+            let event = Scripted::event_new(armed);
+            if Scripted::notify_waiter(algorithm, &event) == 1 {
+                d.tick(Event::Wake)
+            }
+            // Last access to the event was the store of 3. Drop before merging.
+        }
+        counters.merge(d);
+        let s = counters.snapshot();
+        assert_eq!(s.park_calls, Exact(2));
+        assert_eq!(s.wake_spin_hints, Exact(1));
+        assert_eq!(s.wake_calls, Exact(1));
     }
 }

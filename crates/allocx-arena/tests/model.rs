@@ -65,6 +65,7 @@ unsafe impl ExtentSource for Pool<'_> {
 #[derive(Clone, Copy, Default)]
 struct Lane {
     cursor: usize,
+    padding: usize,
     pushed: usize,
     idle: usize,
 }
@@ -153,6 +154,7 @@ impl Model {
         let before = self.lanes[slot].cursor;
         let start = before.next_multiple_of(align);
         self.lanes[slot].cursor = start + size;
+        self.lanes[slot].padding += start - before;
         let p = Piece {
             id: self.history.len(),
             lease: slot,
@@ -208,6 +210,7 @@ impl Model {
         let p = self.live.swap_remove(i).piece;
         if self.reclaim && self.latest(p) {
             self.lanes[p.lease].cursor = p.before;
+            self.lanes[p.lease].padding -= p.start - p.before;
         }
         if self.empty(p.lease) {
             self.clock += 1;
@@ -292,6 +295,7 @@ impl Model {
         }
         for (lane, old) in self.lanes.iter_mut().zip(mark) {
             lane.cursor = old.cursor;
+            lane.padding = old.padding;
         }
     }
 
@@ -313,6 +317,41 @@ impl Model {
             output.nodes()[0].expect("arena").stats().retained_bytes(),
             Some(arena.chunk_count() * LEASE)
         );
+        #[cfg(all(feature = "inspect-ext", feature = "diagnostic-events"))]
+        {
+            use allocx_arena::diag::*;
+            use allocx_core::diagnostics::{DiagnosticRequest, Reading::Exact};
+            let mut nodes = [None];
+            let mut rows = [None; 6];
+            let defs = [CAPACITY, USED, REQUESTED, PADDING, DEAD, BLOCKED];
+            let mut out = InspectOutput::with_diagnostics(
+                &mut nodes,
+                &mut [],
+                &mut rows,
+                DiagnosticRequest::selected(&defs).with_scan_budget(COUNT),
+            )
+            .expect("output");
+            out.capture(arena);
+            let live = self.live.iter().map(|v| v.bytes.len()).sum::<usize>();
+            let padding = self.lanes.iter().map(|l| l.padding).sum::<usize>();
+            for (def, val) in [
+                (&CAPACITY, arena.capacity()),
+                (&USED, arena.used()),
+                (&REQUESTED, live),
+                (&PADDING, padding),
+                (&DEAD, arena.used() - live - padding),
+                (&BLOCKED, self.blocked),
+            ] {
+                let got = out
+                    .diagnostics()
+                    .iter()
+                    .flatten()
+                    .find(|d| d.def == def)
+                    .expect("metric");
+                assert_eq!(got.value, Exact(val), "{}", def.name);
+            }
+            assert_eq!(out.diagnostic_report().expect("bound").scan_used, COUNT);
+        }
         let mut occupied = [0_u64; COUNT];
         for live in &self.live {
             let p = live.piece;

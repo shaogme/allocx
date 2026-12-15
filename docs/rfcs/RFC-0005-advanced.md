@@ -706,6 +706,18 @@ M4 进入可验收状态的条件：
 4. OS overcommit 和 NUMA policy 的用户可见承诺须按目标文档校准；不支持严格 placement 的 target 不得以名称相近的 API 暗示支持。
 5. 未来若引入受审计宿主凭证，必须证明实例、代次、绑定及回调的最终撤销、同步可见性和完整静止状态；仅有线程退出证据不足。
 
+## 附录：实验计量与分层观察（`inspect-ext`）
+
+**锁。** `allocx-lock/diagnostic-events` 的 `ProfiledRawMutex` 与 `ProfiledFifoRawMutex` 和普通锁复用同一算法；不将计数器指针加入 waiter，不重用全局 benchmark counters。`allocx-sync` 的 `ProfiledMutex`、`ProfiledFairMutex`、`ProfiledAllocMutex`、`ProfiledFairAllocMutex` 的 `view()` 只读锁计数，不获取 payload 锁。完整分配器树则以不计业务的路径持锁。LIFO 初见 LOCKED 或 FIFO 快路径失败每个完成调用记一次竞争，try 单独计。入队次数可高于竞争调用；park/wake 按实际 wait/wake 分支，Recheck 可多次等待，先通知未 armed 不调 wake。FIFO gate 与 park=2 的 spin hint 分开。解锁方发布 park=3 后只读本地增量和锁，不再读 waiter。fatal 不回调导出；禁止异步取消的边界不变。
+
+**共享事件。** 按字段做至多四次 CAS，确证溢出置粘性位，仍未成功的增量令该字段永久降为 `LowerBound`。非阻塞诊断不是业务同步协议，写者活动时读数是 `Independent`，只能在静止窗口联合核对。没有在线清零。计量器不影响准入、唤醒、返回值或析构次序。
+
+**ThreadCache。** 默认泛型尾参 `E = NoClassEvents`。显式 `ThreadCacheStorage<A,C,S,P,ClassEvents<C>>` 将每类七个事件放在静态 handle 内，`metadata_bytes::<N>()` 包含其实存。`class_misses` 已含没有可用 context 的 `class_context_bypass` 和之后失败的申请；静止时客户命中率为 `hits/(hits+misses)`。未匹配、预填充和损坏隔离不算客户查找。直还原因按无当前上下文、原分配绕过、异代、同代拒绝依次互斥判定，不复活 remote-free，不扫描别人的 TLS。`class_cached_bytes` 含标准化前缀，不含正在归还的块；`returning_bytes` 是现有 retained 的子量。`class_charged_bytes`、`class_rejected` 未设置预算时不可用；每类收费可含空票。旧 TLS 和 class 计数也是独立读，不能相加推断同一时刻的余额。
+
+**VM。** `longest_rentable_pages[alignment_bytes]` 根据真实基址相位在 R/C 上连续计数，L/Q 截断；不是承诺后续提交成功。Runs 已建列读根；Flat、Bitmap 或缺列的每种对齐预扣 N 页，否则整组拒绝。映射失效不报告历史最长段。`commit_bounds` 表达已确认值和可能上界，不把隔离页算进精确已提交量。`vm-diagnostics` 的 commit/decommit/repair、失败和宽度桶按后端批次，不按页数；隔离/修复另按页数。宽度桶为 1、2–16、17–256、257+。逻辑归还不算 decommit。
+
+**NUMA。** v1 策略编码 Default/LocalAtFault/Preferred/Bind/Interleave = 0/1/2/3/4，结果 Accepted/Degraded = 0/1，退化原因 UnsupportedBackend/BackendRejected = 1/2。`degraded_acquisitions` 与旧 `placement_degraded` 同义，只数退化配置上的成功租约，二者不相加。独立的 `PlacementSamples` 接收显式观测，至多 32 个严格递增 node ID，记录重复观测，不保留地址，不在 capture 查询 OS。选中节点次数 + 其他节点 + Unsupported + Unavailable + 其他错误 = attempted；按成功观察计算分布，零成功不产生比例。请求、配置结果与物理观察不可互推。
+
 ## 17. 参考
 
 - [RFC 0000: allocx — Composable Memory Allocation Framework](RFC-0000-allocx.md)

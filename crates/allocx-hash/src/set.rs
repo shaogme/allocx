@@ -113,6 +113,9 @@ impl<K, A: Release, S: BuildHasher, B: Backend<K>> HashSet<K, A, S, B> {
 
 impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>> HashSet<K, A, S, B> {
     /// On failure returns the prefix, rejected item and remaining iterator.
+    // The recoverable error must own the partial table, failed item and iterator;
+    // boxing it would implicitly allocate on the allocation-failure path.
+    #[cfg_attr(feature = "diagnostic-events", allow(clippy::result_large_err))]
     pub fn try_from_iter_with_hasher_in<I: IntoIterator<Item = K>>(
         input: I,
         builder: S,
@@ -123,6 +126,9 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>> HashSet<K, A, S, B
 
     /// Uses one default instance of the caller-selected builder type.
     /// Use [`Self::try_from_iter_with_hasher_in`] for explicit seeds or state.
+    // The recoverable error must own the partial table, failed item and iterator;
+    // boxing it would implicitly allocate on the allocation-failure path.
+    #[cfg_attr(feature = "diagnostic-events", allow(clippy::result_large_err))]
     pub fn try_from_iter_in<I: IntoIterator<Item = K>>(
         input: I,
         allocator: A,
@@ -353,6 +359,9 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebu
 
     /// On failure returns the prefix, rejected item and remaining iterator.
     /// The recovered prefix keeps the same port and all its live control charges.
+    // The recoverable error must own the partial table, failed item and iterator;
+    // boxing it would implicitly allocate on the allocation-failure path.
+    #[cfg_attr(feature = "diagnostic-events", allow(clippy::result_large_err))]
     pub fn try_from_iter_with_budget_in<I: IntoIterator<Item = K>>(
         input: I,
         builder: S,
@@ -595,5 +604,41 @@ impl<K: Hash + Eq, A: Release + Default, S: BuildHasher + Default, B: Backend<K>
     fn from_iter<I: IntoIterator<Item = K>>(input: I) -> Self {
         <Self as TryFromIterIn>::try_from_iter(input)
             .unwrap_or_else(|_| panic!("allocx: HashSet::from_iter failed"))
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+impl<K, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>> allocx_core::Inspect
+    for HashSet<K, A, S, B, P>
+{
+    fn inspect(
+        &self,
+        out: &mut allocx_core::InspectOutput<'_>,
+        parent: Option<allocx_core::InspectNodeIndex>,
+    ) {
+        self.map
+            .table
+            .inspect_table(out, parent, "allocx-hash::HashSet");
+    }
+}
+#[cfg(feature = "inspect-ext")]
+impl<K, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>> HashSet<K, A, S, B, P> {
+    /// Returns the stored key and records at most one lookup in the batch.
+    pub fn get_observed<Q: Hash + Eq + ?Sized>(
+        &self,
+        key: &Q,
+        samples: &mut crate::LookupSamples<B, true>,
+    ) -> Option<&K>
+    where
+        K: Borrow<Q>,
+    {
+        self.map
+            .table
+            .observed(
+                self.map.builder.hash_one(key),
+                |k| k.borrow() == key,
+                samples,
+            )
+            .map(|(k, _)| k)
     }
 }

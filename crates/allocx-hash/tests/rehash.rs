@@ -163,6 +163,36 @@ fn unwind_at_every_source<B: Backend<u64>>() {
             control.stage.set("");
             assert!(panic.is_err());
             assert_eq!(control.called.get(), position);
+            #[cfg(all(feature = "inspect-ext", feature = "diagnostic-events"))]
+            {
+                use allocx_core::{
+                    InspectOutput,
+                    diagnostics::{DiagnosticRequest, Reading::Exact},
+                };
+                use allocx_hash::diag::{COMPLETED, HELD_PEAK, PLAN_PEAK};
+                let defs = [PLAN_PEAK, HELD_PEAK, COMPLETED];
+                let mut nodes = [None];
+                let mut rows = [None; 3];
+                let mut out = InspectOutput::with_diagnostics(
+                    &mut nodes,
+                    &mut [],
+                    &mut rows,
+                    DiagnosticRequest::selected(&defs),
+                )
+                .expect("out");
+                out.capture(&m);
+                let peak = model.inspect_stats().peak_live_bytes().expect("held");
+                for (def, val) in [(&PLAN_PEAK, peak), (&HELD_PEAK, peak), (&COMPLETED, 0)] {
+                    assert!(
+                        out.diagnostics()
+                            .iter()
+                            .flatten()
+                            .any(|r| r.def == def && r.value == Exact(val)),
+                        "{def:?} got {:?}",
+                        out.diagnostics()
+                    );
+                }
+            }
             let state = book.snapshot();
             assert!(!state.corrupt);
             assert_eq!(state.transient.charged, 0);

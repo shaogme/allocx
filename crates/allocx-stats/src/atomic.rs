@@ -536,11 +536,27 @@ unsafe impl<A: Trim, const N: usize> Trim for AtomicStats<A, N> {
 
 impl<A: Release + Inspect, const N: usize> Inspect for StatsLane<'_, A, N> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
-        let sample = self.accounting.try_snapshot().ok();
+        let attempt = self.accounting.try_snapshot();
+        let sample = attempt.ok();
         let stats = sample.map(|s| s.stats()).unwrap_or_default();
         let Some(node) = output.push_node("allocx-stats::AtomicStats", None, parent, stats) else {
             return;
         };
+        #[cfg(feature = "inspect-ext")]
+        {
+            use allocx_core::diagnostics::{Reading::*, Reason, Window};
+            output.record(
+                node,
+                &crate::diag::SNAPSHOT,
+                match attempt {
+                    Ok(_) => Exact(1),
+                    Err(SnapshotError::Busy) => Unavailable(Reason::Busy),
+                    Err(SnapshotError::Disabled) => Unavailable(Reason::Disabled),
+                    Err(SnapshotError::Corrupt) => Unavailable(Reason::InvalidState),
+                },
+                Window::Node,
+            );
+        }
         if let Some(value) = sample {
             value.append(node, output);
         } else {

@@ -395,3 +395,67 @@ fn bitmap_capacity_is_reserved_before_the_first_lease() {
     assert_eq!(error.alloc_error(), AllocError::metadata_exhausted());
     assert_eq!(error.into_parts().0.acquisitions.get(), 0);
 }
+
+#[cfg(feature = "inspect-ext")]
+#[test]
+fn detail_scans_maps_once_and_accounts_levels() {
+    use allocx_buddy::diag::*;
+    use allocx_core::diagnostics::*;
+    let mut storage = AlignedStorage([MaybeUninit::uninit(); 1024]);
+    let buddy = Buddy::try_new_in(
+        BufferSource::new(&mut storage.0),
+        Geometry::try_new(options(8), 1).expect("geometry"),
+        Inline4K::new(),
+    )
+    .expect("buddy");
+    let req = request(16, 16);
+    let p = buddy.try_allocate(req).expect("leaf");
+    for released in [false, true] {
+        if released {
+            // SAFETY: Single live block, original owner and request.
+            unsafe { buddy.release(p, req) }
+        }
+        let defs = [LARGEST_BLOCK, FREE_BLOCKS, FREE_BYTES, SPLITS, MERGES];
+        let mut nodes = [None];
+        let mut detail = [None; 9];
+        let mut o = InspectOutput::with_diagnostics(
+            &mut nodes,
+            &mut [],
+            &mut detail,
+            DiagnosticRequest::selected(&defs).with_scan_budget(100),
+        )
+        .expect("empty");
+        o.capture(&buddy);
+        let read = |def, index| {
+            o.diagnostics()
+                .iter()
+                .flatten()
+                .find(|r| r.def == def && r.index == index)
+                .expect("field")
+                .value
+        };
+        assert_eq!(
+            read(&FREE_BYTES, None),
+            Reading::Exact(if released { 256 } else { 240 })
+        );
+        assert_eq!(
+            read(&LARGEST_BLOCK, None),
+            Reading::Exact(if released { 256 } else { 128 })
+        );
+        for j in 4..=8 {
+            assert_eq!(
+                read(&FREE_BLOCKS, Some(j)),
+                Reading::Exact(usize::from((j == 8) == released))
+            );
+        }
+        #[cfg(feature = "diagnostic-events")]
+        {
+            assert_eq!(read(&SPLITS, None), Reading::Exact(4));
+            assert_eq!(
+                read(&MERGES, None),
+                Reading::Exact(if released { 4 } else { 0 })
+            );
+        }
+        assert_eq!(o.diagnostic_report().expect("enabled").scan_used, 9);
+    }
+}

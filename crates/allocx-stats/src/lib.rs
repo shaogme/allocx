@@ -466,3 +466,12 @@ fn operation_failure_saturation_is_reported_by_inspect() {
         );
     }
 }
+
+#[cfg(feature = "inspect-ext")]
+/// Status of the existing atomic-stats snapshot: code 1 for success,
+/// otherwise an unavailable reading. Observing it does not retry the snapshot.
+pub mod diag {
+    allocx_core::diagnostic_metrics! {"allocx-stats";
+        SNAPSHOT:"snapshot",Category,Code,Scalar,Current;
+    }
+}

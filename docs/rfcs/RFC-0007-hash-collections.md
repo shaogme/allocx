@@ -171,3 +171,11 @@ python3 scripts/hash-rehash/budget.py --summary "$out/samples.csv"
 - 选空位较多的候选桶；两桶都满就从同一池全局取空槽，保留完整键、标记 SPILL 并置头的 `may_spill`。溢出项不在普通链上。因为 `len<C≤M`，该操作无须外部 stash。查找或查重未命中普通链时，若仍有溢出且此头置位，要扫描池中溢出活槽。删除不清头标记，允许假阳性；clear 或重建重算。最坏为全池扫描，不承诺常数时间。
 - 入边不同就不能剪贴原码。删除中间槽时只将同一链尾的 K/V 移进孔位，保留该位置原链接，截断真正的尾入边并清尾活位，包含相邻尾的情形。过滤沿各头逐链推进，每次删除后在原入边继续检查未访问的替补项，最后再遍历纯溢出槽；物理递增扫描加在线尾补位会漏项。
 - 不实现按值解码的压缩键。原键借用、溢出全键、额外头与位图均计入成本。该实现没有去摊销增长；是否值得高密度使用，需分别验证 Map 和 Set 的请求字节、峰值和长轮换尾延迟。
+
+## 附录：集合与显式查询样本（`inspect-ext`）
+
+Map 与 Set 各自输出一个根，不要求 allocator 可观察或键实现额外 trait。表自身的 `MemoryStats` 留空；`backend` 的 0/1 分别是 Swiss/Chained，即使未分配也由类型决定。Swiss 墓碑比用同一时刻的 deleted/slots，空表无分母；Chained 为 NotApplicable。Chained 头数、活 spill 与自重建或清空后的 spill 放置累计不是同一量；`marked_heads` 与 `longest_chain` 预扣 heads + slots 后共扫一次元数据。
+
+`LookupSamples<B, SET>::new(every)` 拒绝零；`get_observed` 只走一次原查询，正常返回后每第 every 次记样，Hash/Eq 展开不推进。Map 与 Set 及不同后端不能混桶。独立样本根按命中/未命中、比较次数、Swiss 组数或 Chained spill 扫描槽数分别分桶：0、1、2、3–4、5–8、9–16、17–32、33–64、65+。采样批次可以跨同类表，既非表的终身统计也非全部普通查询；周期相关和末桶歧义不能推断精确尾延迟。
+
+`diagnostic-events` 下重建计量存在 Raw 之外，仅统计已有主块的重建。`rehash_plan_peak_bytes` 在准入前按旧主块 + 新主块 + 实际迁移索引 request 记计划上限；`rehash_held_peak_bytes` 在旧块、新主块 guard、索引 guard 各阶段按实持求峰值，用户 Hash 展开后仍保留峰值。`rehash_completed` 仅在所有权移动、旧壳与索引归还、预算确认后增加。首次容量申请、隐含后端取整、用户回调分配和 RSS 不在口径内。

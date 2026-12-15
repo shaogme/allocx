@@ -19,3 +19,7 @@ allocx-quota.workspace = true
 [[bench]]
 name = "placement"
 harness = false
+
+[features]
+inspect-ext = ["allocx-core/inspect-ext", "allocx-vm/inspect-ext"]
+default = []

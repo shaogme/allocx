@@ -511,3 +511,66 @@ fn reacquiring_the_same_address_rechecks_lease_length_and_returns_failed_fit() {
     assert_eq!(arena.try_trim(1), Ok(TrimReport::new(128, 1)));
     assert_eq!(returns.get(), 3);
 }
+
+#[cfg(all(feature = "inspect-ext", feature = "diagnostic-events"))]
+#[test]
+fn detail_padding_is_rewound_with_scope_and_reset() {
+    use allocx_arena::diag::*;
+    use allocx_core::diagnostics::*;
+    #[repr(align(64))]
+    struct Bytes([MaybeUninit<u8>; 512]);
+    let mut s = Bytes([MaybeUninit::uninit(); 512]);
+    let mut arena = Arena::try_new_in(
+        BufferSource::new(&mut s.0[1..]),
+        request(256, 1),
+        TailReclaim,
+    )
+    .unwrap_or_else(|_| panic!("arena"));
+    let req = request(5, 8);
+    let p = arena.try_allocate(req).expect("parent");
+    let check = |used, live, pad, dead, a: &dyn allocx_core::Inspect| {
+        let mut nodes = [None];
+        let mut d = [None; 4];
+        let defs = [USED, REQUESTED, PADDING, DEAD];
+        let mut out = InspectOutput::with_diagnostics(
+            &mut nodes,
+            &mut [],
+            &mut d,
+            DiagnosticRequest::selected(&defs).with_scan_budget(1),
+        )
+        .expect("out");
+        out.capture(a);
+        for (def, value) in [
+            (&USED, used),
+            (&REQUESTED, live),
+            (&PADDING, pad),
+            (&DEAD, dead),
+        ] {
+            assert_eq!(
+                out.diagnostics()
+                    .iter()
+                    .flatten()
+                    .find(|r| r.def == def)
+                    .expect("field")
+                    .value,
+                Reading::Exact(value)
+            );
+        }
+    };
+    check(12, 5, 7, 0, &arena);
+    let _ = arena
+        .try_scope(|inner| {
+            let c = inner.try_allocate(req).expect("child");
+            // SAFETY: Each unique block is released to its own domain.
+            unsafe {
+                inner.release(c, req);
+            }
+        })
+        .expect("scope");
+    check(12, 5, 7, 0, &arena);
+    // SAFETY: The pre-scope block is still live and uniquely owned.
+    unsafe { arena.release(p, req) };
+
+    arena.try_reset().expect("empty");
+    check(0, 0, 0, 0, &arena);
+}

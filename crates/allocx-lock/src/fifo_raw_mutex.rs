@@ -38,6 +38,9 @@ use std::{
     time::Duration,
 };
 
+use crate::profile::{Event, Trace};
+#[cfg(feature = "diagnostic-events")]
+crate::profile::profiled!(ProfiledFifoRawMutex, FifoRawMutex);
 const ALGORITHM: FatalLock = FatalLock::Fifo;
 const LOCKED: usize = 1;
 const QUEUE_GATE: usize = 2;
@@ -68,17 +71,25 @@ struct LockState<B: AtomicBackend> {
 
 impl<B: AtomicBackend> LockState<B> {
     unsafe fn lock(&self) {
+        // SAFETY: Identical lifetime and pairing requirements.
+        unsafe {
+            self.lock_traced(&mut ());
+        }
+    }
+
+    unsafe fn lock_traced(&self, events: &mut impl Trace) {
         if B::word_compare_exchange(&self.word, 0, LOCKED, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
         {
             return;
         }
 
+        events.tick(Event::Contended);
         let waiter = pin!(Waiter::<B>::new());
         let waiter_ref = waiter.as_ref().get_ref();
         let waiter_pointer = addr_of!(*waiter_ref).cast_mut();
 
-        let state = self.acquire_queue_gate();
+        let state = self.acquire_queue_gate(events);
         if state & LOCKED == 0 {
             if !B::pointer_load(&self.head, Ordering::Relaxed).is_null() {
                 B::fatal(ALGORITHM.failure(FatalOperation::UnlockedQueue, FatalResult::Invariant));
@@ -93,7 +104,8 @@ impl<B: AtomicBackend> LockState<B> {
         #[cfg(feature = "bench-instrumentation")]
         B::benchmark_queue_published();
         self.release_queue_gate(true);
-        B::arm_and_wait(ALGORITHM, &waiter_ref.park);
+        events.tick(Event::Enqueue);
+        B::arm_traced(ALGORITHM, &waiter_ref.park, events);
     }
 
     unsafe fn try_lock(&self) -> bool {
@@ -102,7 +114,14 @@ impl<B: AtomicBackend> LockState<B> {
     }
 
     unsafe fn unlock(&self) {
-        let state = self.acquire_queue_gate();
+        // SAFETY: Caller already holds the lock.
+        unsafe {
+            self.unlock_traced(&mut ());
+        }
+    }
+
+    unsafe fn unlock_traced(&self, events: &mut impl Trace) {
+        let state = self.acquire_queue_gate(events);
         if state & LOCKED == 0 {
             B::fatal(ALGORITHM.failure(FatalOperation::UnownedRelease, FatalResult::Invariant));
         }
@@ -140,7 +159,11 @@ impl<B: AtomicBackend> LockState<B> {
         // SAFETY: The gate-protected removal detached this live pinned waiter, which remains in
         // its stack frame until notification publishes park = 3.
         let waiter = unsafe { &*head };
-        B::notify_waiter(ALGORITHM, &waiter.park);
+        // notify_waiter performs the final release. Never access the
+        // waiter after this call, including on the metered path.
+        if B::notify_waiter(ALGORITHM, &waiter.park) == 1 {
+            events.tick(Event::Wake);
+        }
     }
 
     fn enqueue(&self, waiter: *mut Waiter<B>) {
@@ -163,7 +186,7 @@ impl<B: AtomicBackend> LockState<B> {
         B::pointer_store(&self.tail, waiter, Ordering::Relaxed);
     }
 
-    fn acquire_queue_gate(&self) -> usize {
+    fn acquire_queue_gate(&self, events: &mut impl Trace) -> usize {
         loop {
             let state = B::word_load(&self.word, Ordering::Acquire);
             if state & QUEUE_GATE == 0
@@ -178,6 +201,7 @@ impl<B: AtomicBackend> LockState<B> {
             {
                 return state | QUEUE_GATE;
             }
+            events.tick(Event::GateSpin);
             B::spin_loop();
         }
     }
@@ -323,7 +347,7 @@ fn loom_detects_inconsistent_endpoints_while_holding_the_gate() {
         let state = new_loom_state();
         let head = pin!(Waiter::<LoomBackend>::new());
         let pointer = addr_of!(*head.as_ref().get_ref()).cast_mut();
-        state.acquire_queue_gate();
+        state.acquire_queue_gate(&mut ());
         LoomBackend::pointer_store(&state.head, pointer, LoomOrdering::Relaxed);
         state.enqueue(null_mut());
     });
@@ -417,11 +441,11 @@ fn loom_models_fifo_handoff_respects_queue_publication_order() {
         // SAFETY: This model thread owns the newly acquired lock and releases each handoff below.
         unsafe { state.lock() };
 
-        state.acquire_queue_gate();
+        state.acquire_queue_gate(&mut ());
         state.enqueue(first_pointer);
         state.increment_test_queue_depth();
         state.release_queue_gate(true);
-        state.acquire_queue_gate();
+        state.acquire_queue_gate(&mut ());
         state.enqueue(second_pointer);
         state.increment_test_queue_depth();
         state.release_queue_gate(true);
@@ -560,11 +584,11 @@ fn miri_checks_pinned_fifo_waiter_pointer_lifetimes() {
     let first_pointer = addr_of!(*first.as_ref().get_ref()).cast_mut();
     let second_pointer = addr_of!(*second.as_ref().get_ref()).cast_mut();
 
-    lock.state.acquire_queue_gate();
+    lock.state.acquire_queue_gate(&mut ());
     lock.state.enqueue(first_pointer);
     lock.state.increment_test_queue_depth();
     lock.state.release_queue_gate(true);
-    lock.state.acquire_queue_gate();
+    lock.state.acquire_queue_gate(&mut ());
     lock.state.enqueue(second_pointer);
     lock.state.increment_test_queue_depth();
     lock.state.release_queue_gate(true);

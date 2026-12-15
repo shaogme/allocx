@@ -108,3 +108,8 @@ pub use backend::{ChainedMap, ChainedSet, TphtChained};
 
 #[cfg(all(feature = "tpht-chained", feature = "diagnostics"))]
 pub use backend::ChainedConfig;
+
+#[cfg(feature = "inspect-ext")]
+pub mod diag;
+#[cfg(feature = "inspect-ext")]
+pub use diag::LookupSamples;
