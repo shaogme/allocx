@@ -292,10 +292,13 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         let root = (*self.root)?;
         let mut path = RemovalPath::new();
         let (leaf, index) = TreeSearch::find_for_remove(Some(root), key, &mut path)?;
-        if leaf.len() <= MIN_LEAF_ENTRIES || (index == 0 && !path.is_leftmost()) {
+        if leaf.len() <= MIN_LEAF_ENTRIES {
             let path = path.materialize(root)?;
             return self.remove_entry_at(leaf, index, path);
         }
+        // No rebalance: the leaf stays in place and nonempty. Even at index zero, any
+        // ancestor BoundaryRef points to keys[0], not the old key's value. remove_leaf
+        // shifts the next key into that same slot before any comparison or drop can run.
         let removed = TreeOps::remove_leaf(leaf, index);
         *self.len -= 1;
         Some(removed)

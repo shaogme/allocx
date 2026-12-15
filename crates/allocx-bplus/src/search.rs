@@ -45,7 +45,6 @@ pub(crate) struct SearchPath<K, V> {
 pub(crate) struct RemovalPath {
     child_indices: [MaybeUninit<u8>; MAX_PATH],
     len: usize,
-    leftmost: bool,
 }
 
 impl RemovalPath {
@@ -53,7 +52,6 @@ impl RemovalPath {
         Self {
             child_indices: [const { MaybeUninit::uninit() }; MAX_PATH],
             len: 0,
-            leftmost: true,
         }
     }
 
@@ -69,12 +67,7 @@ impl RemovalPath {
                 .get_unchecked_mut(index)
                 .write(child_index as u8);
         }
-        self.leftmost &= child_index == 0;
         self.len = index + 1;
-    }
-
-    pub(crate) const fn is_leftmost(&self) -> bool {
-        self.leftmost
     }
 
     pub(crate) fn materialize<K, V>(&self, mut node: NodePtr<K, V>) -> Option<SearchPath<K, V>> {

@@ -1566,6 +1566,54 @@ fn comparison_panic_does_not_change_the_tree() {
 }
 
 #[test]
+fn removing_a_separator_preserves_ownership_across_comparison_panic_and_merge() {
+    static PANIC: AtomicUsize = AtomicUsize::new(0);
+    let key = |value| PanicOrdKey {
+        value,
+        should_panic: &PANIC,
+    };
+    let capacity = test_leaf_capacity();
+    let first = (capacity / 2) as i32;
+    let drops = Arc::new(
+        (0..=capacity)
+            .map(|_| AtomicUsize::new(0))
+            .collect::<Vec<_>>(),
+    );
+    let mut map = BPlusTreeMap::new_in(allocator());
+    for id in 0..=capacity {
+        assert!(
+            map.try_insert(key(id as i32), tracked_drop_value(id, &drops))
+                .is_ok()
+        );
+    }
+    let before = inner_stats(map.allocator());
+    assert_eq!(before.live_blocks(), Some(3));
+    PANIC.store(1, AtomicOrdering::Relaxed);
+    let result = catch_unwind(AssertUnwindSafe(|| map.remove_entry(&key(first))));
+    PANIC.store(0, AtomicOrdering::Relaxed);
+    assert!(result.is_err());
+    assert_eq!(map.len(), capacity + 1);
+    assert!(drops.iter().all(|n| n.load(AtomicOrdering::Relaxed) == 0));
+
+    let (removed, value) = map.remove_entry(&key(first)).expect("right minimum");
+    assert_eq!(removed.value, first);
+    assert_eq!(value.id, first as usize);
+    assert_eq!(inner_stats(map.allocator()), before);
+    assert_eq!(
+        map.get(&key(first + 1)).map(|v| v.id),
+        Some(first as usize + 1)
+    );
+    assert!(map.remove(&key(first + 1)).is_some());
+    assert_eq!(inner_stats(map.allocator()).live_blocks(), Some(1));
+    map.clear();
+    // The model only retires allocations released with their exact original request.
+    assert_eq!(inner_stats(map.allocator()).live_blocks(), Some(0));
+    assert_eq!(drops[value.id].load(AtomicOrdering::Relaxed), 0);
+    drop(value);
+    assert!(drops.iter().all(|n| n.load(AtomicOrdering::Relaxed) == 1));
+}
+
+#[test]
 fn cloned_map_preserves_tree_order_without_comparing_keys() {
     struct CountedKey(i32, &'static AtomicUsize);
 

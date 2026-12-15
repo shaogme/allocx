@@ -856,6 +856,69 @@ mod tests {
     }
 
     #[test]
+    fn keyed_removal_reuses_parent_and_grandparent_separator_slots_until_underflow() {
+        let mut map = BPlusTreeMap::new_in(allocator());
+        let mut set = BPlusTreeSet::new_in(allocator());
+        let mut oracle = OracleMap::new();
+        // Ascending splits leave two minimum-sized internal nodes. Give their target
+        // leaves one spare key each, and the next sibling two spare keys to lend from.
+        let stride = 4 * MIN_LEAF_ENTRIES;
+        let ancestor_min = stride * MIN_INTERNAL_CHILDREN;
+        let sibling_min = ancestor_min + stride;
+        let extras = [
+            stride + 1,
+            ancestor_min + 1,
+            sibling_min + 1,
+            sibling_min + 2,
+        ];
+        for key in (0..=MIN_LEAF_ENTRIES * (MAX_INTERNAL_CHILDREN + 1))
+            .map(|i| 4 * i)
+            .chain(extras)
+        {
+            assert!(map.try_insert(key, key * 7).is_ok());
+            assert!(set.try_insert(key).is_ok());
+            oracle.insert(key, key * 7);
+        }
+        assert_eq!(map.height, 2);
+        let root = map.root.and_then(NodePtr::internal).expect("root");
+        let left = root
+            .child(0)
+            .and_then(NodePtr::internal)
+            .expect("left child");
+        for (owner, first) in [(left, stride), (root, ancestor_min)] {
+            let slot = owner.boundary(0).expect("separator").key_pointer();
+            assert_eq!(
+                map.get_key_value(&first)
+                    .map(|(k, _)| core::ptr::from_ref(k)),
+                Some(slot)
+            );
+            assert_eq!(map.remove_entry(&first), oracle.remove_entry(&first));
+            assert_eq!(set.take(&first), Some(first));
+            assert!(!map.contains_key(&first));
+            assert!(!set.contains(&first));
+            let next = first + 1;
+            assert_eq!(
+                map.get_key_value(&next)
+                    .map(|(k, _)| core::ptr::from_ref(k)),
+                Some(slot)
+            );
+            assert!(set.contains(&next));
+            verify_map(&map);
+        }
+
+        // Removing the minimum again must borrow from the right; one more removal
+        // merges the siblings and collapses the root. Both still need the full path.
+        for (first, height) in [(ancestor_min + 1, 2), (ancestor_min + 4, 1)] {
+            assert_eq!(map.remove(&first), oracle.remove(&first));
+            assert!(set.remove(&first));
+            assert_eq!(map.height, height);
+            verify_map(&map);
+            assert!(map.iter().eq(oracle.iter()));
+            assert!(set.iter().eq(oracle.keys()));
+        }
+    }
+
+    #[test]
     fn structural_invariants_hold_through_splits_borrows_merges_and_root_collapse() {
         let mut map = BPlusTreeMap::new_in(allocator());
         let mut oracle = OracleMap::new();
