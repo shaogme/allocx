@@ -1972,6 +1972,83 @@ fn range_boundary_matrix_matches_std_and_double_ended_ranges_meet_once() {
 }
 
 #[test]
+fn borrowed_ranges_resolve_sparse_leaf_edges_and_empty_gaps_in_both_directions() {
+    let mut map = BPlusTreeMap::new_in(CountingAllocator::new());
+    let mut set = BPlusTreeSet::new_in(CountingAllocator::new());
+    let mut oracle = OracleMap::new();
+    // Even keys leave a hole on either side of each separator. Grow a second
+    // internal level, including the edge between its first two child subtrees.
+    for key in (2..=4_162).step_by(2) {
+        let text = format!("{key:05}");
+        map.try_insert(text.clone(), key).expect("map setup");
+        set.try_insert(text.clone()).expect("set setup");
+        oracle.insert(text, key);
+    }
+    let mut bounds = vec![Bound::Unbounded];
+    for key in [
+        0, 2, 63, 64, 65, 66, 67, 128, 129, 130, 2048, 2049, 2050, 4162, 4163,
+    ] {
+        bounds.extend([Bound::Included(key), Bound::Excluded(key)]);
+    }
+    for &start in &bounds {
+        for &end in &bounds {
+            let lower = start.map(|key| format!("{key:05}"));
+            let upper = end.map(|key| format!("{key:05}"));
+            let pair = (
+                lower.as_ref().map(String::as_str),
+                upper.as_ref().map(String::as_str),
+            );
+            if !bounds_are_valid(&start, &end) {
+                assert_eq!(
+                    map.try_range::<str, _>(pair).err(),
+                    Some(RangeError::InvalidBounds)
+                );
+                assert_eq!(
+                    map.try_range_mut::<str, _>(pair).err(),
+                    Some(RangeError::InvalidBounds)
+                );
+                assert_eq!(
+                    set.try_range::<str, _>(pair).err(),
+                    Some(RangeError::InvalidBounds)
+                );
+                continue;
+            }
+            let mut expected = oracle.range::<str, _>(pair);
+            assert!(
+                map.try_range::<str, _>(pair)
+                    .expect("valid map")
+                    .eq(expected.clone())
+            );
+            assert!(
+                set.try_range::<str, _>(pair)
+                    .expect("valid set")
+                    .rev()
+                    .eq(expected.clone().rev().map(|(k, _)| k))
+            );
+            let mut actual = map
+                .try_range_mut::<str, _>(pair)
+                .expect("valid mutable map");
+            while let Some((k, v)) = expected.next() {
+                assert_eq!(
+                    actual.next().map(|(key, value)| (key, &*value)),
+                    Some((k, v))
+                );
+                if let Some((k, v)) = expected.next_back() {
+                    assert_eq!(
+                        actual.next_back().map(|(key, value)| (key, &*value)),
+                        Some((k, v))
+                    );
+                }
+            }
+            assert_eq!(actual.size_hint(), (0, Some(0)));
+            assert!(actual.next_back().is_none());
+            assert!(actual.next().is_none());
+            assert!(actual.nth_back(1).is_none());
+        }
+    }
+}
+
+#[test]
 fn set_range_forwards_length_hints_count_and_last() {
     let mut set = BPlusTreeSet::new_in(allocator());
     let capacity = test_leaf_capacity() as i32;

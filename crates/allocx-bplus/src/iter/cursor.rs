@@ -167,7 +167,24 @@ impl TreeCursor {
                 back: None,
             });
         };
-        let Some(back) = Self::position_for_bound(root, end, false) else {
+        // A bounded end at or before this leaf's last key cannot admit any later
+        // leaf. Reuse the usual endpoint search (including the previous-leaf
+        // adjustment when the interval is empty) without descending again.
+        let mut back_root = root;
+        if !root.is_leaf()
+            && let Some(query) = end_key(end)
+        {
+            let leaf = front.leaf;
+            // SAFETY: The resolved front is an initialized entry, so its live leaf
+            // has a non-empty, sorted key prefix for the duration of the borrow.
+            let last = unsafe { &*leaf.key_pointer(leaf.len() - 1) };
+            #[cfg(feature = "diagnostics")]
+            BPlusDiagnostics::record_comparison();
+            if last.borrow().cmp(query) != Ordering::Less {
+                back_root = NodePtr::from_leaf(leaf);
+            }
+        }
+        let Some(back) = Self::position_for_bound(back_root, end, false) else {
             return Ok(RangePositions {
                 front: None,
                 back: None,
