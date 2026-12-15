@@ -83,6 +83,15 @@ build_and_inspect() {
         exit 1
     fi
 
+    if [ -z "$target" ]; then
+        for probe in 'allocx_shard::.*FixedPools' 'allocx_shard::.*OwnerTable'; do
+            if ! rg -q "$probe" "$symbol_file"; then
+                echo "no-alloc fixture did not link the sharding probe: $probe" >&2
+                exit 1
+            fi
+        done
+    fi
+
     if [ -z "$target" ] && ! rg -q 'allocx_hash::' "$symbol_file"; then
         echo "no-alloc fixture did not link the hash collection probes" >&2
         exit 1

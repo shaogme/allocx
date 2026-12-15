@@ -36,6 +36,7 @@ use allocx::{
     rc::Rc,
     route::{Fallback, FallbackPolicy},
     scratch::try_with_vec,
+    shard::{Bucket, FixedHome, FixedPools, ProbePolicy, ShardedAllocator},
     slab::{Borrowed as SlabBorrowed, Slab, SlabOptions, WindowSlab},
     source::ExtentSource,
     stats::{AtomicStats, PeakMode, Stats},
@@ -265,6 +266,34 @@ fn linked_algorithms<A: Release>(a: &A) -> bool {
         && Arc::try_make_mut_in(&mut owner, a).is_ok()
 }
 
+fn linked_sharding() -> bool {
+    let mut backing = [MaybeUninit::uninit(); 2 * 65536];
+    let home = FixedHome::default();
+    let policy = ProbePolicy::OnlyHome;
+    let Ok(pool) = FixedPools::<1>::try_buddy(&mut backing, home, policy) else {
+        return false;
+    };
+    let mut buckets = [Bucket::<2>::new()];
+    // SAFETY: The only endpoint is a private, immutable, disjoint fixed
+    // pool. Its backing is separate from the directory and lives longer.
+    let Ok(root) = (unsafe { ShardedAllocator::try_table([pool], &mut buckets, home, policy) })
+    else {
+        return false;
+    };
+    let Ok(req) = AllocRequest::try_new(Layout::new::<u64>()) else {
+        return false;
+    };
+    let Some(lane) = root.lane(0) else {
+        return false;
+    };
+    let Ok(ptr) = lane.try_allocate(req) else {
+        return false;
+    };
+    // SAFETY: Exactly the unique allocation of this request from the root.
+    unsafe { root.release(ptr, req) };
+    true
+}
+
 fn linked_accounting() -> bool {
     let limits = QuotaLimits::new(1024, 8);
     let marks = Watermarks::new(QuotaLimits::new(128, 1), QuotaLimits::new(256, 2));
@@ -361,6 +390,9 @@ pub extern "C" fn main() -> i32 {
         || !linked_transfer(FairAllocMutex::new(CacheAllocator))
     {
         return -103;
+    }
+    if !linked_sharding() {
+        return -104;
     }
     if !linked_accounting() {
         return 74;

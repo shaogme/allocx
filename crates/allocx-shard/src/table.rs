@@ -1,0 +1,206 @@
+use core::{
+    num::NonZeroUsize,
+    ptr::NonNull,
+    sync::atomic::{AtomicPtr, Ordering},
+};
+
+use allocx_core::AllocRequest;
+use allocx_sync::Mutex;
+
+use crate::{
+    ConfigError,
+    windows::{RegistrationError, Routing},
+};
+
+/// One fixed-capacity bucket in the experimental address directory.
+///
+/// Use `[const { Bucket::<8>::new() }; 32]` for 32 independent locks
+/// with 8 records each. A full bucket cannot borrow another's capacity.
+/// Budget using the actual size of this type, including lock and padding.
+pub struct Bucket<const K: usize> {
+    slots: Mutex<[Option<Record>; K]>,
+}
+
+/// Exclusive directory backing for a dynamic-address sharded allocator.
+/// Addresses select a bucket; a complete record is required to release.
+/// Each operation takes one lock, scans at most K records per pass and
+/// releases the lock before returning to the endpoint layer. It is **not**
+/// wait-free. A full bucket returns `MetadataExhausted` even when other
+/// buckets have room. No overflow chain or fallback storage exists.
+pub struct OwnerTable<'a, const K: usize> {
+    buckets: &'a mut [Bucket<K>],
+    count: NonZeroUsize,
+}
+
+struct Record {
+    // A Send pointer carrier, not the publication mechanism. Slots are
+    // always protected by the mutex. Never dereference this old alias.
+    ptr: AtomicPtr<u8>,
+    request: AllocRequest,
+    owner: usize,
+}
+
+impl<const K: usize> Bucket<K> {
+    /// Creates an empty bucket without allocation.
+    pub const fn new() -> Self {
+        Self {
+            slots: Mutex::new([const { None }; K]),
+        }
+    }
+}
+
+impl<const K: usize> Default for Bucket<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<'a, const K: usize> OwnerTable<'a, K> {
+    pub(crate) fn bind(buckets: &'a mut [Bucket<K>]) -> Result<Self, ConfigError> {
+        let count = NonZeroUsize::new(buckets.len()).ok_or(ConfigError::InvalidTable)?;
+        if K == 0 || count.get().checked_mul(K).is_none() {
+            return Err(ConfigError::InvalidTable);
+        }
+        for (index, bucket) in buckets.iter_mut().enumerate() {
+            if bucket.slots.get_mut().iter().any(Option::is_some) {
+                return Err(ConfigError::OccupiedBucket(index));
+            }
+        }
+        Ok(Self { buckets, count })
+    }
+
+    #[inline]
+    fn bucket(&self, ptr: NonNull<u8>) -> &Bucket<K> {
+        // Mix high aligned-address bits before reducing by the immutable
+        // bucket count. This is a distribution aid, not a security hash.
+        let mut hash = ptr.addr().get() as u64;
+        hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        &self.buckets[(hash ^ (hash >> 31)) as usize % self.count]
+    }
+}
+
+impl<const K: usize> Routing for OwnerTable<'_, K> {
+    fn record(
+        &self,
+        owner: usize,
+        ptr: NonNull<u8>,
+        request: AllocRequest,
+    ) -> Result<(), RegistrationError> {
+        let mut slots = self.bucket(ptr).slots.lock();
+        let mut vacant = None;
+        for slot in slots.iter_mut() {
+            match slot {
+                Some(record) if record.ptr.load(Ordering::Relaxed) == ptr.as_ptr() => {
+                    // A duplicate takes precedence over a full bucket. Do
+                    // not mutate the old record or release the suspect block.
+                    return Err(RegistrationError::Duplicate);
+                }
+                None if vacant.is_none() => vacant = Some(slot),
+                _ => {}
+            }
+        }
+        let slot = vacant.ok_or(RegistrationError::Full)?;
+        *slot = Some(Record {
+            ptr: AtomicPtr::new(ptr.as_ptr()),
+            request,
+            owner,
+        });
+        Ok(())
+    }
+
+    fn take(&self, ptr: NonNull<u8>, request: AllocRequest, shard_count: usize) -> Option<usize> {
+        let mut slots = self.bucket(ptr).slots.lock();
+        for slot in slots.iter_mut() {
+            if slot.as_ref().is_some_and(|entry| {
+                entry.ptr.load(Ordering::Relaxed) == ptr.as_ptr()
+                    && entry.request == request
+                    && entry.owner < shard_count
+            }) {
+                return slot.take().map(|record| record.owner);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::{alloc::Layout, ptr::NonNull};
+
+    use allocx_core::AllocRequest;
+
+    use super::{Bucket, ConfigError, OwnerTable, RegistrationError, Routing};
+
+    #[test]
+    fn duplicate_is_not_full_and_mismatched_request_cannot_erase_a_record() {
+        let mut byte = 0_u8;
+        let p = NonNull::from(&mut byte);
+        let request = AllocRequest::try_new(Layout::new::<u8>()).expect("byte");
+        let other = AllocRequest::try_new(Layout::new::<u16>()).expect("word");
+        let mut buckets = [Bucket::<1>::new()];
+        {
+            let map = OwnerTable::bind(&mut buckets).expect("empty");
+            assert!(map.record(2, p, request).is_ok());
+            assert!(matches!(
+                map.record(1, p, request),
+                Err(RegistrationError::Duplicate)
+            ));
+            assert_eq!(map.take(p, other, 3), None);
+            assert_eq!(map.take(p, request, 2), None);
+        }
+        assert_eq!(
+            OwnerTable::bind(&mut buckets).err(),
+            Some(ConfigError::OccupiedBucket(0))
+        );
+        // The bind check didn't erase or rewrite the previous record.
+        assert_eq!(
+            buckets[0].slots.get_mut()[0]
+                .as_ref()
+                .map(|entry| entry.owner),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn all_short_collision_histories_match_a_single_slot_model() {
+        let mut bytes = [0_u8; 2];
+        let pointers = bytes.each_mut().map(NonNull::from);
+        let request = AllocRequest::try_new(Layout::new::<u8>()).expect("request");
+        // Under the per-bucket lock each operation has one linearization
+        // point. Enumerate every order of publish/take for two addresses.
+        // Native tests separately exercise overlap outside the bucket.
+        let depth = if cfg!(miri) { 3 } else { 7 };
+        for mut history in 0..4_usize.pow(depth) {
+            let mut buckets = [Bucket::<1>::new()];
+            let map = OwnerTable::bind(&mut buckets).expect("map");
+            let mut oracle = None;
+            for step in 0..depth {
+                let op = history % 4;
+                history /= 4;
+                let i = op % 2;
+                let p = pointers[i];
+                if op < 2 {
+                    let outcome = map.record(step as usize, p, request);
+                    match oracle {
+                        None => {
+                            assert!(outcome.is_ok());
+                            oracle = Some((i, step as usize));
+                        }
+                        Some((owner, _)) if owner == i => {
+                            assert!(matches!(outcome, Err(RegistrationError::Duplicate)));
+                        }
+                        Some(_) => assert!(matches!(outcome, Err(RegistrationError::Full))),
+                    }
+                } else {
+                    let expected = if oracle.is_some_and(|(id, _)| id == i) {
+                        oracle.take().map(|(_, owner)| owner)
+                    } else {
+                        None
+                    };
+                    assert_eq!(map.take(p, request, depth as usize), expected);
+                }
+            }
+        }
+    }
+}

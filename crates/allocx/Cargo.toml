@@ -21,6 +21,7 @@ allocx-classes = { workspace = true, optional = true }
 allocx-quota = { workspace = true, optional = true }
 allocx-sync = { workspace = true, optional = true }
 allocx-tls = { workspace = true, optional = true }
+allocx-shard = { workspace = true, optional = true }
 allocx-route = { workspace = true, optional = true }
 allocx-stats = { workspace = true, optional = true }
 allocx-cache = { workspace = true, optional = true }
@@ -60,6 +61,9 @@ quota-stats-lanes = ["sharded-quota", "atomic-stats", "allocx-stats/quota-lanes"
 sync = ["dep:allocx-sync"]
 blocking-mutex = ["sync", "allocx-sync/parking-mutex"]
 tls = ["dep:allocx-tls"]
+sharded-allocator = ["dep:allocx-shard"]
+sharded-pools = ["sharded-allocator", "allocx-shard/pools", "slab"]
+shard-owner-table = ["sharded-allocator", "allocx-shard/owner-table"]
 route = ["dep:allocx-route"]
 composition = ["buddy", "slab", "classes", "quota", "route"]
 stats = ["dep:allocx-stats"]

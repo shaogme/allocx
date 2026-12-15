@@ -127,6 +127,7 @@ RFC 0001 固定了非零 `AllocRequest`、`AllocError`、`Allocate`/`Release` �
 | `allocx-slab` | 固定 class 的多 page slot pool | `allocx-core` | `Slab`, `SlabOptions`, `SlabInitError` |
 | `allocx-classes` | 不可变 size/alignment class 表 | `allocx-core` | `SizeClass`, `SizeClasses` |
 | `allocx-quota` | live requested bytes/blocks 限额 | `allocx-core` | `Quota`, `QuotaLimits`, `QuotaStats` |
+| `allocx-shard` | 同构端点分片与稳定归还 | 默认 `allocx-core`，可选 `allocx-sync`、`allocx-buffer`、`allocx-buddy`、`allocx-slab` | `ShardedAllocator`、`ShardLane`、`FixedPools`、`Bucket` |
 | `allocx-route` | deterministic layout route 与 tagged fallback | `allocx-core` | `ByLayout`, `Fallback`, `FallbackPolicy` |
 | `allocx-sync` | 原子自旋锁 wrapper | `allocx-core` | `SpinLock`（有 `target_has_atomic = "8"` 时） |
 | `allocx` | 选择性 re-export 与 feature 转发 | 各启用的 crate | `buddy`, `slab`, `classes`, `quota`, `route`, `sync` |
@@ -330,6 +331,8 @@ impl<'a, const N: usize, A: Release + ?Sized> SizeClasses<'a, N, A> {
 
 对于请求 `r`，选择第一个满足 `r.size <= slot_size && r.align <= slot_align` 的项；因此先按 slot size 选最小合适尺寸，再在同尺寸中选最小合适 alignment。若无项匹配，则将原始 request 交给 large backend。表为空时所有请求都交 large backend。选择规则只读取 request 与不可变配置，不读地址或动态状态。
 
+同一 class 若需并发分片，可把完整的分片器作为该 class 的端点；反过来也可以在各片内配置相同的确定性分类。不能把只接受不同布局的引擎当作可轮询的同构备用片。两层路由的配置一旦发布均不可替换。
+
 ### 8.2 Release 与对象归属
 
 `SizeClasses` 实现 `Allocate + Release`。release 使用完全相同的原始 request 再算一次 class，因此必须命中最初相同的 entry 或 large backend。class 表和 backend 引用在 allocator/任何活 block 期间不能变更。由于选择唯一且可重复，无需在 payload 中添加 owner header。
@@ -446,6 +449,24 @@ Fallback 通过 owner header 精确识别旧 block 的 backend；它继承 `Rele
 ### 9.4 缓存与 domain route 的边界
 
 M3 不提供由裸地址范围查找 owner 的通用 route，也不提供调用时动态改变 backend 的 API。若后续加入跨线程 cache、NUMA 或分区路由，必须各自定义稳定 owner 元数据、所有权转移、remote free、关闭/trim 与失败协议；不能仅添加一个 route tag 就宣称具备这些能力。
+
+### 9.5 allocx-shard：选片与归属分离
+
+`ShardedAllocator<A, N, H, M>` 按值持有 N 个顺序固定的 `A: Release`，不暴露内层可变访问、可交换锁或独立可修改的 owner map。N 非零，可以不是二次幂。通用构造接收现成端点，必须由调用方证明：
+
+- 任意并发交错、合法别名、trim 与后续增长均没有同时存活的完整存储重叠或元数据别名。包括内层 header、尾部、回退块及 resize 暂存的新旧两块。端点的移动或外部句柄不能改变既有域，不能形成回调或锁依赖环。
+- `unsafe try_windows` 还要求每片始终从其指定的非空半开区间交付完整用户范围，包含新的根、页和备用来源。地址排序与片号一致；区间互斥、端点不溢出，可有洞，不得重派。共享上游本身不能证明这一点。构造失败返回错误位置、原端点与提示；窗口和策略可复制。安全实例见 [RFC 0006](RFC-0006-indexed-engines.md#固定分片使用受控来源)。
+- `unsafe try_table` 不要求固定地址；借用未占用的 `&mut [Bucket<K>]`，桶数、K 均非零且乘积可表示。一次成功登记持有实际成功片号、带 provenance 的指针和精确请求。地址仅作哈希和相等比较，绝不用于重造指针；不读取 payload。每个地址只访问一个固定桶，最多检查 K 个槽。预算按实际 `size_of::<Bucket<K>>()` 计入锁、对齐和空槽。
+
+**申请。** 只有新分配在获取内部资源前调用一次 `HomeHint::hint`，任意动态提示取模到合法范围。调用方可传入 worker、任务、CPU 或 NUMA 映射；不能声称改变内存放置。静态 `FixedHome` 在构造时校验，默认 0。显式 `lane(i)` 越界返回 `None`，合法时绕开提示回调。选择器不得重入、隐式分配或 panic；若 panic，在本次取得块前传播。把分片器放在其他锁内时只能用符合外层约束的固定选择。此处允许调用动态提示，是因为归还不依赖它；并未放宽 §8、§9.1 的确定性约束。
+
+默认 `OnlyHome`。显式 `ProbeExhausted { attempts: k }` 限制包括首选在内的最多 k 个不同端点（1 ≤ k ≤ N），依次环绕；上次尝试结束才进入下一片，不同时持有两个片锁。仅当 `flags() == ErrorFlags::EXHAUSTED` 时继续，目录不足、配额、布局不支持、条件等待、混合错误等立即停止。最终按 `later.with_prior(earlier)` 合并。次数限制并非时间界限，也不能代替租户隔离。
+
+**提交和回滚。** 原始请求不变，片内 `BlockGuard` 暂持块。W 在该片窗口内检验对齐与完整范围，失败按原片原请求退回并报 `CorruptState`。D 在片内操作返回后才锁桶，登记成功即解锁、解除 guard 并交付。即使全表仍有空槽，目标桶满也要先解锁再按原片退回，返回 `MetadataExhausted`，不再探测。重复活地址表示底层契约已损坏，不覆盖记录也不释放可疑块，隔离并报告 `CorruptState`。所有正常失败均保留既有活块。
+
+**归还。** C5 提供同域、唯一、仍活的块起点和精确请求。W 以等宽连续区间的算术索引或有序区间二分定位，再核对完整范围。D 在一个桶锁内精确匹配并摘记录，解锁后才调用原端点；归还后绝不再按旧地址清理，避免抹除已经复用的记录。传入的是调用方交回的有效指针，不是缓存中的旧别名。无有效归属时隔离，不猜片、不回调、不扫描用户内存。该防御措施不豁免 C5。析构不扫表回收用户块；非空目录拒绝重新绑定。
+
+**维护与组合。** 保留 Core 默认 resize：先校验完整 range 映射，通过当前根或 lane 申请新块，成功后在无锁状态复制指定范围，再按原 owner 归还旧块。失败时不得提早让出旧目录槽；即使长度不变也可能需要额外槽和双块容量。不声明 `InPlaceResize`。清零只覆盖用户字节。仅对 `A: Trim` 提供独占的 `try_trim_shard`，透传部分完成量，不承诺跨片原子性。Inspect 采用根、片号和内层节点，未知量保持未知，逐片观测不是一致快照。每片配额与外层全域配额不同；缓存命中不意味着底层块已释放，flush 也不等于 trim。
 
 ## 10. Quota
 
@@ -662,6 +683,9 @@ slab = ["dep:allocx-slab"]
 classes = ["dep:allocx-classes"]
 quota = ["dep:allocx-quota"]
 route = ["dep:allocx-route"]
+sharded-allocator = ["dep:allocx-shard"]
+sharded-pools = ["sharded-allocator", "allocx-shard/pools", "slab"]
+shard-owner-table = ["sharded-allocator", "allocx-shard/owner-table"]
 sync = ["dep:allocx-sync"]
 composition = ["buddy", "slab", "classes", "quota", "route"]
 ```
@@ -714,6 +738,14 @@ composition = ["buddy", "slab", "classes", "quota", "route"]
 - [x] 独立 unsafe review 覆盖 header provenance、page intrusive metadata、free-list 与 Send/Sync impl。
 
 2026-12-02 验收记录：Rust 1.100.1 下 `cargo cop --all-targets --all-features --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、默认及 all-features workspace tests、no-default-features workspace check、`RUSTDOCFLAGS='-D missing_docs' cargo doc --workspace --no-deps`、`tests/no-alloc-link`、生产依赖检查、compile-fail 检查，以及无 8-bit atomics 的 `thumbv6m-none-eabi` 编译通过。Buddy、Slab、SizeClasses、Quota、Route 和 Sync 的 Miri tests 全部通过。组合测试覆盖经 Buddy → Slab/SizeClasses → Quota 的 Vec、B-tree 和 Box，并确认 over-aligned 与 ZST 路径的 live accounting 回到零。独立 unsafe review 检查了 fallback header 的 allocation provenance、边界和 owner reconstruction；slab page header/bitmap 与 payload 的区间隔离、page-list 指针来源及 unlink/trim/drop；buddy free-list node 的写入范围、order/alignment、XOR offset 到 root-derived pointer 的转换；以及 Buddy/Slab 的 `Send`、SpinLock 的 `Send`/`Sync` 与 acquire/release 互斥边界。未发现遗留 unsafe 缺陷。review 发现 `Quota::inner()` 会暴露绕过 quota 记账的分配入口，已移除。性能基线及可复现 harness 见 [composition benchmark baseline](../benchmarks/composition-baseline.md)。M4 平台阻塞 Mutex 的状态机和 target-specific 后端属于后续独立评审。
+
+### 16.3 分片扩展的独立验收
+
+完整证明义务、原始指针与地址复用的时序及测试入口见[分片安全审查](../safety/sharded-allocator.md)。
+
+- 检查固定窗口首尾、空洞、交叠与溢出；在每个引擎构造位置注入失败，逆序销毁已建前缀。独立端点核对原片、请求、探测顺序和回滚；覆盖跨片 resize、零化、动态提示变化、panic、跨线程归还和立即重用。
+- 对单桶固定容量模型穷举短历史，验证取错请求、重复活地址、满桶、释放后重新登记；用受控交错单独检验旧释放尚未返回即在另一片复用。锁的系统级等待另作原生测试。
+- 独立测量整池一把锁、同样切分但外层一把锁、逐片锁和旁表的时间、容量与回收。不能用放宽总预算或更多失败换取吞吐；不默认开启分片，不以并发收益推定单线程也受益。见[实验说明](../benchmarks/sharded-allocator.md)。
 
 ## 17. 取舍与延期
 

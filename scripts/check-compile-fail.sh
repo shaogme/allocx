@@ -258,6 +258,11 @@ if ! rg -q 'no `raw` in the root|no `vec` in the root' "$diagnostic_file"; then
     echo "facade-default fixture failed for an unexpected reason" >&2
     exit 1
 fi
+if ! rg -q 'no `shard` in the root' "$diagnostic_file"; then
+    cat "$diagnostic_file" >&2
+    echo "sharding unexpectedly appeared in the default facade" >&2
+    exit 1
+fi
 if ! rg -q 'no `composition` in the root' "$diagnostic_file"; then
     cat "$diagnostic_file" >&2
     echo "composition unexpectedly appeared in the default facade" >&2

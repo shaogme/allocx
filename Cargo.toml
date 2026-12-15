@@ -17,6 +17,7 @@ members = [
     "crates/allocx-lock",
     "crates/allocx-sync",
     "crates/allocx-tls",
+    "crates/allocx-shard",
     "crates/allocx-route",
     "crates/allocx-stats",
     "crates/allocx-cache",
@@ -50,6 +51,7 @@ default-members = [
     "crates/allocx-lock",
     "crates/allocx-sync",
     "crates/allocx-tls",
+    "crates/allocx-shard",
     "crates/allocx-route",
     "crates/allocx-stats",
     "crates/allocx-cache",
@@ -89,6 +91,7 @@ allocx-quota = { path = "crates/allocx-quota", version = "0.3.0", default-featur
 allocx-sync = { path = "crates/allocx-sync", version = "0.3.0", default-features = false }
 allocx-tls = { path = "crates/allocx-tls", version = "0.3.0", default-features = false }
 allocx-lock = { path = "crates/allocx-lock", version = "0.3.0", default-features = false }
+allocx-shard = { path = "crates/allocx-shard", version = "0.3.0", default-features = false }
 allocx-route = { path = "crates/allocx-route", version = "0.3.0", default-features = false }
 allocx-stats = { path = "crates/allocx-stats", version = "0.3.0", default-features = false }
 allocx-cache = { path = "crates/allocx-cache", version = "0.3.0", default-features = false }

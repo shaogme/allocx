@@ -24,6 +24,7 @@ dependencies = [
  "allocx-quota",
  "allocx-rc",
  "allocx-route",
+ "allocx-shard",
  "allocx-slab",
  "allocx-source",
  "allocx-stats",
@@ -187,6 +188,17 @@ name = "allocx-route"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+]
+
+[[package]]
+name = "allocx-shard"
+version = "0.3.0"
+dependencies = [
+ "allocx-buddy",
+ "allocx-buffer",
+ "allocx-core",
+ "allocx-slab",
+ "allocx-sync",
 ]
 
 [[package]]

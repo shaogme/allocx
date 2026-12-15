@@ -212,6 +212,9 @@ jobs:
       - run: cargo miri setup
       - run: cargo miri test -p allocx-core --test ownership
       - run: cargo miri test -p allocx-testkit
+      - run: cargo miri test -p allocx-shard --all-features --lib --tests
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
       - run: cargo miri test -p allocx-btree
       - run: cargo miri test -p allocx-lock --lib tagged_pointer_helpers_preserve_waiter_provenance
       - run: cargo miri test -p allocx-lock --lib miri_checks_pinned_fifo_waiter_pointer_lifetimes

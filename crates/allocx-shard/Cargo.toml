@@ -1,0 +1,33 @@
+[package]
+name = "allocx-shard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-buddy = { workspace = true, optional = true }
+allocx-buffer = { workspace = true, optional = true }
+allocx-slab = { workspace = true, optional = true }
+allocx-sync = { workspace = true, optional = true, features = ["parking-mutex"] }
+
+[dev-dependencies]
+allocx-source.workspace = true
+allocx-testkit.workspace = true
+
+[features]
+default = []
+pools = ["dep:allocx-buddy", "dep:allocx-buffer", "dep:allocx-slab", "dep:allocx-sync"]
+owner-table = ["dep:allocx-sync"]
+
+[[bench]]
+name = "sharding"
+harness = false
+required-features = ["pools"]
+
+[lib]
+bench = false

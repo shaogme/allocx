@@ -1,13 +1,25 @@
 #!/bin/sh
 set -eu
 
-for package in allocx-observe allocx-index allocx-core allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-bplus allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
+for package in allocx-observe allocx-index allocx-core allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-shard allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-bplus allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
     normal_tree=$(cargo tree --all-features -e normal,features -p "$package")
     if printf '%s\n' "$normal_tree" | rg -q '(^| )(allocx-testkit|loom|std|alloc) v'; then
         echo "a forbidden dependency appeared in the $package normal dependency graph" >&2
         exit 1
     fi
 done
+
+# The portable sharding route must stay Core-only. Neither fixed locking
+# pools nor the dynamic directory may leak into this feature.
+shard_tree=$(cargo tree --no-default-features -e normal --prefix none -p allocx-shard)
+if printf '%s\n' "$shard_tree" | rg -qv '^allocx-(shard|core) v'; then
+    echo "unexpected default sharding dependency: $shard_tree" >&2
+    exit 1
+fi
+for feature in sharded-allocator sharded-pools shard-owner-table; do
+    cargo check -p allocx --no-default-features --features "$feature"
+done
+cargo check -p allocx --target thumbv6m-none-eabi --no-default-features --features sharded-allocator
 
 hash_tree=$(cargo tree --all-features -e normal,features -p allocx-hash)
 if printf '%s\n' "$hash_tree" | rg -q '(^| )(allocx-testkit|loom|std|alloc) v'; then
