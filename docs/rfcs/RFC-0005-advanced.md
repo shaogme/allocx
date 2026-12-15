@@ -368,6 +368,22 @@ G 到达 high 时设置压力，至不高于 low 才取消。期间拒绝新票�
 
 没有轮询的 idle context 可以长期高于 low；此时只能靠宿主在 idle 前 flush、退休或明确交接。协作信号没有公平性、时限或饥饿自愈保证。上游若为分片 wrapper，应把它整体视为 A，归还仍以 A 自己的可信 owner 信息路由，而非以回收者 CPU、lane 或 tag 路由。
 
+### 缓存保留和元数据分账
+
+`ThreadCacheStorage::try_init_budgeted` 在发布实例前预占一次
+`metadata_bytes::<N>()`，即完整 Storage 与 OwnerRegistry 的字节数，含未使用的槽。
+静态实例常驻，不能因某一上下文退休而退款。分类后的每份 backing 在取得上游
+存储前还收 M=实际 backing size−class payload，含必要对齐；未注册时若仍有
+前缀也须计费。未分类的旁路即使布局恰好相同也不收费。只有证实交还上游后才退
+前缀，热命中、移交回收器及跨代迟到释放不构成提前退款依据。
+
+例如测试配置客户 37 B、类别 64 B、完整存储 96 B，前缀 M=32 B 另加固定
+登记。`Quota → ThreadCache → Overlap` 中，归还至缓存时 Q=0、O=96 B，
+CacheBudget 中 retained=96、credit=96，charged=192 B；再次命中 Q=37，
+O 仍为 96，retained=0、credit=192。信用是准入控制，不是又分配了 192 B。
+flush 实际完成后才归还 backing、前缀和空闲信用。托管 handoff 未排空前仍收费，
+预取中途失败保留成功前缀。该账不包含不可见的 TLS 运行时内部开销。
+
 ## 9. 登记代次、显式退休与托管交接
 
 ### 9.1 唯一访问资格
@@ -449,7 +465,7 @@ M4 不修改 Core `Inspect` schema，也不增加统一全局事件总线。应�
 
 `VmSource::try_new` 必须显式接收 reservation 大小及 caller-owned page-run metadata。metadata 容量不足、布局溢出、OS page size 无效或 reservation 失败均在构造时返回固定错误并保留调用方 metadata owner。页状态以固定 bitmap / run table 表示，不用 Rust global allocator。
 
-页面状态至少区分 `ReservedFree`、`CommittedFree` 和 `Leased`。`ReservedFree` 表示页属于 reservation、未租给下游且 source 未将其记为 committed；它不跨平台保证页当前不可访问。`CommittedFree` 表示页已按该 backend 的 commit/activation 语义准备好，但尚无下游 lease；`Leased` 表示页正由唯一 `Extent` 持有。`try_acquire` 按实际 OS page granularity 向上舍入并检查溢出，在固定状态表内选连续虚拟页；`ReservedFree` 页先 commit/activate 成可访问状态，`CommittedFree` 页可复用。返回的 `Extent` base 必须满足原始 request 的 alignment，而不只是 OS page alignment；当 alignment 大于 page size 时，backend 必须在 reservation 中寻找满足该 alignment 的 page run，并用 checked arithmetic 计算对齐地址、覆盖页数及 reservation 边界。若没有足够的对齐连续页，返回固定 source error，不得降低 alignment 或发布部分 lease。对齐 padding 不属于 lease，仍由 source 管理。只有全部检查与必要 OS 操作成功后才发布 `Extent` lease。若部分 commit 成功但整个 extent 未能取得，source 不发布部分 `Extent`；已成功页记为 `CommittedFree` 供后续重用或显式 decommit。`try_acquire` 仍按 `ExtentSource` 固定错误返回，状态表和 `Inspect` 反映 source 已知状态；不得让 source bookkeeping 与其已知的 OS 操作结果失配。
+页面状态区分 `ReservedFree`、`CommittedFree`、`Leased` 和 `Quarantined`。激活或丢弃结果不能确认的页进入 `Quarantined`，不得作为可用页出租或参与普通回收。`ReservedFree` 表示页属于 reservation、未租给下游且 source 未将其记为 committed；它不跨平台保证页当前不可访问。`CommittedFree` 表示页已按该 backend 的 commit/activation 语义准备好，但尚无下游 lease；`Leased` 表示页正由唯一 `Extent` 持有。`try_acquire` 按实际 OS page granularity 向上舍入并检查溢出，在固定状态表内选连续虚拟页；`ReservedFree` 页先 commit/activate 成可访问状态，`CommittedFree` 页可复用。返回的 `Extent` base 必须满足原始 request 的 alignment，而不只是 OS page alignment；当 alignment 大于 page size 时，backend 必须在 reservation 中寻找满足该 alignment 的 page run，并用 checked arithmetic 计算对齐地址、覆盖页数及 reservation 边界。若没有足够的对齐连续页，返回固定 source error，不得降低 alignment 或发布部分 lease。对齐 padding 不属于 lease，仍由 source 管理。只有全部检查与必要 OS 操作成功后才发布 `Extent` lease。若部分 commit 成功但整个 extent 未能取得，source 不发布部分 `Extent`；已成功页记为 `CommittedFree` 供后续重用或显式 decommit。`try_acquire` 仍按 `ExtentSource` 固定错误返回，状态表和 `Inspect` 反映 source 已知状态；不得让 source bookkeeping 与其已知的 OS 操作结果失配。
 
 成功 extent 是稳定、可写、连续的虚拟地址区间，不蕴含物理连续、resident、锁页、DMA 或 NUMA placement。OS overcommit 下 commit 成功不保证后续每次访问都能避免系统级 OOM。
 
@@ -457,7 +473,7 @@ M4 不修改 Core `Inspect` schema，也不增加统一全局事件总线。应�
 
 `ExtentSource::release_extent` 只将无 live derived block 的 lease 标记为 `CommittedFree`，不调用可能失败的 decommit 或 unmap。它不得使任何已提交页失效。
 
-`try_decommit_free(target_bytes)` 是单独的 fallible 维护 API，只选择 `CommittedFree` 页。只有 backend decommit/discard 操作成功后，metadata 才转为 `ReservedFree`；失败页保留为 `CommittedFree`，可稍后重试。报告区分已处理字节、仍 committed 字节和 backend error；“已处理”表示 backend 接受了该状态转换，不表示可证明同量物理页已返还 OS。部分进展必须可见。
+`try_decommit_free(target_bytes)` 是单独的 fallible 维护 API，只选择 `CommittedFree` 页。只有 backend decommit/discard 操作成功后，metadata 才转为 `ReservedFree`；只有确认未生效的失败页才保留为 `CommittedFree`，可稍后重试。不能证明结果的页转入隔离。报告区分已处理字节、仍 committed 字节和 backend error；“已处理”表示 backend 接受了该状态转换，不表示可证明同量物理页已返还 OS。部分进展必须可见。
 
 Linux 匿名私有映射的 `madvise(MADV_DONTNEED)` 会丢弃当前页内容，后续访问仍可成功并按需得到零页；它本身不会像 Windows `MEM_DECOMMIT` 一样令地址不可访问。因此 Linux backend 的 `ReservedFree` 可继续映射且可访问，但已不属于下游 lease，不能被用来声称物理驻留量或保证物理回收。Windows `VirtualFree(MEM_DECOMMIT)` 的地址访问语义不同；API 名称相近不表示两种状态转换完全等价。平台报告应按各自可验证的 source 状态计数，无法精确测量 Core `source_committed_bytes` 时返回 `None`。
 
@@ -465,7 +481,24 @@ Linux 匿名私有映射的 `madvise(MADV_DONTNEED)` 会丢弃当前页内容，
 
 VM source 的维护报告不等同于 Core `TrimReport`。Core `Trim` 的 `bytes_released` 表示返回到下一 source 的存储；OS decommit 是另一层操作，不能将 VM release/decommit 字节重复累加。
 
-### 11.4 目标 API
+### 11.4 预算绑定、部分结果与观测
+
+`VmSource<'m, P = Unmetered>` 默认不接账本。显式构造 `VmSource::try_new_budgeted(bytes, &mut states, port)` 要求 `P: BudgetPort<Vm>`。调用方可由 `Book::bind::<Vm>()` 取得端口；VM 生产代码只依赖 Core 契约与 Source。多个 source 可用同一本账的独立端口，但不能据此共享地址或租约。需限制上层整体租约时，在 VM 或 NUMA **其中一处**再包 `BudgetedExtents`，通过独立的 `Lease` 端口计 R。
+
+| 时点 | 预占和持有 | 何时归还 |
+| --- | --- | --- |
+| 构造 | 校验页长、舍入、对象大小、表容量后，一次预占 V（完整页舍入长度）和 M（整段独占切片的 `size_of_val`，包括多余槽），再请求 OS 映射 | 构造失败返回未改写表和端口；M 不收费，若地址校验失败且不能确认清理成功则 V 仍收费。成功时 M 持有到表解绑，V 持有到整段解除映射 |
+| 申请 | `BoundedExtentSource::max_extent_len` 只取请求的向上页舍入，起点对齐空洞不计入 R。找到对齐连续区间后，按其中尚未激活的页一次预占 C，再逐页调用后端 | 成功页转持有；确认无效果和未调用的后缀退票；结果未知的页带票隔离。失败时 R 不成立，已激活的页仍消耗 C |
+| 归还与复用 | `CommittedFree ↔ Leased` 不改变 V、C、M。缺 C 时首个合适的区间也可能准入失败，不承诺穷举别的区间 | 仅在 `release_extent` 完成后由上层归还 R。只有确认的 discard/decommit 才退对应 C |
+| 关闭 | 活租约阻止解除映射。明确保留映射的失败允许持 source 重试。若 unmap 是否生效未知，立即放弃旧地址，V 与已确认 C 转隔离，原本隔离的 C 不重复转账 | 确认整段解除映射后退 V 以及尚存的已激活和隔离 C。带租约 Drop 或失去确认的映射不能借 Drop 退款；已解绑的表可独立退 M。丢弃整本账不会回收未归还的映射 |
+
+`try_acquire_detailed` 的 `ActivationError` 提供普通 `SourceError`、该次预算拒绝详情、确认新激活及新增隔离字节。配额拒绝用 `QuotaExceeded`，实际后端错误保留 `VM_BACKEND_DOMAIN` 与操作码。当前平台按单页调用；原生激活和丢弃失败未证明无副作用，按该整页未知处理。只有显式 `try_reactivate_quarantined` 在仍持有的映射上重新确认可写后，隔离 C 才能转为持有再参与复用或回收。未知 unmap 后连重新激活也不允许，避免访问已被 OS 重新分配的地址。
+
+`commit_bounds()` 分开报告 `known_active_bytes`、`quarantined_bytes` 和两者之和 `committed_upper_bytes`。有隔离页时，`committed_bytes()`、`ReclaimReport::committed_bytes_remaining()` 和 `MemoryStats.source_committed_bytes` 均为 `None`，不把上界当精确值；`ReclaimError` 另报本轮新增隔离量。未确认解除映射时，`confirmed_reserved_bytes()` 与 `MemoryStats.source_reserved_bytes` 同为 `None`，`reserved_bytes()` 只给上界。页表记录源于逐页结果，不代表 RSS、内核 commit charge 或物理驻留保证。若以后改为批量调用，C 预占须包含额外激活的全部页；结果不能精确拆分时隔离整个未证实范围，不可猜测成功前缀。
+
+例如每页 4,096 B，V 为八页，C 限制三页。一次申请三页，第一页成功、第二页明确无效果、第三页未调用时，R 为零、C 持有 4,096 B。若第二页结果未知，则 C 持有 4,096 B、隔离 4,096 B，上界 8,192 B；第二页不可出租。即使整根中只有一个客户块存活，VM 也不能认定其余页无元数据或无访问者，仍不得主动回收租约内部空洞。
+
+### 11.5 目标 API
 
 `allocx-vm` 通过 `VmPlacement`、`VmPlacementKind` 和 `VmSource::try_configure_placement` 暴露不含 NUMA crate 类型的 capability。配置要求没有 committed page 或 live lease，因此会在下一次 page activation 前生效；`allocx-numa` 将自身 `NumaPolicy` 转换为 VM request，配置成功后再交付 extent。这样 numa 依赖 vm，不形成反向依赖。请求失败后 source 不发布 extent；best-effort 恢复会丢弃旧 reservation 并重新建立默认 reservation，避免保留一个策略状态不确定的 range。
 
@@ -525,6 +558,8 @@ NUMA source 不做隐式自动 node selection、热迁移、负载采样、threa
 
 ### 12.3 与 VM 的关系
 
+`NumaVmSource<'m, P>` 持有原来的 `VmSource<'m, P>`，不复制其 V/C/M。Strict 在策略被拒时返回原 source，不擅自换一份映射。对可能改变过策略的映射，恢复前不得发租约。BestEffort 若需要重置，先确认旧映射已释放并退旧 V，再重新申请完整 V；旧映射明确未释放时保留原账。期间 M 一直占用，不重复预收。后端重建失败用 `DefaultResetBackend` 保留原操作码。新 V 被拒用 `NumaInitFailure::Budget`，返回的 source 不再有可用映射；只有在重建成功后才允许以降级状态对外服务。新映射校验及清理失败也遵守 §11.4 的隔离规则。
+
 `NumaVmSource` 通过 `allocx-vm` 的 placed acquisition capability 配置 placement，并实现或包装 `allocx-source` 的 `ExtentSource`。`allocx-vm` 只接收 VM 层平台无关 request，不依赖 `allocx-numa`；`allocx-numa` 负责验证 node set 并转换 policy。策略影响新 commit/activation 的页，不会自动迁移已经提交或已有活 block 的页面。decommit/discard 后重新 activation 才可重新应用策略。
 
 如果平台不能保证指定策略与 VM API 的组合语义，`allocx-numa` 不导出该严格组合；调用方可显式选择 `BestEffort` 或普通 `VmSource`。物理页、HugeTLB、large page、DMA、锁页和 page migration 不属于本 RFC 的隐含能力。
@@ -533,7 +568,7 @@ NUMA source 不做隐式自动 node selection、热迁移、负载采样、threa
 
 ### 13.1 Unsafe 边界
 
-新增 unsafe 仅限于：`RawMutex` 的 tagged-pointer LIFO waiter 压入/摘除、`FifoRawMutex` intrusive queue 的 pinned 指针链接、head/tail 更新与直接 handoff、固定栈 waiter 的发布/摘链与 OS event 地址转换、`unlock` 配对、VM address/extent FFI、`ThreadCache` header 指针回退、TLS raw pointer 与退出 callback、`ThreadCache` 静态槽发布与代次互斥，以及必要的 `Send` / `Sync` 实现。每个 unsafe 边界都须具备局部 SAFETY 说明和 RFC 0001 的 Core invariant 对照。锁审查须分别证明 tagged-pointer provenance 与 FIFO gate/head/tail 线性化顺序，并证明节点在摘链和 wake 最后访问前不会移动、销毁或异步取消。
+新增 unsafe 仅限于：`RawMutex` 的 tagged-pointer LIFO waiter 压入/摘除、`FifoRawMutex` intrusive queue 的 pinned 指针链接、head/tail 更新与直接 handoff、固定栈 waiter 的发布/摘链与 OS event 地址转换、`unlock` 配对、VM address/extent FFI、`ThreadCache` header 指针回退、TLS raw pointer 与退出 callback、`ThreadCache` 静态槽发布与代次互斥，VM/NUMA 已持有费用的归还与隔离结算，以及必要的 `Send` / `Sync` 实现。每个 unsafe 边界都须具备局部 SAFETY 说明和 RFC 0001 的 Core invariant 对照。锁审查须分别证明 tagged-pointer provenance 与 FIFO gate/head/tail 线性化顺序，并证明节点在摘链和 wake 最后访问前不会移动、销毁或异步取消。
 
 `ThreadCache` header 所有字段只能从 `ThreadCache` 对应 class 的上游块推导。release 必须先由原始 request 选择 class，再读取 header；不得通过搜索地址区间恢复 owner。header 或 slot 状态损坏时隔离该块，不得用 unchecked pointer 继续释放或把不确定 owner 交给 `A`。
 
@@ -603,7 +638,9 @@ Loom 复用双账与带代次控制原语，覆盖并发预留、压力发布与
 
 ### 14.4 VM / NUMA 验证
 
-VM 测试覆盖 page-size 校验、地址/长度溢出、reservation 重叠、commit 部分失败、extent 唯一 lease、release_extent 后仍可访问已提交页、decommit 仅处理无 lease 页、decommit 失败保留状态、close 时活 extent 拒绝、OS release failure 不使活 pointer 悬垂、overcommit 限制说明以及 no-alloc link。
+`allocx-vm/src/model.rs` 用带对齐存储的确定性后端逐位置注入激活和丢弃故障，分别核对明确失败与结果未知时的逐页状态、预算和关闭行为。另测映射校验失败后的清理失败、placement 重建重领拒绝及多余页表槽收费。可用 `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test -p allocx-vm --lib model::` 复验；模拟不代替平台验证。`cargo test -p allocx --features vm,shared-book --test budget_vm` 让两个线程各持独立原生映射，验证同一账本只允许其中一个占用最后一页 C。
+
+VM 测试覆盖 page-size 校验、地址/长度溢出、reservation 重叠、commit 部分失败、extent 唯一 lease、release_extent 后仍可访问已提交页、decommit 仅处理无 lease 页、decommit 失败保留已确认状态或隔离未知范围、close 时活 extent 拒绝、OS release failure 不使活 pointer 悬垂、overcommit 限制说明以及 no-alloc link。
 
 NUMA 测试验证 node mask、Default acquisition/report、Strict failure、BestEffort 降级及 source recovery；backend support matrix 逐 target 声明 Default、LocalAtFault、Preferred、Bind、Interleave 能力。Linux x86_64 当前通过 `move_pages` 在真实硬件观测 placement；双节点 QEMU guest 已验证 Default placement query 和跨节点 remote-read。真实多节点硬件上的 Bind/Interleave 与 remote placement 性能仍待测量。只有实际平台 query 可用时才将 placement benchmark 作为事实；模拟器结果不得声称硬件局部性。
 

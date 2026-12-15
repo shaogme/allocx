@@ -55,6 +55,7 @@ slab-window = ["slab", "source", "allocx-slab/window"]
 engine-diagnostics = ["allocx-buddy?/diagnostics", "allocx-slab?/diagnostics"]
 classes = ["dep:allocx-classes"]
 quota = ["dep:allocx-quota"]
+shared-book = ["quota", "allocx-quota/shared-book"]
 sharded-quota = ["quota", "allocx-quota/sharded"]
 atomic-stats = ["stats", "allocx-stats/atomic"]
 quota-stats-lanes = ["sharded-quota", "atomic-stats", "allocx-stats/quota-lanes"]
@@ -104,3 +105,13 @@ required-features = ["composition", "buffer", "sync", "stats"]
 name = "accounting"
 harness = false
 required-features = ["quota-stats-lanes", "blocking-mutex"]
+
+[[bench]]
+name = "layered_budgets"
+harness = false
+required-features = ["shared-book", "sharded-quota", "buffer", "vm", "thread-cache"]
+
+[[bench]]
+name = "budget_contention"
+harness = false
+required-features = ["shared-book"]

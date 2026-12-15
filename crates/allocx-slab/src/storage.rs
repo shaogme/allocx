@@ -8,7 +8,9 @@ use core::{
     slice::from_raw_parts_mut,
 };
 
-use allocx_core::{AllocError, AllocRequest, Release};
+use allocx_core::{
+    AllocError, AllocRequest, BudgetCharge, BudgetHold, BudgetPort, Metadata, Release,
+};
 use allocx_index::Links;
 
 use crate::{
@@ -178,6 +180,10 @@ pub unsafe trait Region {
 
     const KIND: StorageKind;
 
+    fn validate(&self, _: AllocRequest) -> Result<(), Failure> {
+        Ok(())
+    }
+
     fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure>;
 
     unsafe fn release(&mut self, base: NonNull<u8>, request: AllocRequest);
@@ -194,6 +200,28 @@ pub struct External<I: Mode, R: Region> {
     prev: usize,
     class: usize,
     radix: I::Offsets,
+}
+
+/// Directory policy charging its actual table capacity, not just the
+/// minimum layout. The embedded metadata in each data page is metered
+/// separately by [`crate::BudgetedPages`].
+pub struct BudgetedDirectory<M, P> {
+    input: M,
+    port: P,
+}
+
+pub struct Metered<I: Mode, T: Store<I>, P: BudgetPort<Metadata>> {
+    table: T,
+    port: Option<P>,
+    mode: PhantomData<fn() -> I>,
+}
+
+// This marker never implements Local. The paired-domain constructor
+// remains unsafe when an allocated directory is wrapped in a budget.
+pub trait Separate {}
+
+trait TableCost<I: Mode>: Factory<I> {
+    fn binding_bytes(&self, plan: &Plan<I>) -> Result<usize, Failure>;
 }
 
 fn failure(stage: InitStage) -> Failure {
@@ -397,7 +425,7 @@ unsafe impl Region for Borrowed<'_> {
         self.limit
     }
 
-    fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure> {
+    fn validate(&self, request: AllocRequest) -> Result<(), Failure> {
         let layout = request.layout();
         if self.len < layout.size() {
             return Err(mismatch(InitStage::Buffer, layout.size(), self.len));
@@ -410,6 +438,11 @@ unsafe impl Region for Borrowed<'_> {
                 1usize << address.trailing_zeros(),
             ));
         }
+        Ok(())
+    }
+
+    fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure> {
+        self.validate(request)?;
         Ok(self.base.cast())
     }
 
@@ -564,5 +597,129 @@ impl<I: Mode, R: Region> Store<I> for External<I, R> {
 impl<I: Mode, R: Region> Drop for External<I, R> {
     fn drop(&mut self) {
         let _ = self.detach();
+    }
+}
+
+impl<A: Release> Separate for Allocated<A> {}
+
+impl<M: Local, P> Local for BudgetedDirectory<M, P> {}
+
+impl<M: Separate, P> Separate for BudgetedDirectory<M, P> {}
+
+impl<I: Mode, const N: usize> TableCost<I> for Inline<N> {
+    fn binding_bytes(&self, _: &Plan<I>) -> Result<usize, Failure> {
+        Ok(size_of::<Fixed<I, N>>())
+    }
+}
+
+impl<I: Mode, R: Region> TableCost<I> for R {
+    fn binding_bytes(&self, plan: &Plan<I>) -> Result<usize, Failure> {
+        let request = AllocRequest::try_new(plan.layout).expect("nonempty directory");
+        self.validate(request)?;
+        Ok(self.reserved(request))
+    }
+}
+
+impl<M, P> BudgetedDirectory<M, P> {
+    /// Associates a port without yet binding or allocating storage.
+    pub const fn new(input: M, port: P) -> Self {
+        Self { input, port }
+    }
+
+    /// Recovers the policy and port before binding or after complete unbinding.
+    pub fn into_parts(self) -> (M, P) {
+        (self.input, self.port)
+    }
+}
+
+fn bind_metered<I: Mode, M: TableCost<I>, P: BudgetPort<Metadata>>(
+    input: M,
+    plan: Plan<I>,
+    port: &P,
+) -> Result<M::Bound, (M, Failure)> {
+    let charge = match input.binding_bytes(&plan) {
+        Ok(bytes) => BudgetCharge::metadata(bytes),
+        Err(failure) => return Err((input, failure)),
+    };
+    let mut hold = match port.try_hold(charge) {
+        Ok(hold) => hold,
+        Err(error) => {
+            return Err((
+                input,
+                Failure {
+                    stage: InitStage::Metadata,
+                    error: error.alloc_error(),
+                    budget: None,
+                },
+            ));
+        }
+    };
+    hold.mark_started();
+    match input.bind(plan) {
+        Ok(table) => {
+            hold.commit(charge);
+            Ok(table)
+        }
+        Err(error) => {
+            hold.commit(BudgetCharge::ZERO);
+            Err(error)
+        }
+    }
+}
+
+impl<I: Mode, M: TableCost<I>, P: BudgetPort<Metadata>> Factory<I> for BudgetedDirectory<M, P> {
+    type Bound = Metered<I, M::Bound, P>;
+
+    const KIND: StorageKind = M::KIND;
+
+    fn limit(&self) -> usize {
+        self.input.limit()
+    }
+
+    fn bind(self, plan: Plan<I>) -> Result<Self::Bound, (Self, Failure)> {
+        let Self { input, port } = self;
+        match bind_metered(input, plan, &port) {
+            Ok(table) => Ok(Metered {
+                table,
+                port: Some(port),
+                mode: PhantomData,
+            }),
+            Err((input, failure)) => Err((Self { input, port }, failure)),
+        }
+    }
+}
+
+impl<I: Mode, T: Store<I>, P: BudgetPort<Metadata>> Store<I> for Metered<I, T, P> {
+    type Input = BudgetedDirectory<T::Input, P>;
+
+    #[inline]
+    fn tables(&mut self) -> Tables<'_, I> {
+        self.table.tables()
+    }
+
+    fn layout(&self) -> Layout {
+        self.table.layout()
+    }
+
+    fn reserved(&self) -> usize {
+        self.table.reserved()
+    }
+
+    fn recover(&mut self) -> Self::Input {
+        let bytes = self.table.reserved();
+        let input = self.table.recover();
+        let port = self.port.take().expect("bound directory");
+        // SAFETY: Once unbound, even the separate allocator has accepted
+        // its whole block. The binding's only port leaves the store here.
+        unsafe { port.release(BudgetCharge::metadata(bytes)) };
+        BudgetedDirectory::new(input, port)
+    }
+}
+
+impl<I: Mode, T: Store<I>, P: BudgetPort<Metadata>> Drop for Metered<I, T, P> {
+    fn drop(&mut self) {
+        if self.port.is_some() {
+            let _ = self.recover();
+        }
     }
 }

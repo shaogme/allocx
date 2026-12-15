@@ -53,6 +53,41 @@ assert_eq!(a.metadata_usage().reserved_bytes, plan.layout.size());
 - **错误与归还。** `BuddyInitError<S, M>` 的 `stage()` 区分元数据申请和数据租约失败，`alloc_error()` 保留后端命名空间；`budget()` 给出不匹配的数量、长度或对齐。`into_parts()` 取回两份输入。合法根数用尽且无适合的块才报 Exhausted。根发布失败先返还原租约，表区跟随其独立 owner 清理。Trim 到零保留表区。关闭用 `try_into_parts()`，成功得到 `SourceOutcome::Released((source, policy))`，再由 `into_buffer()` 或 `into_allocator()` 取回原物；有活块返回 `Busy(engine)`。Drop 只归还空根，不猜测 payload，也不因有活块漏还独立表区。改变根数、几何或编码需在无活块时关闭再重建。
 - **计量。** `metadata_usage()` 分列策略、最小计划、实际预留、控制区、完整 handle、外部表字节、当前根数与数据租约字节。总逻辑占用为 handle + external + retained，控制区与内联表不重复累加。不把上游取整、物理提交或 RSS 当作已知。`diagnostics` 另有合并成员测试与显式查找分支计数。实测见[布局、栈与延迟](../benchmarks/buddy-metadata.md)。
 
+## 引擎的保留量 R 和元数据 M
+
+按《allocx 分层内存预算：分别限制客户请求、操作峰值与后端保留》§6.1 选择具体边界。以下适配器由调用者显式传入。不使用它们时，原引擎不新增票据、字段或动态申请。
+
+| 控制对象 | 入口 | 准入单位与收费终点 |
+|---|---|---|
+| Buddy 根、Arena 段 | `allocx_source::BudgetedExtents::new(source, lease_port)` | [RFC 0002 §6.4](RFC-0002-bootstrap.md#64-分层预算扩展先证明上界再建立租约) 的整份租约，包括超长尾部；先按上界预占，按实际长度保留。首段、再次取段、增长共同经过。 |
+| Buddy、Slab 目录 | 各自 crate 的 `BudgetedDirectory::new(policy, metadata_port)` | 绑定前按 `metadata_usage().reserved_bytes` 对应的实际空间预占 M；直至解绑。Inline 含超配的列及对齐，Borrowed 计整个独占切片，Allocated 用独立分配域的精确请求。 |
+| 普通 Slab 页 | `allocx_slab::BudgetedPages::new(upstream, page_port)` | 调下游前同时取得 R=精确页请求与 M=`PageLayout::data_offset()`；后者含 live、位图、summary 及对齐间隙。不给上游未知的内部取整背书。 |
+| WindowSlab 页 | `BudgetedPages::new(bounded_source, page_port)` | 需要 `BoundedExtentSource`。整份租约上界与同一页前缀一次准入，成功后 R 持有完整长度；尾部不扩大页布局。不能再给同一份租约叠一层 R。 |
+
+示例（各端口来自调用方的明确账户）：
+
+```rust
+use allocx_core::{Lease, Metadata, Page};
+use allocx_quota::{Book, BudgetLimits};
+use allocx_source::BudgetedExtents;
+use allocx_buddy::{Buddy, BudgetedDirectory as Roots, Inline4K};
+use allocx_slab::{BudgetedDirectory as Slots, BudgetedPages, Inline, Slab};
+
+let roots = Book::<2>::new(BudgetLimits::unlimited().with_retained(4096).with_metadata(1024));
+let pages = Book::<2>::new(BudgetLimits::unlimited().with_retained(2048).with_metadata(1024));
+let source = BudgetedExtents::new(source, roots.bind::<Lease>().expect("lease port"));
+let table = Roots::new(Inline4K::new(), roots.bind::<Metadata>().expect("root directory port"));
+let buddy = Buddy::try_new_in(source, geometry, table).expect("one 4 KiB root");
+let upstream = BudgetedPages::new(&buddy, pages.bind::<Page>().expect("page port"));
+let directory = Slots::new(Inline::<2>::new(), pages.bind::<Metadata>().expect("page directory port"));
+let slab = Slab::try_indexed_in(upstream, options, directory).expect("1 KiB pages");
+```
+
+- **费用可以相交。** 页前缀已在 R.page 之内，两页本身也在 R.lease 的同一根里。页、根要使用不同保留边界的账本，不把数值相加。目录 M 不含控制字段、源句柄、账本、下游私有头；内联列已在 handle 中，不再按 handle 另收一次。Buddy 侧图按全部可容纳根一次绑定，空闲块内的侵入链接不再收费。
+- **先校验，再收费。** 原始策略仍检查几何、独占切片长度和对齐；表位不足或短切片是 MetadataExhausted，真实字节限额不够才是 QuotaExceeded。元数据分配域必须始终与数据活区不相交且无递归锁环；预算端口不取代 Slab Allocated 构造器的 unsafe 证明。首根失败先恢复已绑定目录，独立域按原始指针及 request 接收后才退 M。构造错误与关闭结果都可用适配器的 `into_parts()` 继续取回策略及端口。
+- **归还以实际接收为准。** 摘链、移除索引项、空页复用、用户 release 都不是外层退款点。重入导致多取的页或根、窗口发布失败的租约均先完整交还，再退对应费用；部分 trim 仅退已交还的单位。trim 到零仍持有目录 M，关闭或 Drop 解绑目录才退。未正常归还的活页不会随目录解绑自动退 R 或页前缀 M。
+- **验收位置。** `allocx-buddy` 的 `tests/metadata.rs` 及库内部分 trim 故障测试，`allocx-slab` 的 `tests/{directory,slab}.rs` 覆盖单轴减一拒绝、超配、过长切片、空表再增长、窗口越界和重入退页期间的双账。具体值取目标平台布局，不硬编码指针宽度。
+
 ## 固定分片使用受控来源
 
 启用 `allocx-shard/pools`（门面 `sharded-pools`）后，`FixedPools::<N>::try_buddy` 独占借入一段未初始化字节，跳过对齐前缀，检查 `65536 × N`、总跨度、缓冲长度和末地址。每片独占一个恰好 64 KiB、对齐 64 KiB 的切片，封闭构造 `BufferSource → Buddy<_, Inline64K> → AllocMutex`；根阶 16、最小阶 4、根数 1。请求 `try_slab` 则在 Buddy 和锁之间插入私有 `Slab`，默认目录最多 16 页。两者均不把一个尾段重复租给多个来源。工厂不接受调用方闭包或可替换的来源；构造中途失败只逆序销毁已建部分。
@@ -114,6 +149,10 @@ let outcome = allocx::scratch::try_with_vec(&mut scratch, |v| {
 局部 owner 在库内，回调只能短借用带不变帧品牌的 `ScratchVec` 来预留、增删、清空或借用切片。没有 allocator、真实 Vec、裸块转交或提取迭代器。正常返回、业务错误与 unwind 都先销毁 owner，再由普通 guard 检查是否能回退。忘记操作视图只会忘掉借用；可带出 `pop` 得到的独立值，不能带出内部借用。不能承诺用户不会忘掉元素或析构必然全部完成。单次析构 panic 时 Vec 已先减长度，RawBuffer 仍释放 backing，不重试析构；双重 panic 和 abort 不保证继续清理。
 
 实测成本与复现命令见 [Arena 尾策略](../benchmarks/arena-tail.md)。
+
+### Arena 回退与保留量
+
+`BudgetedExtents` 同时覆盖单段与分段模式。段首次获取、增长、trim 后重取都必须先能证明最长租约；`try_reset`、尾块回收、正常 scope 回退都不减少 R。漏还或 `mem::forget` 保留原有祖先阻断和活段费用。Drop 不依据作用域已经退出就替未归还的租约退账。未能确认完成的操作允许保守隔离；必须同时检查账本上的 held、pending、uncertain，不能单靠引擎已注册字节推断可用额度。
 
 ## 回收协议
 

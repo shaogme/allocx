@@ -2,7 +2,7 @@ use core::{alloc::Layout, mem::MaybeUninit};
 
 use allocx_buffer::BufferSource;
 use allocx_core::AllocRequest;
-use allocx_source::{ExtentSource, SourceError};
+use allocx_source::{BoundedExtentSource, ExtentOffer, ExtentSource, SourceError};
 
 fn request(size: usize, align: usize) -> AllocRequest {
     let layout = match Layout::from_size_align(size, align) {
@@ -44,12 +44,18 @@ fn lease_is_exclusive_aligned_and_reusable_after_exact_return() {
         None => panic!("the test slice must have an offset suffix"),
     };
     let mut source = BufferSource::new(bytes);
-    let extent = match source.try_acquire(request(24, 64)) {
+    let r = request(24, 64);
+    let bound = source.max_extent_len(r).expect("aligned remainder");
+    let offer = ExtentOffer::prepare(&mut source, r).expect("no effect");
+    assert_eq!(offer.max_len(), bound);
+    let extent = match offer.take() {
         Ok(extent) => extent,
         Err(_) => panic!("the aligned request must fit"),
     };
     assert_eq!(extent.base().as_ptr().align_offset(64), 0);
     assert!(extent.len() >= 24);
+    assert_eq!(extent.len(), bound);
+    assert_eq!(source.max_extent_len(r), Err(SourceError::Exhausted));
     assert_eq!(
         source.try_acquire(request(1, 1)).err(),
         Some(SourceError::Exhausted)

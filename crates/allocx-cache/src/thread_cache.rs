@@ -14,7 +14,7 @@ mod verify;
 #[cfg(feature = "managed-retire")]
 pub use self::registry::{ReapBudget, ReapScan, RetiredWork};
 pub use self::{
-    budget::{CacheBudget, CachePolicy},
+    budget::{CacheBudget, CacheMetadata, CachePolicy},
     class::{ThreadCacheClass, ThreadCacheClassError, ThreadCacheTableError},
     counters::CacheSnapshot,
     registry::{ContextError, OwnerRegistry, Registration},
@@ -27,13 +27,14 @@ use self::{
     retention::Retention,
 };
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, Release,
+    AllocError, AllocRequest, Allocate, BudgetCharge, BudgetError, BudgetHold, Inspect,
+    InspectNodeIndex, InspectOutput, Release, Unmetered,
 };
 use core::{
     cell::UnsafeCell,
     error::Error,
     fmt::{self, Display, Formatter},
-    mem::MaybeUninit,
+    mem::{MaybeUninit, size_of},
     ptr::NonNull,
     sync::atomic::{AtomicU8, Ordering},
 };
@@ -56,6 +57,8 @@ pub enum ThreadCacheInitError {
     InvalidCapacity,
     /// Invalid watermarks, instance limit, or zero ticket or maintenance batch.
     InvalidPolicy,
+    /// Static storage could not be charged before the one-time binding.
+    Metadata(BudgetError),
 }
 
 impl Display for ThreadCacheInitError {
@@ -65,6 +68,7 @@ impl Display for ThreadCacheInitError {
             Self::AlreadyInitialized => f.write_str("thread cache already initialized"),
             Self::AlreadyLeased => f.write_str("registry already leased"),
             Self::InvalidCapacity => f.write_str("invalid registry capacity"),
+            Self::Metadata(err) => write!(f, "cache metadata admission failed: {err:?}"),
             Self::InvalidPolicy => f.write_str("invalid cache policy or budget"),
         }
     }
@@ -80,32 +84,54 @@ impl Error for ThreadCacheInitError {}
 /// and a fiber on Windows. Do not terminate operations asynchronously, unload this code
 /// while keys are live, or invoke from signal handlers. A missing TLS destructor can
 /// strand a slot and its charges, never authorize another party to inspect its table.
-pub struct ThreadCache<A: Release + Sync + 'static, const C: usize, const S: usize> {
-    controller: &'static Controller<A, C, S>,
+pub struct ThreadCache<
+    A: Release + Sync + 'static,
+    const C: usize,
+    const S: usize,
+    P: CacheMetadata = Unmetered,
+> {
+    controller: &'static Controller<A, C, S, P>,
+}
+
+/// Static cache configuration for [`ThreadCacheStorage::try_init_budgeted`].
+pub struct CacheConfig<const C: usize> {
+    /// Sorted payload classes.
+    pub classes: [ThreadCacheClass; C],
+    /// Retention limits for both empty credits and cached storage.
+    pub budget: Option<CacheBudget<C>>,
+    /// Local credit and cooperative refill policy.
+    pub policy: CachePolicy,
 }
 
 /// A one-time publication cell for a thread cache, independent of registry capacity.
-pub struct ThreadCacheStorage<A: Release + Sync + 'static, const C: usize, const S: usize> {
+pub struct ThreadCacheStorage<
+    A: Release + Sync + 'static,
+    const C: usize,
+    const S: usize,
+    P: CacheMetadata = Unmetered,
+> {
     state: AtomicU8,
-    value: UnsafeCell<MaybeUninit<ThreadCache<A, C, S>>>,
+    value: UnsafeCell<MaybeUninit<ThreadCache<A, C, S, P>>>,
 }
 
 // SAFETY: Only the successful initializer writes the value; acquire readers require
 // READY, which is terminal. A failed lease never writes or exposes a partial value.
-unsafe impl<A: Release + Sync + 'static, const C: usize, const S: usize> Sync
-    for ThreadCacheStorage<A, C, S>
+unsafe impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata> Sync
+    for ThreadCacheStorage<A, C, S, P>
 {
 }
 
-impl<A: Release + Sync + 'static, const C: usize, const S: usize> Default
-    for ThreadCacheStorage<A, C, S>
+impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata> Default
+    for ThreadCacheStorage<A, C, S, P>
 {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<A: Release + Sync + 'static, const C: usize, const S: usize> ThreadCacheStorage<A, C, S> {
+impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata>
+    ThreadCacheStorage<A, C, S, P>
+{
     /// Creates empty static storage, without allocating.
     pub const fn new() -> Self {
         Self {
@@ -114,17 +140,26 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize> ThreadCacheSto
         }
     }
 
-    /// Validates and leases once. No implicit worker, key, heap or TLS registration.
-    /// N limits contexts. S limits blocks plus credits per context per class. With
-    /// no budget, the checked geometry alone bounds retained class storage.
-    pub fn try_init_in<const N: usize>(
+    /// One-time lifetime charge for the static storage and complete registry.
+    pub const fn metadata_bytes<const N: usize>() -> usize {
+        size_of::<Self>() + size_of::<OwnerRegistry<A, C, S, N, P>>()
+    }
+
+    /// Bind static storage once. Metadata is held permanently for this
+    /// non-reusable registry. Every normalized block separately retains its
+    /// prefix from acquisition to actual upstream return, including while live.
+    pub fn try_init_budgeted<const N: usize>(
         &'static self,
         upstream: &'static A,
-        classes: [ThreadCacheClass; C],
-        registry: &'static OwnerRegistry<A, C, S, N>,
-        budget: Option<CacheBudget<C>>,
-        policy: CachePolicy,
-    ) -> Result<&'static ThreadCache<A, C, S>, ThreadCacheInitError> {
+        registry: &'static OwnerRegistry<A, C, S, N, P>,
+        config: CacheConfig<C>,
+        metadata: P,
+    ) -> Result<&'static ThreadCache<A, C, S, P>, ThreadCacheInitError> {
+        let CacheConfig {
+            classes,
+            budget,
+            policy,
+        } = config;
         if N == 0 || N > MAX_TAG {
             return Err(ThreadCacheInitError::InvalidCapacity);
         }
@@ -133,14 +168,21 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize> ThreadCacheSto
             return Err(ThreadCacheInitError::InvalidPolicy);
         }
         Self::validate(&classes, N).map_err(ThreadCacheInitError::InvalidTable)?;
+        let fixed = BudgetCharge::metadata(Self::metadata_bytes::<N>());
+        let hold = metadata
+            .try_hold(fixed)
+            .map_err(ThreadCacheInitError::Metadata)?;
         self.state
             .compare_exchange(EMPTY, INITIALIZING, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| ThreadCacheInitError::AlreadyInitialized)?;
-        let Some(controller) = registry.lease(Retention::new(upstream, classes, budget, policy))
-        else {
+        let Some(claim) = registry.claim() else {
             self.state.store(EMPTY, Ordering::Release);
             return Err(ThreadCacheInitError::AlreadyLeased);
         };
+        hold.commit(fixed);
+        let controller = claim.install(Retention::with_metadata(
+            upstream, classes, budget, policy, metadata,
+        ));
         // SAFETY: Only this writer may initialize the storage. It will never be written again.
         let cache = unsafe { &*(*self.value.get()).write(ThreadCache { controller }) };
         self.state.store(READY, Ordering::Release);
@@ -172,7 +214,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize> ThreadCacheSto
     }
 
     /// Returns the initialized cache; never waits for an in-progress initializer.
-    pub fn get(&'static self) -> Option<&'static ThreadCache<A, C, S>> {
+    pub fn get(&'static self) -> Option<&'static ThreadCache<A, C, S, P>> {
         if self.state.load(Ordering::Acquire) != READY {
             return None;
         }
@@ -181,7 +223,9 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize> ThreadCacheSto
     }
 }
 
-impl<A: Release + Sync + 'static, const C: usize, const S: usize> ThreadCache<A, C, S> {
+impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata>
+    ThreadCache<A, C, S, P>
+{
     /// Idempotently enables caching for the calling context. No upstream allocation.
     pub fn try_register_current_thread(&self) -> Result<Registration, ContextError> {
         self.controller.register()
@@ -265,15 +309,15 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize> ThreadCache<A,
 
     #[cfg(feature = "managed-retire")]
     /// Inspects only control words, never calls the upstream, and takes at most one claim.
-    pub fn reap_retired(&self, budget: ReapBudget) -> Result<ReapScan<A, C, S>, ContextError> {
+    pub fn reap_retired(&self, budget: ReapBudget) -> Result<ReapScan<A, C, S, P>, ContextError> {
         self.controller.reap(budget)
     }
 }
 
 // SAFETY: The immutable class table gives the same aligned payload on a hit or miss;
 // bypass uses the same normalization. No cached block is lent to two customers.
-unsafe impl<A: Release + Sync + 'static, const C: usize, const S: usize> Allocate
-    for ThreadCache<A, C, S>
+unsafe impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata> Allocate
+    for ThreadCache<A, C, S, P>
 {
     fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
         let access = self.controller.enter().ok();
@@ -285,8 +329,8 @@ unsafe impl<A: Release + Sync + 'static, const C: usize, const S: usize> Allocat
 
 // SAFETY: C5 supplies the exact customer request and original pointer in this domain.
 // Matching returns recover the original class base and request, never a foreign owner.
-unsafe impl<A: Release + Sync + 'static, const C: usize, const S: usize> Release
-    for ThreadCache<A, C, S>
+unsafe impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata> Release
+    for ThreadCache<A, C, S, P>
 {
     unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
         let access = self.controller.enter().ok();
@@ -299,10 +343,35 @@ unsafe impl<A: Release + Sync + 'static, const C: usize, const S: usize> Release
     }
 }
 
-impl<A: Release + Sync + Inspect + 'static, const C: usize, const S: usize> Inspect
-    for ThreadCache<A, C, S>
+impl<A: Release + Sync + Inspect + 'static, const C: usize, const S: usize, P: CacheMetadata>
+    Inspect for ThreadCache<A, C, S, P>
 {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         self.controller.retention().inspect(output, parent);
+    }
+}
+
+impl<A: Release + Sync + 'static, const C: usize, const S: usize> ThreadCacheStorage<A, C, S> {
+    /// Validates and leases once. No implicit worker, key, heap or TLS registration.
+    /// N limits contexts. S limits blocks plus credits per context per class. With
+    /// no budget, the checked geometry alone bounds retained class storage.
+    pub fn try_init_in<const N: usize>(
+        &'static self,
+        upstream: &'static A,
+        classes: [ThreadCacheClass; C],
+        registry: &'static OwnerRegistry<A, C, S, N>,
+        budget: Option<CacheBudget<C>>,
+        policy: CachePolicy,
+    ) -> Result<&'static ThreadCache<A, C, S>, ThreadCacheInitError> {
+        self.try_init_budgeted(
+            upstream,
+            registry,
+            CacheConfig {
+                classes,
+                budget,
+                policy,
+            },
+            Unmetered,
+        )
     }
 }

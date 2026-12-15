@@ -123,7 +123,9 @@ fn run_trial(options: &Options) -> Result<TrialResult, String> {
         .try_acquire(request)
         .map_err(|error| format!("extent activation failed: {error}"))?;
     let activation = activation_start.elapsed();
-    let committed_after_acquire = source.committed_bytes();
+    let committed_after_acquire = source
+        .committed_bytes()
+        .ok_or_else(|| String::from("unexpected quarantine after fresh acquisition"))?;
 
     let touch_start = Instant::now();
     let base = extent.base().as_ptr();
@@ -166,7 +168,7 @@ fn run_trial(options: &Options) -> Result<TrialResult, String> {
 
 fn print_result(trial: usize, options: &Options, result: TrialResult) {
     println!(
-        "trial={trial} reservation_bytes={} extent_bytes={} reclaim_target_bytes={} page_size={} reserve_ms={:.3} activation_ms={:.3} first_touch_ms={:.3} release_extent_ns={} decommit_ms={:.3} decommit_error={:?} decommitted_bytes={} committed_after_acquire={} committed_remaining={} close_ms={:.3}",
+        "trial={trial} reservation_bytes={} extent_bytes={} reclaim_target_bytes={} page_size={} reserve_ms={:.3} activation_ms={:.3} first_touch_ms={:.3} release_extent_ns={} decommit_ms={:.3} decommit_error={:?} decommitted_bytes={} committed_after_acquire={} committed_remaining={} close_ms={:.3} committed_upper={} quarantined={}",
         options.reservation_bytes,
         options.extent_bytes,
         options.reclaim_bytes,
@@ -179,8 +181,13 @@ fn print_result(trial: usize, options: &Options, result: TrialResult) {
         result.decommit_error,
         result.reclaim.bytes_decommitted(),
         result.committed_after_acquire,
-        result.reclaim.committed_bytes_remaining(),
+        result
+            .reclaim
+            .committed_bytes_remaining()
+            .map_or_else(|| String::from("unknown"), |size| size.to_string()),
         as_millis(result.close),
+        result.reclaim.commit_bounds().committed_upper_bytes(),
+        result.reclaim.commit_bounds().quarantined_bytes(),
     );
 }
 

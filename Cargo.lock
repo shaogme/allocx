@@ -61,6 +61,7 @@ dependencies = [
  "allocx-buffer",
  "allocx-core",
  "allocx-index",
+ "allocx-quota",
  "allocx-source",
 ]
 
@@ -105,6 +106,7 @@ dependencies = [
  "allocx-buffer",
  "allocx-core",
  "allocx-index",
+ "allocx-quota",
  "allocx-source",
  "allocx-testkit",
 ]
@@ -191,6 +193,7 @@ name = "allocx-numa"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "allocx-quota",
  "allocx-source",
  "allocx-vm",
 ]
@@ -238,6 +241,7 @@ dependencies = [
  "allocx-buddy",
  "allocx-buffer",
  "allocx-core",
+ "allocx-quota",
  "allocx-slab",
  "allocx-source",
  "allocx-sync",
@@ -252,6 +256,7 @@ dependencies = [
  "allocx-buffer",
  "allocx-core",
  "allocx-index",
+ "allocx-quota",
  "allocx-source",
  "allocx-sync",
  "allocx-testkit",
@@ -328,6 +333,7 @@ name = "allocx-vm"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "allocx-quota",
  "allocx-source",
 ]
 

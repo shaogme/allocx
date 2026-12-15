@@ -1,7 +1,10 @@
 use allocx_core::ReserveError;
 
 #[cfg(feature = "tpht-chained")]
-use crate::{map::HashMap, set::HashSet};
+use {
+    crate::{map::HashMap, set::HashSet},
+    allocx_core::Unmetered,
+};
 
 pub(crate) const BUCKET: usize = 127;
 
@@ -28,10 +31,10 @@ pub struct ChainedConfig<const DENSE: bool, const SHORT: bool>;
 pub type TphtChained = ChainedConfig<true, false>;
 #[cfg(feature = "tpht-chained")]
 /// A map with the experimental tiny-pointer chain backend.
-pub type ChainedMap<K, V, A, S> = HashMap<K, V, A, S, TphtChained>;
+pub type ChainedMap<K, V, A, S, P = Unmetered> = HashMap<K, V, A, S, TphtChained, P>;
 #[cfg(feature = "tpht-chained")]
 /// A set with the experimental tiny-pointer chain backend.
-pub type ChainedSet<K, A, S> = HashSet<K, A, S, TphtChained>;
+pub type ChainedSet<K, A, S, P = Unmetered> = HashSet<K, A, S, TphtChained, P>;
 
 #[cfg(feature = "diagnostics")]
 /// Structural observations. Byte counts include alignment but not the table object.

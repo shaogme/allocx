@@ -20,4 +20,5 @@ allocx-testkit.workspace = true
 
 [features]
 default = []
+shared-book = []
 sharded = ["dep:allocx-observe"]

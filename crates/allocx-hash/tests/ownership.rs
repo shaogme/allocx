@@ -8,9 +8,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use allocx_core::{AllocError, ReserveError};
+use allocx_core::{AllocError, Rebuild, ReserveError};
 use allocx_hash::{Backend, Entry, HashMap, HashSet, InsertOutcome, Swiss};
-use allocx_quota::{Quota, QuotaLimits};
+use allocx_quota::{Book, BudgetLimits, Quota, QuotaLimits};
 use allocx_stats::Stats;
 use allocx_testkit::{
     FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig, TraceEvent,
@@ -279,7 +279,12 @@ fn user_callbacks_never_see_partially_moved_storage() {
     let a = model();
     let quiet = Cell::new(None);
     let switches: Vec<_> = (0..8).map(|_| Cell::new(None)).collect();
-    let mut m = HashMap::<Key<'_>, u64, _, _>::with_hasher_in(Builder::default(), &a);
+    let book = Book::<2>::new(BudgetLimits::unlimited());
+    let mut m = HashMap::<Key<'_>, u64, _, _, Swiss, _>::with_budget_in(
+        Builder::default(),
+        &a,
+        book.bind::<Rebuild>().expect("owner"),
+    );
     for (i, switch) in switches.iter().enumerate() {
         m.try_insert(
             Key {
@@ -315,7 +320,10 @@ fn user_callbacks_never_see_partially_moved_storage() {
                     m.try_reserve(64).expect("resource");
                 }
                 "clone" => {
-                    drop(m.try_clone().expect("resource"));
+                    drop(
+                        m.try_clone_with_budget_in(&a, book.bind::<Rebuild>().expect("clone port"))
+                            .expect("resource"),
+                    );
                 }
                 "eq" => {
                     let _ = m.try_insert(
@@ -337,6 +345,11 @@ fn user_callbacks_never_see_partially_moved_storage() {
             }));
             switch.set(None);
             assert!(r.is_err(), "{trigger} not invoked");
+            let state = book.snapshot();
+            assert!(!state.corrupt);
+            assert_eq!(state.metadata.held, 16);
+            assert_eq!(state.metadata.charged, 16);
+            assert_eq!(state.transient.charged, 0);
             assert_eq!(m.len(), 8);
             assert_eq!(m.capacity(), old);
             assert_eq!(a.inspect_stats().live_blocks(), Some(1));
@@ -351,16 +364,28 @@ fn user_callbacks_never_see_partially_moved_storage() {
 fn panic_in_clear_detaches_the_block_before_dropping() {
     let a = model();
     let panic = Cell::new(true);
-    let mut m = HashMap::<u64, _, _, _>::with_hasher_in(Builder::default(), &a);
+    let book = Book::<1>::new(BudgetLimits::unlimited().with_metadata(16));
+    let mut m = HashMap::<u64, _, _, _, Swiss, _>::with_budget_in(
+        Builder::default(),
+        &a,
+        book.bind::<Rebuild>().expect("owner"),
+    );
     for i in 0..5 {
         m.try_insert(i, PanicDrop(&panic)).expect("insert");
     }
+    assert_eq!(book.snapshot().metadata.held, 16);
     assert!(catch_unwind(AssertUnwindSafe(|| m.clear())).is_err());
+    assert_eq!(book.snapshot().metadata.charged, 0);
     assert!(m.is_empty());
     assert_eq!(m.capacity(), 0);
     assert_eq!(a.inspect_stats().live_blocks(), Some(0));
     m.try_insert(8, PanicDrop(&panic))
         .expect("reuse after unwind");
+    assert_eq!(book.snapshot().metadata.held, 16);
+    panic.set(true);
+    assert!(catch_unwind(AssertUnwindSafe(|| drop(m.into_iter()))).is_err());
+    assert_eq!(book.snapshot().metadata.charged, 0);
+    assert_eq!(a.inspect_stats().live_blocks(), Some(0));
 }
 
 fn aligned<B: Backend<u64>>() {

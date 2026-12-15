@@ -540,6 +540,75 @@ inner 成功后 R 转入 L，失败或可展开的分配路径由 guard 将 R �
 
 **有限扫描不是严格串行准入。** 例如 M=(128,2)、low=(32,0)、high=(64,1)，两片各有 (64,1)。扫描取走 0 号片后该片又申请并归还 (1,1)，留下 (33,1)。扫完另一片时 G=(95,1)，即使 live 为零，本次 (120,1) 仍返回 `QuotaExceeded`；静止后下一次扫描可成功。预留持有者停顿或并发搬运也可导致保守拒绝。CAS 可重试，单次操作不保证公平或等待有界，inner 自有锁不受影响。成功的节点快照排除了在途写者，故 R=T=0，可按 M−G−ΣC[i] 精确恢复 L。见 [观察协议](RFC-0005-advanced.md#104-atomicstats)。
 
+### 10.6 分层预算与覆盖边界
+
+设计依据：《allocx 分层内存预算：分别限制客户请求、操作峰值与后端保留》。
+各层按**有权交还资源的 owner**收费，不在最外层估算内层代价。下列数值有重叠，
+不能相加，均不是进程 RSS 或物理驻留上限。
+
+| 视角 | 申请前的计费依据 | 何时下降 |
+|---|---|---|
+| Q：客户请求 | `RequestedBudget` 即 `QuotaLimits`，字节和块；统一 resize 只加净增长 | 原请求成功缩小或归还 |
+| O：端点重叠 | `Overlap` 看到的每份原始请求和块；替换期间同时计旧、新 | 旧请求已交还下游；原地路径另见下文 |
+| S：事务 | 明确计划的替换 N 或已有表重建 N+I，整笔预留；不是“全程序临时空间” | 事务清理或交付，不含长期持有 |
+| R：保留 | `BudgetedExtents` 先预留可证明的最大租约，再按实际长度；或 `BudgetedPages` 计完整页 | 真的归还租约或页；同一本账不叠加 Lease 与 Page |
+| M：元数据 | 目录、登记表、已知前缀、控制区、迁移索引等明确存储；不猜 OS 或上游私有开销 | 对应存储释放或解绑；静态登记仍保留 |
+| C：激活 | 需要新激活的页，未知结果继续占账 | 确认撤销激活，或已证实释放整段 |
+| V：保留地址 | 按实际页几何取整的 reservation | 确认释放地址空间 |
+
+`Quota<Overlap<A, P>>` 中，64→96 B 移动只需要 Q=(96,1)，却要
+O=(160,2)、S=96。O=159、块限 1 或 S=95 均可拒绝且保留旧块。
+同尺寸重排或缩小仍可能移动，受控 `try_resize` 总是先校验 ranges，预留完整新
+尺寸的 S，再经过本端点申请、复制、归还。不会把未知的 `inner.try_resize`
+当作原地操作。显式 `try_resize_via_allocate_copy_release` 是两次普通操作，
+受接收端 O 约束，不推断 S；若接收端是 Q 也可能按两块拒绝。只有
+`unsafe NoStageResize` 证明成功和失败均不更换块、不另开暂存，独立的
+`try_resize_in_place` 才能按正差额收 O、成功缩小后退款。地址相同不构成证明。
+
+```rust
+use allocx_core::Endpoint;
+use allocx_quota::{Book, BudgetLimits, Overlap, Quota, RequestedBudget};
+
+fn checked<A: allocx_core::Release>(inner: A) {
+    let book = Book::<1>::new(BudgetLimits::unlimited()
+        .with_overlap(160, 2).with_transient(96));
+    let port = book.bind::<Endpoint>().unwrap();
+    let _domain = Quota::new(Overlap::new(inner, port), RequestedBudget::new(96, 1));
+}
+```
+
+`Book<N>` 固定 N 个注册槽，默认单线程，无隐式堆；`shared-book` 在支持的平台
+提供 `SharedBook<N>`。槽只在余额为零且端口正常归还后复用，代次不绕回；
+遗忘票、遗忘 owner 或带债退出均不放宽上限。已有活块不能按零余额热插入。
+`try_new_accounted` 按账本自身 `size_of` 一次性预收 M，普通 `new` 不计调用方
+提供的账本；这限制绑定而不是用来阻止调用方预先分配存储。多 owner 的同一轴
+须选取互不重复的切面；不同轴完全可以描述同一部分存储。例如 shard 表由
+`try_budgeted_table` 对实际表空间收费，不因此替内部各自的根、页或动态目录付费。
+
+逐轴不变量如下；同一个端口的一笔向量在同一临界区内检查、提交。不同层可以
+依次预留，失败时反向清理未使用的票，不保证端到端一次原子准入。
+
+```text
+charged = held + pending + uncertain <= limit
+add <= limit - charged
+peak_held <= peak_charged <= limit
+```
+
+检查先于资源动作。无法证实的结果隔离在 uncertain，不允许凭超时冲销。
+错代、非法分拆、超额退款会冻结准入；旧 owner 仍可完成已证实的合法清理。
+`stop_admission` 后，待所有访问停止，再用 `is_drained` 核对除自身 bootstrap
+以外无欠账；静态缓存元数据等仍存活时不会报告排空。`snapshot` 一次取同一账本
+的精确值，`owner(index)` 分解各槽，`Inspect` 在退出临界区后再写定长输出。
+`attempted` 含失败尝试，有独立溢出位；拒绝只计首个不足维度，不等于最终用户
+请求失败次数。计数器饱和不放宽余额；`corrupt` 后不可据快照声称精确可用量。
+
+共享门仅在账本内用 Acquire/Release 串行转移，绝不跨越下游、OS、用户回调
+或遍历。非公平、非无锁，不支持异步取消、信号或中断重入。它和
+`ShardedQuota` 的片内信用各自守恒。`Route` 或备用端点需要同一受控切面覆盖
+所有分支；不得把 QuotaExceeded、MetadataExhausted 或 CorruptState 当作
+Exhausted 绕过。`Overlap` 和共享账本是显式、实验性的严格限额路径，不作为
+默认分配快路径；见[分层预算实测与适用范围](../benchmarks/layered-budgets.md)。
+
 ## 11. Sync
 
 ### 11.1 `SpinLock<A>`

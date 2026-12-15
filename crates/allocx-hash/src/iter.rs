@@ -1,6 +1,6 @@
 use core::iter::FusedIterator;
 
-use allocx_core::Release;
+use allocx_core::{BudgetPort, Rebuild, Release, Unmetered};
 
 use crate::{
     backend::{Backend, Swiss},
@@ -22,8 +22,8 @@ pub struct IterMut<'a, K, V> {
 }
 
 /// An owning iterator. Dropping it releases all remaining entries and storage.
-pub struct IntoIter<K, V, A: Release, B: Backend<K> = Swiss> {
-    table: Table<K, V, A, B>,
+pub struct IntoIter<K, V, A: Release, B: Backend<K> = Swiss, P: BudgetPort<Rebuild> = Unmetered> {
+    table: Table<K, V, A, B, P>,
     cursor: usize,
 }
 
@@ -112,13 +112,13 @@ impl<K, V> ExactSizeIterator for IterMut<'_, K, V> {}
 
 impl<K, V> FusedIterator for IterMut<'_, K, V> {}
 
-impl<K, V, A: Release, B: Backend<K>> IntoIter<K, V, A, B> {
-    pub(crate) fn new(table: Table<K, V, A, B>) -> Self {
+impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> IntoIter<K, V, A, B, P> {
+    pub(crate) fn new(table: Table<K, V, A, B, P>) -> Self {
         Self { table, cursor: 0 }
     }
 }
 
-impl<K, V, A: Release, B: Backend<K>> Iterator for IntoIter<K, V, A, B> {
+impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Iterator for IntoIter<K, V, A, B, P> {
     type Item = (K, V);
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -135,9 +135,15 @@ impl<K, V, A: Release, B: Backend<K>> Iterator for IntoIter<K, V, A, B> {
     }
 }
 
-impl<K, V, A: Release, B: Backend<K>> ExactSizeIterator for IntoIter<K, V, A, B> {}
+impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> ExactSizeIterator
+    for IntoIter<K, V, A, B, P>
+{
+}
 
-impl<K, V, A: Release, B: Backend<K>> FusedIterator for IntoIter<K, V, A, B> {}
+impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> FusedIterator
+    for IntoIter<K, V, A, B, P>
+{
+}
 
 impl<'a, K, V> Iterator for Keys<'a, K, V> {
     type Item = &'a K;

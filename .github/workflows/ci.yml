@@ -211,6 +211,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@miri
       - run: cargo miri setup
       - run: cargo miri test -p allocx-core --test ownership
+      - name: Metered owners and modeled VM failures
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: |
+          cargo miri test -p allocx-quota --all-features --test budgets
+          cargo miri test -p allocx --features managed-retire,sharded-quota,shared-book --test layered_budgets
+          cargo miri test -p allocx-hash --all-features --test rebuild_budget
+          cargo miri test -p allocx-vm --lib model::
       - run: cargo miri test -p allocx-testkit
       - run: cargo miri test -p allocx-shard --all-features --lib --tests
         env:

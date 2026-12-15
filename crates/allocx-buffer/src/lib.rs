@@ -6,7 +6,7 @@
 use core::{marker::PhantomData, mem::MaybeUninit, ptr::NonNull};
 
 use allocx_core::AllocRequest;
-use allocx_source::{Extent, ExtentSource, SourceError};
+use allocx_source::{BoundedExtentSource, Extent, ExtentSource, SourceError};
 
 struct Lease {
     base: NonNull<u8>,
@@ -45,7 +45,7 @@ impl<'buf> BufferSource<'buf> {
         self.lease.is_some()
     }
 
-    fn acquire_range(&mut self, request: AllocRequest) -> Result<Extent, SourceError> {
+    fn available_range(&self, request: AllocRequest) -> Result<Lease, SourceError> {
         if self.lease.is_some() {
             return Err(SourceError::Exhausted);
         }
@@ -68,15 +68,20 @@ impl<'buf> BufferSource<'buf> {
         // within that range, and the request fits after it at the required alignment (C1–C3,
         // C7, C11).
         let base = unsafe { NonNull::new_unchecked(original.add(offset)) };
-        // SAFETY: The lifetime marker keeps the exclusive slice borrow active and the raw base
-        // remains stable for `'buf`; the range is non-empty and the selected base meets `align`.
-        let extent = unsafe { Extent::from_raw_parts(base, available, align) }
-            .map_err(|_| SourceError::Exhausted)?;
-        self.lease = Some(Lease {
+        Ok(Lease {
             base,
             len: available,
             align,
-        });
+        })
+    }
+
+    fn acquire_range(&mut self, request: AllocRequest) -> Result<Extent, SourceError> {
+        let lease = self.available_range(request)?;
+        // SAFETY: The lifetime marker keeps the exclusive slice borrow active and the raw base
+        // remains stable for `'buf`; the range is non-empty and the selected base meets the alignment.
+        let extent = unsafe { Extent::from_raw_parts(lease.base, lease.len, lease.align) }
+            .map_err(|_| SourceError::Exhausted)?;
+        self.lease = Some(lease);
         Ok(extent)
     }
 
@@ -108,5 +113,13 @@ unsafe impl ExtentSource for BufferSource<'_> {
         if self.matches_lease(&extent) {
             self.lease = None;
         }
+    }
+}
+
+// SAFETY: The exact same pure range calculation drives the grant and the
+// bound. The exclusive borrow keeps the original slice and lease unchanged.
+unsafe impl BoundedExtentSource for BufferSource<'_> {
+    fn max_extent_len(&self, request: AllocRequest) -> Result<usize, SourceError> {
+        self.available_range(request).map(|lease| lease.len)
     }
 }

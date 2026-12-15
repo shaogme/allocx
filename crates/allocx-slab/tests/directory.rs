@@ -7,12 +7,14 @@ use core::{
 use std::alloc::{alloc, dealloc};
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BackendDomain, Release, ResizeRange, Trim, TrimReport,
+    AllocError, AllocRequest, Allocate, BackendDomain, Metadata, Page, Release, ResizeRange, Trim,
+    TrimReport,
 };
 use allocx_index::Directory;
+use allocx_quota::{Book, BudgetLimits};
 use allocx_slab::{
-    Allocated, Borrowed, Budget, CloseOutcome, IndexedPlan, InitStage, Inline, PageLayout, Slab,
-    SlabOptions, StorageKind,
+    Allocated, Borrowed, Budget, BudgetedDirectory, BudgetedPages, CloseOutcome, IndexedPlan,
+    InitStage, Inline, PageLayout, Slab, SlabOptions, StorageKind,
 };
 
 #[cfg(feature = "window")]
@@ -477,5 +479,152 @@ fn window_inline_slope_includes_only_owners_and_links() {
     );
     if usize::BITS == 64 {
         assert_eq!((plan(16), plan(1024)), (528, 33792));
+    }
+}
+
+#[test]
+fn metered_directory_and_page_have_separate_release_boundaries() {
+    let plan = IndexedPlan::try_new(single(), 1).expect("directory");
+    let table = plan.directory_layout().size();
+    let prefix = plan.page_layout().data_offset();
+    for limits in [
+        (127, table + prefix),
+        (128, table + prefix - 1),
+        (128, table + prefix),
+    ] {
+        let pages = Single::default();
+        let book = Book::<2>::new(
+            BudgetLimits::unlimited()
+                .with_retained(limits.0)
+                .with_metadata(limits.1),
+        );
+        let supply = BudgetedPages::new(&pages, book.bind::<Page>().expect("page slot"));
+        let directory = BudgetedDirectory::new(
+            Inline::<1>::new(),
+            book.bind::<Metadata>().expect("directory slot"),
+        );
+        let mut slab = Slab::try_indexed_in(supply, single(), directory).expect("valid binding");
+        assert_eq!(book.snapshot().metadata.held, table);
+        let r = request(80);
+        if limits.0 < 128 || limits.1 < table + prefix {
+            assert_eq!(slab.try_allocate(r), Err(AllocError::quota_exceeded()));
+            assert_eq!(pages.calls.get(), 0);
+            assert_eq!(book.snapshot().retained.peak_charged, 0);
+            assert_eq!(book.snapshot().metadata.peak_charged, table);
+        } else {
+            pages.failure.set(Some(AllocError::exhausted()));
+            assert_eq!(slab.try_allocate(r), Err(AllocError::exhausted()));
+            assert_eq!(book.snapshot().metadata.charged, table);
+            assert_eq!(book.snapshot().retained.charged, 0);
+            let p = slab.try_allocate(r).expect("space available");
+            assert_eq!(slab.try_allocate(r), Err(AllocError::metadata_exhausted()));
+            assert_eq!(book.snapshot().metadata.held, table + prefix);
+            // SAFETY: The sole live slot is paired with its issued request.
+            unsafe { slab.release(p, r) };
+            assert_eq!(book.snapshot().retained.held, 128);
+            assert_eq!(book.snapshot().metadata.held, table + prefix);
+            book.stop_admission();
+            assert_eq!(slab.try_trim(1), Ok(TrimReport::new(128, 1)));
+            assert_eq!(pages.returns.get(), 1);
+            assert!(!pages.mismatch.get());
+            assert_eq!(book.snapshot().retained.held, 0);
+            assert_eq!(book.snapshot().metadata.held, table);
+        }
+        drop(slab);
+        assert_eq!(book.snapshot().metadata.charged, 0);
+        assert!(!book.snapshot().corrupt);
+    }
+}
+
+#[test]
+fn metered_directory_uses_the_lent_suffix_or_the_precise_independent_request() {
+    let n = IndexedPlan::try_new(single(), 3)
+        .expect("valid binding")
+        .directory_layout()
+        .size();
+    let mut large = Bytes([MaybeUninit::uninit(); 2048]);
+    let meta = Single::default();
+    let book = Book::<1>::new(BudgetLimits::unlimited().with_metadata(n));
+    let port = book.bind::<Metadata>().expect("directory slot");
+    let short = BudgetedDirectory::new(Borrowed::new(3, &mut large.0[..n - 1]), &port);
+    let invalid = Slab::try_indexed_in(Heap, single(), short)
+        .err()
+        .expect("short table");
+    assert_eq!(invalid.alloc_error(), AllocError::metadata_exhausted());
+    assert_eq!(book.snapshot().metadata.attempted, 0);
+    let borrowed = BudgetedDirectory::new(Borrowed::new(3, &mut large.0[..n + 1]), &port);
+    let error = Slab::try_indexed_in(Heap, single(), borrowed)
+        .err()
+        .expect("injected refusal");
+    assert_eq!(error.alloc_error(), AllocError::quota_exceeded());
+    assert_eq!(
+        error.into_parts().1.into_parts().0.into_buffer().len(),
+        n + 1
+    );
+    let policy = BudgetedDirectory::new(Allocated::new(3, &meta), &port);
+    meta.failure.set(Some(AllocError::exhausted()));
+    // SAFETY: The system test heap issues disjoint blocks for both domains.
+    let error = unsafe { Slab::try_indexed_allocated_in(Heap, single(), policy) }
+        .err()
+        .expect("injected refusal");
+    assert_eq!(error.alloc_error(), AllocError::exhausted());
+    assert_eq!(book.snapshot().metadata.charged, 0);
+    let (upstream, policy) = error.into_parts();
+    // SAFETY: The returned domains are unchanged and still independent.
+    let slab = unsafe { Slab::try_indexed_allocated_in(upstream, single(), policy) }
+        .expect("valid binding");
+    assert_eq!(book.snapshot().metadata.held, n);
+    assert_eq!(meta.block.get().expect("table").1.layout().size(), n);
+    let CloseOutcome::Released((_, _)) = slab.try_into_parts() else {
+        panic!("idle")
+    };
+    assert_eq!(meta.returns.get(), 1);
+    assert!(!meta.mismatch.get());
+    assert_eq!(book.snapshot().metadata.charged, 0);
+}
+
+#[cfg(feature = "window")]
+#[test]
+fn metered_window_charges_whole_oversized_leases_and_returns_unpublished_pages() {
+    let mut data = WindowData([MaybeUninit::uninit(); 2560]);
+    let start = data.0.as_ptr().addr();
+    let prefix = PageLayout::try_new(single())
+        .expect("single page")
+        .data_offset();
+    let mut table = Bytes([MaybeUninit::uninit(); 2048]);
+    let r = request(1);
+    for (limit, index) in [(511, 16), (512, 15), (512, 16)] {
+        let book = Book::<2>::new(BudgetLimits::unlimited().with_retained(limit));
+        let source = BufferSource::new(&mut data.0[2048..]);
+        let supply = BudgetedPages::new(source, book.bind::<Page>().expect("page slot"));
+        let policy = BudgetedDirectory::new(
+            Borrowed::new(index + 1, &mut table.0),
+            book.bind::<Metadata>().expect("directory slot"),
+        );
+        let mut slab =
+            WindowSlab::try_in_window(supply, start, single(), policy).expect("valid binding");
+        assert_eq!(book.snapshot().metadata.held, 2048);
+        if limit < 512 {
+            assert_eq!(slab.try_allocate(r), Err(AllocError::quota_exceeded()));
+            assert_eq!(book.snapshot().retained.peak_held, 0);
+        } else if index < 16 {
+            assert_eq!(slab.try_allocate(r), Err(AllocError::unsupported_layout()));
+            assert_eq!(book.snapshot().retained.peak_held, 512);
+        } else {
+            let p = slab.try_allocate(r).expect("space available");
+            assert_eq!(book.snapshot().retained.held, 512);
+            assert_eq!(book.snapshot().metadata.held, 2048 + prefix);
+            // SAFETY: Registered page's only slot, exact live request.
+            unsafe { slab.release(p, r) };
+            assert_eq!(slab.try_trim(1), Ok(TrimReport::new(512, 1)));
+        }
+        assert_eq!(book.snapshot().retained.charged, 0);
+        assert_eq!(book.snapshot().metadata.charged, 2048);
+        let CloseOutcome::Released((source, directory)) = slab.try_into_parts() else {
+            panic!("idle")
+        };
+        assert!(!source.into_parts().0.is_leased());
+        assert_eq!(directory.into_parts().0.into_buffer().len(), 2048);
+        assert_eq!(book.snapshot().metadata.charged, 0);
     }
 }

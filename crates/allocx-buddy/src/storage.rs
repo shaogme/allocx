@@ -6,7 +6,10 @@ use core::{
     slice::from_raw_parts_mut,
 };
 
-use allocx_core::{AllocError, AllocRequest, Release};
+use allocx_core::{
+    AllocError, AllocRequest, BudgetCharge, BudgetHold, BudgetPort, Metadata as MetadataCut,
+    Release,
+};
 use allocx_index::{Columns, Fork};
 use allocx_source::Extent;
 
@@ -145,6 +148,26 @@ pub struct Fixed<const N: usize, const MAP: usize, const K: usize, C> {
     maps: [[u8; MAP]; N],
 }
 
+/// A directory policy bound to the table's actual reserved bytes. This
+/// includes oversized inline tables and unused borrowed suffixes, but not
+/// engine control fields, the source, or storage for the ledger itself.
+/// Bind the source separately to meter data leases.
+pub struct BudgetedDirectory<M, P> {
+    input: M,
+    port: P,
+}
+
+pub struct Metered<T: Store, P: BudgetPort<MetadataCut>> {
+    table: T,
+    port: Option<P>,
+}
+
+// Only the original uncharged policies have this capability. Stacking
+// directory adapters would otherwise bill the same columns twice.
+trait TableCost: Metadata {
+    fn binding_bytes(&self, geometry: Geometry) -> Result<usize, Failure>;
+}
+
 impl<const N: usize, const MAP: usize, const K: usize, C: Links> Inline<N, MAP, K, C> {
     /// Select inline storage. Overprovisioned heads and map bytes remain charged.
     pub const fn new() -> Self {
@@ -167,27 +190,8 @@ impl<const N: usize, const MAP: usize, const K: usize, C: Links> Factory for Inl
     const KIND: StorageKind = StorageKind::Inline;
 
     fn bind(self, geometry: Geometry) -> Result<Self::Bound, (Self, Failure)> {
-        let plan = match geometry.metadata_plan::<C>() {
-            Ok(plan) => plan,
-            Err(error) => {
-                return Err((
-                    self,
-                    Failure {
-                        stage: InitStage::Layout,
-                        error,
-                        budget: None,
-                    },
-                ));
-            }
-        };
-        if N != plan.roots {
-            return Err((self, mismatch(InitStage::RootCount, plan.roots, N)));
-        }
-        if MAP < plan.bitmap_bytes {
-            return Err((self, mismatch(InitStage::Bitmap, plan.bitmap_bytes, MAP)));
-        }
-        if K < plan.orders {
-            return Err((self, mismatch(InitStage::Heads, plan.orders, K)));
+        if let Err(failure) = self.binding_bytes(geometry) {
+            return Err((self, failure));
         }
         Ok(Fixed {
             roots: [const { None }; N],
@@ -279,6 +283,10 @@ pub unsafe trait Region {
     type Code: Links;
     const KIND: StorageKind;
 
+    fn validate(&self, _: AllocRequest) -> Result<(), Failure> {
+        Ok(())
+    }
+
     fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure>;
 
     unsafe fn release(&mut self, pointer: NonNull<u8>, request: AllocRequest);
@@ -293,7 +301,7 @@ unsafe impl<C: Links> Region for Borrowed<'_, C> {
 
     const KIND: StorageKind = StorageKind::Borrowed;
 
-    fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure> {
+    fn validate(&self, request: AllocRequest) -> Result<(), Failure> {
         let layout = request.layout();
         let align = layout.align();
         if self.len < layout.size() {
@@ -310,6 +318,11 @@ unsafe impl<C: Links> Region for Borrowed<'_, C> {
                 )
             });
         }
+        Ok(())
+    }
+
+    fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure> {
+        self.validate(request)?;
         Ok(self.pointer.cast())
     }
 
@@ -479,5 +492,141 @@ impl<R: Region> Store for External<R> {
 impl<R: Region> Drop for External<R> {
     fn drop(&mut self) {
         let _ = self.detach();
+    }
+}
+
+impl<const N: usize, const MAP: usize, const K: usize, C: Links> TableCost
+    for Inline<N, MAP, K, C>
+{
+    fn binding_bytes(&self, geometry: Geometry) -> Result<usize, Failure> {
+        let plan = geometry.metadata_plan::<C>().map_err(|error| Failure {
+            stage: InitStage::Layout,
+            error,
+            budget: None,
+        })?;
+        if N != plan.roots {
+            return Err(mismatch(InitStage::RootCount, plan.roots, N));
+        }
+        if MAP < plan.bitmap_bytes {
+            return Err(mismatch(InitStage::Bitmap, plan.bitmap_bytes, MAP));
+        }
+        if K < plan.orders {
+            return Err(mismatch(InitStage::Heads, plan.orders, K));
+        }
+        Ok(size_of::<Self::Bound>())
+    }
+}
+
+impl<R: Region> TableCost for R {
+    fn binding_bytes(&self, geometry: Geometry) -> Result<usize, Failure> {
+        let plan = geometry
+            .metadata_plan::<R::Code>()
+            .map_err(|error| Failure {
+                stage: InitStage::Layout,
+                error,
+                budget: None,
+            })?;
+        let request = AllocRequest::try_new(plan.layout).expect("nonempty root directory");
+        self.validate(request)?;
+        Ok(self.reserved(request))
+    }
+}
+
+impl<M, P> BudgetedDirectory<M, P> {
+    /// Associates a port without yet binding or allocating storage.
+    pub const fn new(input: M, port: P) -> Self {
+        Self { input, port }
+    }
+
+    /// Recovers the policy and port before binding or after complete unbinding.
+    pub fn into_parts(self) -> (M, P) {
+        (self.input, self.port)
+    }
+}
+
+fn bind_metered<M: TableCost, P: BudgetPort<MetadataCut>>(
+    input: M,
+    geometry: Geometry,
+    port: &P,
+) -> Result<M::Bound, (M, Failure)> {
+    let charge = match input.binding_bytes(geometry) {
+        Ok(bytes) => BudgetCharge::metadata(bytes),
+        Err(failure) => return Err((input, failure)),
+    };
+    let mut hold = match port.try_hold(charge) {
+        Ok(hold) => hold,
+        Err(error) => {
+            return Err((
+                input,
+                Failure {
+                    stage: InitStage::Metadata,
+                    error: error.alloc_error(),
+                    budget: None,
+                },
+            ));
+        }
+    };
+    hold.mark_started();
+    match input.bind(geometry) {
+        Ok(table) => {
+            hold.commit(charge);
+            Ok(table)
+        }
+        Err(error) => {
+            hold.commit(BudgetCharge::ZERO);
+            Err(error)
+        }
+    }
+}
+
+impl<M: TableCost, P: BudgetPort<MetadataCut>> Metadata for BudgetedDirectory<M, P> {}
+
+impl<M: TableCost, P: BudgetPort<MetadataCut>> Factory for BudgetedDirectory<M, P> {
+    type Code = M::Code;
+    type Bound = Metered<M::Bound, P>;
+
+    const KIND: StorageKind = M::KIND;
+
+    fn bind(self, geometry: Geometry) -> Result<Self::Bound, (Self, Failure)> {
+        let Self { input, port } = self;
+        match bind_metered(input, geometry, &port) {
+            Ok(table) => Ok(Metered {
+                table,
+                port: Some(port),
+            }),
+            Err((input, failure)) => Err((Self { input, port }, failure)),
+        }
+    }
+}
+
+impl<T: Store, P: BudgetPort<MetadataCut>> Store for Metered<T, P> {
+    type Code = T::Code;
+    type Input = BudgetedDirectory<T::Input, P>;
+
+    #[inline]
+    fn tables(&mut self) -> Tables<'_, Self::Code> {
+        self.table.tables()
+    }
+
+    fn reserved(&self) -> usize {
+        self.table.reserved()
+    }
+
+    fn recover(&mut self) -> Self::Input {
+        let bytes = self.table.reserved();
+        let input = self.table.recover();
+        let port = self.port.take().expect("bound directory");
+        // SAFETY: Once unbound, even the separate allocator has accepted
+        // its whole block. The binding's only port leaves the store here.
+        unsafe { port.release(BudgetCharge::metadata(bytes)) };
+        BudgetedDirectory::new(input, port)
+    }
+}
+
+impl<T: Store, P: BudgetPort<MetadataCut>> Drop for Metered<T, P> {
+    fn drop(&mut self) {
+        if self.port.is_some() {
+            let _ = self.recover();
+        }
     }
 }

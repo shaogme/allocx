@@ -1,10 +1,11 @@
 use core::{
+    mem::size_of_val,
     num::NonZeroUsize,
     ptr::NonNull,
     sync::atomic::{AtomicPtr, Ordering},
 };
 
-use allocx_core::AllocRequest;
+use allocx_core::{AllocRequest, BudgetCharge, BudgetHold, BudgetPort, Metadata};
 use allocx_sync::Mutex;
 
 use crate::{
@@ -30,6 +31,14 @@ pub struct Bucket<const K: usize> {
 pub struct OwnerTable<'a, const K: usize> {
     buckets: &'a mut [Bucket<K>],
     count: NonZeroUsize,
+}
+
+/// A caller-backed directory charging its entire bucket slice, including
+/// unused slots, lock bytes, and padding. The binding, not insertion or
+/// removal of a record, determines the lifetime of this metadata charge.
+pub struct BudgetedOwnerTable<'a, const K: usize, P: BudgetPort<Metadata>> {
+    inner: OwnerTable<'a, K>,
+    port: &'a P,
 }
 
 struct Record {
@@ -124,13 +133,51 @@ impl<const K: usize> Routing for OwnerTable<'_, K> {
     }
 }
 
+impl<'a, const K: usize, P: BudgetPort<Metadata>> BudgetedOwnerTable<'a, K, P> {
+    pub(crate) fn bind(buckets: &'a mut [Bucket<K>], port: &'a P) -> Result<Self, ConfigError> {
+        let charge = BudgetCharge::metadata(size_of_val(buckets));
+        let pending = port.try_hold(charge).map_err(ConfigError::TableBudget)?;
+        let inner = OwnerTable::bind(buckets)?;
+        pending.commit(charge);
+        Ok(Self { inner, port })
+    }
+}
+
+impl<const K: usize, P: BudgetPort<Metadata>> Routing for BudgetedOwnerTable<'_, K, P> {
+    #[inline]
+    fn record(
+        &self,
+        owner: usize,
+        ptr: NonNull<u8>,
+        request: AllocRequest,
+    ) -> Result<(), RegistrationError> {
+        self.inner.record(owner, ptr, request)
+    }
+
+    #[inline]
+    fn take(&self, ptr: NonNull<u8>, request: AllocRequest, shard_count: usize) -> Option<usize> {
+        self.inner.take(ptr, request, shard_count)
+    }
+}
+
+impl<const K: usize, P: BudgetPort<Metadata>> Drop for BudgetedOwnerTable<'_, K, P> {
+    fn drop(&mut self) {
+        let charge = BudgetCharge::metadata(size_of_val(self.inner.buckets));
+        // SAFETY: This is the final access to the exclusive binding. No
+        // records are cleared and no shard storage is claimed returned.
+        // A table with stale records still fails the next bind.
+        unsafe { self.port.release(charge) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::{alloc::Layout, ptr::NonNull};
 
-    use allocx_core::AllocRequest;
+    use allocx_core::{AllocRequest, Metadata};
+    use allocx_quota::{Book, BudgetLimits};
 
-    use super::{Bucket, ConfigError, OwnerTable, RegistrationError, Routing};
+    use super::{Bucket, BudgetedOwnerTable, ConfigError, OwnerTable, RegistrationError, Routing};
 
     #[test]
     fn duplicate_is_not_full_and_mismatched_request_cannot_erase_a_record() {
@@ -153,7 +200,15 @@ mod tests {
             OwnerTable::bind(&mut buckets).err(),
             Some(ConfigError::OccupiedBucket(0))
         );
-        // The bind check didn't erase or rewrite the previous record.
+        let book = Book::<1>::new(BudgetLimits::unlimited());
+        let port = book.bind::<Metadata>().expect("table port");
+        assert_eq!(
+            BudgetedOwnerTable::bind(&mut buckets, &port).err(),
+            Some(ConfigError::OccupiedBucket(0))
+        );
+        assert_eq!(book.snapshot().metadata.charged, 0);
+        assert_eq!(book.snapshot().metadata.peak_held, 0);
+        // The bind checks did not erase or rewrite the previous record.
         assert_eq!(
             buckets[0].slots.get_mut()[0]
                 .as_ref()

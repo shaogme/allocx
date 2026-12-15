@@ -2,13 +2,18 @@
 
 use std::{
     alloc::{Layout, alloc, dealloc},
+    mem::size_of_val,
     num::NonZeroUsize,
     ptr::NonNull,
     sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
     thread,
 };
 
-use allocx_core::{AllocError, AllocRequest, Allocate, Release, ResizeRange};
+use allocx_core::{
+    AllocError, AllocRequest, Allocate, BudgetAxis, BudgetCut, BudgetError, Metadata, Release,
+    ResizeRange,
+};
+use allocx_quota::{Book, BudgetLimits};
 use allocx_shard::{Bucket, ConfigError, FixedHome, ProbePolicy, ShardedAllocator};
 use allocx_testkit::{
     FaultInjectingAllocator, ModelAllocator, ModelConfig, TraceEvent, TracingAllocator,
@@ -277,4 +282,73 @@ fn old_release_returns_after_immediate_reuse_by_a_different_shard() {
     unsafe { root.release(second, request) };
     assert_eq!(gate.active.load(Ordering::Acquire), 0);
     assert_eq!(gate.failures.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn budgeted_table_binds_the_entire_slice_independently_of_record_count() {
+    let mut buckets = [const { Bucket::<2>::new() }; 5];
+    let bytes = size_of_val(&buckets[..]);
+    let too_small = Book::<1>::new(BudgetLimits::unlimited().with_metadata(bytes - 1));
+    let port = too_small.bind::<Metadata>().expect("directory port");
+    // SAFETY: Independent private models and an exclusively borrowed directory.
+    let error = unsafe {
+        ShardedAllocator::try_budgeted_table([model(), model()], &mut buckets, HOME, RING, &port)
+    }
+    .err()
+    .expect("binding denied");
+    assert_eq!(
+        error.cause(),
+        ConfigError::TableBudget(BudgetError::Limit {
+            cut: BudgetCut::Metadata,
+            axis: BudgetAxis::Metadata,
+            requested: bytes,
+            available: bytes - 1,
+        })
+    );
+    assert_eq!(too_small.snapshot().metadata.charged, 0);
+    let book = Book::<1>::new(BudgetLimits::unlimited().with_metadata(bytes));
+    let port = book.bind::<Metadata>().expect("directory port");
+    // SAFETY: Neither model could publish any allocation during failed setup.
+    let root = unsafe {
+        ShardedAllocator::try_budgeted_table(error.into_parts().0, &mut buckets, HOME, RING, &port)
+    }
+    .expect("whole slice");
+    assert_eq!(book.snapshot().metadata.held, bytes);
+    let seq = book.snapshot().sequence;
+    let r = req(4, 4);
+    let block = root.try_allocate(r).expect("registered");
+    // SAFETY: This is the only owner, with the exact original request.
+    unsafe { root.lane(1).expect("other lane").release(block, r) };
+    assert_eq!(book.snapshot().sequence, seq);
+    book.stop_admission();
+    drop(root);
+    assert!(book.is_drained());
+}
+
+#[test]
+fn budgeted_table_record_exhaustion_rolls_back_without_releasing_the_binding() {
+    let mut buckets = [Bucket::<1>::new()];
+    let bytes = size_of_val(&buckets[..]);
+    let book = Book::<1>::new(BudgetLimits::unlimited());
+    let port = book.bind::<Metadata>().expect("directory port");
+    // SAFETY: The private model has no aliases and is disjoint from the buckets.
+    let root = unsafe {
+        ShardedAllocator::try_budgeted_table(
+            [model()],
+            &mut buckets,
+            HOME,
+            ProbePolicy::OnlyHome,
+            &port,
+        )
+    }
+    .expect("first binding");
+    let r = req(1, 1);
+    let first = root.try_allocate(r).expect("registered");
+    assert_eq!(root.try_allocate(r), Err(AllocError::metadata_exhausted()));
+    assert_eq!(book.snapshot().metadata.charged, bytes);
+    // SAFETY: Only the first owner was published and its record is intact.
+    unsafe { root.release(first, r) };
+    drop(root);
+    assert_eq!(book.snapshot().metadata.charged, 0);
+    assert!(!book.snapshot().corrupt);
 }

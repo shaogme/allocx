@@ -40,12 +40,7 @@ impl<S> ArenaInitError<S> {
 
     /// Maps the source failure to the allocation error used by Core capabilities.
     pub const fn alloc_error(&self) -> AllocError {
-        match self.error {
-            SourceError::Exhausted => AllocError::exhausted(),
-            SourceError::Unsupported => AllocError::unsupported_layout(),
-            SourceError::Backend { domain, code } => AllocError::backend(domain, code),
-            _ => AllocError::corrupt_state(),
-        }
+        self.error.alloc_error()
     }
 
     /// Returns the source owner so the caller can retry or choose another strategy.

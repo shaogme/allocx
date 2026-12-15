@@ -12,6 +12,9 @@ workspace = true
 allocx-core.workspace = true
 allocx-source.workspace = true
 
+[dev-dependencies]
+allocx-quota.workspace = true
+
 [[bench]]
 name = "vm_reclaim"
 harness = false

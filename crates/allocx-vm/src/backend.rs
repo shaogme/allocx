@@ -1,6 +1,6 @@
 use core::ptr::{NonNull, null_mut};
 
-use crate::vm_source::{VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError};
+use crate::protocol::{VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use core::ffi::{c_int, c_long, c_void};
@@ -60,17 +60,64 @@ struct SystemInfo {
     _processor_revision: u16,
 }
 
+pub(super) enum ReserveResult {
+    Reserved(NonNull<u8>),
+    Failed,
+    #[cfg(any(target_os = "linux", target_os = "android", test))]
+    Unknown,
+}
+
+/// This backend always visits exactly one page at a time. An uncertain
+/// failure is not proof that a page retained its old permissions or contents.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PageResult {
+    Complete,
+    Failed { uncertain: bool },
+}
+
+impl PageResult {
+    fn native(succeeded: bool) -> Self {
+        if succeeded {
+            Self::Complete
+        } else {
+            Self::Failed { uncertain: true }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ReleaseResult {
+    Released,
+    Failed { uncertain: bool },
+}
+
+impl ReleaseResult {
+    fn native(succeeded: bool) -> Self {
+        if succeeded {
+            Self::Released
+        } else {
+            Self::Failed { uncertain: true }
+        }
+    }
+}
+
 /// Operations shared by native VM backends and deterministic failure test backends.
-pub(super) trait VmBackend: Sync {
+///
+/// # Safety
+/// A successful reservation is unique and remains mapped until release.
+/// Completed activation guarantees writable storage; a failed operation
+/// must report uncertainty unless it proves the previous state unchanged.
+/// Backends must not unwind or retain borrowed state.
+pub(super) unsafe trait VmBackend: Sync {
     fn page_size(&self) -> Option<usize>;
 
-    fn reserve(&self, length: usize) -> Option<NonNull<u8>>;
+    fn reserve(&self, length: usize) -> ReserveResult;
 
-    fn commit(&self, address: NonNull<u8>, length: usize) -> bool;
+    fn commit(&self, address: NonNull<u8>, length: usize) -> PageResult;
 
-    fn decommit(&self, address: NonNull<u8>, length: usize) -> bool;
+    fn decommit(&self, address: NonNull<u8>, length: usize) -> PageResult;
 
-    fn release(&self, address: NonNull<u8>, length: usize) -> bool;
+    fn release(&self, address: NonNull<u8>, length: usize) -> ReleaseResult;
 
     fn supports_placement(&self, kind: VmPlacementKind) -> bool;
 
@@ -110,13 +157,15 @@ impl NativeBackend {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-impl VmBackend for NativeBackend {
+// SAFETY: Only fresh process mappings are reserved. Activation and discard
+// report unknown effects on any platform failure.
+unsafe impl VmBackend for NativeBackend {
     fn page_size(&self) -> Option<usize> {
         let size = unsafe { getpagesize() };
         usize::try_from(size).ok().filter(|size| *size != 0)
     }
 
-    fn reserve(&self, length: usize) -> Option<NonNull<u8>> {
+    fn reserve(&self, length: usize) -> ReserveResult {
         const PROT_NONE: c_int = 0;
         const MAP_PRIVATE: c_int = 0x02;
         const MAP_ANONYMOUS: c_int = 0x20;
@@ -131,25 +180,36 @@ impl VmBackend for NativeBackend {
             )
         };
         if address as isize == -1 {
-            None
+            ReserveResult::Failed
+        } else if let Some(base) = NonNull::new(address.cast()) {
+            ReserveResult::Reserved(base)
         } else {
-            NonNull::new(address.cast())
+            // A successful mapping at address zero is not MAP_FAILED. It cannot
+            // back a Rust extent; a failed cleanup must not refund its V ticket.
+            // SAFETY: mmap just reserved this exact range and it has not escaped.
+            if unsafe { munmap(address, length) } == 0 {
+                ReserveResult::Failed
+            } else {
+                ReserveResult::Unknown
+            }
         }
     }
 
-    fn commit(&self, address: NonNull<u8>, length: usize) -> bool {
+    fn commit(&self, address: NonNull<u8>, length: usize) -> PageResult {
         const PROT_READ: c_int = 0x1;
         const PROT_WRITE: c_int = 0x2;
-        unsafe { mprotect(address.as_ptr().cast(), length, PROT_READ | PROT_WRITE) == 0 }
+        PageResult::native(unsafe {
+            mprotect(address.as_ptr().cast(), length, PROT_READ | PROT_WRITE) == 0
+        })
     }
 
-    fn decommit(&self, address: NonNull<u8>, length: usize) -> bool {
+    fn decommit(&self, address: NonNull<u8>, length: usize) -> PageResult {
         const MADV_DONTNEED: c_int = 4;
-        unsafe { madvise(address.as_ptr().cast(), length, MADV_DONTNEED) == 0 }
+        PageResult::native(unsafe { madvise(address.as_ptr().cast(), length, MADV_DONTNEED) == 0 })
     }
 
-    fn release(&self, address: NonNull<u8>, length: usize) -> bool {
-        unsafe { munmap(address.as_ptr().cast(), length) == 0 }
+    fn release(&self, address: NonNull<u8>, length: usize) -> ReleaseResult {
+        ReleaseResult::native(unsafe { munmap(address.as_ptr().cast(), length) == 0 })
     }
 
     fn supports_placement(&self, kind: VmPlacementKind) -> bool {
@@ -200,7 +260,9 @@ impl VmBackend for NativeBackend {
 }
 
 #[cfg(target_os = "windows")]
-impl VmBackend for NativeBackend {
+// SAFETY: Only fresh process mappings are reserved. Activation and discard
+// report unknown effects on any platform failure.
+unsafe impl VmBackend for NativeBackend {
     fn page_size(&self) -> Option<usize> {
         let mut information = SystemInfo {
             _processor_information: 0,
@@ -220,30 +282,32 @@ impl VmBackend for NativeBackend {
             .filter(|size| *size != 0)
     }
 
-    fn reserve(&self, length: usize) -> Option<NonNull<u8>> {
+    fn reserve(&self, length: usize) -> ReserveResult {
         const MEM_RESERVE: u32 = 0x2000;
         const PAGE_NOACCESS: u32 = 0x01;
         let address = unsafe { virtual_alloc(null_mut(), length, MEM_RESERVE, PAGE_NOACCESS) };
-        NonNull::new(address.cast())
+        NonNull::new(address.cast()).map_or(ReserveResult::Failed, ReserveResult::Reserved)
     }
 
-    fn commit(&self, address: NonNull<u8>, length: usize) -> bool {
+    fn commit(&self, address: NonNull<u8>, length: usize) -> PageResult {
         const MEM_COMMIT: u32 = 0x1000;
         const PAGE_READWRITE: u32 = 0x04;
-        unsafe {
+        PageResult::native(unsafe {
             virtual_alloc(address.as_ptr().cast(), length, MEM_COMMIT, PAGE_READWRITE)
                 == address.as_ptr().cast()
-        }
+        })
     }
 
-    fn decommit(&self, address: NonNull<u8>, length: usize) -> bool {
+    fn decommit(&self, address: NonNull<u8>, length: usize) -> PageResult {
         const MEM_DECOMMIT: u32 = 0x4000;
-        unsafe { virtual_free(address.as_ptr().cast(), length, MEM_DECOMMIT) != 0 }
+        PageResult::native(unsafe {
+            virtual_free(address.as_ptr().cast(), length, MEM_DECOMMIT) != 0
+        })
     }
 
-    fn release(&self, address: NonNull<u8>, _length: usize) -> bool {
+    fn release(&self, address: NonNull<u8>, _length: usize) -> ReleaseResult {
         const MEM_RELEASE: u32 = 0x8000;
-        unsafe { virtual_free(address.as_ptr().cast(), 0, MEM_RELEASE) != 0 }
+        ReleaseResult::native(unsafe { virtual_free(address.as_ptr().cast(), 0, MEM_RELEASE) != 0 })
     }
 
     fn supports_placement(&self, kind: VmPlacementKind) -> bool {

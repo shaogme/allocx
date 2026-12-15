@@ -18,6 +18,40 @@
 //! commit; its allocation can fail even when both main blocks fit.
 //! Iteration order is unspecified; traversal may scan the entire pool.
 //!
+//! # Rebuild budgets
+//!
+//! [`HashMap::with_budget_in`] and [`HashSet::with_budget_in`] bind a
+//! [`Rebuild`](allocx_core::Rebuild) port for the table's lifetime. This is
+//! independent of any budget on the allocator. Before replacing an existing
+//! block, the table reserves the full additional requests (new block + index)
+//! as transient bytes and the new control region + index as metadata in one
+//! admission. The first block has no predecessor: only metadata is charged.
+//! Temporary reservations cover rollback and are returned after both temporary
+//! allocations are released or transferred. The published control region
+//! stays charged through clear and consuming iteration until the block is
+//! actually returned. Alignment padding, allocator overhead and allocations
+//! by callbacks are not control bytes.
+//!
+//! Cloning a metered table requires an explicit destination port. The ordinary
+//! constructors and clone methods use the zero-sized [`Unmetered`](allocx_core::Unmetered)
+//! policy; they neither bind an account nor copy a charge.
+//!
+//! ```
+//! use allocx_core::{BudgetPort, Rebuild, Release, ReserveError};
+//! use allocx_hash::{HashMap, Swiss};
+//! use core::hash::BuildHasher;
+//!
+//! fn insert<A: Release, S: BuildHasher, P: BudgetPort<Rebuild>>(
+//!     alloc: A, builder: S, port: P,
+//! ) -> Result<(), ReserveError> {
+//!     let mut table = HashMap::<u64, u64, _, _, Swiss, _>::with_budget_in(builder, alloc, port);
+//!     table.try_insert(1, 2).map_err(|e| e.error())?;
+//!     table.try_reserve(100)
+//! }
+//! ```
+//!
+//! # Ordinary use
+//!
 //! ```
 //! use allocx_core::{Release, ReserveError};
 //! use allocx_hash::{HashMap, InsertOutcome};
@@ -63,7 +97,7 @@ pub use self::{
         HashSet, SetExtractIf, SetInsertError, SetInsertOutcome, SetIntoIter, SetIter,
         SetTryFromIterError,
     },
-    storage::DuplicateHit,
+    storage::{DuplicateHit, RebuildError},
 };
 
 #[cfg(feature = "diagnostics")]

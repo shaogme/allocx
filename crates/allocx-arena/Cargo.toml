@@ -15,6 +15,7 @@ allocx-source.workspace = true
 
 [dev-dependencies]
 allocx-buffer.workspace = true
+allocx-quota.workspace = true
 
 [features]
 default = []

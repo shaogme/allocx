@@ -455,7 +455,7 @@ fn vm_reclaims_only_after_whole_lease_return_and_closes_explicitly() {
     assert_eq!(buddy.try_trim(1), Ok(TrimReport::new(1 << order, 1)));
     let report = buddy.try_reclaim_free(usize::MAX).expect("decommit");
     assert_eq!(report.bytes_decommitted(), 1 << order);
-    assert_eq!(report.committed_bytes_remaining(), 1 << order);
+    assert_eq!(report.committed_bytes_remaining(), Some(1 << order));
     // SAFETY: Decommit cannot touch a leased page.
     unsafe {
         a.write(29);

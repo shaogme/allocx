@@ -13,6 +13,9 @@ allocx-core.workspace = true
 allocx-source.workspace = true
 allocx-vm.workspace = true
 
+[dev-dependencies]
+allocx-quota.workspace = true
+
 [[bench]]
 name = "placement"
 harness = false

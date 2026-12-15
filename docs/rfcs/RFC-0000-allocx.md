@@ -1315,6 +1315,24 @@ managed-retire = ["thread-local"]
 
 0.x 迭代 core 契约允许必要破坏性变更，集合 release 与 core 兼容矩阵公开。1.0 前冻结 unsafe trait 契约及主要错误语义。不能在 minor release 悄悄加强 unsafe caller 前置条件、扩大默认 panic、改变 release 分配域或把原无分配操作改为隐式分配。具体增长因子、fanout、节点布局属内部实现，不构成 ABI 保证，但性能变化应有 release notes。
 
+### Explicit resource boundaries
+
+A logical request limit is **not** a bound on simultaneous storage or RSS.
+The design 《allocx 分层内存预算：分别限制客户请求、操作峰值与后端保留》
+separates net customer requests from overlapping allocations, staging, retained
+storage, metadata, logical VM activations and address reservations. These views
+overlap: never sum them to infer footprint. See
+[RFC 0004 §10.6](RFC-0004-composition.md#106-分层预算与覆盖边界) for the coverage table
+and [validation](../benchmarks/layered-budgets.md) for the measured costs.
+
+Core defines the port protocol, not the accounting policy. Consumers need no
+dependency on `allocx-quota`; using a concrete book is an explicit composition
+choice. `shared-book` adds an in-object gate on supported targets, not an
+implicit allocator or a mandatory global service. No limit covers a path that
+does not pass through its owner. Hard coverage requires an empty initial owner,
+bounded operations, correct downstream contracts and an intact accounting
+lifetime. The ordinary `Quota` and opt-out constructors remain the defaults.
+
 ## 15. Safety, security and resource limits
 
 ### 15.1 Unsafe boundaries

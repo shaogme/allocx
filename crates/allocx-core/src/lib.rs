@@ -2,11 +2,17 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![doc = include_str!("../../../docs/safety/core-allocation-contracts.md")]
 
+mod budget;
 mod capabilities;
 mod contracts;
 mod domain;
 mod ownership;
 mod recovery;
+
+pub use budget::{
+    BudgetAxis, BudgetCharge, BudgetCut, BudgetError, BudgetHold, BudgetKind, BudgetPort, Endpoint,
+    Lease, Metadata, Page, Rebuild, Transaction, Unmetered, Vm,
+};
 
 pub use capabilities::{
     AllocatorAware, InspectableRelease, NewIn, TryClone, TryCloneIn, TryDowngrade, TryExtend,

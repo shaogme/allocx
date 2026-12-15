@@ -48,13 +48,16 @@ use allocx_core::{
     InspectOutput, MemoryStats, Release, Trim, TrimError, TrimReport,
 };
 
+#[cfg(feature = "owner-table")]
+use allocx_core::{BudgetPort, Metadata};
+
 use windows::{RegistrationError, Routing};
 
 pub use policy::{BuildError, ConfigError, FixedHome, HomeHint, ProbePolicy};
 #[cfg(feature = "pools")]
 pub use pools::{BuddyPool, FixedPools, PoolError, SlabPool};
 #[cfg(feature = "owner-table")]
-pub use table::{Bucket, OwnerTable};
+pub use table::{Bucket, BudgetedOwnerTable, OwnerTable};
 pub use windows::{Window, Windows};
 
 /// Independent endpoints with fixed ownership metadata. No global lock is
@@ -175,6 +178,43 @@ impl<'a, A: Release, const N: usize, H: HomeHint, const K: usize>
         let validation = policy
             .check(N, &home)
             .and_then(|()| OwnerTable::bind(buckets));
+        match validation {
+            Ok(owners) => Ok(Self {
+                shards,
+                home,
+                owners,
+                policy,
+            }),
+            Err(cause) => Err(BuildError::new(cause, shards, home)),
+        }
+    }
+}
+
+#[cfg(feature = "owner-table")]
+impl<'a, A: Release, const N: usize, H: HomeHint, const K: usize, P: BudgetPort<Metadata>>
+    ShardedAllocator<A, N, H, BudgetedOwnerTable<'a, K, P>>
+{
+    /// Binds all borrowed buckets against a fixed metadata budget. No
+    /// budget operation occurs under a bucket lock or on the routing path.
+    ///
+    /// # Errors
+    /// As for [`ShardedAllocator::try_table`], plus [`ConfigError::TableBudget`].
+    /// Failed setup leaves both the buckets and the budget balance unchanged.
+    ///
+    /// # Safety
+    /// The endpoint separation, routing, aliasing and lock-order obligations
+    /// are exactly those of [`ShardedAllocator::try_table`]. A budget guard
+    /// is not a certificate of disjointness or allocation ownership.
+    pub unsafe fn try_budgeted_table(
+        shards: [A; N],
+        buckets: &'a mut [Bucket<K>],
+        home: H,
+        policy: ProbePolicy,
+        port: &'a P,
+    ) -> Result<Self, BuildError<A, N, H>> {
+        let validation = policy
+            .check(N, &home)
+            .and_then(|()| BudgetedOwnerTable::bind(buckets, port));
         match validation {
             Ok(owners) => Ok(Self {
                 shards,
