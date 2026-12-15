@@ -7,7 +7,7 @@
 - **MSRV:** Rust `1.100.1` (stable)
 - **Edition:** `2024`
 - **Depends on:** [RFC 0000: allocx](RFC-0000-allocx.md), [RFC 0001: Core](RFC-0001-core.md), [RFC 0002: Bootstrap](RFC-0002-bootstrap.md), [RFC 0003: Collections](RFC-0003-collections.md), [RFC 0004: Composition](RFC-0004-composition.md)
-- **Scope:** 平台阻塞锁、RAII `Mutex`、显式 `TLS`、线程本地缓存、`MPSC` remote-free、统计、虚拟内存和 `NUMA` placement
+- **Scope:** 平台阻塞锁、RAII `Mutex`、显式 `TLS`、线程本地缓存、保留预算与显式退休、统计、虚拟内存和 `NUMA` placement
 
 > 本 RFC 是 allocx 项目的提案，不是 Rust 官方 RFC 或已发布 crate API。MUST、MUST NOT、SHOULD、SHOULD NOT 和 MAY 分别表示强制、禁止、建议、反建议和可选。Core 分配及 unsafe 契约以 RFC 0001 为准，extent/source 语义以 RFC 0002 为准，M3 组合语义以 RFC 0004 为准。本 RFC 定义 M4 的规范边界；它仍是 Draft，不能将设计要求误认为已实现能力。
 
@@ -19,10 +19,10 @@
 | 固定 class `Cache` | 已实现；单实例 `Cell` 状态、固定 slot、`Trim` 和 `Inspect` | 保留并作为 `ThreadCache` 的基础行为参考 |
 | `Stats` | 已实现；单实例 `Cell` 计数及 `Inspect`，ThreadCache 固定原子计数和饱和状态也已实现 | 继续沿用 Core 记账边界；可测量的缓存与 Inspect 指标已覆盖，未测字段使用 `None` |
 | `RawMutex` / `FifoRawMutex` / `Mutex` / `FairMutex` | `allocx-lock` 的 LIFO/FIFO 原始锁与 `allocx-sync` 的 `Mutex`、`FairMutex`、guard 和 `parking-mutex` feature 已实现 | 原始锁与高层锁已实现；TLS 等其他 M4 能力仍为 Draft |
-| `LocalKey` / `ThreadCache` / remote-free | `allocx-tls` 的静态 key、fallible 初始化、重入检测及 pthread/FLS destructor 后端已实现；`allocx-cache` 的基础 `ThreadCache`（静态 storage、class header、固定本地 slots、上游 fallback、当前 context flush 与退出 flush）及 opt-in remote-free（固定 owner slots、引用计数、close/drain、同域 fallback）已实现并通过 Linux pthread 测试；Android 与 Windows runner 验证待补 | 基础策略与 remote-free 已实现；其他 M4 能力仍为 Draft |
+| `LocalKey` / `StaticBindingKey` / `ThreadCache` | 显式上游 key 与静态绑定并存；固定注册、预算、显式退休与限量托管已实现 | 同代复用，其他归还直达同域上游；平台退出按后端分别验证 |
 | VM / NUMA | `allocx-vm` 提供调用方页状态表、reserve/commit/decommit、extent lease、部分进展与 Inspect；`allocx-numa` 提供 placement policy、strict/best-effort outcome、Inspect 退化计数和显式页节点 query | NUMA policy backend 已冻结：Linux x86_64/aarch64 支持五种策略；Android 和 Windows 仅支持 Default。Linux x86_64 单节点硬件测量及双节点 QEMU remote-read 验证记录于 [`numa-baseline.md`](../benchmarks/numa-baseline.md)；原生多节点硬件性能测量及 VM/NUMA 独立 unsafe review 仍待完成 |
 
-因此，RFC 0004 中 M3 `SpinLock` 的验收状态不表示 M4 已全部验收。M4 的锁、TLS、ThreadCache、remote-free、Stats、VM 与 NUMA 实现均已进入源码；Linux x86_64 完成原生集成，Linux aarch64 在 QEMU 下完成集成，Windows x86_64 GNU 在 Wine 下完成集成。Android aarch64 与 Windows MSVC 的 feature 组合通过交叉编译检查；Android emulator 集成和 Windows MSVC runner 验证仍待完成。双节点 QEMU remote-read 验证已记录，但不代表物理 NUMA 性能；原生多节点硬件测量及 VM/NUMA 独立 unsafe review 仍待完成，因此本 RFC 保持 Draft。
+RFC 0004 中 M3 `SpinLock` 的验收状态不表示 M4 已全部验收。新版线程缓存已在 Linux x86_64 做原生集成；AArch64 Linux、Android 与 Windows 的编译和模拟不代替相应平台原生退出与 fiber 迁移验证。以往锁、VM 与 NUMA 的平台结果见各自基线。双节点 QEMU remote-read 已记录，不代表物理 NUMA 性能；原生多节点硬件测量及 VM/NUMA 独立 unsafe review 仍待完成，因此本 RFC 保持 Draft。
 
 ## 目录
 
@@ -34,7 +34,7 @@
 - [6. `allocx-sync`：`Mutex`、guard 与 allocator wrapper](#6-allocx-syncmutexguard-与-allocator-wrapper)
 - [7. `allocx-tls`：显式 TLS key 与退出清理](#7-allocx-tls显式-tls-key-与-退出清理)
 - [8. `allocx-cache`：线程本地策略](#8-allocx-cache线程本地策略)
-- [9. `remote-free`：owner-directed lock-free `MPSC`](#9-remote-freeowner-directed-lock-free-mpsc)
+- [9. 登记代次、显式退休与托管交接](#9-登记代次显式退休与托管交接)
 - [10. `allocx-stats`：统计与 Inspect](#10-allocx-stats统计与-inspect)
 - [11. `allocx-vm`：虚拟地址、commit 与回收](#11-allocx-vm虚拟地址commit-与回收)
 - [12. `allocx-numa`：显式 placement policy](#12-allocx-numa显式-placement-policy)
@@ -52,10 +52,10 @@ M4 在不扩展 Core allocator trait、不启用默认 feature、不引入 Rust 
 
 1. `allocx-lock` 是低层平台 crate，负责构造、获取、尝试获取和释放原始阻塞 mutex，并在不可恢复错误时终止进程。`RawMutex` 保留单字 tagged-pointer LIFO waiter 链表与 barging 行为；显式公平性需求使用 `FifoRawMutex`，它使用状态字、FIFO waiter head/tail 和竞争线程栈上的节点，并由 unlock 直接把锁授予队首。两种原语共用平台 wait/wake backend，不接收 allocator、不保存 payload，也不调用用户闭包。
 2. `allocx-sync` 在可选的 `parking-mutex` feature 下提供 `Mutex`、不可跨线程移动的 `MutexGuard`，以及由专用 `AllocMutex` / `FairAllocMutex` 条件转发的 `Allocate`、`Release` 等 Core 能力。它与 M3 `SpinLock` 并存，不做隐式后备切换。
-3. `allocx-tls` 为长期存活的 `LocalKey` 提供 OS TLS key、显式 allocator 支持、闭包式借用和退出清理。TLS key 不在仍可能有线程状态时删除。
-4. `allocx-cache` 保留现有固定 class、固定容量 `Cache`。`thread-local` feature 新增 `ThreadCache`；缓存、owner 状态和队列均有上界，首次初始化失败退化为同域上游分配。
-5. remote-free 是 `ThreadCache` 上独立 opt-in 的 feature。每个 owner descriptor 使用固定容量原子状态槽，多个 producer 发布、唯一 owner consumer drain。槽以状态 CAS 管理，不把链表指针塞进用户小块，也不复用可能仍被 producer 观察的节点指针。
-6. owner descriptor 由显式上游 allocator 创建。每个仍由客户端持有或仍在 remote queue 中的块持有 descriptor 引用；owner 退出先关闭入口、等待已进入的 producer 完成、drain 队列并 flush 本地槽，再释放 owner 引用。迟到释放检测到关闭状态后直接释放到同一上游。
+3. `allocx-tls` 保留上游分配状态的 `LocalKey`，另用 `StaticBindingKey` 绑定静态共享对象，不分配每 context 外壳。key 进程期保留。
+4. 普通 `Cache` 不变。`thread-local` 提供使用调用方固定注册表的 `ThreadCache`，可选实例总预算、各类限额、局部信用、补货及协作回收。
+5. 当前登记同代归还才可能缓存；跨 context、迟到和未登记块直接经原上游按规范化请求归还。缓存表不存客户活块，块头不存登记指针。
+6. 显式退休和退出通知必须共用一次性清理。`managed-retire` 只增加已静止登记的主动交接，消费资格来自唯一工作票。
 7. `allocx-stats` 的 `Stats` 继续表示其包装边界上的客户 request 记账；计数和 Core `Inspect` 均不分配。现有 `Cell` 版 `Stats` 默认不是线程安全的，多线程记账通过外层 `AllocMutex` 明确串行化。
 8. `allocx-vm` 只把已 commit、可访问的虚拟地址范围作为 `ExtentSource` 输出。reserve、commit、decommit、release 是不同操作；逻辑 release 不隐式承诺物理驻留或系统成功回收。
 9. `allocx-numa` 只接受显式 placement policy。unsupported、strict failure 和 best-effort 降级都须可观察；它不改变 Core `AllocRequest`，不承诺 CPU affinity、永久驻留或自动迁移。
@@ -68,7 +68,7 @@ M4 的平台能力独立于 Core。无对应 OS 原语、TLS destructor 或经�
 
 - 避免长临界区中的 allocator 竞争持续占用 CPU，同时保留无 OS 依赖的 `SpinLock` 和单线程路径。
 - 给线程缓存明确的创建、关闭、退出 drain、跨线程 release 和资源上界。
-- 在 release 不分配、不返回错误且不 unwind 的 Core 契约下处理队列满、TLS 不可用、owner 退出和元数据压力。
+- 在 release 不分配、不返回错误且不 unwind 的 Core 契约下处理保留额度不足、TLS 不可用、登记已退休和元数据压力。
 - 把虚拟地址保留、可访问提交、extent lease、decommit 与 OS 错误分开表示。
 - 让 NUMA 策略成为显式 source 配置与可检查结果，而不是根据线程或地址猜测。
 - 给已有 `Stats`、`Cache` 和 `Inspect` 建立一致的 M4 使用语义，并保留 `no_std` / `no_alloc` 生产依赖边界。
@@ -77,7 +77,7 @@ M4 的平台能力独立于 Core。无对应 OS 原语、TLS destructor 或经�
 
 本 RFC 不定义标准 Allocator 或 GlobalAlloc 互操作，不提供默认堆、GC、并发集合、OS 物理页/DMA handle、硬实时保证、自动 CPU 绑定、自动 NUMA balancing、跨所有线程的全局 cache flush，也不保证进程在任意系统级资源失败时可以继续运行。
 
-OS TLS callback 只运行本 RFC 定义的状态清理，不调用用户注册的回调。通用 `LocalKey<T, A>` 清理仍须执行 `T::drop` 并通过创建该状态的 `A.release` 归还 backing block；因此 M4 自身不分配且不得 unwind，但调用方的 `T::drop` 仍须遵守其运行环境约束，panic 不得穿过 FFI callback。`ThreadCache` 只缓存原始 byte block，不拥有、不析构其中的 `T`。集合元素析构仍由 RFC 0003 的 typed owner 负责。
+缓存使用的静态绑定只执行本 RFC 的内部退出清理。公开 `StaticBinding` 的实现者必须遵守 callback 的运行环境和不展开约束。通用 `LocalKey<T, A>` 清理仍须执行 `T::drop` 并通过创建该状态的 `A.release` 归还 backing block；因此 M4 自身不分配且不得 unwind，但调用方的 `T::drop` 仍须遵守其运行环境约束，panic 不得穿过 FFI callback。`ThreadCache` 只缓存原始 byte block，不拥有、不析构其中的 `T`。集合元素析构仍由 RFC 0003 的 typed owner 负责。
 
 ## 3. Crate 边界、依赖和 feature
 
@@ -88,7 +88,7 @@ OS TLS callback 只运行本 RFC 定义的状态清理，不调用用户注册�
 | `allocx-lock` | target-specific LIFO `RawMutex`、FIFO `FifoRawMutex` 与共享平台 wait/wake backend | `core` 与受支持 target 的原生 API |
 | `allocx-sync` | `Mutex` / `MutexGuard`、由 `AllocMutex` / `FairAllocMutex` 转发 allocator capability；保留 `SpinLock` | `allocx-core`；`parking-mutex` 时可选 `allocx-lock` |
 | `allocx-tls` | OS TLS key、fallible 状态创建、闭包访问、线程退出 callback | `allocx-core` 与 target 原生 API |
-| `allocx-cache` | 固定类普通 `Cache`；`thread-local` 时增加 `ThreadCache` 和 owner 状态 | `allocx-core`；`thread-local` 可选 `allocx-tls` |
+| `allocx-cache` | 固定类普通 `Cache`；`thread-local` 时增加 `ThreadCache` 和固定注册表 | `allocx-core`；`thread-local` 可选 `allocx-tls` |
 | `allocx-stats` | 固定大小计数、`Stats` 与 Core `Inspect` | `allocx-core` |
 | `allocx-vm` | VM reservation、commit 状态和 `ExtentSource` | `allocx-core`、`allocx-source` |
 | `allocx-numa` | placement policy、能力适配与退化报告 | `allocx-core`、`allocx-source`、`allocx-vm` |
@@ -114,14 +114,14 @@ Facade 的规划 feature：
 | `tls` | 显式导出 `allocx-tls` |
 | `cache` | 导出普通固定容量 `Cache` |
 | `thread-cache` | 启用 `cache` 与 `allocx-cache/thread-local` |
-| `remote-free` | 启用 `thread-cache` 与 `allocx-cache/remote-free` |
+| `managed-retire` | 启用 `thread-cache` 与 `allocx-cache/managed-retire` |
 | `stats` | 显式导出 `allocx-stats` |
 | `vm` | 显式导出 `allocx-vm` |
 | `numa` | 显式导出 `allocx-numa` 与其必要的 VM capability |
 
-`remote-free` 必须依赖 `thread-local`；`thread-local` 必须依赖具备原生 TLS destructor 及固定状态/共享计数所需经审计 lock-free atomics 的 backend。`remote-free` 还必须通过 target 的 lock-free pointer-width `AtomicUsize` CAS capability gate。facade feature 只做弱依赖转发，不强迫使用者启用其他 M4 能力。
+`managed-retire` 依赖 `thread-local`；后者要求支持原生 TLS destructor、经审计的指针宽度 CAS、完整的平台 TLS/FLS 绑定。facade 不自动启用其他 M4 能力。
 
-若选择了不支持的 `blocking-mutex`、`thread-local` 或 `remote-free` target，构建应以明确的 unsupported-target 诊断失败，不能静默替换为 `SpinLock`、线程全局变量或标准堆。
+不具备该平台实现时不得把 `blocking-mutex` 或线程本地缓存静默换成 SpinLock、全局变量或标准堆。直接请求不支持的 `allocx-cache/thread-local`（含 `managed-retire`）会给出 unsupported-target 诊断。
 
 ## 4. 共通契约与错误语义
 
@@ -129,19 +129,19 @@ Facade 的规划 feature：
 
 所有 M4 allocator-owned metadata 必须内联、来自调用方显式传入的存储，或由明确指定的 allocx allocator 获取。RawMutex waiter 是同步状态而非 allocator metadata：每个竞争的 `lock` 调用使用固定在该线程栈帧上的 waiter，不由调用方或 allocator 管理。不得调用 Rust `alloc`、`std`、`GlobalAlloc`、`System` 或包装中的上游 allocator 来获取锁等待队列。
 
-`ThreadCache` 的线程状态块、owner descriptor 和 class block 都由同一显式上游 `A` 分配，并按原 request 归还。lock 的竞争路径无 allocator 参数，因此不会回调 `ThreadCache` 或其上游。
+`ThreadCache` 的控制器、登记与表来自调用者静态存储；只有 class block 与透传块从同一显式上游 A 取得并按精确 request 归还。锁的竞争路径无 allocator 参数，不回调缓存或 A。
 
 ### 4.2 错误映射
 
-- `Allocate::try_allocate` 的普通 `TLS` 初始化不可用是 cache 优化不可用，不是必然的客户分配失败；实现绕过 cache 并调用 `A`。未匹配 class 的请求按客户原始 layout 透传；匹配 class 的请求仍使用第 8.2 节规定的 class header 与规范化 upstream request，以便 `Release` 精确重建 owner request。只有 `A` 对该 upstream request 的真实分配失败才向外返回其 `AllocError`。
-- remote queue 满、owner 已关闭或 slot 竞争时，`Release::release` 直接对 `A` 执行同域 release。这不是 Core `WouldBlock`。
+- `Allocate::try_allocate` 遇到无登记、重入或无法读取绑定时是 cache 优化不可用，不是必然的客户分配失败；实现绕过 cache 并调用 `A`。未匹配 class 的请求按客户原始 layout 透传；匹配 class 的请求仍使用第 8.2 节规定的 class header 与规范化 upstream request，以便 `Release` 精确重建 owner request。缓存未命中时，客户主请求保留 A 的错误，额外预取失败不更改已成功的结果。
+- 未取得同代准入、额度不足或表满时，`Release::release` 直接对 A 执行同域 release，不是 Core `WouldBlock`。
 - blocking `Mutex` 的 `try_lock` 失败只表现为 `Option::None`，不包装成 `AllocError`。Core allocator wrapper 使用阻塞 lock；竞争不是 `WouldBlock`。
 - OS VM 获取、commit、policy 安装失败映射为固定大小 backend error。不得把 `errno`、OS 错误码或目标 ABI 暴露为稳定 allocx ABI。
 - 可能失败的 decommit 和 reservation close 是显式维护操作，可报告部分进展。`ExtentSource::release_extent` 仍不得失败或 unwind，因此不得在该方法里执行必须成功的 decommit/unmap。
 
 ### 4.3 Wrapper 顺序
 
-Wrapper 的位置定义统计和预算口径。`Quota<ThreadCache<A>>` 看到客户请求，但不看到 `ThreadCache` 内部的状态块与 cache retain；`ThreadCache<Quota<A>>` 会把状态块、cache miss 和 flush 期间交给 `A` 的请求计入下游 quota。`Stats<A>` 只记录穿过这一层的请求。不同层的 live、retained、reserved 与 committed 不能相加后称作一个“总分配量”。
+Wrapper 的位置定义观察口径。外层 quota 限制客户活请求；内层共享 quota 才看到完整的 class 申请，缓存块在释放前继续占用内层额度。空票不构成上游活块，预置的注册表也不是一次 A 申请。不同层的 live、retained、reserved 与 committed 不能相加后称作一个“总分配量”。
 
 ## 5. `allocx-lock`：平台原始阻塞锁
 
@@ -291,111 +291,106 @@ closure 取得独占 `&mut T`；返回值不能借用该引用或把引用存入
 
 v1 每个 LocalKey 最多创建一个 OS key，key descriptor 及其 destructor 函数指针拥有进程期生命周期。OS key 资源有限；应用复用长期 key，不为请求或短生命周期对象不断创建 key。只允许在所有线程状态已确认清除时删除 key；本 RFC 的静态 LocalKey API 不提供运行期删除。
 
-Linux / Android 后端使用 `pthread_key_create` key destructor；Windows 后端使用 `FLS` callback。Linux / Android 的 `pthread` key value 属于 native thread；Windows `FLS` value 属于当前 fiber，在线程没有 fiber 切换时表现为 thread-local，fiber 切换时状态随 fiber 切换。因而 `ThreadCache` 的 owner 是 `LocalKey` 实际绑定的 TLS context；Windows fiber 可在线程间迁移，其 owner identity 仍随 fiber。`FLS` callback 在 fiber 删除或线程退出时执行。callback 必须先按 backend contract 清除当前槽，再调用内部 cleanup，避免重复析构轮次重入。若平台槽无法确认已清除，callback 不得释放仍可能被再次回调读取的 state；允许泄漏该 state 以保留安全。cleanup 不分配、不 unwind、不重新创建该 TLS 状态。析构期间发生不可恢复错误时不得穿过 `FFI` unwind。
+Linux / Android 的 pthread key 属于原生线程；Windows FLS state 跟随 fiber，受同步保护的 fiber 可迁移执行。退出通知不能假定当前 context 就是被销毁的 context。通用 `LocalKey` 的动态外壳与下一节静态绑定使用不同的清理路径和失效策略。清理不得分配、重新初始化该状态或经 FFI 展开。
 
-TLS 状态的 `T::drop` 若 panic，不能越过 C ABI；这会触发目标的 abort 语义。对 `ThreadCache` 使用的内部状态类型必须采用不调用用户析构的字段和 cleanup。释放状态 block 时使用创建它的 `A` 与 exact request。
+通用 `LocalKey` 的 `T::drop` 若 panic 不能越过 C ABI。释放其状态块时使用创建它的 A 与 exact request。缓存的静态槽没有这一步。
 
 ### 7.3 初始化与并发
 
 OS key 的惰性创建必须并发安全且不通过全局 allocator。失败后保留可重试或明确永久失败状态；同一 key descriptor 的并发初始化不能重复创建而丢失 key。TLS key value 的读写仅访问当前 native thread 或 fiber 槽位。平台的 `pthread_setspecific` / `FlsSetValue` 写入失败时，不得发布新 state；释放新建 state 前必须确认 TLS 槽不再指向它。若无法清除可能存在的指针，保留 state 并将 key 标记为 poisoned，不能释放后留下悬垂 TLS 值。
 
-本地 key 的 reentrant access、可重试的 TLS key 创建失败和 TLS state allocation failure 是可恢复的优化不可用状态。若 OS key-value 清理失败而 key 只能安全地保留 sentinel，则 descriptor 标记为 poisoned，后续访问返回固定 `TlsError`，不能重试初始化。`ThreadCache` 对分配路径绕过本地 cache；一般 `LocalKey` 使用者收到 `TlsError`。
+通用 `LocalKey` 报告递归、key 创建和状态分配失败。原生清理失败且不能再安全重试初始化时，保守保留无法证明脱绑的状态并报告错误。
+
+### 7.4 静态绑定：只传引用，不分配每线程外壳
+
+`StaticBindingKey<T>` 与上面的 `LocalKey<T, A>` 分离。前者只保存非零大小、进程期的 `&'static T`，其中 `T: StaticBinding + Sync`，不分配 TLS state，不向调用者借出可变表。只有 `bind` 能惰性创建原生 key；`current`、释放、显式脱绑和回调均不创建 key。key 竞争不等待；初始化失败可重试。OS 管理 key 或设置值本身可能使用平台资源，这不等于 Rust 全局堆分配。
+
+原生值只有 null、内部静态标记或已验证类型的共享地址。读不到值仅说明本次未观察到绑定，不能证明上次绑定已撤销。`bind` 的原生写入报错时不能推断未发布。`begin_detach` 必须先读到匹配地址，成功写入禁止重入标记后才能交接；`end_detach` 只清理该标记，失败不会恢复旧指针。公开 trait 回调不是资格证明。缓存绑定类型、key 与表均私有，状态机另行裁决。
+
+pthread 在析构前清除该 key。静态回调先设退出标记，失败则放弃通知、保留登记；标记的后续回调不做清理。Windows FLS 的通知参数标识被销毁的 context；删除其他 fiber 时，当前执行者可能是父 fiber。静态回调绝不清写当前 FLS，也不以线程 ID 寻找旧表。此性质专指静态 key，不扩展到旧 `LocalKey`。两平台均要求不可重入、不可越过回调 ABI unwind；不得在操作中异步取消、从信号处理器调用或在 key 存活时卸载实现代码。正常退出通知不是异常中断安全保证。
 
 ## 8. `allocx-cache`：线程本地策略
 
-### 8.1 现有 `Cache` 与 `ThreadCache`
+### 8.1 迁移、存储与登记
 
-已有 `Cache<A, C, B>` 是使用 `Cell` 的单线程固定容量 cache，保持原 class mapping、`Trim` 和 `Inspect` 语义；它不因 M4 而自动成为 `Sync`。
+普通 `Cache<A,C,B>` 不变。`ThreadCache<A,C,S>` 与 `ThreadCacheStorage<A,C,S>` 删除旧的远端槽参数；`remote-free` feature、队列、producer 计数和 owner 引用已删除，**不是兼容空开关**。旧调用先删 feature 和第四个泛型，再提供独占租约并在 worker 中显式登记。下面的 `A` 与 `UPSTREAM` 由宿主提供：
 
-新 `ThreadCache<A, C, S, R>` 使用 `&'static A`，其中 `A: Allocate + Release + Sync`；`C` 是 class 数，`S` 是每个 owner 每 class 的本地 slot 上限，`R` 是该 owner 的 remote slot 上限。容量为固定编译期常量或显式初始化配置，不在运行路径增长。`ThreadCache` 默认只提供 owner-independent thread-local 策略；`remote-free` 必须单独启用。
+```rust
+static STORAGE: ThreadCacheStorage<A, 2, 16> = ThreadCacheStorage::new();
+static OWNERS: OwnerRegistry<A, 2, 16, 64> = OwnerRegistry::new();
+let budget = CacheBudget {
+    block_bytes: 64 * 1024,
+    class_bytes: [48 * 1024, 32 * 1024],
+    high_bytes: 56 * 1024,
+    low_bytes: 32 * 1024,
+};
+let cache = STORAGE.try_init_in(&UPSTREAM, classes, &OWNERS, Some(budget),
+                                CachePolicy::default())?;
+// 下列操作在同一个 worker 的 TLS / FLS context 内执行。
+let registration = cache.try_register_current_thread()?;
+run_worker(cache);
+if registration.created { cache.retire_current_thread()?; }
+```
 
-`ThreadCache` 必须通过固定 storage 初始化，避免把 `&'static self` 与普通运行期构造混为一谈。概念 API 为 `const ThreadCacheStorage::new() -> ThreadCacheStorage`，以及 `storage.try_init_in(&'static self, &'static A, classes) -> Result<&'static ThreadCache, InitError>`。调用者将 storage 放在 `static` 或其他确实满足 `'static` 的静态存储中；初始化采用 `EMPTY -> INITIALIZING -> READY` 的原子 once 状态。只有一个线程写入实例，失败时清理已构造字段并回到可重试状态或固定失败状态；其他线程不能观察部分初始化值。整个过程不用 `Box` / `leak` / global allocator，classes 在 `READY` 后不可变。
+登记号只是诊断值，不能用来接管或退休其他 context。长期 worker 每次任务结束可保留登记并主动 flush，退出时显式退休。上例要求期间不自行换代；嵌套调用不能用旧的 `created` 推断当前登记仍是原代。
 
-线程本地 API 可限制为 `&'static ThreadCache`，以保证 `LocalKey`、owner descriptor 和 destructor callback 活得比 TLS context 槽长。若未来提供非静态 handle，必须另行证明 shutdown 在所有相关 TLS context 退出、所有 client block release 后才能完成。
+- `A: Release + Sync + 'static`。类表按 `(size,align)` 严格递增；初始化检查规范化布局、总几何上界、登记数、预算和非零批次。先争取 storage 的初始化权，后一次性租用注册表；争用不等待。租用失败使 storage 恢复空；成功后控制器及槽固定，发布 storage 的 Release 与读取方 Acquire 配对。
+- `N` 是调用方预置的登记数，只出现在 `OwnerRegistry<A,C,S,N>` 与构造阶段。元数据的确切字节数是两个显式 storage 类型的 `size_of` 之和，另有上游和平台资源；不是 `N` 份从 A 动态申请的外壳。一个注册表不能绑定多个实例。
+- 当前 context 已登记时重复登记返回原 tag；尚未登记的普通操作不隐式注册。满表、代次耗尽、重入、原生 key 失败均可显式区分。无法进入时分配和释放走原上游规则，不把缓存不足映射成客户的 `QuotaExceeded`。重复退休返回 `AlreadyDetached`；无法确认解绑的槽禁止复用。
 
-### 8.2 Class 与内部 header
+### 8.2 原请求决定归还域
 
-class 表按 RFC 0000 的 size/alignment 规则校验并固定。`ThreadCache` 仅缓存命中 class 的请求；其他 request 精确透传给 `A`，不带 hidden header。
+class 选择第一个同时覆盖 size 和 align 的不可变项。未命中原样透传；命中时即使旁路，也使用 `ThreadCacheClass::storage_request()`。前缀是整数头大小按 payload alignment 向上取整；上游对齐为两者最大值。头记录 class、状态、tag 与诊断签名。只从原始请求重算相同 class，沿原指针减去已检查前缀，不从整数还原指针，不按地址范围猜 owner。签名不替代 C5 的有效块与精确 request 前提。
 
-为命中 class 的块使用固定 header layout。即使 TLS 初始化暂时不可用，class request 仍会沿用同一规范化 upstream layout；这样释放端无需额外分配或猜测该块是否来自 cache fallback。`remote-free` 打开时 header 保存 owner descriptor；未打开时 owner 字段为空。未匹配 class 的请求不带 header，按原始 request 透传。
+取得登记的分配写入非零 tag，未登记分配写 0。只有当前成功独占的登记与非零 tag 相等时才尝试缓存。其余（包括不同 fiber、旧代、同一线程重新登记、无可用 key、预算拒绝）都直接用原 `A` 和精确归一化请求归还；绝不通过 tag 解引用另一张表。客户块不引用登记槽，退休不回收客户活块。缓存入槽改为缓存态，命中重新发放时写当前代。损坏的活块头只隔离不猜测释放；检测到损坏的缓存头则一并隔离登记并保留账。`try_resize` 沿用 Core 在本 wrapper 边界建立新块、复制指定区间、成功后恰好一次归还旧块的路径。
 
-- header 至少包含 owner descriptor pointer（可空）、class index 和状态校验字段。Header 只用于 ThreadCache 命中 class 的路径，不覆盖未匹配 class 的精确透传路径。
-- 对 class payload layout 计算 `prefix = align_up(size_of::<Header>(), class_alignment)`，`upstream_alignment = max(class_alignment, align_of::<Header>())`，`upstream_size = prefix + class_payload_size`。所有加法与对齐使用 checked arithmetic。
-- upstream 返回 `base` 后，在 `base` 写 header，客户指针是 `base + prefix`。release 从原始客户 request 经固定 class 表重建同一 prefix 和 base，再按该 class upstream request 释放或缓存。
-- class 表覆盖的请求使用原始 request 选择唯一 class；不同 class 的同一个 address 不会改变 owner reconstruction。`ThreadCache` 继承 `Release::try_resize` 的默认 helper，由自身分配新 header owner、复制 ranges，并按旧 header 释放旧 block；它不提供专用快速 override 或 `InPlaceResize`，因为 header 重定位与原地调整的安全性尚未建立。
-- Header 不改变 payload 的初始化状态；再次分配时元素仍是未初始化字节，typed owner 负责构造对象。
+### 8.3 硬账、信用与批次
 
-启用 `remote-free` 时，如果 TLS 初始化、owner descriptor 初始化或 owner reference 获取不可用，class block 仍用相同 header layout 分配，但 owner pointer 为空；该 block 不进入 remote queue，释放直接交还 `A`。未启用 `remote-free` 时 owner pointer 恒为空，普通本地 cache 行为不变。这样 fallback 不需要在 release 时猜测 block 是否带 header。启用 class header 会增加 upstream size/alignment，因而可能比直接使用 payload layout 更早遇到 `Exhausted` 或 `UnsupportedLayout`；这属于 ThreadCache 的明确存储开销，不能归因成 TLS 初始化失败的错误改写。
+令 `s[i]` 为 class 的完整上游请求字节数（含头和 padding），S 为每槽每类可持的块加空票数。经 checked 算术验证 `N × S × Σs[i]` 可表示。`None` 不启用字节账，几何上界依然有效。`Some(CacheBudget)` 另有每实例 B 与各类 L[i]；总额最高位与压力标志共用，故 `B ≤ usize::MAX >> 1`。B=0 要求两水位为 0，仍能正常服务客户但不留块。其他配置要求 `low < high ≤ B`。L[i] 允许小于单块或独立大于 B。
 
-### 8.3 缓存行为
+每一份双重额度只属于下列一种职责：空票、预取在途、缓存块、摘出待交付或待归还、托管待清、隔离持有。以 Q[i] 计其和；G 为全局收费，K[i] 为类账。逻辑时点上：
 
-每个 TLS context 的状态有 `C` 个本地固定 slot 列表。`Allocate` 在本地 class slot 命中时取出一个 base；启用 remote-free 且成功取得 owner reference 时才在 header 写入当前 owner descriptor，然后返回用户 payload pointer。cache miss 在退出 TLS closure 后调用 `A`；不得在持有 TLS 的可变借用时调用 `A`，避免重入和借用耦合。
+```text
+0 ≤ Q[i] ≤ K[i] ≤ L[i]
+ΣQ[i] ≤ G ≤ B
+实际保留的完整请求字节 ≤ G
+```
 
-未启用 `remote-free` 时，当前 TLS context 的 `Release` 若本地槽有空间，将逻辑释放的 base 放入本地槽；满槽或无 TLS state 时退出 TLS closure 后直接 release 到 `A`。跨 TLS context 释放归释放 context，可进入释放 context 的 cache 或直达 `A`，不保存原分配 context owner。启用 `remote-free` 时，release 只查询已初始化的 TLS state：若非空 owner pointer 与当前 TLS owner 相同，走该 owner 的本地槽；否则尝试 owner remote queue，包括释放线程没有 TLS state 的情况。owner pointer 为空、owner 已关闭、队列满或有限 CAS 扫描失败时直接 release 到 `A`。进入本地槽前先清除 header 中的 owner pointer 并归还该 block reference；本地 TLS state reference 保证这些 slot 在退出 flush 前有效。`Release` 不初始化 key/state。
+1. 先用强 CAS 向 K[i] 申请批次字节，再用一次成功的全局 CAS 同时提交 G 与压力位；后者是准入线性化点。仅有 class 的预留不授予保留权。两级准入各最多尝试 8 次；失败撤销未配对的 class 账。批次申请失败再试一块，不足则直还。计数、退账和 A 自身没有等待时间上界。
+2. 命中交付后可将票留成本地空票或退账。实际归还时直到 A 的 `release` 返回才退账，先 G 后 K[i]，因此另一方只可能保守地少用容量。退账 CAS 不因竞争丢失；算术失配关闭新准入，绝不以饱和减掩盖欠账。收费不包括客户活块、固定注册存储、上游碎片、OS key 或 RSS，也不是全程峰值限制。
+3. 默认 `credit_batch=1`、`refill=0`、`flush_batch=8`。批次信用只在本类内使用；未用的空票照样占预算。自动补货始终先满足客户，额外每块先取票再申请上游；失败留下成功前缀并退未用票，展开时守卫也归还尚未交给客户的主块。`prefill_current_thread(index,limit)` 可显式预取；不争用已预留的本地空票。
 
-每个 TLS context 的 block 保留上限（不含仍由客户持有的 live blocks）为本地 slot 的 class upstream size 之和；若 `S` 是每 class slot 上限，则其上界为 `S * Σ(class_upstream_size)`。启用 `remote-free` 时最多另有 `R` 个排队 block，排队字节上界为 `R * max(class_upstream_size)`；queue record、TLS state 与 owner descriptor 的 metadata bytes 另行计入总资源预算。所有乘加均须 checked，初始化时容量不合法则失败。总保留量随实际创建的 TLS contexts 增长。`ThreadCache` 不实现 Core `Trim`；`flush_current_thread` 只能 drain 当前 TLS context 的 remote queue（`remote-free` 启用时）并 flush 当前 context 本地 slots，不能枚举其他 contexts。Windows FLS backend 下该操作的范围是当前 fiber context，不是当前 native thread 的所有 fibers。
+### 8.4 协作回收
 
-## 9. `remote-free`：owner-directed lock-free `MPSC`
+G 到达 high 时设置压力，至不高于 low 才取消。期间拒绝新票；全局余额不足一块、但 G 未到 high 时，拒收本身不触发全员回收。压力和 `request_reclaim()` 的人工代次独立，后者在无预算时也可用，不会因降到 low 而丢失；代次饱和后保持保守维护。入口自动检查；`poll_current_thread(WorkBudget { classes, blocks })` 提供主动安全点。每步轮转检查限定数量的类、优先退空票，再归还限定块数；零预算不做释放。`try_flush_current_thread` 全部清完但保留登记，`flush_current_thread` 的 0 不证明成功。无全局 `Trim`。
 
-### 9.1 语义与 queue 结构
+没有轮询的 idle context 可以长期高于 low；此时只能靠宿主在 idle 前 flush、退休或明确交接。协作信号没有公平性、时限或饥饿自愈保证。上游若为分片 wrapper，应把它整体视为 A，归还仍以 A 自己的可信 owner 信息路由，而非以回收者 CPU、lane 或 tag 路由。
 
-启用 `remote-free` 后，class block 在分配时记录 owner descriptor。若 release 在 owner 所属 TLS context 发生，按本地策略缓存或返还 `A`；若 release 在其他 context 发生，则该 context 尝试把 base 与 class index 发布到 owner 的 remote slots。owner TLS context 是唯一 consumer，在后续 allocation、`flush_current_thread` 与 TLS-context cleanup 时 drain。
+## 9. 登记代次、显式退休与托管交接
 
-Queue 是固定 `R` 槽的多 producer、单 consumer 无序邮箱。释放顺序不承诺 `FIFO`；各 block 的释放互相独立。每个槽包含一个 `AtomicUsize` 状态和固定的 `RemoteRecord` storage。状态为 `Empty`、`Writing`、`Ready`、`Reading`。
+### 9.1 唯一访问资格
 
-Producer 对不超过 `R` 个槽各做一次 `Empty -> Writing` 的 `compare_exchange`。成功后写入 record，再以 `Release` store 将状态改为 `Ready`；该 store 是入队线性化点。所有槽都不可用或 CAS 竞争失败时，此次 enqueue 失败并走上游 `Release`。Producer 不等待槽位，不分配，不获取 `Mutex` / `SpinLock`。单次入队尝试最多扫描 `R` 个槽，因而队列尝试有固定工作上界；队列尝试失败后的上游 `A.release` 可能阻塞，所以本设计不声称整个 Core `Release` 操作是 lock-free 或 wait-free。
+每槽控制字将 tag 与 4 位 phase 打包。首代 tag 为下标加一；换代加 N，超出 `usize::MAX >> 4` 时永久 `Exhausted`。每次争取资格须原子比较同一代和同一 phase（AcqRel CAS），拥有者完成最后一次表访问后才 Release 发布后继。表中的 `Cell` 从不因静态地址而允许并发访问。
 
-唯一 consumer 以 `Acquire` CAS 将 `Ready -> Reading`，复制 `RemoteRecord`，再处理该 block，最后以 `Release` store `Empty`。被缓存的 block 先转为本地 owner slot；超出本地容量的 block 直接交还 `A`。Consumer 一旦把 record 复制到自己的局部状态，就可释放 queue slot；不得在 slot 清空前重复处理 record。若转入本地 cache，先清除 block header 的 owner pointer，再存入本地 slot并归还该 block reference；owner TLS reference 保证 slot 存活到退出 flush。
+```text
+Free(g) → Binding → Active ⇄ Busy
+                    Active → Closing → Draining → Free(g+N)
+                                     ↘ Ready ⇄ Claimed → Free(g+N)
+不确定的绑定或损坏的缓存表 → Quarantined
+不能继续换代 → Exhausted
+```
 
-槽状态的唯一合法转移为：
+只有显式登记调用者争取 Free。原生安装失败时，只有确定从未发布才撤回；无法证明就隔离。正常操作须持 Busy，守卫仅借出受本次调用限制的私有表视图，重入拒绝或旁路。普通退休和原生通知争用同一个 `Active → Closing`。显式路径先撤销原生绑定，无法确认则永久隔离；回调路径只接受 OS 对该绑定的唯一最终通知，不对当前 fiber 做显式脱绑。任何一方都不能抢走 Busy。正常退出和显式退休同步经 Draining 退票并逐批释放，全部完成才换代。结束时清标记失败返回 `Detached`，不重新安装旧绑定。
 
-| 转移 | 执行者 | 含义 |
-| --- | --- | --- |
-| `Empty -> Writing` | 任意 producer | 独占该槽并开始写 record |
-| `Writing -> Ready` | 同一 producer | 发布完整 record，入队线性化 |
-| `Ready -> Reading` | 唯一 owner consumer | 取得该 record |
-| `Reading -> Empty` | 唯一 owner consumer | record 已复制并处理，不再占队列容量 |
+静态地址和读取“当前 tag”都不能证明迟到通知属于该代。复用还要求原生绑定已撤销、此前通知不可能再执行、原持有人不再接触旧表。原生最终通知或同一 context 的成功显式解绑提供这一前提。回调丢失、强制终止或中途消失可能搁置槽、块和额度；不能以超时、thread ID、join 或心跳证明静止，不强改状态，不跨线程扫描活跃表。此机制不提供异步取消安全。
 
-该算法不以指针作 queue head，不将节点 detach 后立即复用，因此没有 Treiber-list ABA 窗口。队列槽存储在 owner descriptor 的固定布局中；所有 class 共用同一 `RemoteRecord`，最小 client block 不需要容纳 intrusive link。每个合法槽状态只由表中所列 TLS contexts 写入。
+### 9.2 有限托管
 
-### 9.2 Owner descriptor 生命周期与 close
+托管同时要求 `managed-retire` feature 和实例 `CachePolicy { managed: true, ..Default::default() }`，只接收 `handoff_current_thread()` 明确脱绑后发布的 Ready。未提供可构造的死亡凭证，未启动后台线程。普通退出仍同步清理。
 
-Owner descriptor 由 `A` 通过固定 `Layout` 分配，包含本地 slots、remote slots、关闭 gate、producer 数和引用计数。其地址在所有引用归零前保持稳定，不放入可重用的 owner registry。
-
-引用计数至少包含：
-
-- owner 当前 TLS handle 的一个引用；
-- 每个已交给客户且带该 owner 的活 block 一个引用；
-- 每个已发布但尚未 drain 的 remote record 所保留的原 block 引用。
-
-分配时先成功获取 owner reference，再把 owner pointer 写入 block header 并向客户返回。reference 计数溢出时不得返回带 owner 的 block。若已有本地 cached block，可将其作为 owner-null block 直接交给客户；cache miss 可用 owner-null header 从 `A` 申请。该路径不进入本地 cache，之后 release 直达 `A`，不额外返回 `MetadataExhausted`。release 在直接上游释放完成后才归还其 block reference；remote enqueue 成功后，该 reference 转由 queue record 持有，直到 owner drain 并完成 cache/store 或上游 release。
-
-关闭 gate 使用一个 `AtomicUsize`：高位是 `CLOSED`，低位记录已进入 queue publication 的 producer。Producer 在读取/触碰 queue 前 CAS 增加低位计数；若 gate 已关闭或低位计数将饱和，就不访问 queue，直接 `A.release` 并归还 block reference。Producer 完成 `Ready` 发布或确定 fallback 后递减计数。
-
-TLS destructor 的顺序必须为：
-
-1. 以 `AcqRel` 原子操作设置 `CLOSED`，禁止新 producer 进入。
-2. 等待已进入的 producer 数归零。这个退出同步可能受被暂停 producer 影响，不承诺硬实时；等待期间 descriptor 由 owner reference 和活 block references 保活。
-3. 作为唯一 consumer drain 所有 `Ready` 槽。所有已进入 producer 都已结束，因此不存在 `Writing` 槽。
-4. 将本地 cache slots 全部按精确 class storage request release 给 `A`；TLS context 退出不保留 cache block。
-5. 清空 native TLS 槽，释放 TLS handle 状态，然后释放 owner reference。
-
-若仍有客户持有的块，owner descriptor 保持为 `CLOSED` 并留在 `A` 中。之后的释放读取该 descriptor、发现 `CLOSED`，直接释放到同一 `A` 并归还 block reference。最后一个 reference 归零的线程负责恰好一次释放 owner descriptor。因为每个可能访问 descriptor 的活 block 先持有一个 reference，descriptor 不会在迟到释放仍可能读取时被释放。
-
-线程异常退出但平台没有运行 TLS destructor 时，可能永久保留 owner state 与 cache blocks；descriptor 不会被回收或复用，remote queue 满后释放仍可走上游 fallback。此情形可能泄漏资源，但不得造成 use-after-free、丢失 block 或重复 release。
-
-### 9.3 Memory ordering 与安全边界
-
-- `Empty -> Writing` CAS 使用 `Acquire` / `AcqRel`；Producer 写完 `RemoteRecord` 后对 `Ready` 使用 `Release`。
-- Consumer 以 `Acquire` 观察 `Ready`，再读取 record；`Reading -> Empty` 使用 `Release`。
-- close gate 的 producer admission / `CLOSED` 发布使用 `AcqRel`；owner 只有在 closed 且 producer count 为零后执行终态 drain。
-- reference acquire 使用不会回绕的 CAS；release 使用 `AcqRel fetch_sub`。只有返回旧值为 `1` 的线程可以释放 descriptor。
-- 客户 release 的 Core precondition 仍要求 exact owner request。header reconstruction 属于 wrapper 内部 unsafe 实现边界；每个 class 的前缀、size、alignment 与状态均须由单一 helper 计算。
-- queue full、竞争失去、owner `CLOSED`、metadata 不可用都只能转到相同上游 `A` 的精确 release；不得返回 Core error、丢弃 record、把 block 放到另一分配域或从地址范围猜 owner。
-
-`remote-free` feature 仅在 TLS destructor 与经审核的 lock-free pointer-width `AtomicUsize` target matrix 同时成立时导出。`target_has_atomic` 的可用性不是唯一证明；每个 target 还须确认 `AtomicUsize` CAS 不由隐藏锁或分配调用实现。无此能力时基础 thread-local `Cache` 仍可用。
-
-此处的 lock-free 范围仅指槽状态与 producer admission 所用的原子操作；队列满、owner closing 或 metadata fallback 会调用 `A.release`，其进展保证继承自 `A`。Owner close 等待已准入 producer 归零，也可能因被暂停的 producer 延迟；这不提供析构延迟上界或硬实时保证。
+- `reap_retired(ReapBudget { slots, classes, blocks })` 轮转检查至多 min(slots,N) 个控制字，每项至多一次强 CAS，报告本次检查、忙、待证、隔离、耗尽并最多返回一份独占 `work`。任一预算为零则不尝试。扫描不等待持有人、不读取活跃表、不申请内存、不调用 A。
+- `work.finish()` 在宿主允许调用上游的维护点执行，按 class / block 预算退还，可能因 A 阻塞。部分完成持久化游标并重新发布 Ready，清空才换代。丢弃未处理工作票只重新发布 Ready；遗忘票会搁置 Claimed 和全部剩余额度，绝不另发一票。结果的 `complete`、块数、实还字节与空票退款分别记录。
+- 非托管或槽已全部占用时仍不影响未登记的同域旁路。要重新引入远端归还协议，需作为独立组件重新证明其准入、生命周期和退出边界，不能恢复到本状态机中。
 
 ## 10. `allocx-stats`：统计与 `Inspect`
 
@@ -411,13 +406,13 @@ TLS destructor 的顺序必须为：
 
 `Inspect` 使用调用方提供的固定节点和 counter buffer；输出截断通过 `InspectReport` 表示，不扩容、不分配。各 wrapper 节点代表其观察边界，不同层 counters 不要求全树在同一时刻原子一致。每个扩展 counter 独立饱和并在 `InspectCounter` 上报告饱和；`MemoryStats.counters_saturated` 同时反映本节点已输出的所有 Core 与扩展计数的饱和状态。
 
-现有 `Cache` 使用稳定 crate-qualified 名称：按 class index 输出 `allocx-cache::cached_blocks`，并输出全局 `allocx-cache::hits` 与 `allocx-cache::misses`。`ThreadCache` 增加 `allocx-cache::remote_enqueued`、`allocx-cache::remote_drained`、`allocx-cache::remote_fallback`、`allocx-cache::tls_fallback` 和 `allocx-cache::owner_close_waits`；按 class 输出的 counters 使用同一名称与 class `instance_index`。`ThreadCache` 的 `Inspect` 不枚举 TLS contexts，而由固定共享计数记录跨 context 汇总值；这些 counters 可分别精确或饱和，但来自不同原子采样点时不构成事务快照。每个 counter 饱和后保持 `usize::MAX` 并设置对应饱和标记。统计写入不能使 `Release` 失败。
+普通 `Cache` 与 `ThreadCache` 均以 class index 输出 `allocx-cache::cached_blocks`，并保留全局 `hits` 与 `misses`。后者额外输出 `tls_fallback`、`foreign_returns`、`refilled`、隔离、代次耗尽及交接等指标；有预算时还输出 `charged_bytes` 与 `credit_bytes`。事件计数饱和不参与准入计算。`snapshot()` 另外提供各类收费与拒收、压力与 epoch、退还中等字段。
 
-`ThreadCache` 不在没有可证明一致性的情况下伪报 exact live bytes。它可以报告 local cached/queued retained bytes；若多字段来自不同原子采样点，文档须说明它们各自精确、但组合快照非事务一致。Core `MemoryStats` 的 unavailable field 用 `None`。
+`retained_bytes` 单字记录已接收的实际缓存块（含已摘出、尚未完成上游归还的块）；不含空票、客户活块和注册表。`charged_bytes` 为预算保留的总额，不是 RSS 或精确的常驻内存。无预算时该项为 `None`。多字段独立采样，跨字段等式只能在静止点核验。
 
 ### 10.3 包装顺序与校验
 
-`Stats<ThreadCache<A>>` 记录客户穿过 cache 的逻辑 request；`ThreadCache<Stats<A>>` 记录 cache miss、TLS/owner 元数据和 flush 穿过 Stats 的上游请求。二者均有意义，但统计不可互换。Stats 的 `Inspect` 子树应保留本地节点和 inner 子树；wrapper 不复制 inner counters 后再求和。
+`Stats<&ThreadCache<…>>` 记录客户逻辑请求；`ThreadCache<AtomicStats<A, N>, …>` 记录实际穿过内层的未命中、额外补货及归还。普通 `Stats` 非 Sync，不能裸放在共享 cache 内层。统计包装器保留各自的 `Inspect` 子树，不跨层累加。
 
 M4 不修改 Core `Inspect` schema，也不增加统一全局事件总线。应用若需事件导出，应把固定大小 `Inspect` snapshot 复制到调用方拥有的缓冲区，再由应用处理。
 
@@ -534,7 +529,7 @@ NUMA source 不做隐式自动 node selection、热迁移、负载采样、threa
 
 ### 13.1 Unsafe 边界
 
-新增 unsafe 仅限于：`RawMutex` 的 tagged-pointer LIFO waiter 压入/摘除、`FifoRawMutex` intrusive queue 的 pinned 指针链接、head/tail 更新与直接 handoff、固定栈 waiter 的发布/摘链与 OS event 地址转换、`unlock` 配对、VM address/extent FFI、`ThreadCache` header 指针回退、TLS raw pointer 与退出 callback、`ThreadCache` owner reference/remote slot 状态机，以及必要的 `Send` / `Sync` 实现。每个 unsafe 边界都须具备局部 SAFETY 说明和 RFC 0001 的 Core invariant 对照。锁审查须分别证明 tagged-pointer provenance 与 FIFO gate/head/tail 线性化顺序，并证明节点在摘链和 wake 最后访问前不会移动、销毁或异步取消。
+新增 unsafe 仅限于：`RawMutex` 的 tagged-pointer LIFO waiter 压入/摘除、`FifoRawMutex` intrusive queue 的 pinned 指针链接、head/tail 更新与直接 handoff、固定栈 waiter 的发布/摘链与 OS event 地址转换、`unlock` 配对、VM address/extent FFI、`ThreadCache` header 指针回退、TLS raw pointer 与退出 callback、`ThreadCache` 静态槽发布与代次互斥，以及必要的 `Send` / `Sync` 实现。每个 unsafe 边界都须具备局部 SAFETY 说明和 RFC 0001 的 Core invariant 对照。锁审查须分别证明 tagged-pointer provenance 与 FIFO gate/head/tail 线性化顺序，并证明节点在摘链和 wake 最后访问前不会移动、销毁或异步取消。
 
 `ThreadCache` header 所有字段只能从 `ThreadCache` 对应 class 的上游块推导。release 必须先由原始 request 选择 class，再读取 header；不得通过搜索地址区间恢复 owner。header 或 slot 状态损坏时隔离该块，不得用 unchecked pointer 继续释放或把不确定 owner 交给 `A`。
 
@@ -542,7 +537,7 @@ NUMA source 不做隐式自动 node selection、热迁移、负载采样、threa
 
 - `Mutex<A>`、`FairMutex<A>`、`AllocMutex<A>`、`FairAllocMutex<A>`：`A: Send` 时可 `Send + Sync`；不得要求 `A: Sync`。
 - `MutexGuard<A>`：不实现 `Send`；只有 `A: Sync` 时才实现 `Sync`；其借用 lifetime 不超过 `Mutex`。
-- `ThreadCache`：只有在上游 `A: Sync`、TLS key descriptor 和 owner state 共享语义已审计后才实现 `Sync`。
+- `ThreadCache` 要求 `A: Release + Sync + 'static`。静态槽仅经带代次的唯一控制权访问内部 `Cell`；原始块不含待析构的客户值。`RetiredWork` 可交给维护线程但不允许复制。
 - `LocalKey<T, A>`：`T: Send + 'static`；只有平台 key 可安全并发读写不同 TLS context 槽位、descriptor 生命周期静态且 callback 状态受保护时才实现 `Sync`。`T` 不要求 `Sync`，因为同一 context 的访问由 `in_use` 状态串行化。
 - `VmSource` 和普通 `VmReservation` 默认 `!Sync`；如后续实现共享访问，须同步 page state 与 mapping lifetime。
 - Numa policy 的纯配置 DTO 可 Send/Sync；不据此推导底层 source 可并发访问。
@@ -551,9 +546,9 @@ NUMA source 不做隐式自动 node selection、热迁移、负载采样、threa
 
 ### 13.3 资源上界和失败原子性
 
-TLS key 数量、每线程 class slots、每 owner remote slots、owner state bytes、VM reservation、page metadata、NUMA node mask 均有显式容量。metadata 不可用时在返回 pointer 之前选择可证明的 direct path 或返回固定分配错误；release 和 TLS destructor 不得因容量问题丢失块。
+TLS key 数量、每登记 class slots、固定注册表、可选实例保留总额、VM reservation、page metadata、NUMA node mask 均有显式容量。metadata 不可用时在返回 pointer 之前选择可证明的 direct path 或返回固定分配错误；release 和 TLS destructor 不得因容量问题丢失块。
 
-线程数变化会改变 `ThreadCache` 保留上界。owner state 对仍活的 client blocks 保持引用，即使 owner 已退出；这些 block 未释放时，相应 metadata 无法回收。OS 线程被不运行 destructor 的方式终止时可泄漏缓存状态。文档须把该资源成本公开。
+N、S 和不可变 class 给出几何上界。额外预算限制完整保留请求，并计未用信用和退还中额度。异常终止可能搁置登记与收费；用户活块不妨碍正常换代，迟到归还不读取旧表。
 
 ### 13.4 重入与锁顺序
 
@@ -596,11 +591,11 @@ Allocator 上游不得回调同一 `ThreadCache` 或分配器锁。TLS initializ
 
 ### 14.3 TLS 与 ThreadCache 验证
 
-覆盖 key 初始化并发、key 数量耗尽、`pthread_setspecific` / `FlsSetValue` 失败、TLS context 隔离、递归访问、closure 引用不能逃逸、Linux pthread state 随 native thread、Windows FLS state 随 fiber（包括受同步保护的 fiber 迁移）、状态分配失败回退、`Release` 不初始化 TLS、class 重建一致、cache 满 direct release、精确退出 drain 和不运行 destructor 的资源泄漏边界。
+验证 key 初始化并发与原生写失败、退出标记安装失败、递归、普通 key 的借用隔离、静态登记故障、退出清理与重复退休。Linux/Android 检验 pthread 回调，Windows 检验父子 fiber 绑定同一 key、迁移和删除后父绑定不变。
 
-Remote-free 额外覆盖多个 producer 同时发布、每个 record 不丢不重、slot 状态转换、queue full fallback、CAS 竞争失败 fallback、连续 drain、owner close 与 producer admission 竞态、close 后迟到 release、owner state 引用恰好归零、TLS destructor callback 不 unwind、header alignment/prefix/owner reconstruction、所有 class 包括最小类，以及 pointer-width `AtomicUsize` target gate。
+缓存跟踪基址、精确请求和归还次数；覆盖预算为零、不整倍数、S 为零、静态表满、先 class 后实例的暂停、返还上游前不退账、空票、补货部分失败和展开、换代、resize、损坏隔离与托管工作票的领取、丢弃及忘记。
 
-并发模型验证必须显式枚举 close、Ready 发布、consumer claim、owner ref decrement 与迟到 release 的交错。多 producer stress 不能替代内存序与 owner lifetime 的论证。Miri 用于可覆盖的 raw-pointer/slot 状态测试；OS destructor 和 wait/wake 必须在真实目标集成测试。
+Loom 复用双账与带代次控制原语，覆盖并发预留、压力发布与解除、Busy 不得接管、交接与退出互斥、两个回收者和过时代次。Miri 严格来源检查前缀、表与守卫；均不能替代真实平台析构验证。
 
 ### 14.4 VM / NUMA 验证
 
@@ -613,8 +608,8 @@ NUMA 测试验证 node mask、Default acquisition/report、Strict failure、Best
 | 范围 | 必须记录 |
 | --- | --- |
 | `RawMutex` / `FifoRawMutex` / `Mutex` | LIFO 与 FIFO 原始锁在无竞争/不同竞争度下的吞吐、CPU 时间、p50/p99/p99.9/max acquire 延迟、wait/wake 调用数、active-call demand 与实际 waiter 队列深度；FIFO handoff 按队首、队尾和 late arrival 分开报告；历史数据见 [原始基线](../benchmarks/raw-mutex-baseline.md)，另见[终止策略回归复测](../benchmarks/raw-mutex-fatal-policy.md) |
-| `ThreadCache` | `TLS` lookup、cache hit/miss、上游请求数、每线程 retained bytes、线程数量变化 |
-| `Remote-free` | producer 数变化下 enqueue/drain/fallback、p50/p99 release latency、队列容量与 fallback 比例 |
+| `ThreadCache` | TLS lookup、hit/miss、上游调用、实存与收费、闲置保留、epoch、同步与托管退出 |
+| 跨 context 归还 | 生产/消费比例、p50/p99、上游压力，见[预算与退休实测](../benchmarks/thread-cache-retirement.md) |
 | `VM` | reserve/commit/decommit 延迟、地址保留量、commit 和 decommit 部分失败 |
 | `NUMA` | 节点 placement、first-touch 与 remote access 吞吐，记录 CPU affinity 与系统配置；当前 Linux x86_64 单节点结果见 [`numa-baseline.md`](../benchmarks/numa-baseline.md)，无 remote-node 数据 |
 | `Stats` | 无统计与 `Stats` wrapper 的请求成本、inspect buffer 大小和截断成本；当前本机结果见 [`stats-baseline.md`](../benchmarks/stats-baseline.md) |
@@ -628,8 +623,8 @@ NUMA 测试验证 node mask、Default acquisition/report、Strict failure、Best
 1. [x] `allocx-lock`：冻结 target raw-lock contract 与共享 ABI backend；`RawMutex` 保持 LIFO，另提供 FIFO `FifoRawMutex`；完成 wait/wake 交错模型验证和 `no-alloc` link 检查。
 2. [x] `allocx-sync` `Mutex` 与 FIFO `FairMutex`：实现 RAII guard、`A: Send` auto-trait 边界；0.3 由专用分配器锁转发 Core 能力。
 3. [x] `allocx-tls`：实现静态 `LocalKey`、fallible initialization、reentrancy sentinel 和目标 destructor integration。
-4. [x] `ThreadCache` 基础策略：static storage 初始化、class header、固定本地 slots、失败直达上游、退出 flush。
-5. [x] `remote-free`：实现固定状态槽 `MPSC`、owner references、close/drain/fallback；完成独立 unsafe review 与并发状态机 review，记录见 [`remote-free-review.md`](../safety/remote-free-review.md)。
+4. [x] `ThreadCache` 注册表一次租用、精确类布局、同代复用、异代直还与同步退休。
+5. [x] 可选硬账、批量与协作回收、显式托管交接。旧队列审查仅见[历史记录](../safety/remote-free-review.md)，不适用于现实现。
 6. [x] `Stats` 接入：记录 `ThreadCache` counters、`Inspect` buffer 截断与饱和；不修改 Core schema。
 7. [x] `VM` source：caller-owned page metadata、reservation/commit/decommit、extent lease 和部分进展报告；Linux x86_64 运行及 no-alloc link 测试通过，Android aarch64 与 Windows x86_64 编译通过。
 8. [x] `NUMA`：明确支持的 VM policy backend、strict/best-effort 结果、可见降级、Linux x86_64 真实硬件测量及双节点 QEMU remote-read 验证；原生多节点硬件测量仍待补。
@@ -640,16 +635,16 @@ M4 进入可验收状态的条件：
 - [x] `Mutex`/guard 满足 `A: Send` 边界；所有 Core wrapper 在锁内完整转发，`Release` 阻塞完成、无 `WouldBlock`、无分配且不 unwind。
 - [ ] Linux/Android 和 Windows 的每个列入 target matrix 的 raw lock backend 通过真实 wait/wake 集成与 lost-wakeup 验证。
 - [ ] TLS key、per-thread state allocator、reentrancy、static key lifetime、失败恢复及 OS exit destructor 契约实现并通过真实平台集成。
-- [x] `ThreadCache` class 表和每线程 slots 固定有界；metadata failure 和 TLS failure 不改变客户 allocation 的上游错误语义；`Release` 不创建 TLS state。
-- [ ] `remote-free` feature 只在审计通过的 TLS destructor 与 lock-free pointer-width `AtomicUsize` targets 导出。
-- [x] remote queue 线性化点、memory ordering、无 ABA 证明、owner reference、close gate、迟到 `Release`、队列满 fallback 和线程退出 drain 完成独立审查；Android/Windows TLS destructor 集成仍待各平台 runner 验证。
-- [x] 每个 class header 从 exact request 可安全重建；队列和 metadata 耗尽时 block 仍恰好一次交回同域上游。
-- [x] `ThreadCache` 缓存总量、owner state、remote slots 有可计算上界；`Inspect`/`Stats` 的口径与 wrapper 顺序文档一致。
+- [x] `ThreadCache` class、登记与本地表固定有界，原生绑定不可用不改变客户主请求的上游错误，`Release` 不创建 TLS state。
+- [ ] 在各平台原生验证静态绑定退出、FLS 迁移、删除其他 fiber 的回调及父绑定保持。
+- [x] 双重预留与退款顺序、同代控制、忙槽隔离、旧标签与限量工作票通过模型和原生用例。
+- [x] 按精确请求恢复 class；注册表、预算或本地表满时不重复释放。
+- [x] 显式几何上界与可选字节上界独立，`Inspect` 与 `Stats` 分开描述实存、收费和客户活块。
 - [x] `Stats` 保持 fixed-size、no-allocation，类别失败与饱和语义符合 RFC 0000/Core；`ThreadCache` 未测准的字段报告 `None`。
 - [x] VM 只向 allocator 暴露可访问的 committed extent；release_extent 无 OS decommit；显式 reclaim 报告部分进展；活 lease 不会被 Drop/unmap 变成悬垂指针。Android/Windows 运行集成、各目标 no-alloc link 与独立 unsafe review 仍待完成。
 - [x] NUMA Strict/BestEffort 和 Default/Local/Preferred/Bind/Interleave 均有明确 backend support；降级可观察，不宣称 CPU affinity 或永久驻留。双节点 QEMU remote-read 已记录，原生多节点硬件测量仍未完成。
 - [ ] 所有 M4 crate 通过无 `std`/`no-alloc` link、依赖闭包审计、target support checks、unsafe review、并发模型测试及实测平台 integration。
-- [x] 发布的性能 baseline 包含竞争、保留量、remote fallback、VM reclaim、NUMA placement 和 Stats/Inspect 开销，且不把优化选项加入默认 feature。
+- [x] 发布的性能 baseline 包含竞争、保留量、跨 context 直还、VM reclaim、NUMA placement 和 Stats/Inspect 开销，且不把优化选项加入默认 feature。
 
 当前状态：设计草案。实现、测试、OS capability 审计与 unsafe review 完成前，不得将 M4 标记为 Implemented。
 
@@ -657,10 +652,10 @@ M4 进入可验收状态的条件：
 
 ### 16.1 取舍
 
-- 固定槽 queue 让每个 producer 有界完成，不使用动态节点与 ABA 标签；代价是有限队列容量、无 `FIFO` 顺序和竞争时更频繁上游 `Release`。
-- owner descriptor 在最后一个 block reference 释放前保留，避免 owner 线程退出后悬垂。长期存活或忘记释放的 block 会保留 descriptor 与其 metadata。
+- 直接归还不再等待远端 producer 或分配动态 owner descriptor，但跨线程迁移频繁时可能显著增加上游调用。
+- 固定注册表用预置空间和硬容量换取元数据上界。额度申请与共享统计有同步代价，批次信用可能滞留；默认单票、不预取。
 - TLS key 是进程期资源，避免跨线程枚举状态和删除 key race；代价是 OS key 稀缺，不支持短命大量 `LocalKey`。
-- `ThreadCache` 仅 flush 当前线程，避免维护一个需要全局锁和动态注册的线程列表；代价是活跃 idle thread 可继续保留块。
+- 只能在安全点协作清理或托管已经明确交接的登记，不能清空任意 idle thread。
 - `VM` extent release 不做 decommit，保持 Core `Release` 无失败语义；物理回收变为显式可能部分失败的维护操作。
 - `NUMA BestEffort` 必须报告降级，`Strict` 对策略安装失败返回错误；OS 接受策略不等于保证永久物理位置。
 
@@ -670,7 +665,7 @@ M4 进入可验收状态的条件：
 2. 已按 §5.4 决定不可恢复错误终止整个进程。新增目标必须另行审查终止原语、ABI 和宿主约束；不能只依据相同架构或模拟器结果开放。
 3. caller-owned `VmSource` page metadata 的具体压缩格式，以及部分 commit 留下的 `CommittedFree` 页如何体现在显式 reclaim report 和 `Inspect` 中，需在实现前固定。部分 commit 成功后保留已成功页为 `CommittedFree` 已由 §11.2 决定，不再是开放选项。
 4. OS overcommit 和 NUMA policy 的用户可见承诺须按目标文档校准；不支持严格 placement 的 target 不得以名称相近的 API 暗示支持。
-5. `MPSC` 的无序槽模型满足本 RFC 的 remote-free 需求；若未来 consumer 要求 `FIFO`，必须单独证明队列节点回收和 lock-free 性质，不能悄然替换状态机。
+5. 未来若引入受审计宿主凭证，必须证明实例、代次、绑定及回调的最终撤销、同步可见性和完整静止状态；仅有线程退出证据不足。
 
 ## 17. 参考
 

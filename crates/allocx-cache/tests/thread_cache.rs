@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use allocx_cache::{ThreadCache, ThreadCacheClass, ThreadCacheStorage};
+use allocx_cache::{OwnerRegistry, ThreadCache, ThreadCacheClass, ThreadCacheStorage};
 use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
     Release,
@@ -100,10 +100,12 @@ fn class(size: usize, align: usize) -> ThreadCacheClass {
 fn class_header_layout_is_reused_and_current_context_flushes() {
     static UPSTREAM: TrackingAllocator = TrackingAllocator::new();
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
+    static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let class = class(64, 64);
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class])
+        .try_init_in(&UPSTREAM, [class], &OWNERS, None, Default::default())
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
+    cache.try_register_current_thread().expect("register");
     let client = request(24, 16);
     let first = cache
         .try_allocate(client)
@@ -132,8 +134,9 @@ fn class_header_layout_is_reused_and_current_context_flushes() {
 fn unmatched_layouts_pass_through_without_creating_tls_state() {
     static UPSTREAM: TrackingAllocator = TrackingAllocator::new();
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
+    static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class(16, 8)])
+        .try_init_in(&UPSTREAM, [class(16, 8)], &OWNERS, None, Default::default())
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     let client = request(96, 32);
     let pointer = cache
@@ -151,9 +154,11 @@ fn unmatched_layouts_pass_through_without_creating_tls_state() {
 fn full_local_slots_return_extra_releases_upstream() {
     static UPSTREAM: TrackingAllocator = TrackingAllocator::new();
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
+    static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class(16, 8)])
+        .try_init_in(&UPSTREAM, [class(16, 8)], &OWNERS, None, Default::default())
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
+    cache.try_register_current_thread().expect("register");
     let client = request(8, 8);
     let first = cache
         .try_allocate(client)
@@ -179,19 +184,26 @@ fn full_local_slots_return_extra_releases_upstream() {
 }
 
 #[test]
-fn tls_state_failure_falls_back_to_headered_upstream_storage() {
+fn registration_does_not_consume_a_customer_allocation_failure() {
     static UPSTREAM: TrackingAllocator = TrackingAllocator::new();
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
+    static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     UPSTREAM.fail_next.store(true, Ordering::Relaxed);
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class(16, 8)])
+        .try_init_in(&UPSTREAM, [class(16, 8)], &OWNERS, None, Default::default())
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
+    cache.try_register_current_thread().expect("register");
     let client = request(8, 8);
-    let pointer = cache
-        .try_allocate(client)
-        .unwrap_or_else(|error| panic!("upstream fallback must allocate: {error}"));
+    assert_eq!(UPSTREAM.allocations.load(Ordering::Relaxed), 0);
+    assert!(cache.try_allocate(client).is_err());
+    cache.retire_current_thread().expect("retire");
+    let pointer = cache.try_allocate(client).expect("unregistered fallback");
+    assert_eq!(
+        UPSTREAM.last_size.load(Ordering::Relaxed),
+        class(16, 8).storage_request().layout().size()
+    );
     assert_eq!(UPSTREAM.allocations.load(Ordering::Relaxed), 2);
-    // SAFETY: TLS state initialization failed, so the class block remains owned by upstream.
+    // SAFETY: Binding has been explicitly detached, so the class block remains owned by upstream.
     unsafe { cache.release(pointer, client) };
     assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 1);
     assert_eq!(cache.cached_blocks_current_thread(), 0);
@@ -201,10 +213,12 @@ fn tls_state_failure_falls_back_to_headered_upstream_storage() {
 fn stats_preserve_thread_cache_counters_and_report_inspect_truncation() {
     static UPSTREAM: TrackingAllocator = TrackingAllocator::new();
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
+    static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let class = class(16, 8);
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class])
+        .try_init_in(&UPSTREAM, [class], &OWNERS, None, Default::default())
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
+    cache.try_register_current_thread().expect("register");
     let allocator = Stats::new(cache);
     let client = request(8, 8);
     let first = allocator
@@ -262,24 +276,12 @@ fn stats_preserve_thread_cache_counters_and_report_inspect_truncation() {
         find_counter("allocx-cache::tls_fallback").map(|counter| counter.value()),
         Some(0)
     );
-    #[cfg(feature = "remote-free")]
-    {
-        for name in [
-            "allocx-cache::remote_enqueued",
-            "allocx-cache::remote_drained",
-            "allocx-cache::remote_fallback",
-        ] {
-            let counter = find_counter(name);
-            assert_eq!(counter.map(|counter| counter.value()), Some(0));
-            assert_eq!(
-                counter.map(|counter| counter.instance_index()),
-                Some(Some(0))
-            );
-        }
-        assert_eq!(
-            find_counter("allocx-cache::owner_close_waits").map(|counter| counter.value()),
-            Some(0)
-        );
+    for name in [
+        "allocx-cache::foreign_returns",
+        "allocx-cache::handoffs",
+        "allocx-cache::quarantined_slots",
+    ] {
+        assert_eq!(find_counter(name).map(|counter| counter.value()), Some(0));
     }
     assert_eq!(
         output
@@ -300,14 +302,16 @@ fn stats_preserve_thread_cache_counters_and_report_inspect_truncation() {
 }
 
 #[test]
-fn thread_exit_flushes_every_cached_block_and_tls_state() {
+fn thread_exit_flushes_without_allocating_tls_state() {
     static UPSTREAM: TrackingAllocator = TrackingAllocator::new();
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
+    static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class(16, 8)])
+        .try_init_in(&UPSTREAM, [class(16, 8)], &OWNERS, None, Default::default())
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     let client = request(8, 8);
     let retained = thread::spawn(move || {
+        cache.try_register_current_thread().expect("worker");
         let pointer = cache
             .try_allocate(client)
             .unwrap_or_else(|error| panic!("worker allocation failed: {error}"));
@@ -318,19 +322,21 @@ fn thread_exit_flushes_every_cached_block_and_tls_state() {
     .join()
     .unwrap_or_else(|_| panic!("worker must exit normally"));
     assert_eq!(retained, 1);
-    assert_eq!(UPSTREAM.allocations.load(Ordering::Relaxed), 2);
-    assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 2);
+    assert_eq!(UPSTREAM.allocations.load(Ordering::Relaxed), 1);
+    assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 1);
 }
 
 #[test]
 fn cross_thread_release_does_not_initialize_a_second_tls_state() {
     static UPSTREAM: TrackingAllocator = TrackingAllocator::new();
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
+    static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let cache: &'static ThreadCache<TrackingAllocator, 1, 1> = STORAGE
-        .try_init_in(&UPSTREAM, [class(16, 8)])
+        .try_init_in(&UPSTREAM, [class(16, 8)], &OWNERS, None, Default::default())
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     let client = request(8, 8);
     let block = thread::spawn(move || {
+        cache.try_register_current_thread().expect("worker");
         let pointer = cache
             .try_allocate(client)
             .unwrap_or_else(|error| panic!("worker allocation failed: {error}"));
@@ -338,13 +344,13 @@ fn cross_thread_release_does_not_initialize_a_second_tls_state() {
     })
     .join()
     .unwrap_or_else(|_| panic!("allocation worker must exit normally"));
-    assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 1);
+    assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 0);
 
     thread::spawn(move || {
         block.release(cache, client);
     })
     .join()
     .unwrap_or_else(|_| panic!("release worker must exit normally"));
-    assert_eq!(UPSTREAM.allocations.load(Ordering::Relaxed), 2);
-    assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 2);
+    assert_eq!(UPSTREAM.allocations.load(Ordering::Relaxed), 1);
+    assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 1);
 }

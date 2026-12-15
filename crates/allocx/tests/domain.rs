@@ -3,7 +3,7 @@
     feature = "quota-stats-lanes",
     feature = "route",
     feature = "blocking-mutex",
-    feature = "remote-free"
+    feature = "thread-cache"
 ))]
 
 use std::{
@@ -28,7 +28,7 @@ use allocx::{
 use allocx_testkit::InspectStatsExt;
 
 #[cfg(not(miri))]
-use allocx::cache::{ThreadCacheClass, ThreadCacheStorage};
+use allocx::cache::{OwnerRegistry, ThreadCacheClass, ThreadCacheStorage};
 
 struct Heap(AtomicUsize);
 
@@ -252,13 +252,19 @@ fn allocation_only_locks_preserve_accounting_and_cache_release_across_threads() 
 
 #[cfg(not(miri))]
 #[test]
-fn tls_owner_drains_a_transferred_node_released_on_another_thread() {
+fn foreign_release_of_a_transferred_node_bypasses_both_registered_contexts() {
     static UPSTREAM: Heap = Heap::new();
-    static STORAGE: ThreadCacheStorage<Heap, 1, 4, 4> = ThreadCacheStorage::new();
+    static OWNERS: OwnerRegistry<Heap, 1, 4, 2> = OwnerRegistry::new();
+    static STORAGE: ThreadCacheStorage<Heap, 1, 4> = ThreadCacheStorage::new();
     let class =
         ThreadCacheClass::try_new(Layout::from_size_align(64, 16).expect("layout")).expect("class");
-    let cache = STORAGE.try_init_in(&UPSTREAM, [class]).expect("init");
+    let cache = STORAGE
+        .try_init_in(&UPSTREAM, [class], &OWNERS, None, Default::default())
+        .expect("init");
     thread::spawn(move || {
+        cache
+            .try_register_current_thread()
+            .expect("first registration");
         let root = Domain::new(cache);
         let mut src = LinkedList::new_in(root.handle());
         let mut dst = LinkedList::new_in(root.handle());
@@ -266,9 +272,15 @@ fn tls_owner_drains_a_transferred_node_released_on_another_thread() {
         dst.try_append(&mut src).expect("append");
         drop(src);
         thread::scope(|scope| {
-            scope.spawn(move || drop(dst));
+            scope.spawn(move || {
+                cache.try_register_current_thread().expect("peer");
+                drop(dst);
+                assert_eq!(cache.flush_current_thread(), 0);
+            });
         });
-        assert_eq!(cache.flush_current_thread(), 1);
+        assert_eq!(cache.flush_current_thread(), 0);
+        assert_eq!(cache.snapshot().foreign_returns, 1);
+        assert_eq!(UPSTREAM.live(), 0);
     })
     .join()
     .expect("owner exit");

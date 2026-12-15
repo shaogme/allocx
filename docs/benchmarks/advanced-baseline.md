@@ -4,6 +4,16 @@ Measured on 2026-12-03 with Rust 1.100.1 on Linux x86_64, kernel 7.2.13-xanmod1,
 
 ## ThreadCache
 
+Current benchmark and limitations: [retention, contention and retirement](thread-cache-retirement.md).
+
+```sh
+cargo bench -p allocx-cache --bench thread_cache --features managed-retire -- --variant=budget --trace=mixed --workers=8 --pairs=131072 --mode=time
+```
+
+### Historical remote queue (available at `48fbed3` only)
+
+The old command and measurements below are preserved for comparison. That feature and queue no longer exist on this branch.
+
 Command:
 
 ```sh

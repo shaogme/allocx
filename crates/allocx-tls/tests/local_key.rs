@@ -11,10 +11,16 @@ use std::{
 };
 
 #[cfg(target_os = "windows")]
-use core::{ffi::c_void, ptr::null_mut, sync::atomic::AtomicPtr};
+use core::{
+    ffi::c_void,
+    ptr::{eq, null_mut},
+    sync::atomic::AtomicPtr,
+};
 
 use allocx_core::{AllocError, AllocRequest, Allocate, Release};
 use allocx_tls::{LocalKey, TlsError};
+#[cfg(target_os = "windows")]
+use allocx_tls::{StaticBinding, StaticBindingKey};
 
 #[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
@@ -78,12 +84,23 @@ struct FiberDropProbe {
 }
 
 #[cfg(target_os = "windows")]
+struct StaticFiberProbe(AtomicUsize);
+
+#[cfg(target_os = "windows")]
+impl StaticBinding for StaticFiberProbe {
+    fn on_exit(&'static self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(target_os = "windows")]
 struct FiberThreadGuard;
 
 #[cfg(target_os = "windows")]
 struct FiberMigrationResult {
     scheduled: bool,
     resumed_with_state: bool,
+    parent_preserved: bool,
 }
 
 impl Drop for DropProbe {
@@ -113,6 +130,12 @@ static FIBER_RESUMED_WITH_STATE: AtomicBool = AtomicBool::new(false);
 static FIBER_RESUME_TARGET: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 #[cfg(target_os = "windows")]
 static FIBER_KEY: LocalKey<FiberDropProbe, TestAllocator> = LocalKey::new(&FIBER_ALLOCATOR);
+#[cfg(target_os = "windows")]
+static STATIC_FLS: StaticBindingKey<StaticFiberProbe> = StaticBindingKey::new();
+#[cfg(target_os = "windows")]
+static CHILD: StaticFiberProbe = StaticFiberProbe(AtomicUsize::new(0));
+#[cfg(target_os = "windows")]
+static PARENT: StaticFiberProbe = StaticFiberProbe(AtomicUsize::new(0));
 
 #[cfg(target_os = "windows")]
 impl Drop for FiberDropProbe {
@@ -138,13 +161,15 @@ unsafe extern "system" fn initialize_fiber(parent: *mut c_void) {
         },
         |value| value.marker == 0xA110,
     );
-    FIBER_INITIALIZED.store(initialized == Ok(true), Ordering::Release);
+    let static_bound = STATIC_FLS.bind(&CHILD).is_ok();
+    FIBER_INITIALIZED.store(initialized == Ok(true) && static_bound, Ordering::Release);
     // SAFETY: The callback receives the live parent fiber created by this test.
     unsafe { SwitchToFiber(parent) };
     let resumed = FIBER_KEY
         .try_with(|value| value.marker == 0xA110)
         .unwrap_or(false);
-    FIBER_RESUMED_WITH_STATE.store(resumed, Ordering::Release);
+    let static_resumed = matches!(STATIC_FLS.current(), Ok(Some(value)) if eq(value, &CHILD));
+    FIBER_RESUMED_WITH_STATE.store(resumed && static_resumed, Ordering::Release);
     let destination = FIBER_RESUME_TARGET.load(Ordering::Acquire);
     // SAFETY: The receiving thread publishes its converted parent fiber before resuming this one.
     unsafe { SwitchToFiber(destination) };
@@ -262,9 +287,11 @@ fn fls_state_is_dropped_when_its_fiber_is_deleted() {
             return FiberMigrationResult {
                 scheduled: false,
                 resumed_with_state: false,
+                parent_preserved: false,
             };
         }
         let _fiber_thread = FiberThreadGuard;
+        let parent_bound = STATIC_FLS.bind(&PARENT).is_ok();
         let fiber = fiber_address as *mut c_void;
         FIBER_RESUME_TARGET.store(parent, Ordering::Release);
         // SAFETY: The fiber is suspended and ownership is transferred to this thread by join ordering.
@@ -272,9 +299,14 @@ fn fls_state_is_dropped_when_its_fiber_is_deleted() {
         let resumed_with_state = FIBER_RESUMED_WITH_STATE.load(Ordering::Acquire);
         // SAFETY: The migrated fiber switched back to this thread and is now suspended.
         unsafe { DeleteFiber(fiber) };
+        let parent_preserved = parent_bound
+            && matches!(STATIC_FLS.current(), Ok(Some(value)) if eq(value, &PARENT))
+            && STATIC_FLS.begin_detach(&PARENT).is_ok()
+            && STATIC_FLS.end_detach().is_ok();
         FiberMigrationResult {
             scheduled: true,
             resumed_with_state,
+            parent_preserved,
         }
     })
     .join();
@@ -283,6 +315,7 @@ fn fls_state_is_dropped_when_its_fiber_is_deleted() {
         Err(_) => FiberMigrationResult {
             scheduled: false,
             resumed_with_state: false,
+            parent_preserved: false,
         },
     };
     if !migration.scheduled {
@@ -292,6 +325,9 @@ fn fls_state_is_dropped_when_its_fiber_is_deleted() {
 
     assert!(migration.scheduled);
     assert!(migration.resumed_with_state);
+    assert!(migration.parent_preserved);
+    assert_eq!(CHILD.0.load(Ordering::SeqCst), 1);
+    assert_eq!(PARENT.0.load(Ordering::SeqCst), 0);
     assert_eq!(FIBER_DROPS.load(Ordering::Relaxed), 1);
     assert_eq!(FIBER_ALLOCATOR.releases.load(Ordering::Relaxed), 1);
 }

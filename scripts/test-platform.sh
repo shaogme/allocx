@@ -56,7 +56,7 @@ esac
 echo "rustc:"
 rustc -Vv
 echo "target: $target"
-echo "features: allocx/quota-stats-lanes allocx-sync/parking-mutex allocx-cache/thread-local allocx-cache/remote-free"
+echo "features: allocx/quota-stats-lanes allocx-sync/parking-mutex allocx-cache/thread-local allocx-cache/managed-retire"
 echo "runner_kind: $runner_kind"
 echo "runner: $runner"
 if command -v uname >/dev/null 2>&1; then
@@ -174,8 +174,8 @@ run_check() {
     run cargo check --target "$target" -p allocx-sync --no-default-features --features parking-mutex
     echo "[target-check] $target allocx-cache thread-local"
     run cargo check --target "$target" -p allocx-cache --no-default-features --features thread-local
-    echo "[target-check] $target allocx-cache remote-free"
-    run cargo check --target "$target" -p allocx-cache --no-default-features --features remote-free
+    echo "[target-check] $target allocx-cache managed-retire"
+    run cargo check --target "$target" -p allocx-cache --no-default-features --features managed-retire
 }
 
 run_link() {
@@ -184,7 +184,7 @@ run_link() {
     run cargo test --target "$target" -p allocx-lock --no-run
     run cargo test --target "$target" -p allocx-sync --no-default-features --features parking-mutex --no-run
     run cargo test --target "$target" -p allocx-tls --no-run
-    run cargo test --target "$target" -p allocx-cache --no-default-features --features thread-local,remote-free --no-run
+    run cargo test --target "$target" -p allocx-cache --no-default-features --features thread-local,managed-retire --no-run
     run cargo test --target "$target" -p allocx-vm --no-run
     run cargo test --target "$target" -p allocx-numa --no-run
 }
@@ -204,7 +204,7 @@ run_tests() {
         fi
         run cargo test --target "$target" -p allocx-sync --no-default-features --features parking-mutex -- --skip loom
         run cargo test --target "$target" -p allocx-tls -- --skip loom
-        run cargo test --target "$target" -p allocx-cache --no-default-features --features thread-local,remote-free -- --skip loom
+        run cargo test --target "$target" -p allocx-cache --no-default-features --features thread-local,managed-retire -- --skip loom
         run cargo test --target "$target" -p allocx-vm -- --skip loom
         run cargo test --target "$target" -p allocx-numa -- --skip loom
         return
@@ -213,7 +213,7 @@ run_tests() {
     run cargo test --target "$target" -p allocx-lock
     run cargo test --target "$target" -p allocx-sync --no-default-features --features parking-mutex
     run cargo test --target "$target" -p allocx-tls
-    run cargo test --target "$target" -p allocx-cache --no-default-features --features thread-local,remote-free
+    run cargo test --target "$target" -p allocx-cache --no-default-features --features thread-local,managed-retire
     run cargo test --target "$target" -p allocx-vm
     run cargo test --target "$target" -p allocx-numa
 }

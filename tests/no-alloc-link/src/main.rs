@@ -22,7 +22,10 @@ use allocx::{
     btree::{BTreeMap, BTreeSet, Entry},
     buddy::{Allocated, Borrowed, Buddy, BuddyOptions, Geometry, Index16, Index32, Inline4K},
     buffer::BufferSource,
-    cache::{Cache, CacheClass, ThreadCacheClass, ThreadCacheStorage},
+    cache::{
+        Cache, CacheBudget, CacheClass, CachePolicy, OwnerRegistry, ReapBudget, ThreadCacheClass,
+        ThreadCacheStorage,
+    },
     classes::{SizeClass, SizeClasses},
     core::{
         AllocError, AllocRequest, Allocate, Domain, DomainMember, InspectCounter, InspectNode,
@@ -104,7 +107,8 @@ struct CacheAllocator;
 struct TlsStorage([MaybeUninit<u8>; 128]);
 
 static CACHE_NEXT: AtomicUsize = AtomicUsize::new(0);
-static CACHE_STORAGE: ThreadCacheStorage<CacheAllocator, 1, 1, 1> = ThreadCacheStorage::new();
+static OWNERS: OwnerRegistry<CacheAllocator, 1, 1, 2> = OwnerRegistry::new();
+static CACHE_STORAGE: ThreadCacheStorage<CacheAllocator, 1, 1> = ThreadCacheStorage::new();
 static CACHE_UPSTREAM: CacheAllocator = CacheAllocator;
 static mut CACHE_BACKING: CacheBacking =
     CacheBacking([const { MaybeUninit::uninit() }; CACHE_BACKING_SIZE]);
@@ -415,10 +419,27 @@ pub extern "C" fn main() -> i32 {
         Ok(class) => class,
         Err(_) => return -62,
     };
-    let cache = match CACHE_STORAGE.try_init_in(&CACHE_UPSTREAM, [cache_class]) {
+    let cache = match CACHE_STORAGE.try_init_in(
+        &CACHE_UPSTREAM,
+        [cache_class],
+        &OWNERS,
+        Some(CacheBudget {
+            block_bytes: 512,
+            class_bytes: [512],
+            low_bytes: 128,
+            high_bytes: 384,
+        }),
+        CachePolicy {
+            managed: true,
+            ..Default::default()
+        },
+    ) {
         Ok(cache) => cache,
         Err(_) => return -63,
     };
+    if cache.try_register_current_thread().is_err() {
+        return -95;
+    }
     let cache_request_layout = match Layout::from_size_align(8, 8) {
         Ok(layout) => layout,
         Err(_) => return -64,
@@ -433,6 +454,24 @@ pub extern "C" fn main() -> i32 {
     };
     // SAFETY: `cached` is the unique live request returned by this cache.
     unsafe { cache.release(cached, cache_request) };
+    if cache.handoff_current_thread().is_err() {
+        return -96;
+    }
+    let Ok(scan) = cache.reap_retired(ReapBudget {
+        slots: 2,
+        classes: 1,
+        blocks: 1,
+    }) else {
+        return -97;
+    };
+    if !scan.work.is_some_and(|work| work.finish().complete)
+        || cache.snapshot().charged_bytes != Some(0)
+    {
+        return -98;
+    }
+    if cache.try_register_current_thread().is_err() || cache.retire_current_thread().is_err() {
+        return -99;
+    }
 
     let lock = RawMutex::new();
     // SAFETY: This local lock remains alive and is used by this thread only.

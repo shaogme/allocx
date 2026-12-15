@@ -52,7 +52,7 @@ M1 中 `raw`、`source`、`buffer`、`arena`、`Vec` 与 facade 的边界由 [RF
 5. 默认所有可预见的资源、容量、输入错误通过 `Result` / `Option` 表达；可能因这些错误触发 panic 的便利 API 必须由 `panic-api` 独立启用。
 6. B-tree 独立实现经典 B-tree（非 B+ tree），包括节点存储、查找、事务式插入、删除重平衡、范围迭代及析构。
 7. 优先静态组合、显式分配域与局部生命周期；不要求全局状态、动态分发、动态元数据堆或隐式回退。
-8. M4 以 [RFC 0005: Advanced](RFC-0005-advanced.md) 为规范，提供独立 `TLS`、固定容量 `ThreadCache`、可选 lock-free `MPSC` remote-free、统计、`VM` 与 `NUMA` placement；remote-free 显式 opt-in，不改变 Core trait 或默认 feature。
+8. M4 以 [RFC 0005: Advanced](RFC-0005-advanced.md) 为规范，提供独立 `TLS`、固定登记容量的 `ThreadCache`、可选实例保留预算与托管退休、统计、`VM` 与 `NUMA` placement，不改变 Core trait 或默认 feature。
 9. M4 依 [RFC 0005](RFC-0005-advanced.md) 在 M3 `SpinLock` 之外保留 LIFO `RawMutex`，并提供 FIFO `FifoRawMutex` 与高层 `Mutex`/RAII guard/allocator wrapper；FIFO 锁以状态字和独立 head/tail waiter 队列管理固定在本线程栈上的节点，unlock 直接授予队首。两种锁路径都不得调用 Rust allocator 或被包装的 allocator。
 10. `Vec`/`String` 与 slice/string 互操作，拥有型集合的复制和迭代构造仍显式 fallible；Vec/String 的 serde 支持是默认关闭、无 `std`/`alloc` 的可选适配层。
 
@@ -208,13 +208,13 @@ Vec<T, &Arena<BufferSource<'buffer>>>
 | `allocx-route` | deterministic layout route、tagged fallback owner | allocx-core | 3 |
 | `allocx-lock` | 平台原始互斥锁与 park/wake 后端；按目标适配 OS/RTOS，不访问 payload 或 allocator | Rust `core`；目标对应的无 `std` 平台 API | 4 |
 | `allocx-tls` | OS 原生线程本地 key、fallible 初始化、闭包式访问和线程退出清理；每线程状态由显式 allocx allocator 提供存储 | allocx-core；目标对应的无 `std` 平台 API | 4 |
-| `allocx-cache` | 固定 class 与固定容量的块缓存；可选 `thread-local` 变体使用 allocx-tls；M4: Advanced 提供 owner-directed lock-free MPSC remote-free queue | allocx-core；`thread-local` 可选依赖 allocx-tls，`remote-free` 依赖 `thread-local` 和 lock-free pointer atomics | 4 |
+| `allocx-cache` | 固定 class 与固定容量的块缓存；`thread-local` 变体使用静态登记、同代本地缓存与可选保留预算 | allocx-core；`thread-local` 可选依赖 allocx-tls，`managed-retire` 依赖 `thread-local` | 4 |
 | `allocx-stats` | 无额外分配的计数与快照 | allocx-core；atomic 可选依赖 allocx-observe，quota-lanes 可选依赖 allocx-quota | 4 |
 | `allocx-vm` | OS 虚拟内存后端，平台分模块 | allocx-core, allocx-source | 4 |
 | `allocx-numa` | NUMA 放置策略与 VM/source capability 适配 | `allocx-core`, `allocx-source`, `allocx-vm` | 4 |
 | `allocx-testkit` | 故障注入、模型 allocator、trace；M0 边界见 [RFC 0001](RFC-0001-core.md) | 测试专用，可使用 std | 0–4 |
 
-阶段是实现依赖顺序，不表示已实现。Core 提供 raw ownership helpers 作为有完整安全契约的公共根导出；它们不选择 source、不定义 allocator 策略，也不会由 facade 重新导出。集合的 allocator 参数不暴露这些底层类型。M4 的 crate 职责仅为路线图；平台锁、`TLS` key 生命周期、`ThreadCache` owner、`MPSC` close/drain、`VM` 和 `NUMA` 的完整语义以 [RFC 0005](RFC-0005-advanced.md) 为准。所有 M4 能力和 feature 均 opt-in，不进入默认 feature。
+阶段是实现依赖顺序，不表示已实现。Core 提供 raw ownership helpers 作为有完整安全契约的公共根导出；它们不选择 source、不定义 allocator 策略，也不会由 facade 重新导出。集合的 allocator 参数不暴露这些底层类型。M4 的 crate 职责仅为路线图；平台锁、`TLS` key 生命周期、`ThreadCache` 登记、双重预留与退休、`VM` 和 `NUMA` 的完整语义以 [RFC 0005](RFC-0005-advanced.md) 为准。所有 M4 能力和 feature 均 opt-in，不进入默认 feature。
 
 ### 5.2 Dependency graph
 
@@ -570,7 +570,7 @@ v1 以请求字节和活块数作为计费单位；在底层分配前预留预�
 
 `Stats` 记录本节点的精确账目并输出 `Inspect` 子树；每次最终失败 allocation request 只增加一次 `failed_requests`，并按错误摘要 `flags` 对每个不同类别各计一次。类别计数之和不等于 `failed_requests`，也不包含已被 `Fallback` 恢复的 primary 错误。扩展事件计数不改变 Core 口径。当前 `allocx-cache` 与 `allocx-stats` 的源码行为可由各 crate 检查；M3 组合边界见 RFC 0004。
 
-M4 `ThreadCache` 的 `TLS` 初始化失败、class header、remote-free `MPSC`、owner lifetime、退出清理、`Inspect` counter 和 `Stats` wrapper 顺序由 RFC 0005 规范。本文只保留组合层面的设计概要；不得根据实现了 `Release` 或 `TLS` 就推断全局 `Trim`、跨线程枚举或 owner-safe remote release。
+M4 `ThreadCache` 的静态登记、class header、预算、主动交接、退出清理、`Inspect` counter 和 `Stats` wrapper 顺序由 RFC 0005 规范。只缓存当前登记同代归还的块。跨 context 或退休后归还仍使用同一上游和精确 class request。不得据此推断全局 `Trim` 或跨线程枚举 TLS 的能力。
 
 可选的 `atomic-stats` 提供 `AtomicStats<A, N>`：默认关闭全局峰值，快照要么精确到一个节点，要么明确不可用。`quota-stats-lanes` 启用组合入口 `quota_lane(i)`，将同一 worker 绑定到两层。三者默认均关闭，平台、观察协议与性能边界见 [RFC 0005 §10.4](RFC-0005-advanced.md#104-atomicstats)。
 
@@ -1164,11 +1164,11 @@ unsafe impl<K: Sync, V: Sync, A: Release + Sync> Sync for BTreeMap<K,V,A> {}
 
 `allocx-sync` 只允许包装其内部状态能安全在线程间移动的 `A: Send`；锁保护状态访问，但已分配 payload 在锁外存活。backend 必须保证分配块无需持锁即可由独占 owner 正常使用。M3 提供的 `SpinLock` 只在目标具有所需原子能力时可用。M4 增加非自旋阻塞 `Mutex`，并分为两层：`allocx-lock` 提供目标相关的 LIFO `RawMutex`、显式 FIFO `FifoRawMutex` 与共享 park/wake 后端；`allocx-sync` 提供通用 `Mutex` / `FairMutex` 与 RAII guard，另由 `AllocMutex` / `FairAllocMutex` 转发 `Allocate + Release`。默认 `RawMutex` 保留 tagged-pointer waiter 栈与 barging 行为；FIFO 类型以短时 `QUEUE_GATE` 保护 head/tail 和节点链接，等待节点来自 waiter 自己固定的栈帧，unlock 保持 `LOCKED` 并直接授予队首。两种锁的事件都使用 `0` 未 armed、`1` 已 armed、`2` wake 进行中、`3` 释放方最后访问已完成的四态协议。低层后端不接收 allocator、不接触 payload；锁获取、入队、等待、摘链和唤醒路径不得使用 `std`、Rust `alloc`、全局 allocator 或被包装的 allocator。只有通过 pointer-width 原子操作、32-bit waiter event 原子操作和 OS park/wake 审计的目标才导出这两种锁；不支持的目标仍可使用 `SpinLock` 或单线程 allocator。专用分配器锁的 allocator 转发使用阻塞获取，`Release` 不得返回 `WouldBlock`，且解锁和唤醒不得 unwind。waiter 仍链接在锁状态中，或释放方尚未完成最后一次 waiter event 访问时，不得异步取消或强制终止其线程。FIFO 类型不允许后来的 waiter 越过已入队者；其顺序不提供 OS 调度时限或硬实时保证。不可在 ISR 中重入持锁线程。
 
-`ThreadCache` 需要共享访问上游，因此其上游必须满足 `Sync`；`Allocate::try_allocate(&self)` 本身不提供该保证。TLS 状态只由其所属线程访问，不能据此声称返回的 payload 或任意 allocator 是线程安全的。M4: Advanced 的 remote-free feature 还要求经 target capability matrix 确认的 lock-free pointer atomics；无此能力的目标不得启用该 feature。`allocx-tls` 是平台能力，不作为所有目标都支持的 Core 能力；不支持原生 TLS destructor 的目标不能启用 `thread-local` feature。
+`ThreadCache` 要求上游 `A: Release + Sync + 'static`；`Allocate::try_allocate(&self)` 本身不提供该保证。只有当前登记持有者或已安全脱绑后取得唯一工作票的回收者可访问该表；这不改变客户 payload 的跨线程约束。`thread-local` 要求经审查的原生 TLS destructor、指针宽度 CAS 及对应平台后端。
 
 ### 13.2 Thread-local state and lifetime
 
-`TLS` key 与每线程状态的初始化、重入、静态 descriptor、析构 callback、失败 fallback 和 `ThreadCache` 线程退出语义以 [RFC 0005](RFC-0005-advanced.md) 为准。本文只要求 TLS 状态由显式 allocator 提供存储，不使用 Rust 全局堆；`Release` 不创建 TLS 状态；线程本地缓存不伪装成 Core `Trim`。
+`TLS` key 与每线程状态的初始化、重入、静态 descriptor、析构 callback、失败 fallback 和 `ThreadCache` 线程退出语义以 [RFC 0005](RFC-0005-advanced.md) 为准。通用 `LocalKey` 使用显式 allocator；`ThreadCache` 用调用者提供的固定 `OwnerRegistry`，两者均不使用 Rust 全局堆；`Release` 不创建 TLS 状态；线程本地缓存不伪装成 Core `Trim`。
 
 ### 13.3 Typestate and scoped lifetime
 
@@ -1253,7 +1253,7 @@ blocking-mutex = ["sync", "allocx-sync/parking-mutex"]
 tls = ["dep:allocx-tls"]
 cache = ["dep:allocx-cache"]
 thread-cache = ["cache", "allocx-cache/thread-local"]
-remote-free = ["thread-cache", "allocx-cache/remote-free"]
+managed-retire = ["thread-cache", "allocx-cache/managed-retire"]
 collections = ["vec", "btree"]
 panic-api = ["allocx-vec?/panic-api", "allocx-string?/panic-api", "allocx-deque?/panic-api", "allocx-binary-heap?/panic-api", "allocx-btree?/panic-api", "allocx-bplus?/panic-api", "allocx-hash?/panic-api", "allocx-rc?/panic-api", "allocx-arc?/panic-api"]
 serde = ["allocx-vec?/serde", "allocx-string?/serde"]
@@ -1282,7 +1282,7 @@ pub use allocx_cache as cache;
 
 子 crate feature 示例：`default=[]`, `panic-api=[]`。`serde` 在 Vec/String package 中分别启用可选 serde 依赖，facade 只对已启用集合做弱转发；serde 默认关闭且其默认 feature、`std` 和 `alloc` 均不启用。Serialize 只借用元素/字符串；反序列化只通过带 allocator handle 的 `DeserializeSeed`，不实现隐式 allocator 的普通 `Deserialize`。serde visitor 的资源失败映射到 serde 错误类型，强类型 `try_from_iter_in` 仍保留可恢复的 partial、失败项与 iterator。`panic-api` 使用弱转发 `?/`，仅向已启用依赖传播。M2 各集合的具体 feature 与依赖边界以 [RFC 0003](RFC-0003-collections.md) 为准；全量 feature 组合仍不引入 std/alloc。Facade 不提供 `std` feature，平台 backend 独立 crate。`all-features` 不承诺支持所有目标上互斥平台模块，平台后端用 target cfg 导出支持能力；应测试目标支持矩阵。测试功能在 `allocx-testkit`，不通过生产 `test-utils` feature 注入 std。
 
-`allocx-tls` 和 `allocx-cache` 的默认 feature 均为空。`allocx-cache/thread-local` 才启用对 `allocx-tls` 的可选依赖；facade 的 `thread-cache` 同时启用 cache 和该 feature。M4: Advanced 的 `remote-free` 是独立 opt-in feature，启用 ThreadCache 的 owner-directed lock-free MPSC 队列；只有 TLS destructor 与 lock-free pointer atomics 均受支持的 target 才导出。平台 FFI 按 target cfg 选择：v1 计划支持 Linux/Android pthread key 和 Windows FLS；其他目标不导出线程本地 cache API，除非另有经过审查的平台实现。Bare-metal 和无 TLS destructor 的目标可继续使用不含 TLS 的组件。所有生产依赖必须不链接 Rust `alloc`/`std`；平台 API 的直接依赖须满足无 `std`、无 `alloc` 要求，并列入 target matrix。
+`allocx-tls` 和 `allocx-cache` 的默认 feature 均为空。`allocx-cache/thread-local` 才启用对 `allocx-tls` 的可选依赖；facade 的 `thread-cache` 同时启用 cache 和该 feature。`managed-retire` 在 thread-cache 基础上增加显式交接接口，实例仍需主动启用。平台 FFI 按 target cfg 选择：Linux x86_64 / aarch64、Android aarch64 pthread key 和 Windows x86_64 FLS。其他目标可继续使用普通 `Cache`。平台 API 不链接 Rust `alloc` / `std`，须列入 target matrix。
 
 `allocx-cache` 的 feature 边界示例：
 
@@ -1294,7 +1294,7 @@ allocx-tls = { version = "0.2", optional = true, default-features = false }
 [features]
 default = []
 thread-local = ["dep:allocx-tls"]
-remote-free = ["thread-local"]
+managed-retire = ["thread-local"]
 ```
 
 `allocx-sync/parking-mutex` 选择高层阻塞互斥 API；其底层 `allocx-lock` 按目标选择平台后端，不支持的目标不导出该后端。`allocx-lock` 和 `allocx-sync` 默认 feature 均关闭。平台后端可使用目标对应的无 `std` 系统接口，但不得通过 Rust 全局 allocator 或 allocx allocator 创建等待队列；阻塞路径没有 allocator 参数，也不因 wait queue 耗尽而让 `Release` 失败。
@@ -1321,7 +1321,7 @@ remote-free = ["thread-local"]
 | Wrong backend | 精确同域 release，固定路由或 tag |
 | OOM during mutation | reserve-before-commit、临时 guard、输入所有权返还 |
 | Callback panic | 比较在修改前；析构在结构修复后；部分初始化 guard |
-| TLS state / key lifetime | 显式上游存储、长期 key descriptor、线程退出 drain；不得在活跃线程仍有状态时删除 key |
+| TLS state / key lifetime | 通用 key 用显式上游，静态登记使用调用方固定槽；确认旧绑定、回调、操作者全部撤销后方可换代；不删除活跃 key |
 | TLS reentrancy | 同线程递归访问返回错误并绕过本地缓存；禁止上游 allocator 回调同一 wrapper |
 | Resource exhaustion | 可选 quota、固定 metadata、有限路径栈、结构化失败 |
 | Sensitive bytes | 默认不保证擦除；可选显式 zeroize 策略需防优化消除与时序泄露审计 |
@@ -1341,11 +1341,11 @@ remote-free = ["thread-local"]
 | 范围 | 要求 |
 | --- | --- |
 | MSRV | `cargo +1.100.1 check/test`；stable patch CI |
-| Features | 每个独立 crate no-default、panic-api on/off、facade 单项/组合；`thread-cache`、`remote-free` 与 `blocking-mutex` on/off 分别检查 |
+| Features | 每个独立 crate no-default、panic-api on/off、facade 单项/组合；`thread-cache`、`managed-retire` 与 `blocking-mutex` on/off 分别检查 |
 | Targets | x86_64 Linux、aarch64、32 位及各已实现的平台锁/TLS backend；raw-lock 目标须支持经审计的 pointer-width 状态 CAS、指针链接原子操作、32-bit waiter event 原子操作和对应 OS park/wake；缺少任一能力的目标不得导出非自旋 mutex，仍检查 spinlock 或基础单线程/ThreadCache 路径 |
 | no_std/no_alloc | 最小 bare-metal link test 无 global allocator、无 alloc crate；支持 TLS/平台锁的 OS target 另验证链接；锁的竞争路径不进入 alloc/全局分配；审计依赖及生成符号 |
 | Unsafe | Miri（兼容 nightly）、ASan/UBSan 可用时、fuzz、代码审查 |
-| Concurrency | 线程迁移、竞争、跨线程释放、TLS 退出 drain，以及阻塞锁的 queue gate、head/tail 更新与 handoff 交错、waiter 节点生命周期、丢失唤醒、虚假唤醒、唤醒失败边界和 unwind 解锁；M4 remote-free MPSC 必须做并发模型/交错验证、线性化与 ABA/回收审查及多 producer stress；OS wait/wake 与 destructor 另做平台集成测试 |
+| Concurrency | 线程迁移、竞争、跨线程释放、TLS 退出 drain，以及阻塞锁的 queue gate、head/tail 更新与 handoff 交错、waiter 节点生命周期、丢失唤醒、虚假唤醒、唤醒失败边界和 unwind 解锁；M4 缓存必须验证双重预留、压力水位、同代互斥和交接竞争；OS wait/wake 与 destructor 在真实平台另验 |
 | Compile-fail | 活 region 借用时 reset；local allocator 跨线程；默认无 Index/Push/Clone；未初始化 typestate 不可 Allocate |
 
 示例命令（需要对应实现、target 和测试配置后运行）：
@@ -1367,7 +1367,7 @@ cargo +nightly miri test -p allocx-btree
 
 通用 testkit 对所有 `Allocate + Release` 实现执行：多 size/alignment（含大对齐）、0 请求构造拒绝、唯一活块及不重叠、写读 pattern、分配失败不破坏现有块、精确 layout release、移动 allocator 后继续访问/释放、metadata 耗尽、配额回滚、嵌套 wrapper owner 验证。测试工具可以使用标准 alloc 存储参考模型，生产实现不得依赖。默认 resize 额外测试扩大、缩小、改变对齐、多个/零长度 ranges、范围与重叠检查、分配失败后的旧块保持；快速 override 另测同址/异址、跨 range 的同时映射、错误原样传播和失败原子性。`InPlaceResize` 检查地址与 provenance 契约。
 
-`allocx-tls` 和基础 `ThreadCache` 还必须验证：key 惰性初始化的并发竞争与失败恢复；每线程隔离和闭包结束后的不可访问性；递归访问拒绝；key 或状态块不可用时 allocation 退化到上游；release 不创建 key、不初始化 TLS 状态、不申请 metadata；class mapping 的分配/释放一致性；基础策略下跨线程释放归属到释放线程且不依赖 owner queue；cache 满时同域上游 release；thread exit 恰好 drain 每个 cached block 并释放 TLS 状态 block；静态 key 生命周期、OS key 资源耗尽和目标不支持时的明确行为。M4: Advanced remote-free 还必须验证 owner tag 在分配/释放重用下保持正确、并发 producer 与唯一 consumer 不丢不重 block、queue 空/非空转换及连续 drain、ABA 与节点复用、队列/side metadata 耗尽 fallback、owner 退出关闭与迟到 producer 的交错，以及 lock-free progress 和无分配属性。集成测试需覆盖 Linux/Android pthread destructor 与 Windows FLS destructor；模拟器不能替代平台退出回调验证。
+`allocx-tls` 与 `ThreadCache` 还必须验证：key 初始化竞争和故障恢复、重入拒绝、平台 context 隔离、旧代迟到归还、容量耗尽、同域直还、双账与水位、空票与部分补货、显式退休与原生退出只清一次、工作票竞争及意外丢弃。`Release` 不创建 key、不初始化 TLS 状态、不申请 metadata。正常退出只归还缓存，不接管用户活块；不能证明静止就不接管。Linux/Android pthread destructor 与 Windows FLS callback 各自做原生验证；模型与模拟器不能替代。
 
 ### 16.3 B-tree verification
 
@@ -1391,7 +1391,7 @@ cargo +nightly miri test -p allocx-btree
 | Buddy/slab | 内部/外部碎片、extent 使用率、峰值保留内存 |
 | Quota/fallback/sync | 组合开销、峰值预算、竞争延迟、失败恢复 |
 | RawMutex parking | LIFO `RawMutex` 与 FIFO `FifoRawMutex` 的空闲 lock/unlock、`try_lock`、不同线程数和临界区长度下的吞吐、线程 CPU 时间、p50/p99/p99.9/max 获取延迟、wait/wake 调用数和实际 waiter 队列深度；FIFO handoff 按队首、队尾和 late arrival 分开记录。数据见 [raw-mutex-baseline.md](../benchmarks/raw-mutex-baseline.md) |
-| ThreadCache | TLS lookup 开销、hit/miss、remote-free enqueue/drain/fallback throughput、p50/p99、线程数变化下的保留字节 |
+| ThreadCache | TLS lookup、hit/miss、本地与跨 context 直还、上游调用、p50/p99、闲置与批量维护、实存与收费差值 |
 | Embedded | code size、stack high-water mark、静态 metadata、无全局堆链接 |
 | NUMA | 实际 placement、remote memory access、跨节点吞吐（平台支持时） |
 
@@ -1405,7 +1405,7 @@ cargo +nightly miri test -p allocx-btree
 - 显式 allocator 传递与拥有型错误比默认全局堆更繁琐；不兼容要求标准 Vec 的现有接口。
 - 精确布局返回契约牺牲利用 backend 可用多余空间的机会；fallback header 有额外开销。
 - B-tree 预留 split nodes 增加短时峰值，arena 不能回滚物理消耗；固定路径栈在小设备上需测量。
-- 每线程缓存会增加 OS TLS key 和平台 FFI 依赖；空闲长寿命线程仍可能保留 block，总保留量随线程数增长。TLS lookup 本身也有成本，是否胜过外层锁须按 workload 测量。
+- TLS key 有 OS 成本；静态登记按 N 预留，长期闲置或异常中断仍可搁置槽与预算，但不再随线程数无界增长。跨线程直还与全局收费可能增加上游竞争，需按 workload 测量。
 - 非自旋互斥锁依赖平台阻塞/唤醒能力，会引入系统调用或调度延迟、优先级反转和平台适配成本；它不能替代短临界区自旋锁、ISR 同步或硬实时锁。
 - 全面不依赖标准 alloc、独立 B-tree、平台 FFI 与 unsafe composition 带来显著审计和维护成本。
 
@@ -1418,7 +1418,7 @@ cargo +nightly miri test -p allocx-btree
 5. **Top-down B-tree split：**常规插入简单，但遇到后续节点 OOM 时可能已修改树形；选 bottom-up 精确预留。替代可先预留最坏路径但空间浪费较大。
 6. **B+ tree：**叶链便于范围扫描，但分隔键所有权与内部/叶布局需要另一套算法；v1 采用经典 B-tree，后续独立实现 B+ tree。
 7. **Vec 切片互操作：**`Deref` 让 Vec 能参与切片 API，也使索引语法按 slice 语义可用。应用自行决定是否启用 `indexing_slicing` Clippy lint；Vec 不单独实现 `Index`/`IndexMut`，其可变 slice 仍不能改变长度或容量。
-8. **锁与线程本地 cache：**M3 的 `SpinLock` 不依赖 OS park/wake，但竞争时持续占用 CPU；M4 增加 opt-in 非自旋 `Mutex`，把 LIFO `RawMutex`、FIFO `FifoRawMutex` 与共享平台 park/wake 后端放在 `allocx-lock`，把 guard 与 allocator trait 转发放在 `allocx-sync`。默认 `RawMutex` 保留单字 tagged-pointer waiter 链表和 barging；`FifoRawMutex` 以 `LOCKED` / `QUEUE_GATE` 状态字和 FIFO head/tail 实现直接 handoff。这避免让高层 allocator wrapper 重做平台阻塞机制，也让低层平台 crate 不接触 allocator/payload；代价是 pointer-width 原子门槛、FIFO 类型的额外队列指针、队列 gate 自旋和 waiter 栈生命周期约束。只有 FIFO 类型承诺成功入队者按序获锁且不允许 barging；其性能与 LIFO 的竞争吞吐、CPU 时间和尾延迟见 [RawMutex 基线](../benchmarks/raw-mutex-baseline.md)，不假设公平一定提升吞吐。该设计借鉴 `usync` 的用户态 waiter 队列，但不复刻其布局或 `std::thread::park/unpark`；具体差异见 [RFC 0005 §5.2](RFC-0005-advanced.md)。M4: Advanced MUST 为 `ThreadCache` 提供 opt-in lock-free MPSC remote-free queue，将跨线程释放路由回分配 owner；它会增加 owner metadata、ABA/回收证明、关闭协议、线程退出 drain 和平台原子能力要求。线程缓存与队列仍须用 workload benchmark 评估，但性能取舍不能取消该 M4 正确性与实现门槛。
+8. **锁与线程本地 cache：**M3 的 `SpinLock` 不依赖 OS park/wake，但竞争时持续占用 CPU；M4 增加 opt-in 非自旋 `Mutex`，把 LIFO `RawMutex`、FIFO `FifoRawMutex` 与共享平台 park/wake 后端放在 `allocx-lock`，把 guard 与 allocator trait 转发放在 `allocx-sync`。默认 `RawMutex` 保留单字 tagged-pointer waiter 链表和 barging；`FifoRawMutex` 以 `LOCKED` / `QUEUE_GATE` 状态字和 FIFO head/tail 实现直接 handoff。这避免让高层 allocator wrapper 重做平台阻塞机制，也让低层平台 crate 不接触 allocator/payload；代价是 pointer-width 原子门槛、FIFO 类型的额外队列指针、队列 gate 自旋和 waiter 栈生命周期约束。只有 FIFO 类型承诺成功入队者按序获锁且不允许 barging；其性能与 LIFO 的竞争吞吐、CPU 时间和尾延迟见 [RawMutex 基线](../benchmarks/raw-mutex-baseline.md)，不假设公平一定提升吞吐。该设计借鉴 `usync` 的用户态 waiter 队列，但不复刻其布局或 `std::thread::park/unpark`；具体差异见 [RFC 0005 §5.2](RFC-0005-advanced.md)。`ThreadCache` 选择同代本地复用与异代直还，不再要求跨线程入队。预算限制保留量，不承诺回收时限；托管模式只允许接手已明确交出的登记。
 
 ## 18. Implementation roadmap
 
@@ -1428,7 +1428,7 @@ cargo +nightly miri test -p allocx-btree
 | M1: Bootstrap | [RFC 0002](RFC-0002-bootstrap.md) 定义的 raw、source、buffer、arena、Vec、facade | source/buffer lease 与 owner、Vec OOM/Drop/ZST、arena reset、独立 no-alloc link |
 | M2: Collections | [RFC 0003](RFC-0003-collections.md) 定义的自有 BTreeMap/Set、Box、String、VecDeque、LinkedList、BinaryHeap、Cow、Rc/Arc/Weak 及显式 fallible ergonomics | 各集合的失败原子性、析构与类型不变量验证；Arc 原子竞争模型检查；Miri、fault injection、serde opt-in、无 alloc 链接 |
 | M3: Composition | [RFC 0004](RFC-0004-composition.md) 定义的 buddy、slab、size classes、quota、route、sync | backend conformance、owner/并发审查、无全局堆 |
-| M4: Advanced | [RFC 0005](RFC-0005-advanced.md) 定义的 `allocx-lock`/`allocx-sync` 阻塞同步、`allocx-tls`、`ThreadCache` 与 `remote-free`、`stats`、`VM`、`NUMA` | OS 原语与高层 API 分层审查；无分配 lock 路径；TLS 生命周期；`MPSC` 进展、owner 退出与内存回收证明；VM/NUMA 平台矩阵和实测基线 |
+| M4: Advanced | [RFC 0005](RFC-0005-advanced.md) 定义的 `allocx-lock`/`allocx-sync` 阻塞同步、`allocx-tls`、`ThreadCache` 与 `managed-retire`、`stats`、`VM`、`NUMA` | OS 原语与高层 API 分层审查；无分配 lock 路径；TLS 生命周期；保留上限、主动交接与唯一归还证明；VM/NUMA 平台矩阵和实测基线 |
 | M5: Stabilization | 文档、semver、独立安全 review、1.0 决策 | acceptance criteria 全部通过 |
 
 优先形成 core → arena → Vec → B-tree 的完整垂直切片，验证抽象并非只为通用堆设计。后续 allocator 组件不得迫使集合引入具体实现依赖。阶段不绑定未经估算的工期。
@@ -1439,7 +1439,7 @@ M2 的 B-tree v1 fanout 已由 [RFC 0003](RFC-0003-collections.md) 定为 `t = 8
 
 1. [RFC 0008](RFC-0008-allocation-domain.md) 用可选借用锚点解决同域证明，不提供开放 ID。其他 typed owner token 和 usable-size 需求仍待评估。
 2. 两树均支持 Entry、可变范围和持有型迭代。对现有树的扩展与有序批建、拆分、合并不属于 `TryFromIterIn` 契约，见 RFC 0003 §6.3.1、§6.5。
-3. `ThreadCache` 基础策略按释放线程作为 cache owner；M4 Advanced 的 opt-in owner-directed `MPSC`、固定槽算法、owner metadata、ABA 回避及关闭协议见 RFC 0005。
+3. `ThreadCache` 用当前 context 和不可复用的本代标签决定能否本地缓存，不把标签当作跨域归还凭证。见 RFC 0005。
 4. NUMA / VM 对严格 placement、commit 与 OS 释放失败的支持范围，须按实际平台验证。
 5. 是否引入单独的 allocation-free API marker、no-panic 静态验证工具或实时 backend 规范？不能在验证前承诺全程序无 panic 或硬实时。
 6. 公共 API 命名与最终版本策略仍需维护者确认。
@@ -1453,15 +1453,15 @@ RFC 可以进入实施阶段，当且仅当核心契约与独立 B-tree 设计�
 - [ ] Vec 与 RFC 0003 定义的集合分别独立编译，并用至少两种不同策略及外部自定义 allocator 运行；无具体 allocator 生产依赖。
 - [ ] 所有 allocator 能力有 unsafe 契约和 conformance tests；release 不依赖可失败新分配。
 - [x] `allocx-tls` 的 OS key 生命周期、每线程状态存储、重入与析构回调契约明确；生产依赖不链接 `alloc`/`std`，TLS 初始化失败可恢复。
-- [x] `allocx-cache` 使用固定 class mapping 和有界 slots；thread-local feature 默认关闭，状态块来自显式上游 allocator，失败退化路径不改变 Core 错误语义。
-- [x] 基础 `ThreadCache::release` 不创建 TLS 状态、不申请内存；基础策略的跨线程释放按释放线程缓存或直接归还上游；thread exit 恰好 drain 每个本地缓存块。
-- [x] M4: Advanced 提供 opt-in owner-directed lock-free MPSC remote-free queue：多个远端 producer 可并发入队，唯一 owner consumer drain；入队不使用锁、不分配；owner identity、固定状态槽、线性化点、原子序、ABA/回收和线程退出关闭协议已实现并审核，所有 class 均可安全入队或直接上游 fallback。
-- [x] M4 remote-free feature 仅在具备所需 TLS destructor 与 lock-free pointer atomics 的目标导出；队列资源不足、owner 已关闭或其他不可入队状态均不会丢失、重复释放 block，且安全回退到同域上游。Linux x86_64 已有并发与 close 竞争测试；Android/Windows runner 验证待补。
-- [ ] 线程本地缓存不实现 Core `Trim`；`flush_current_thread` 的作用范围、线程数相关的保留上限和 key 资源限制均有文档与性能数据。
+- [x] `allocx-cache` 使用固定 class mapping 和有界 slots；thread-local feature 默认关闭，登记表由调用方静态预置，规范化块来自显式上游 allocator，失败退化路径不改变 Core 错误语义。
+- [x] `ThreadCache::release` 不创建 TLS 状态、不申请内存；不同登记、旧代和旁路块直接交还同域上游。
+- [x] 固定 `OwnerRegistry`、可选 `CacheBudget`、高低水位、协作 epoch、带限额的批量维护与显式退休；不等待远程 producer。
+- [x] `managed-retire` 只认主动交接；限量扫描不调用上游；退还可能阻塞，忘记工作票时不复用该槽。
+- [ ] 线程本地缓存不实现 Core `Trim`；`flush_current_thread` 的作用范围、固定登记和可选硬账的保留上限和 key 资源限制均有文档与性能数据。
 - [ ] M4 `allocx-lock` 保留 LIFO `RawMutex` 作为默认原始锁，并提供 pointer-width 状态字与独立 FIFO head/tail 的 `FifoRawMutex`；FIFO unlock 直接 handoff 队首且后来的 lock/try_lock 不得越过已入队 waiter。平台 park/wake 与 `allocx-sync` 高层 `Mutex`/guard/allocator wrapper 分离，unsupported target 不导出这两种锁。
 - [ ] M4 非自旋 mutex 的获取、入队、等待、摘链、唤醒和释放路径不调用 `std`、Rust `alloc`、全局 allocator 或被包装 allocator；waiter 节点固定在本线程栈上，直到 wake 返回且 waiter 观察到 `park = 3` 才可离开栈帧；阻塞式 `Release` 不返回 `WouldBlock`，且后端满足 no-unwind 唤醒契约。
 - [ ] 非自旋 mutex 的 LIFO 和 FIFO 状态机分别覆盖 tagged-pointer 更新、FIFO gate/head/tail 更新、FIFO 直接 handoff、丢失唤醒、事件先于 park、节点生命周期和取消边界；只在通过 pointer-width state/pointer atomics、32-bit event atomic 与 OS wait/wake 审计的 target 导出。`A: Send`/`!Sync` backend 可安全包装，锁不扩大 payload 或集合的线程安全保证；OS 调度、ISR 和实时限制有明确文档。
-- [ ] Linux/Android pthread 和 Windows FLS 后端通过退出回调集成验证；未支持目标不能启用 `thread-local` 或 `remote-free` feature，非 TLS 目标仍可使用其他 allocx 组件。
+- [ ] Linux/Android pthread 和 Windows FLS 后端通过退出回调集成验证；未支持目标不能启用 `thread-local` 或 `managed-retire` feature，非 TLS 目标仍可使用其他 allocx 组件。
 - [ ] 所有默认分配/容量错误返回 Result；panic API 默认不可见，开启只增加 API。
 - [ ] Vec 的 ZST、对齐、增长、OOM、拥有型错误、析构与迭代通过验证。
 - [ ] Vec/String 的 slice/string 解引用、fallible 同 allocator 深拷贝与迭代构造错误恢复通过验证；serde 默认关闭，seed 显式接收 allocator，且 no-std/no-alloc-link 约束保持成立。

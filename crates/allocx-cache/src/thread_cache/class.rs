@@ -3,7 +3,6 @@ use core::{
     error::Error as CoreError,
     fmt::{self, Display, Formatter},
     mem::{align_of, size_of},
-    ptr::null,
 };
 
 use allocx_core::AllocRequest;
@@ -29,7 +28,7 @@ pub enum ThreadCacheClassError {
 pub enum ThreadCacheTableError {
     /// Classes must be strictly ordered by size and then alignment.
     UnsortedOrDuplicate,
-    /// The fixed per-thread retention bound overflows `usize`.
+    /// The fixed registry-wide retention bound overflows `usize`.
     RetainedCapacityOverflow,
 }
 
@@ -43,57 +42,48 @@ pub struct ThreadCacheClass {
 
 #[repr(C)]
 pub(super) struct ThreadCacheHeader {
-    owner: *const (),
-    owner_inverse: usize,
+    tag: usize,
     class_index: usize,
     signature: u32,
     state: u8,
 }
 
 impl ThreadCacheHeader {
-    pub(super) fn new(class_index: usize, state: u8) -> Self {
-        let owner = null();
+    pub(super) fn new(class_index: usize, tag: usize, state: u8) -> Self {
         Self {
-            owner,
-            owner_inverse: !(owner as usize),
+            tag,
             class_index,
-            signature: Self::signature(class_index, owner),
+            signature: Self::signature(class_index, tag),
             state,
         }
     }
 
-    fn signature(class_index: usize, owner: *const ()) -> u32 {
-        let address = owner as usize;
-        let folded_address = address ^ address.rotate_right(17) ^ address.rotate_right(37);
-        HEADER_SIGNATURE ^ folded_address as u32 ^ (class_index as u32).rotate_left(11)
+    fn signature(class_index: usize, tag: usize) -> u32 {
+        let folded = tag ^ tag.rotate_right(17) ^ tag.rotate_right(37);
+        HEADER_SIGNATURE ^ folded as u32 ^ (class_index as u32).rotate_left(11)
     }
 
-    #[cfg(feature = "remote-free")]
-    pub(super) fn owner(&self) -> *const () {
-        self.owner
-    }
-
-    pub(super) fn set_owner(&mut self, owner: *const ()) {
-        self.owner = owner;
-        self.owner_inverse = !(owner as usize);
-        self.signature = Self::signature(self.class_index, owner);
+    pub(super) fn checked_tag(&self, class_index: usize, state: u8) -> Option<usize> {
+        (self.class_index == class_index
+            && self.signature == Self::signature(class_index, self.tag)
+            && self.state == state)
+            .then_some(self.tag)
     }
 
     pub(super) fn set_state(&mut self, state: u8) {
         self.state = state;
     }
+}
 
-    #[cfg(test)]
-    pub(super) fn corrupt_owner_for_test(&mut self, owner: *const ()) {
-        self.owner = owner;
-    }
-
-    pub(super) fn matches_live_class(&self, class_index: usize) -> bool {
-        self.class_index == class_index
-            && self.owner_inverse == !(self.owner as usize)
-            && self.signature == Self::signature(self.class_index, self.owner)
-            && self.state == HEADER_LIVE
-    }
+#[cfg(test)]
+#[test]
+fn class_header_rejects_damaged_or_mismatched_tags() {
+    let mut header = ThreadCacheHeader::new(2, 17, HEADER_LIVE);
+    assert_eq!(header.checked_tag(2, HEADER_LIVE), Some(17));
+    assert_eq!(header.checked_tag(1, HEADER_LIVE), None);
+    assert_eq!(header.checked_tag(2, HEADER_CACHED), None);
+    header.tag ^= 1;
+    assert_eq!(header.checked_tag(2, HEADER_LIVE), None);
 }
 
 impl Display for ThreadCacheClassError {

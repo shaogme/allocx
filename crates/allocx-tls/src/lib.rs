@@ -1,6 +1,12 @@
-//! Explicit, allocator-backed TLS keys with target-native exit cleanup.
+//! Explicit TLS keys with target-native exit cleanup.
+//!
+//! [`LocalKey`] allocates owned state through a supplied allocator. [`StaticBindingKey`]
+//! instead binds a shared reference to existing process-lifetime storage.
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
+
+mod binding;
+mod platform;
 
 use core::{
     alloc::Layout,
@@ -15,7 +21,10 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
 };
 
-use allocx_core::{AllocError, AllocRequest, Allocate, BackendDomain, BackendError, Release};
+use allocx_core::{AllocError, AllocRequest, Allocate, BackendError, Release};
+
+pub use binding::{StaticBinding, StaticBindingKey};
+use platform::Platform;
 
 #[cfg(not(all(
     target_has_atomic = "8",
@@ -26,45 +35,13 @@ compile_error!(
     "allocx-tls requires 8-bit and 32-bit atomics plus Linux, Android, or Windows TLS destructors"
 );
 
-#[cfg(target_os = "linux")]
-#[link(name = "c")]
-#[link(name = "pthread")]
-unsafe extern "C" {
-    fn pthread_key_create(
-        key: *mut u32,
-        destructor: Option<unsafe extern "C" fn(*mut c_void)>,
-    ) -> i32;
-    fn pthread_getspecific(key: u32) -> *mut c_void;
-    fn pthread_setspecific(key: u32, value: *const c_void) -> i32;
-}
-
-#[cfg(target_os = "android")]
-#[link(name = "c")]
-unsafe extern "C" {
-    fn pthread_key_create(
-        key: *mut u32,
-        destructor: Option<unsafe extern "C" fn(*mut c_void)>,
-    ) -> i32;
-    fn pthread_getspecific(key: u32) -> *mut c_void;
-    fn pthread_setspecific(key: u32, value: *const c_void) -> i32;
-}
-
-#[cfg(target_os = "windows")]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn FlsAlloc(callback: Option<unsafe extern "system" fn(*mut c_void)>) -> u32;
-    fn FlsGetValue(index: u32) -> *mut c_void;
-    fn FlsSetValue(index: u32, value: *mut c_void) -> i32;
-    fn GetLastError() -> u32;
-}
-
 const KEY_EMPTY: u8 = 0;
 const KEY_INITIALIZING: u8 = 1;
 const KEY_READY: u8 = 2;
 const KEY_POISONED: u8 = 3;
 const TLS_SENTINEL: usize = 1;
 
-/// A fallible operation on a [`LocalKey`].
+/// A failed operation on a [`LocalKey`] or a [`StaticBindingKey`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum TlsError {
@@ -76,10 +53,12 @@ pub enum TlsError {
     Allocation(AllocError),
     /// The current TLS context has not initialized this key.
     NotInitialized,
-    /// The same key was accessed recursively in the current TLS context.
+    /// The key is in use, being initialized, or in the middle of detaching.
     Reentrant,
     /// A backend failure made safe reuse of this key impossible.
     Poisoned,
+    /// A static binding needs non-zero-sized storage for its address identity.
+    ZeroSizedBinding,
 }
 
 impl Display for TlsError {
@@ -91,6 +70,7 @@ impl Display for TlsError {
             Self::NotInitialized => formatter.write_str("TLS state is not initialized"),
             Self::Reentrant => formatter.write_str("reentrant TLS access"),
             Self::Poisoned => formatter.write_str("TLS key is poisoned"),
+            Self::ZeroSizedBinding => formatter.write_str("zero-sized TLS binding"),
         }
     }
 }
@@ -249,7 +229,7 @@ where
             return self.access(current, closure);
         }
 
-        if let Err(error) = Self::set_value(native_key, TLS_SENTINEL as *mut c_void) {
+        if let Err(error) = Self::set_value(native_key, ptr::without_provenance_mut(TLS_SENTINEL)) {
             return match Self::clear_value(native_key) {
                 Ok(()) => Err(TlsError::Backend(error)),
                 Err(clear_error) => {
@@ -365,7 +345,7 @@ where
         if value.is_null() {
             return Err(TlsError::NotInitialized);
         }
-        if value as usize == TLS_SENTINEL {
+        if value.addr() == TLS_SENTINEL {
             return Err(TlsError::Reentrant);
         }
         if self.key_state.load(Ordering::Acquire) == KEY_POISONED {
@@ -398,71 +378,18 @@ where
         self.native_key.load(Ordering::Acquire)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn create_key() -> Result<u32, BackendError> {
-        let mut native_key = 0;
-        // SAFETY: The callback has the POSIX destructor ABI and key output is a valid local slot.
-        let result = unsafe { pthread_key_create(&mut native_key, Some(Self::destroy_state)) };
-        if result == 0 {
-            Ok(native_key)
-        } else {
-            Err(BackendError::new(BackendDomain::POSIX_ERRNO, result))
-        }
+        Platform::create_key(Self::destroy_state)
     }
 
-    #[cfg(target_os = "windows")]
-    fn create_key() -> Result<u32, BackendError> {
-        // SAFETY: The callback has the Windows FLS ABI and remains monomorphized for process life.
-        let native_key = unsafe { FlsAlloc(Some(Self::destroy_state)) };
-        if native_key == u32::MAX {
-            // SAFETY: GetLastError is valid after a failed Win32 API call.
-            let error = unsafe { GetLastError() };
-            Err(BackendError::new(
-                BackendDomain::WINDOWS_LAST_ERROR,
-                error as i32,
-            ))
-        } else {
-            Ok(native_key)
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn get_value(native_key: u32) -> *mut c_void {
-        // SAFETY: `native_key` is a key created by pthread_key_create.
-        unsafe { pthread_getspecific(native_key) }
+        // SAFETY: This key is published once and never deleted.
+        unsafe { Platform::get_value(native_key) }
     }
 
-    #[cfg(target_os = "windows")]
-    fn get_value(native_key: u32) -> *mut c_void {
-        // SAFETY: `native_key` is a valid FLS index created by FlsAlloc.
-        unsafe { FlsGetValue(native_key) }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn set_value(native_key: u32, value: *mut c_void) -> Result<(), BackendError> {
-        // SAFETY: `native_key` is valid and the value is either null, sentinel, or this key's state.
-        let result = unsafe { pthread_setspecific(native_key, value.cast_const()) };
-        if result == 0 {
-            Ok(())
-        } else {
-            Err(BackendError::new(BackendDomain::POSIX_ERRNO, result))
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    fn set_value(native_key: u32, value: *mut c_void) -> Result<(), BackendError> {
-        // SAFETY: `native_key` is valid and the value is either null, sentinel, or this key's state.
-        let result = unsafe { FlsSetValue(native_key, value) };
-        if result != 0 {
-            Ok(())
-        } else {
-            // SAFETY: GetLastError is valid after a failed Win32 API call.
-            let error = unsafe { GetLastError() };
-            Err(BackendError::new(
-                BackendDomain::WINDOWS_LAST_ERROR,
-                error as i32,
-            ))
-        }
+        // SAFETY: Only this key's initialized state, its sentinel, or null can be stored.
+        unsafe { Platform::set_value(native_key, value) }
     }
 
     fn clear_value(native_key: u32) -> Result<(), BackendError> {
@@ -470,7 +397,7 @@ where
     }
 
     fn cleanup_state(value: *mut c_void) {
-        if value.is_null() || value as usize == TLS_SENTINEL {
+        if value.is_null() || value.addr() == TLS_SENTINEL {
             return;
         }
 
@@ -485,7 +412,7 @@ where
             key.poison();
             return;
         }
-        if Self::set_value(key.native_key(), TLS_SENTINEL as *mut c_void).is_err() {
+        if Self::set_value(key.native_key(), ptr::without_provenance_mut(TLS_SENTINEL)).is_err() {
             key.poison();
         }
         if state
@@ -582,8 +509,11 @@ where
                 self.key.poison();
                 return;
             }
-            if LocalKey::<T, A>::set_value(self.key.native_key(), TLS_SENTINEL as *mut c_void)
-                .is_err()
+            if LocalKey::<T, A>::set_value(
+                self.key.native_key(),
+                ptr::without_provenance_mut(TLS_SENTINEL),
+            )
+            .is_err()
             {
                 self.key.poison();
             }
