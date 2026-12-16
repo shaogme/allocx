@@ -1,15 +1,21 @@
-# allocx safety documentation
+# 从一块存储追到安全证据
 
-The public unsafe contracts for allocator capabilities and raw ownership helpers are documented on
-the `allocx_core` API and summarized in
-[`core-allocation-contracts.md`](core-allocation-contracts.md). Every unsafe change must use the
-review questions in [`unsafe-review-checklist.md`](unsafe-review-checklist.md).
+这里解释现行代码靠什么守住边界，以及哪些论证还不够。它不新增契约，也不替代安全签收。先读 [Core 不变量](../../crates/allocx-core/src/invariants.md)，再按要核查的操作找责任方。具体 feature、目标、命令和证据版本见[各包状态](../status/README.md)，规范入口在[作用域表](../spec/README.md)。
 
-The current static registration, budget and retirement invariants are in
-[RFC 0005 §§7–9](../rfcs/RFC-0005-advanced.md#74-静态绑定只传引用不分配每线程外壳).
-The [remote queue review](remote-free-review.md) applies only to the historical implementation at `48fbed3`.
+| 要回答的问题 | 安全说明 |
+| --- | --- |
+| 谁能触及字节？同址改容后按哪笔请求归还？ | [Core、门面与测试夹具](core.md) |
+| 退出作用域、空页或根归还前，谁还持有原始指针？ | [来源、目录、Arena、Buddy、Slab](engines.md) |
+| 哪些页已确认可写、隔离或失权？ | [VM 与 NUMA](vm-numa.md) |
+| 按什么找回分配端点？什么时候可以重用地址？ | [分级、回退、分片](routes.md) |
+| 何时能退款？哪些观测不是同一时刻？ | [预算、观测与统计](accounting.md) |
+| 等待者何时能离栈？持锁是否保证端点稳定？ | [锁与同步包装](synchronization.md) |
+| 谁能退出、解绑和排空缓存？ | [TLS、FLS 与缓存](contexts.md) |
+| 移动、拼接或中断时谁负责剩余值？ | [线性序列、链表与堆](sequence.md) |
+| 何时销毁值、何时归还控制块？ | [Box、Cow、Rc 与 Arc](owners.md) |
+| 跳过一段树范围后能否唯一地产生引用？ | [B 树与 B+ 树](ordered.md) |
+| 重哈希时，第一次搬走旧值前还会不会调用用户代码？ | [Swiss 与 Chained](hash.md) |
 
-The Core API is defined by [`RFC-0001-core.md`](../rfcs/RFC-0001-core.md), which refines the wider
-architecture in [`RFC-0000-allocx.md`](../rfcs/RFC-0000-allocx.md). Collection range migration is
-described in [`RFC-0003-collections.md`](../rfcs/RFC-0003-collections.md). These documents
-support review; they are not a formal proof of an unsafe implementation.
+[审查模板与逐位置索引](review.md)列出可复核入口。`SAFE-*` 是审查责任的地址，不是“证明已通过”的标签。除非指明实测，正文按源码解释；测试链接表示可查的场景，不代表当前配置已跑过。工具、内嵌模型、平台原生证据不能相互替代。
+
+**仍需专项复核**：[B+ 范围跳步](ordered.md#SAFE-BPLUS)的物理边界、[LIFO 旧头](synchronization.md#SAFE-LOCK)的指针来源均未闭合；不是已证实的 UB。不可依赖异步强杀后的清理、析构一定运行、整个观测树原子一致或归还等同物理回收。[未决清单](../governance/open-issues.md)保留这些限制及验收责任。

@@ -1,5 +1,6 @@
-//! Replay RFC 0007 with a fixed reference size, a separate live count, and four
+//! Replay with a fixed reference size, a separate live count, and four
 //! admission tracks. Rejection is data, not an instantaneous success.
+//! Repository measurement protocol: `docs/benchmarks/README.md#hash-measurement`.
 use crate::measurements::{Metric, Series};
 use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload};
 use std::{

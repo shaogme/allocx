@@ -460,11 +460,13 @@ fn serde_sequence_seed_maps_allocation_failure_and_releases_partial_storage() {
     assert_eq!(arena.try_reset(), Ok(()));
 }
 
-struct DropProbe {
-    should_panic: Rc<Cell<bool>>,
+// Borrow the flag: an untouched element can be skipped during unwinding,
+// so the test probe must not own a resource that would then leak.
+struct DropProbe<'a> {
+    should_panic: &'a Cell<bool>,
 }
 
-impl Drop for DropProbe {
+impl Drop for DropProbe<'_> {
     fn drop(&mut self) {
         if self.should_panic.replace(false) {
             panic!("drop probe panic");
@@ -476,19 +478,20 @@ impl Drop for DropProbe {
 fn panicking_element_drop_still_releases_the_backing_block() {
     let mut storage = [const { MaybeUninit::uninit() }; 512];
     let mut arena = arena(&mut storage);
-    let should_panic = Rc::new(Cell::new(true));
+    let should_panic = Cell::new(true);
     let mut values = Vec::new_in(&arena);
     for _ in 0..2 {
         assert!(
             values
                 .try_push(DropProbe {
-                    should_panic: Rc::clone(&should_panic),
+                    should_panic: &should_panic,
                 })
                 .is_ok()
         );
     }
     let outcome = catch_unwind(AssertUnwindSafe(|| drop(values)));
     assert!(outcome.is_err());
+    assert!(!should_panic.get());
     assert_eq!(arena.try_reset(), Ok(()));
 }
 
@@ -530,13 +533,13 @@ fn owning_iterator_drops_unconsumed_elements_before_releasing_its_block() {
 fn panicking_owning_iterator_drop_still_releases_its_block() {
     let mut storage = [const { MaybeUninit::uninit() }; 512];
     let mut arena = arena(&mut storage);
-    let should_panic = Rc::new(Cell::new(true));
+    let should_panic = Cell::new(true);
     let mut values = Vec::new_in(&arena);
     for _ in 0..2 {
         assert!(
             values
                 .try_push(DropProbe {
-                    should_panic: Rc::clone(&should_panic),
+                    should_panic: &should_panic,
                 })
                 .is_ok()
         );
@@ -544,6 +547,7 @@ fn panicking_owning_iterator_drop_still_releases_its_block() {
     let iterator = values.into_iter();
     let outcome = catch_unwind(AssertUnwindSafe(|| drop(iterator)));
     assert!(outcome.is_err());
+    assert!(!should_panic.get());
     assert_eq!(arena.try_reset(), Ok(()));
 }
 

@@ -96,7 +96,7 @@ requires = ["engine.tail/TAIL-LIVE"]
 - `source` 写仓库相对源码位置，例如 `crates/allocx-core/src/contracts.rs:37`。
   `kind` 取 `source-only / compile / compile-fail / native / emulated / model / miri / packaged`，
   `result` 取 `pass / fail / skipped / unknown`。只读源码用 `source-only`、
-  命令 `n/a`、结果 `unknown`。实跑结果标明目标、命令和被测提交
+  命令 `n/a`、结果 `unknown`。本地与公开 Git 的等价快照见[证据基线](evidence-bases.md)。实跑结果标明目标、命令和被测提交
   `revision`（至少七位十六进制，优先完整 SHA）。交叉编译或模拟不能替代原生。
   引用过去的实测必须保留原版本和范围，不换成新树的提交号。
 
@@ -113,7 +113,7 @@ requires = ["engine.tail/TAIL-LIVE"]
 
 ```sh
 python3 scripts/check-docs.py --self-test
-python3 scripts/check-docs.py --candidate --check-history
+python3 scripts/check-docs.py --check-history
 python3 scripts/check-docs.py
 python3 scripts/check-docs.py --rustdoc "$CARGO_TARGET_DIR/doc/allocx_core"
 ```
@@ -131,3 +131,11 @@ python3 scripts/check-docs.py --rustdoc "$CARGO_TARGET_DIR/doc/allocx_core"
 - 检查器只识别约定的 Markdown 表、显式锚点及普通本地链接。它不执行表内命令，
   不重建全部 Rust 导出，也不以字符串匹配证明目标支持、无泄漏或无未定义行为。
   遇到动态生成的路径、复杂条件或重导出，以实际构建产物、独立调用样例和人工复核补足。
+
+## 如何读旧文的关系
+
+[来源映射](legacy-map.toml)只登记旧 Git 位置和处置，不重建未经证实的批准顺序。
+其中 R6 对 R2 第 8 节、R4 第 6–7 节是**部分替代**：来源契约并未整体过期，
+应分别沿引擎状态和完整租约的去向查证。R8 对 R1、R3、R5 的改动跨三个主题，
+分别涉及域证明、容器转接与同步端点。上述说法是迁移解释，不是给旧文件补签
+`amends` / `supersedes`。新制度的正式边只出现在登记表中。

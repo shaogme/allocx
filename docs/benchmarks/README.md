@@ -39,16 +39,25 @@ python3 scripts/bench.py verify --input "$out/protocol"
 
 把 Rust 入口和模块放在实际拥有实现的 `crates/<package>/benches`，显式 `[[bench]]`、`harness=false`、`autobenches=false`。公共 `allocx-bench` 仅作为 path-only dev-dependency；可选 `host-allocator` 提供 System 的显式 adapter，并保留 Core 默认 resize 路径。它不安装全局分配器。空间轨若使用全局计数，在测量二进制自行选定，不能进入生产代码。发布包将 `/benches/**` 排除（或维护既有 include），禁止归档中残留一个缺依赖的 bench；(release 产物和仓库内 Cargo target 各自验证)。
 
-以 `crates/allocx-bench/Cargo.toml` 的 fixture 注册示例为准。每个 target/variant 只声明该构建能执行的 lanes、每个 part 的 case ID 与限制，`case_lanes` 建议显式枚举。纯 timing、诊断、失败或 panic-api 可用独立 variant/feature 目标，不能靠 all-features 混运行。程序用 `BenchConfig::parse` 识别阶段，`identity` 打印 `1,package,target,variant,capability`；实地按 cfg 返回能力，不伪造 SSE2 或其他后端。计划用 `Workload` 声明输入摘要、预期结果、配置、单位、准备边界以及可比较的参考。只接受素描出来的同能力参考，不为了算比值改操作语义。
+以 `crates/allocx-bench/Cargo.toml` 的 fixture 注册示例为准。每个 target/variant 只声明该构建能执行的 lanes、每个 part 的 case ID 与限制，`case_lanes` 建议显式枚举。纯 timing、诊断、失败或 panic-api 可用独立 variant/feature 目标，不能靠 all-features 混运行。程序用 `BenchConfig::parse` 识别阶段，`identity` 打印 `1,package,target,variant,capability`；实地按 cfg 返回能力，不伪造 SSE2 或其他后端。计划用 `Workload` 声明输入摘要、预期结果、配置、单位、准备边界以及可比较的参考。只用同能力路径作参考，不为了计算比值改变操作语义。比较增长时，分开显式 allocate/copy/release、重写 resize 和原生 realloc，记录容量序列、复制区间数和搬移量。
 
 执行端实现 `plan`、`verify` 和登记的实际阶段；`Output` 强制每阶段在控制器专用空目录创建新分片。verify 检查准备、终态、释放与输入摘要，不能把生成并消费同一个错误轨迹当作对照。 `Output::execute` 的参数为计时代码闭包，每次调用必须执行指定的完整迭代次数，返回一次逻辑轨迹的单位数与摘要。按负载说明还原前态、布置夹具、消除优化，尽量把与目标无关的 I/O、摘要构造及昂贵的状态检查放到计时窗外；批次原始计数不能记成一个单操作样本。
 
-- 经典 B-tree、B+ 各自与标准树比较，保留 69 standard + 70 layout/树，搜索、插删、替换、范围、API、布局；同构建方式空间对照。small、子集与诊断不能代替完整 full 的 RFC 0003 条件。`full` 预检包含工作集下界，配套审计需要验证两侧实际存活请求。小样本或跨进程比较不会据此声明达到 RFC 阈值。
-- 哈希独立 Swiss 标量、Swiss SSE2、Chained。Core-26 不混 api/layout/collect/maintenance，分开现有 replay、rehash、拒绝和空间路径；无 Git 版对版基线不冒充旧 full 筛选。
+- 经典 B-tree、B+ 各自与标准树比较，保留 69 standard + 70 layout/树，搜索、插删、替换、范围、API、布局；同构建方式空间对照。`full` 预检只计算工作集下界，配套审计才验证两侧实际存活请求。small、子集与单独的诊断都不能据此放行。见[控制、筛选和正式判据](#benchmark-policy)。
+- 哈希分开构建 Swiss 标量、Swiss SSE2 和实验性 Chained，见[同轨测量](#hash-measurement)。
 - 单集合归 `vec/string/deque/binary-heap/box/cow/rc/arc` 本包；LinkedList 与 VecDeque 同属 deque。Arena/Buddy/Slab 各测自己的缓存与空间/回收策略。Quota/Stats/Sync/Lock/Cache/Shard 分开独立算法和线程控制；VM 与 NUMA 不混淆提交、逻辑归还和实际驻留。需要同时使用多个包的端到端问题才允许新建门面组合基准，不恢复已删除的原实现。
 - NUMA 两节点 QEMU 用 `numa-guest` 调用 `numa_ops:placement` 的 `guest` part。两个读核方向分别验证五次独立冷租约的实际页面节点；不解析旧文本，宿主核对两份封存 CSV 的每次观测。保留 exit-code、日志和双向证据，不用虚拟节点结果评价宿主物理 NUMA。
 
-树的共用案例、种子、工作集、分母与等价操作见 [tree-v1 协议](../../crates/allocx-bench/benches/TREE_PROTOCOL.md)。 对两份以相同配置生成的结果运行 `python3 scripts/bench.py align --left <经典树结果> --right <B+ 树结果>`，离线核对两边已封存的案例、种子、分母和轨迹。该命令不把两次运行当作配对样本，也不报告速度结论。
+树的共用案例、种子、工作集、分母与等价操作见 [tree-v1 协议](../../crates/allocx-bench/benches/TREE_PROTOCOL.md)。 对两份以相同配置生成的结果运行 `python3 scripts/bench.py align --left <经典树结果> --right <B+ 树结果>`，离线核对两边已封存的案例、种子、分母和轨迹。`align` 核对 policy、计划键、规模、准备、分配器、参考、单位、摘要和预计对数。它不比较两边实际执行的轨道：一边跑 audit、另一边只跑 `--lanes verify`，也可能对齐 60 行。先查 `run.csv` 的 `requested_lanes` 和实际样本、指标及拒绝行。两次独立运行不是两树之间的配对样本；各树的 AX 各自相对 std。
+
+<a id="hash-measurement"></a>
+## 哈希同轨测量
+
+`hash_ops` 的 `--part core` 分 `swiss`、`simd`、`chained` 三个 variant，各自用相同的 builder、种子、输入顺序和操作语义对照 std。受控 builder 是实验输入，不是默认安全建议。SSE2 需编译目标和原生运行检测均满足条件；不能拿标量回退补位。单 worker，`smoke` 的基数 N 为 1,024，`small` 为 16,384；自定规模不变成 `full`，本套件不支持 `full`。
+
+- **Core-26**：Map、Set 各 13 格。按 `floor(N × 档位 / 1000)` 取逻辑元素数；750、875、950 各测 hit、miss、churn，875 另测 scan、repeat、reserve、grow。档位不是后端实际填充率。API、布局、collect、尾延迟、空间与故障观测不加进这 26 格。
+- **独立计量**：先核轨迹和终态，再分开报告计时、存活请求、操作峰值、物理槽位、探测和失败前缀。预算拒绝与上游失败分列，记录退回输入和余额。没有同等恢复协议的 std 操作不拿来算比值。计数器、诊断、维护和拒绝都不得混入纯吞吐。
+- **维护回放**：`hash_maintenance` 的 replay 分别记参考 N、目标活数、实际插入和完成的替换轮数。`reserve` 先预留再轮转，`equal` 在此基础上对各后端应用同一字节限额（Map 为 `17N+16`，Set 为 `9N+16`）；`growth` 从空表逐项增长，`growth-equal` 在相同限额下增长。增长轨不轮转。单列预留或插入拒绝及成功前缀；单独的 rehash 观察重建成本，不用最终大小代替旧表、新表、临时索引同时存在的峰值。
 
 ## 结果与判读
 
@@ -65,6 +74,26 @@ python3 scripts/bench.py verify --input "$out/protocol"
 | `summary.csv` | 各 case 和测量轮的统计；保留方法、对照有效性和质量，不汇总不相干 workload |
 | `manifest.csv` | 表文件名/数据行数/字节数/SHA-256；最后一行只有完整可验证的运行才是 complete |
 
-按整对份量归一化，用 `(candidate_ns × reference_units)/(reference_ns × candidate_units)`，不钳位 sub-ns，也不把两个中位数相除。当每侧超过最小有效批次后，AA、XX 和 AX 均正反顺序平衡；任一侧短则整对拒绝并扩批。每格同种子与顺序分层，完整对为采样单位，固定种子重采样 10,000 次，按百分位报告 95% 区间；不是全体格的同时置信带。记录双方中位数和 MAD。控制区间越出 [0.95,1.05] 时，非 smoke 整组只重跑一次；留原始轮并标记最终轮，不能择优。无自然参考的 case 只报绝对值。尾延迟只用独立单步样本，不从吞吐数据推算；报告样本数、读钟开销（由套件测量）与 nearest-rank p50/p95/p99/p99.9/max。带计数和诊断的路径不混入吞吐。
+按整对份量归一化，用 `(candidate_ns × reference_units)/(reference_ns × candidate_units)`，不钳位 sub-ns，也不把两个中位数相除。当每侧超过最小有效批次后，AA、XX 和 AX 均正反顺序平衡；任一侧短则整对拒绝并扩批。每格同种子与顺序分层，完整对为采样单位，固定种子重采样 10,000 次，按百分位报告 95% 区间；不是全体格的同时置信带。记录双方中位数和 MAD。无自然参考的 case 只报绝对值。尾延迟只用独立单步样本，不从吞吐数据推算；报告样本数、读钟开销（由套件测量）与 nearest-rank p50/p95/p99/p99.9/max。带计数和诊断的路径不混入吞吐。
 
-运行成功代表表完整且通过校验，不代表速度达标。通用 `upper < 1.05` 是同轨筛选和控制判断，输出不会自动宣布正式达标。 `verify` 是只读的离线校验和重算，不运行被测代码、不追溯历史版本。缺项、错摘要、错误种子、重复键、错误列或失败 manifest 不被接受。退出 2 表示请求或证据格式不合法，1 表示运行失败，0 表示入口成功。
+运行成功代表请求的表完整且通过校验，不代表速度达标。`verify` 是只读的离线校验和重算，不运行被测代码、不追溯历史版本。缺项、错摘要、错误种子、重复键、错误列或失败 manifest 不被接受。退出 2 表示请求或证据格式不合法，1 表示运行失败，0 表示入口成功。
+
+<a id="benchmark-policy"></a>
+## 控制、筛选和正式判据
+
+先看 `summary.csv` 的 `metric`、`control`、`decision` 和 `gate`，再解释区间。A 是具名参考，X 是候选。以下均对**单格** 95% 配对区间 `[low95, high95]` 判断，不将显示值四舍五入再比较。
+
+| 问题 | 条件与读法 |
+| --- | --- |
+| 两组自对照稳定吗？ | AA、XX 各自满足 `low95 ≥ 0.95` 且 `high95 ≤ 1.05`，合起来才是 `stable`。任一越界即 `noise`。 |
+| AX 值得继续看吗？ | 非 smoke 且稳定：`high95 < 1.05` 为 `pass`，`low95 ≥ 1.05` 为 `slow`，其余 `open`；控制不稳则 `noise`。先确认 comparator，不一定是 std。 |
+| 是正式结果吗？ | 不是。驱动的 `gate` 为 `not-applicable`，包括 full。smoke 的 AX 决定为 `not-applicable`，合成自检为 `synthetic`。无成对参考的 `absolute` 不参与筛选。 |
+
+非 smoke 首轮任一自对照越界且原批下限不超过 30,000 ms 时，驱动把批下限加倍，整组计时和尾延迟至多再跑一次，不重采非计时轨。保留两轮，以 `selected_attempt` 为准，不能择优。超过上述批下限时不重试。见[配对归约](../../scripts/bench.py#L579-L644)和 [采样循环](../../scripts/bench.py#L787-L810)。
+
+**历史树验收口径，仅供解释；是否沿用待 [BENCH-POLICY 裁决](../governance/open-issues.md)。**
+该口径要求每棵树独立以 `--size full --part all` 和同能力分配器比较 std，关闭诊断计时，并由同配置的独立 full audit 实测每一族、每种建树方式的两侧存活请求分别达到 4 倍目标 LLC。按全部 139 格逐格判断：`high95 ≤ 1.05` 才算通过，`low95 > 1.05` 判失败，其余未决；全部通过才满足旧速度条件，不能取平均。B+ 布局点查的硬件事件另按 workload 报告，排除建树；无支持记录原因，不填零。预检、部分轨道、对照不稳或缺证据都不能据此放行；这不是 Hash 的门槛，也不替代安全验收。
+
+例如，两个自对照都为 `[1.05, 1.05]` 时仍稳定。若非 smoke 的 AX 也是该区间，当前筛选为 `slow`；若 AX 为 `[1.02, 1.05]` 则为 `open`。两者都符合旧口径的单格数值条件，却都不能由此宣布正式通过。
+
+核对输入身份时注意，`source_fingerprint` 包含各包的源码、bench、测试、示例及安全文档。相关文档变动也会改变指纹；旧结果不能改标为新输入。离线校验只能说明记录内部一致，不证明二进制来源、工作负载语义或任何发布决议。

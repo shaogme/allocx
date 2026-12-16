@@ -26,7 +26,7 @@ OLD_TREES = ("docs/" + "rfcs/", "docs/" + "plans/")
 OLD_ID = re.compile(r"(?<![a-zA-Z0-9])RFC[\s_-]*(?://[!/]?\s*)?000[0-8](?!\d)", re.I)
 OLD_PATH = re.compile(r"\bdocs[/\\](?:rfcs|plans)(?:[/\\]|\b)", re.I)
 # Hash only the frozen source coordinates, not editorial decisions or destinations.
-INVENTORY_SHA256 = "f76376f14fe1246f711b629fe21c3a9ca66cd641b19c2b930d10c73b549c6820"
+INVENTORY_SHA256 = "c79e94ff48a449f8d1929fae1d399d8139b303ed30d7f5a8ec52b4904d9bd89d"
 OLD_INBOUND = {
     "docs/benchmarks/README.md": "cc9b4626ad92591178256a331e819db1d6c651d2",
     "crates/allocx-bench/benches/TREE_PROTOCOL.md": "3c2d9b477db3543788ef3bf677702f839340fc34",

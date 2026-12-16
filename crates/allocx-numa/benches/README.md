@@ -50,8 +50,7 @@ page count. Cache hits and kernel page migration remain possible: node
 queries are snapshots, not proof that every load crossed a NUMA link.
 
 Each metrics case records five independent reservations per seed after
-preflight. Join by case, seed and `index` (1..5). Policy codes follow RFC
-0005: Default/LocalAtFault/Preferred/Bind/Interleave = 0/1/2/3/4;
+preflight. Join by case, seed and `index` (1..5). Policy codes follow the [NUMA contract](../../../docs/spec/numa.md): Default/LocalAtFault/Preferred/Bind/Interleave = 0/1/2/3/4;
 `placement_result` = 0 accepted or 1 degraded; only degraded trials have
 `degradation_reason` = 1 unsupported backend or 2 backend rejected.
 `first-touch` records page size and count separately from `read` or
