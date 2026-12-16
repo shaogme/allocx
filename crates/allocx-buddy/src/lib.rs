@@ -30,6 +30,14 @@ mod engine;
 mod geometry;
 mod storage;
 
+pub use geometry::{
+    BuddyOptions, Geometry, Index16, Index32, Links, MetadataPlan, Native, Offsets,
+};
+pub use storage::{
+    Allocated, Borrowed, Budget, BudgetedDirectory, InitStage, Inline, Inline4K, Inline64K,
+    Metadata, StorageKind,
+};
+
 use core::{
     cell::RefCell,
     error::Error,
@@ -44,13 +52,6 @@ use allocx_core::{
 };
 use allocx_source::{ExtentSource, PurgeStep, ReclaimFree, SourceError, SourceOutcome};
 use engine::State;
-pub use geometry::{
-    BuddyOptions, Geometry, Index16, Index32, Links, MetadataPlan, Native, Offsets,
-};
-pub use storage::{
-    Allocated, Borrowed, Budget, BudgetedDirectory, InitStage, Inline, Inline4K, Inline64K,
-    Metadata, StorageKind,
-};
 
 /// Construction did not publish a domain. Both of the original inputs can
 /// be recovered, even when the first data lease failed after binding a table.
@@ -455,7 +456,9 @@ impl<S: ExtentSource, M: Metadata> Inspect for Buddy<S, M> {
             #[cfg(feature = "inspect-ext")]
             if let Some(node) = _node {
                 use allocx_core::diagnostics::{Reading, Reason, Window};
-                use diag::*;
+                use diag::{
+                    BRANCHES, CHECKS, FREE_BLOCKS, FREE_BYTES, LARGEST_BLOCK, MERGES, SPLITS,
+                };
                 for def in [&LARGEST_BLOCK, &SPLITS, &MERGES, &CHECKS, &BRANCHES] {
                     output.record(node, def, Reading::Unavailable(Reason::Busy), Window::Node);
                 }
@@ -693,7 +696,7 @@ mod tests {
             b.try_allocate(request(256)),
             Err(AllocError::quota_exceeded())
         );
-        assert_eq!(book.snapshot().retained.held, 512);
+        assert_eq!(book.snapshot().retained().held, 512);
         // SAFETY: Both whole roots are uniquely owned.
         unsafe {
             b.release(a, request(256));
@@ -704,7 +707,22 @@ mod tests {
         assert_eq!(err.completed(), TrimReport::new(256, 1));
         assert_eq!(err.cause(), AllocError::corrupt_state());
         assert_eq!(b.root_count(), 1);
-        assert_eq!(book.snapshot().retained.held, 256);
+        assert_eq!(book.snapshot().retained().held, 256);
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+mod metric_defs {
+    use allocx_core::diagnostic_metrics;
+
+    diagnostic_metrics! {"allocx-buddy";
+        LARGEST_BLOCK:"largest_block_bytes",Gauge,Bytes,Scalar,Current;
+        FREE_BLOCKS:"free_blocks",Gauge,Blocks,Order,Current;
+        FREE_BYTES:"free_block_bytes",Gauge,Bytes,Scalar,Current;
+        SPLITS:"split_steps",Counter,Events,Scalar,SinceInit;
+        MERGES:"merge_steps",Counter,Events,Scalar,SinceInit;
+        CHECKS:"membership_checks",Counter,Events,Scalar,SinceInit;
+        BRANCHES:"lookup_branches",Counter,Events,Scalar,SinceInit;
     }
 }
 
@@ -714,13 +732,7 @@ mod tests {
 /// It shares a selected bitmap scan with `FREE_BYTES`. The latter sums all
 /// free blocks; `LARGEST_BLOCK` is the size of one available block.
 pub mod diag {
-    allocx_core::diagnostic_metrics! {"allocx-buddy";
-        LARGEST_BLOCK:"largest_block_bytes",Gauge,Bytes,Scalar,Current;
-        FREE_BLOCKS:"free_blocks",Gauge,Blocks,Order,Current;
-        FREE_BYTES:"free_block_bytes",Gauge,Bytes,Scalar,Current;
-        SPLITS:"split_steps",Counter,Events,Scalar,SinceInit;
-        MERGES:"merge_steps",Counter,Events,Scalar,SinceInit;
-        CHECKS:"membership_checks",Counter,Events,Scalar,SinceInit;
-        BRANCHES:"lookup_branches",Counter,Events,Scalar,SinceInit;
-    }
+    pub use super::metric_defs::{
+        BRANCHES, CHECKS, FREE_BLOCKS, FREE_BYTES, LARGEST_BLOCK, MERGES, SPLITS,
+    };
 }

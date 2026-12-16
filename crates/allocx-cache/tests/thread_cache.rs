@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use allocx_cache::{OwnerRegistry, ThreadCache, ThreadCacheClass, ThreadCacheStorage};
+use allocx_cache::{CacheConfig, OwnerRegistry, ThreadCache, ThreadCacheClass, ThreadCacheStorage};
 use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
     Release,
@@ -103,7 +103,15 @@ fn class_header_layout_is_reused_and_current_context_flushes() {
     static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let class = class(64, 64);
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class], &OWNERS, None, Default::default())
+        .try_init_in(
+            &UPSTREAM,
+            &OWNERS,
+            CacheConfig {
+                classes: [class],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     cache.try_register_current_thread().expect("register");
     let client = request(24, 16);
@@ -136,7 +144,15 @@ fn unmatched_layouts_pass_through_without_creating_tls_state() {
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
     static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class(16, 8)], &OWNERS, None, Default::default())
+        .try_init_in(
+            &UPSTREAM,
+            &OWNERS,
+            CacheConfig {
+                classes: [class(16, 8)],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     let client = request(96, 32);
     let pointer = cache
@@ -156,7 +172,15 @@ fn full_local_slots_return_extra_releases_upstream() {
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
     static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class(16, 8)], &OWNERS, None, Default::default())
+        .try_init_in(
+            &UPSTREAM,
+            &OWNERS,
+            CacheConfig {
+                classes: [class(16, 8)],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     cache.try_register_current_thread().expect("register");
     let client = request(8, 8);
@@ -190,7 +214,15 @@ fn registration_does_not_consume_a_customer_allocation_failure() {
     static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     UPSTREAM.fail_next.store(true, Ordering::Relaxed);
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class(16, 8)], &OWNERS, None, Default::default())
+        .try_init_in(
+            &UPSTREAM,
+            &OWNERS,
+            CacheConfig {
+                classes: [class(16, 8)],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     cache.try_register_current_thread().expect("register");
     let client = request(8, 8);
@@ -216,7 +248,15 @@ fn stats_preserve_thread_cache_counters_and_report_inspect_truncation() {
     static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let class = class(16, 8);
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class], &OWNERS, None, Default::default())
+        .try_init_in(
+            &UPSTREAM,
+            &OWNERS,
+            CacheConfig {
+                classes: [class],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     cache.try_register_current_thread().expect("register");
     let allocator = Stats::new(cache);
@@ -307,7 +347,15 @@ fn thread_exit_flushes_without_allocating_tls_state() {
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
     static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class(16, 8)], &OWNERS, None, Default::default())
+        .try_init_in(
+            &UPSTREAM,
+            &OWNERS,
+            CacheConfig {
+                classes: [class(16, 8)],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     let client = request(8, 8);
     let retained = thread::spawn(move || {
@@ -332,7 +380,15 @@ fn cross_thread_release_does_not_initialize_a_second_tls_state() {
     static STORAGE: ThreadCacheStorage<TrackingAllocator, 1, 1> = ThreadCacheStorage::new();
     static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let cache: &'static ThreadCache<TrackingAllocator, 1, 1> = STORAGE
-        .try_init_in(&UPSTREAM, [class(16, 8)], &OWNERS, None, Default::default())
+        .try_init_in(
+            &UPSTREAM,
+            &OWNERS,
+            CacheConfig {
+                classes: [class(16, 8)],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     let client = request(8, 8);
     let block = thread::spawn(move || {
@@ -358,7 +414,10 @@ fn cross_thread_release_does_not_initialize_a_second_tls_state() {
 #[cfg(all(feature = "inspect-ext", not(miri)))]
 #[test]
 fn detail_class_events_distinguish_late_and_unregistered_returns() {
-    use allocx_cache::{ClassEvents, diag::*};
+    use allocx_cache::{
+        ClassEvents,
+        diag::{BYPASS, CACHED, HITS, MISSES, NO_CONTEXT, OTHER_REGISTRATION},
+    };
     use allocx_core::{
         Unmetered,
         diagnostics::{DiagnosticRequest, Reading::Exact, Window},
@@ -368,7 +427,15 @@ fn detail_class_events_distinguish_late_and_unregistered_returns() {
         ThreadCacheStorage::new();
     static OWNERS: OwnerRegistry<TrackingAllocator, 1, 1, 1> = OwnerRegistry::new();
     let cache = STORAGE
-        .try_init_in(&UP, [class(64, 64)], &OWNERS, None, Default::default())
+        .try_init_in(
+            &UP,
+            &OWNERS,
+            CacheConfig {
+                classes: [class(64, 64)],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .unwrap_or_else(|_| panic!("static storage"));
     let req = request(32, 8);
     let p = cache.try_allocate(req).expect("bypass");

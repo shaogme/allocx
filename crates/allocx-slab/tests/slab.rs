@@ -665,7 +665,7 @@ fn metered_reentry_keeps_both_charges_until_spare_return_completes() {
     let book = Book::<1>::new(BudgetLimits::unlimited().with_retained(256));
     let on_return = || {
         let state = book.snapshot();
-        observed.set(Some((state.retained.held, state.metadata.held)));
+        observed.set(Some((state.retained().held, state.metadata().held)));
     };
     let on_acquire;
     let upstream = Reentrant {
@@ -690,8 +690,8 @@ fn metered_reentry_keeps_both_charges_until_spare_return_completes() {
     let ledger = &book;
     on_acquire = move || {
         let state = ledger.snapshot();
-        assert_eq!(state.retained.pending, 128);
-        assert_eq!(state.metadata.pending, prefix);
+        assert_eq!(state.retained().pending, 128);
+        assert_eq!(state.metadata().pending, prefix);
         let s = weak.upgrade().expect("live engine");
         assert_eq!(s.try_allocate(r), Err(AllocError::would_block()));
         // SAFETY: This callback received ownership of the first slot.
@@ -702,21 +702,21 @@ fn metered_reentry_keeps_both_charges_until_spare_return_completes() {
     let replacement = slab.try_allocate(r).expect("space available");
     assert_eq!(old, replacement);
     assert_eq!(observed.get(), Some((256, 2 * prefix)));
-    assert_eq!(book.snapshot().retained.held, 128);
-    assert_eq!(book.snapshot().metadata.held, prefix);
+    assert_eq!(book.snapshot().retained().held, 128);
+    assert_eq!(book.snapshot().metadata().held, prefix);
     // SAFETY: Only the newly issued owner of this slot can release it.
     unsafe { slab.release(replacement, r) };
     drop(slab);
     assert_eq!(returns.get(), 2);
-    assert_eq!(book.snapshot().retained.charged, 0);
-    assert_eq!(book.snapshot().metadata.charged, 0);
+    assert_eq!(book.snapshot().retained().charged, 0);
+    assert_eq!(book.snapshot().metadata().charged, 0);
 }
 
 #[cfg(feature = "inspect-ext")]
 #[test]
 fn detail_distinguishes_waste_from_vacant_and_blocks_locked_scans() {
-    use allocx_core::diagnostics::*;
-    use allocx_slab::diag::*;
+    use allocx_core::diagnostics::{DiagnosticRequest, Reading};
+    use allocx_slab::diag::{EMPTY_PAGES, OCCUPANCY, WASTE};
     let mut memory = AlignedStorage([MaybeUninit::uninit(); 1024]);
     let slab = create_slab(create_buddy(&mut memory, 10), options());
     let req = request(13, 8);

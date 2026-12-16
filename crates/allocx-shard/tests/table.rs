@@ -305,7 +305,7 @@ fn budgeted_table_binds_the_entire_slice_independently_of_record_count() {
             available: bytes - 1,
         })
     );
-    assert_eq!(too_small.snapshot().metadata.charged, 0);
+    assert_eq!(too_small.snapshot().metadata().charged, 0);
     let book = Book::<1>::new(BudgetLimits::unlimited().with_metadata(bytes));
     let port = book.bind::<Metadata>().expect("directory port");
     // SAFETY: Neither model could publish any allocation during failed setup.
@@ -313,13 +313,13 @@ fn budgeted_table_binds_the_entire_slice_independently_of_record_count() {
         ShardedAllocator::try_budgeted_table(error.into_parts().0, &mut buckets, HOME, RING, &port)
     }
     .expect("whole slice");
-    assert_eq!(book.snapshot().metadata.held, bytes);
-    let seq = book.snapshot().sequence;
+    assert_eq!(book.snapshot().metadata().held, bytes);
+    let seq = book.snapshot().sequence();
     let r = req(4, 4);
     let block = root.try_allocate(r).expect("registered");
     // SAFETY: This is the only owner, with the exact original request.
     unsafe { root.lane(1).expect("other lane").release(block, r) };
-    assert_eq!(book.snapshot().sequence, seq);
+    assert_eq!(book.snapshot().sequence(), seq);
     book.stop_admission();
     drop(root);
     assert!(book.is_drained());
@@ -345,10 +345,10 @@ fn budgeted_table_record_exhaustion_rolls_back_without_releasing_the_binding() {
     let r = req(1, 1);
     let first = root.try_allocate(r).expect("registered");
     assert_eq!(root.try_allocate(r), Err(AllocError::metadata_exhausted()));
-    assert_eq!(book.snapshot().metadata.charged, bytes);
+    assert_eq!(book.snapshot().metadata().charged, bytes);
     // SAFETY: Only the first owner was published and its record is intact.
     unsafe { root.release(first, r) };
     drop(root);
-    assert_eq!(book.snapshot().metadata.charged, 0);
-    assert!(!book.snapshot().corrupt);
+    assert_eq!(book.snapshot().metadata().charged, 0);
+    assert!(!book.snapshot().corrupt());
 }

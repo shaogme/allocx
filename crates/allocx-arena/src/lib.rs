@@ -10,6 +10,8 @@
 
 mod policy;
 
+pub use policy::{Bump, TailPolicy, TailReclaim, TailResize};
+
 use core::{
     alloc::Layout,
     cell::{Cell, RefCell},
@@ -23,7 +25,6 @@ use allocx_core::{
 use allocx_index::{Queues, Radix};
 use allocx_source::{Extent, ExtentSource, PurgeStep, ReclaimFree, SourceError, SourceOutcome};
 
-pub use policy::{Bump, TailPolicy, TailReclaim, TailResize};
 use policy::{Candidate, Frame, Mark, Slot};
 
 /// An error returned while creating an arena, preserving the source for another attempt.
@@ -881,7 +882,7 @@ impl<S: ExtentSource, P: TailPolicy, const N: usize> Inspect for Arena<S, P, N> 
             #[cfg(feature = "inspect-ext")]
             if let Some(node) = _node {
                 use allocx_core::diagnostics::{Reading, Reason, Window};
-                use diag::*;
+                use diag::{BLOCKED, CAPACITY, DEAD, PADDING, REQUESTED, USED};
                 for def in [&USED, &CAPACITY, &BLOCKED, &REQUESTED] {
                     output.record(node, def, Reading::Unavailable(Reason::Busy), Window::Node);
                 }
@@ -904,7 +905,11 @@ impl<S: ExtentSource, P: TailPolicy, const N: usize> Inspect for Arena<S, P, N> 
             && output.diagnostic_report().is_some()
         {
             use allocx_core::diagnostics::{Reading, Window::Node};
-            use diag::*;
+            use diag::{BLOCKED, CAPACITY, DEAD, PADDING, REQUESTED, USED};
+
+            #[cfg(not(feature = "diagnostic-events"))]
+            use allocx_core::diagnostics::Reason;
+
             let v = self.blocked.get();
             #[cfg(feature = "diagnostic-events")]
             let blocked = if self.blocked_overflow.get() {
@@ -954,15 +959,24 @@ impl<S: ExtentSource, P: TailPolicy, const N: usize> Inspect for Arena<S, P, N> 
             #[cfg(not(feature = "diagnostic-events"))]
             for def in [&PADDING, &DEAD, &REQUESTED] {
                 if output.requested(def, def != &REQUESTED) {
-                    output.record(
-                        node,
-                        def,
-                        Reading::Unavailable(allocx_core::diagnostics::Reason::Disabled),
-                        Node,
-                    );
+                    output.record(node, def, Reading::Unavailable(Reason::Disabled), Node);
                 }
             }
         }
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+mod metric_defs {
+    use allocx_core::diagnostic_metrics;
+
+    diagnostic_metrics! {"allocx-arena";
+        USED:"used_bytes",Gauge,Bytes,Scalar,Current;
+        CAPACITY:"capacity_bytes",Gauge,Bytes,Scalar,Current;
+        BLOCKED:"blocked_scopes",Counter,Events,Scalar,SinceInit;
+        REQUESTED:"live_request_bytes",Gauge,Bytes,Scalar,Current;
+        PADDING:"padding_bytes",Gauge,Bytes,Scalar,Current;
+        DEAD:"dead_bytes",Gauge,Bytes,Scalar,Current;
     }
 }
 
@@ -972,12 +986,5 @@ impl<S: ExtentSource, P: TailPolicy, const N: usize> Inspect for Arena<S, P, N> 
 /// cursors; it is not total retained backing capacity. Padding and dead bytes
 /// share a selected scan of the segment directory.
 pub mod diag {
-    allocx_core::diagnostic_metrics! {"allocx-arena";
-        USED:"used_bytes",Gauge,Bytes,Scalar,Current;
-        CAPACITY:"capacity_bytes",Gauge,Bytes,Scalar,Current;
-        BLOCKED:"blocked_scopes",Counter,Events,Scalar,SinceInit;
-        REQUESTED:"live_request_bytes",Gauge,Bytes,Scalar,Current;
-        PADDING:"padding_bytes",Gauge,Bytes,Scalar,Current;
-        DEAD:"dead_bytes",Gauge,Bytes,Scalar,Current;
-    }
+    pub use super::metric_defs::{BLOCKED, CAPACITY, DEAD, PADDING, REQUESTED, USED};
 }

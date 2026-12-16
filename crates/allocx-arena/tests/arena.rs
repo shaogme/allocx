@@ -515,8 +515,11 @@ fn reacquiring_the_same_address_rechecks_lease_length_and_returns_failed_fit() {
 #[cfg(all(feature = "inspect-ext", feature = "diagnostic-events"))]
 #[test]
 fn detail_padding_is_rewound_with_scope_and_reset() {
-    use allocx_arena::diag::*;
-    use allocx_core::diagnostics::*;
+    use allocx_arena::diag::{DEAD, PADDING, REQUESTED, USED};
+    use allocx_core::{
+        Inspect,
+        diagnostics::{DiagnosticRequest, Reading},
+    };
     #[repr(align(64))]
     struct Bytes([MaybeUninit<u8>; 512]);
     let mut s = Bytes([MaybeUninit::uninit(); 512]);
@@ -528,7 +531,7 @@ fn detail_padding_is_rewound_with_scope_and_reset() {
     .unwrap_or_else(|_| panic!("arena"));
     let req = request(5, 8);
     let p = arena.try_allocate(req).expect("parent");
-    let check = |used, live, pad, dead, a: &dyn allocx_core::Inspect| {
+    let check = |used, live, pad, dead, a: &dyn Inspect| {
         let mut nodes = [None];
         let mut d = [None; 4];
         let defs = [USED, REQUESTED, PADDING, DEAD];

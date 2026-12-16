@@ -12,16 +12,16 @@ pub struct Window {
     bytes: usize,
 }
 
-/// Validated disjoint windows in shard order.
-pub struct Windows<const N: usize> {
-    ranges: [Window; N],
-    locator: Locator,
-}
-
 enum Locator {
     Search,
     Divide,
     Shift(u32),
+}
+
+/// Validated disjoint windows in shard order.
+pub struct Windows<const N: usize> {
+    ranges: [Window; N],
+    locator: Locator,
 }
 
 pub enum RegistrationError {

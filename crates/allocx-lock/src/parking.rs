@@ -26,6 +26,33 @@ use std::{
 #[cfg(all(test, not(miri), any(target_os = "linux", target_os = "android")))]
 use core::num::NonZeroU8;
 
+// Sealed static instrumentation. No event ever holds a waiter reference.
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(crate) enum LockEvent {
+    #[cfg(feature = "diagnostic-events")]
+    Lock,
+    Contended,
+    #[cfg(feature = "diagnostic-events")]
+    Try,
+    #[cfg(feature = "diagnostic-events")]
+    Failed,
+    Enqueue,
+    Park,
+    Wake,
+    GateSpin,
+    WakeSpin,
+}
+
+pub(crate) trait Trace {
+    fn tick(&mut self, e: LockEvent);
+}
+
+impl Trace for () {
+    #[inline(always)]
+    fn tick(&mut self, _: LockEvent) {}
+}
+
 /// A wait return never grants ownership, even when the OS reports success.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Recheck;
@@ -117,7 +144,8 @@ pub(crate) trait Parking: Send + Sync + 'static {
     fn arm_and_wait(lock: FatalLock, event: &Self::Event) {
         Self::arm_traced(lock, event, &mut ());
     }
-    fn arm_traced(lock: FatalLock, event: &Self::Event, events: &mut impl crate::profile::Trace) {
+
+    fn arm_traced(lock: FatalLock, event: &Self::Event, events: &mut impl Trace) {
         match Self::event_compare_exchange(event, 0, 1, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) | Err(2 | 3) => Self::wait_traced(lock, event, events),
             Err(value) => Self::fatal(lock.failure(FatalOperation::Arm, FatalResult::Event(value))),
@@ -128,11 +156,12 @@ pub(crate) trait Parking: Send + Sync + 'static {
     fn wait_until_released(lock: FatalLock, event: &Self::Event) {
         Self::wait_traced(lock, event, &mut ());
     }
-    fn wait_traced(lock: FatalLock, event: &Self::Event, events: &mut impl crate::profile::Trace) {
+
+    fn wait_traced(lock: FatalLock, event: &Self::Event, events: &mut impl Trace) {
         loop {
             match Self::event_load(event, Ordering::Acquire) {
                 1 => {
-                    events.tick(crate::profile::Event::Park);
+                    events.tick(LockEvent::Park);
                     match Self::wait(event) {
                         Ok(Recheck) => {}
                         Err(BackendFailure(result)) => {
@@ -141,7 +170,7 @@ pub(crate) trait Parking: Send + Sync + 'static {
                     }
                 }
                 2 => {
-                    events.tick(crate::profile::Event::WakeSpin);
+                    events.tick(LockEvent::WakeSpin);
                     Self::spin_loop()
                 }
                 3 => return,
@@ -542,7 +571,7 @@ fn fatal_terminates_entire_process() {
 #[cfg(all(test, feature = "diagnostic-events"))]
 #[test]
 fn detail_wait_and_wake_count_os_branches_not_notification_intent() {
-    use crate::profile::{Counters, Delta, Event, LockCount::Exact, Trace};
+    use crate::profile::{Counters, Delta, LockCount::Exact};
     for algorithm in [FatalLock::Lifo, FatalLock::Fifo] {
         let mut d = Delta::default();
         let counters = Counters::new();
@@ -563,7 +592,7 @@ fn detail_wait_and_wake_count_os_branches_not_notification_intent() {
         for armed in [0, 1] {
             let event = Scripted::event_new(armed);
             if Scripted::notify_waiter(algorithm, &event) == 1 {
-                d.tick(Event::Wake)
+                d.tick(LockEvent::Wake)
             }
             // Last access to the event was the store of 3. Drop before merging.
         }

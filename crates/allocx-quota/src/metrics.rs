@@ -35,6 +35,17 @@ pub struct AxisSnapshot {
     pub rejected: usize,
 }
 
+/// A slot's contribution to the aggregate.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OwnerBalance {
+    /// Confirmed resources.
+    pub held: usize,
+    /// Unsettled precharges.
+    pub pending: usize,
+    /// Quarantined resources.
+    pub uncertain: usize,
+}
+
 /// Fixed per-slot diagnostic. A forgotten owner can leave an occupied slot
 /// with no reachable handle. It may not be reclaimed on a timer.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -47,44 +58,104 @@ pub struct OwnerSnapshot {
     pub balances: [OwnerBalance; 7],
 }
 
-/// A slot's contribution to the aggregate.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct OwnerBalance {
-    /// Confirmed resources.
-    pub held: usize,
-    /// Unsettled precharges.
-    pub pending: usize,
-    /// Quarantined resources.
-    pub uncertain: usize,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct BookStatus {
+    pub(crate) stopped: bool,
+    pub(crate) corrupt: bool,
+    pub(crate) sequence: usize,
+    pub(crate) counters_saturated: bool,
+    pub(crate) bootstrap_bytes: usize,
 }
 
 /// One coherent book state. Never sum different axes as physical footprint.
+/// Each accessor reads the same captured state, never the live book.
+///
+/// ```
+/// use allocx_quota::{Book, BudgetLimits};
+/// let snap = Book::<1>::new(BudgetLimits::unlimited()).snapshot();
+/// assert_eq!(snap.committed().charged, 0);
+/// ```
+///
+/// ```compile_fail
+/// use allocx_quota::{Book, BudgetLimits};
+/// let mut snap = Book::<1>::new(BudgetLimits::unlimited()).snapshot();
+/// snap.committed.held = 1;
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BudgetSnapshot {
+    axes: [AxisSnapshot; 7],
+    status: BookStatus,
+}
+
+impl BudgetSnapshot {
+    pub(crate) const fn from_parts(axes: [AxisSnapshot; 7], status: BookStatus) -> Self {
+        Self { axes, status }
+    }
+
+    /// Reads one of the seven dimensions in [`BudgetAxis::ALL`] order.
+    pub const fn axis(&self, axis: BudgetAxis) -> AxisSnapshot {
+        self.axes[axis as usize]
+    }
+
     /// Simultaneous requests in bytes.
-    pub overlap: AxisSnapshot,
+    pub const fn overlap(&self) -> AxisSnapshot {
+        self.axis(BudgetAxis::Overlap)
+    }
+
     /// Simultaneous request count.
-    pub blocks: AxisSnapshot,
+    pub const fn blocks(&self) -> AxisSnapshot {
+        self.axis(BudgetAxis::Blocks)
+    }
+
     /// Operation staging bytes.
-    pub transient: AxisSnapshot,
+    pub const fn transient(&self) -> AxisSnapshot {
+        self.axis(BudgetAxis::Transient)
+    }
+
     /// Backing storage at a single cut.
-    pub retained: AxisSnapshot,
+    pub const fn retained(&self) -> AxisSnapshot {
+        self.axis(BudgetAxis::Retained)
+    }
+
     /// Explicit metadata (not hidden allocator overhead).
-    pub metadata: AxisSnapshot,
+    pub const fn metadata(&self) -> AxisSnapshot {
+        self.axis(BudgetAxis::Metadata)
+    }
+
     /// Logical activations, including unknown outcomes.
-    pub committed: AxisSnapshot,
+    pub const fn committed(&self) -> AxisSnapshot {
+        self.axis(BudgetAxis::Committed)
+    }
+
     /// Address space.
-    pub reservation: AxisSnapshot,
+    pub const fn reservation(&self) -> AxisSnapshot {
+        self.axis(BudgetAxis::Reservation)
+    }
+
     /// Whether new admissions are administratively closed.
-    pub stopped: bool,
+    pub const fn stopped(&self) -> bool {
+        self.status.stopped
+    }
+
     /// The book detected an invalid transition; do not rely on its exact values.
-    pub corrupt: bool,
+    pub const fn corrupt(&self) -> bool {
+        self.status.corrupt
+    }
+
     /// Ordering marker for ledger transitions.
-    pub sequence: usize,
+    pub const fn sequence(&self) -> usize {
+        self.status.sequence
+    }
+
     /// At least one diagnostic field reached its representable maximum.
-    pub counters_saturated: bool,
+    pub const fn counters_saturated(&self) -> bool {
+        self.status.counters_saturated
+    }
+
     /// Optional bootstrap charge included in metadata.
-    pub bootstrap_bytes: usize,
+    pub const fn bootstrap_bytes(&self) -> usize {
+        self.status.bootstrap_bytes
+    }
 }
 
 impl BudgetLimits {
@@ -141,7 +212,7 @@ impl BudgetLimits {
 impl Inspect for BudgetSnapshot {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         let stats = MemoryStats::from_parts(MemoryStatsParts {
-            counters_saturated: self.counters_saturated,
+            counters_saturated: self.counters_saturated(),
             ..MemoryStatsParts::default()
         });
         let Some(root) = output.push_node("allocx-quota::Book", None, parent, stats) else {
@@ -150,26 +221,32 @@ impl Inspect for BudgetSnapshot {
         output.push_counter(
             root,
             "snapshot_available",
-            usize::from(!self.corrupt),
+            usize::from(!self.corrupt()),
             false,
         );
-        output.push_counter(root, "corrupt", usize::from(self.corrupt), false);
-        output.push_counter(root, "stopped", usize::from(self.stopped), false);
-        output.push_counter(root, "sequence", self.sequence, self.sequence == usize::MAX);
-        output.push_counter(root, "bootstrap_bytes", self.bootstrap_bytes, false);
-        if self.corrupt {
+        output.push_counter(root, "corrupt", usize::from(self.corrupt()), false);
+        output.push_counter(root, "stopped", usize::from(self.stopped()), false);
+        output.push_counter(
+            root,
+            "sequence",
+            self.sequence(),
+            self.sequence() == usize::MAX,
+        );
+        output.push_counter(root, "bootstrap_bytes", self.bootstrap_bytes(), false);
+        if self.corrupt() {
             return;
         }
         for (index, (name, row)) in [
-            ("overlap_bytes", &self.overlap),
-            ("overlap_blocks", &self.blocks),
-            ("transient_bytes", &self.transient),
-            ("retained_bytes", &self.retained),
-            ("metadata_bytes", &self.metadata),
-            ("committed_bytes", &self.committed),
-            ("reservation_bytes", &self.reservation),
+            "overlap_bytes",
+            "overlap_blocks",
+            "transient_bytes",
+            "retained_bytes",
+            "metadata_bytes",
+            "committed_bytes",
+            "reservation_bytes",
         ]
         .into_iter()
+        .zip(&self.axes)
         .enumerate()
         {
             let Some(node) = output.push_node(name, Some(index), Some(root), stats) else {

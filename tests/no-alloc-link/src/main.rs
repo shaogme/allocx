@@ -23,7 +23,7 @@ use allocx::{
     buddy::{Allocated, Borrowed, Buddy, BuddyOptions, Geometry, Index16, Index32, Inline4K},
     buffer::BufferSource,
     cache::{
-        Cache, CacheBudget, CacheClass, CachePolicy, OwnerRegistry, ReapBudget, ThreadCacheClass,
+        Cache, CacheBudget, CacheConfig, CacheClass, CachePolicy, OwnerRegistry, ReapBudget, ThreadCacheClass,
         ThreadCacheStorage,
     },
     classes::{SizeClass, SizeClasses},
@@ -94,7 +94,7 @@ fn budget_roundtrip<A: Release>(allocator: &A) -> bool {
         && table.get(&5) == Some(&8);
     drop(table);
     book.stop_admission();
-    ok && book.is_drained() && book.snapshot().transient.peak_charged != 0
+    ok && book.is_drained() && book.snapshot().transient().peak_charged != 0
 }
 
 fn hash_roundtrip<B: Backend<u32>, A: Release>(alloc: &A) -> bool {
@@ -523,7 +523,7 @@ pub extern "C" fn main() -> i32 {
         {
             return -54;
         }
-        if book.snapshot().committed.charged != 0 || book.snapshot().reservation.charged != 0 {
+        if book.snapshot().committed().charged != 0 || book.snapshot().reservation().charged != 0 {
             return -54;
         }
         drop(indexed);
@@ -543,21 +543,7 @@ pub extern "C" fn main() -> i32 {
         Ok(class) => class,
         Err(_) => return -62,
     };
-    let cache = match CACHE_STORAGE.try_init_in(
-        &CACHE_UPSTREAM,
-        [cache_class],
-        &OWNERS,
-        Some(CacheBudget {
-            block_bytes: 512,
-            class_bytes: [512],
-            low_bytes: 128,
-            high_bytes: 384,
-        }),
-        CachePolicy {
-            managed: true,
-            ..Default::default()
-        },
-    ) {
+    let cache = match CACHE_STORAGE.try_init_in(&CACHE_UPSTREAM,&OWNERS,CacheConfig{classes: [cache_class],budget: Some(CacheBudget::new(512,[512],128,384)),policy: CachePolicy::default().with_managed(true)}) {
         Ok(cache) => cache,
         Err(_) => return -63,
     };

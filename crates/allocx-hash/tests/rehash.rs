@@ -151,7 +151,7 @@ fn unwind_at_every_source<B: Backend<u64>>() {
         .expect("fill");
     }
     let cap = m.capacity();
-    let metadata = book.snapshot().metadata.held;
+    let metadata = book.snapshot().metadata().held;
     assert!(metadata > 0);
     let first = ptr::from_ref(m.get(&0).expect("first"));
     for stage in ["build", "write", "finish", "drop"] {
@@ -194,11 +194,11 @@ fn unwind_at_every_source<B: Backend<u64>>() {
                 }
             }
             let state = book.snapshot();
-            assert!(!state.corrupt);
-            assert_eq!(state.transient.charged, 0);
-            assert_eq!(state.metadata.held, metadata);
-            assert_eq!(state.metadata.charged, metadata);
-            assert!(state.transient.peak_charged > 0);
+            assert!(!state.corrupt());
+            assert_eq!(state.transient().charged, 0);
+            assert_eq!(state.metadata().held, metadata);
+            assert_eq!(state.metadata().charged, metadata);
+            assert!(state.transient().peak_charged > 0);
             assert_eq!(model.inspect_stats().live_blocks(), Some(1));
             assert_eq!(m.len(), 6);
             assert_eq!(m.capacity(), cap);
@@ -231,8 +231,8 @@ fn unwind_at_every_source<B: Backend<u64>>() {
     drop(owners);
     assert_eq!(dropped.get(), 0);
     drop(m);
-    assert_eq!(book.snapshot().metadata.charged, 0);
-    assert_eq!(book.snapshot().transient.charged, 0);
+    assert_eq!(book.snapshot().metadata().charged, 0);
+    assert_eq!(book.snapshot().transient().charged, 0);
     assert_eq!(dropped.get(), (1 << 7) - 1);
     assert_eq!(model.inspect_stats().live_blocks(), Some(0));
 }

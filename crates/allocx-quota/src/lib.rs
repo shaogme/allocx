@@ -7,6 +7,20 @@ mod ledger;
 mod metrics;
 mod overlap;
 
+#[cfg(all(
+    feature = "sharded",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+mod sharded;
+
 pub use book::{Book, Gate, Local, Pending, Port};
 pub use metrics::{AxisSnapshot, BudgetLimits, BudgetSnapshot, OwnerBalance, OwnerSnapshot};
 pub use overlap::{AdmissionError, NoStageResize, Overlap};
@@ -37,20 +51,6 @@ pub use book::{Shared, SharedBook};
         all(target_os = "windows", target_arch = "x86_64")
     )
 ))]
-mod sharded;
-
-#[cfg(all(
-    feature = "sharded",
-    target_has_atomic = "ptr",
-    any(
-        all(
-            target_os = "linux",
-            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-        ),
-        all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )
-))]
 pub use sharded::{
     QuotaInitError, QuotaInitReason, QuotaLane, QuotaSnapshot, ShardedQuota, SnapshotError,
     Watermarks,
@@ -66,15 +66,15 @@ use allocx_core::{
 #[cfg(test)]
 use core::alloc::Layout;
 
-/// Logical request limits. Unified resize charges only positive net growth.
-pub type RequestedBudget = QuotaLimits;
-
 /// Immutable limits for client-requested bytes and live blocks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QuotaLimits {
     max_live_bytes: usize,
     max_live_blocks: usize,
 }
+
+/// Logical request limits. Unified resize charges only positive net growth.
+pub type RequestedBudget = QuotaLimits;
 
 /// A coherent snapshot of a quota's committed live usage.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -388,10 +388,17 @@ fn usage_near_usize_max_rejects_overflowing_request_before_inner_call() {
 }
 
 #[cfg(feature = "inspect-ext")]
+mod metric_defs {
+    use allocx_core::diagnostic_metrics;
+
+    diagnostic_metrics! {"allocx-quota";
+        SNAPSHOT:"snapshot",Category,Code,Scalar,Current;
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
 /// Status of the existing coherent quota snapshot: code 1 for success,
 /// otherwise an unavailable reading describing the snapshot error.
 pub mod diag {
-    allocx_core::diagnostic_metrics! {"allocx-quota";
-        SNAPSHOT:"snapshot",Category,Code,Scalar,Current;
-    }
+    pub use super::metric_defs::SNAPSHOT;
 }

@@ -27,7 +27,38 @@ mod thread_cache;
         all(target_os = "windows", target_arch = "x86_64")
     )
 ))]
-pub use thread_cache::*;
+pub use thread_cache::{
+    CacheBudget, CacheConfig, CacheMetadata, CachePolicy, CacheSnapshot, ClassInstrumentation,
+    ContextError, DrainReport, NoClassEvents, OwnerRegistry, Registration, ThreadCache,
+    ThreadCacheClass, ThreadCacheClassError, ThreadCacheInitError, ThreadCacheStorage,
+    ThreadCacheTableError, WorkBudget,
+};
+
+#[cfg(all(
+    feature = "thread-local",
+    feature = "inspect-ext",
+    target_has_atomic = "ptr",
+    any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+pub use thread_cache::{ClassEvents, diag};
+
+#[cfg(all(
+    feature = "thread-local",
+    feature = "managed-retire",
+    target_has_atomic = "ptr",
+    any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+pub use thread_cache::{ReapBudget, ReapScan, RetiredWork};
 
 use core::{alloc::Layout, cell::Cell, ptr::NonNull};
 

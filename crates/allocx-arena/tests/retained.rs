@@ -66,7 +66,7 @@ unsafe impl ExtentSource for Two<'_> {
         self.events.taken.set(self.events.taken.get() + 1);
         self.events
             .pending_on_acquire
-            .set(self.book.snapshot().retained.pending);
+            .set(self.book.snapshot().retained().pending);
         match self.action {
             Action::Fail => Err(SourceError::Exhausted),
             Action::Unwind(inject) => inject(),
@@ -86,7 +86,7 @@ unsafe impl ExtentSource for Two<'_> {
         unsafe { source.release_extent(extent) };
         self.events
             .held_on_release
-            .set(self.book.snapshot().retained.held);
+            .set(self.book.snapshot().retained().held);
     }
 }
 
@@ -124,14 +124,14 @@ fn retained_tail_is_charged_before_the_first_arena_lease() {
                 assert!(limit < offered);
                 assert_eq!(error.error(), SourceError::QuotaExceeded);
                 assert_eq!(error.alloc_error(), AllocError::quota_exceeded());
-                assert_eq!(book.snapshot().retained.peak_charged, 0);
+                assert_eq!(book.snapshot().retained().peak_charged, 0);
                 error.into_source()
             }
             Ok(mut arena) => {
                 assert!(limit >= offered);
                 assert_eq!(arena.capacity(), offered);
                 arena.try_reset().expect("idle");
-                assert_eq!(book.snapshot().retained.held, offered);
+                assert_eq!(book.snapshot().retained().held, offered);
                 let SourceOutcome::Released(s) = arena.try_into_source() else {
                     panic!("idle")
                 };
@@ -143,7 +143,7 @@ fn retained_tail_is_charged_before_the_first_arena_lease() {
         };
         assert!(!buffer.is_leased());
         source = buffer;
-        assert_eq!(book.snapshot().retained.charged, 0);
+        assert_eq!(book.snapshot().retained().charged, 0);
     }
 }
 
@@ -159,8 +159,8 @@ fn retained_growth_reserves_the_offer_and_releases_only_after_acceptance() {
             .ok()
             .expect("valid binding");
         assert_eq!(events.pending_on_acquire.get(), 192);
-        assert_eq!(book.snapshot().retained.held, 128);
-        assert_eq!(book.snapshot().retained.charged, 128);
+        assert_eq!(book.snapshot().retained().held, 128);
+        assert_eq!(book.snapshot().retained().charged, 128);
         let r = request(128, 8);
         let a = arena.try_allocate(r).expect("space available");
         let pages = if limit < 320 {
@@ -170,7 +170,7 @@ fn retained_growth_reserves_the_offer_and_releases_only_after_acceptance() {
         } else {
             let b = arena.try_allocate(r).expect("space available");
             assert_eq!(events.taken.get(), 2);
-            assert_eq!(book.snapshot().retained.peak_charged, 320);
+            assert_eq!(book.snapshot().retained().peak_charged, 320);
             // SAFETY: Exact owner and request for the second tail block.
             unsafe { arena.release(b, r) };
             2
@@ -178,11 +178,11 @@ fn retained_growth_reserves_the_offer_and_releases_only_after_acceptance() {
         // SAFETY: Exact owner and request for the first block.
         unsafe { arena.release(a, r) };
         arena.try_reset().expect("idle");
-        assert_eq!(book.snapshot().retained.held, pages * 128);
+        assert_eq!(book.snapshot().retained().held, pages * 128);
         book.stop_admission();
         assert_eq!(arena.try_trim(1), Ok(TrimReport::new(128, 1)));
         assert_eq!(events.held_on_release.get(), pages * 128);
-        assert_eq!(book.snapshot().retained.held, (pages - 1) * 128);
+        assert_eq!(book.snapshot().retained().held, (pages - 1) * 128);
         drop(arena);
         assert!(book.is_drained());
     }
@@ -209,7 +209,7 @@ fn retained_no_optimistic_refund_on_scope_abandonment() {
     );
     assert_eq!(arena.try_trim(usize::MAX), Ok(TrimReport::default()));
     drop(arena);
-    assert_eq!(book.snapshot().retained.held, 256);
+    assert_eq!(book.snapshot().retained().held, 256);
     assert_eq!(
         book.bind::<Lease>().expect_err("debt prevents slot reuse"),
         BudgetError::MetadataExhausted
@@ -228,7 +228,7 @@ fn retained_definite_failure_and_uncertain_unwind_have_different_debts() {
         let mut wrapper = BudgetedExtents::new(source, &port);
         assert_eq!(wrapper.try_acquire(r).err(), Some(SourceError::Exhausted));
     }
-    assert_eq!(book.snapshot().retained.charged, 0);
+    assert_eq!(book.snapshot().retained().charged, 0);
     let source = Two::new(
         &mut bytes,
         &events,
@@ -237,7 +237,7 @@ fn retained_definite_failure_and_uncertain_unwind_have_different_debts() {
     );
     let mut wrapper = BudgetedExtents::new(source, port);
     assert!(catch_unwind(AssertUnwindSafe(|| wrapper.try_acquire(r))).is_err());
-    let snapshot = book.snapshot().retained;
+    let snapshot = book.snapshot().retained();
     assert_eq!(snapshot.pending, 0);
     assert_eq!(snapshot.held, 0);
     assert_eq!(snapshot.uncertain, 192);

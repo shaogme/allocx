@@ -92,9 +92,9 @@ fn observations(
     emit("setup", "workers", 0, "threads", trace.workers())?;
     emit("setup", "owner_limit", 0, "slots", owner_limit)?;
     emit("setup", "class_slots_per_owner", 0, "slots", SLOTS)?;
-    emit("setup", "budget", 0, "bytes", LIMIT.block_bytes)?;
-    emit("setup", "high_water", 0, "bytes", LIMIT.high_bytes)?;
-    emit("setup", "low_water", 0, "bytes", LIMIT.low_bytes)?;
+    emit("setup", "budget", 0, "bytes", LIMIT.block_bytes())?;
+    emit("setup", "high_water", 0, "bytes", LIMIT.high_bytes())?;
+    emit("setup", "low_water", 0, "bytes", LIMIT.low_bytes())?;
     emit("run", "registrations", 0, "contexts", registrations)?;
     emit("run", "requests", 0, "pairs", trace.total())?;
     // Every registration and allocation is checked. Unexpected failures abort
@@ -147,7 +147,13 @@ fn observations(
     )?;
     for i in 0..2 {
         let index = i as u64;
-        emit("setup", "class_limit", index, "bytes", LIMIT.class_bytes[i])?;
+        emit(
+            "setup",
+            "class_limit",
+            index,
+            "bytes",
+            LIMIT.class_bytes()[i],
+        )?;
         emit(
             "run",
             "class_rejections",

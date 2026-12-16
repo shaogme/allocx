@@ -208,8 +208,8 @@ fn exercise(kind: &str, label: &'static str, limit: Limit, seed: u64) -> Trial {
                 assert_eq!(t.capacity(), n as usize);
                 assert_eq!(t.get(&n), None);
                 let current = book.snapshot();
-                assert_eq!(current.metadata.held, original.metadata.held);
-                assert_eq!(current.overlap.held, original.overlap.held);
+                assert_eq!(current.metadata().held, original.metadata().held);
+                assert_eq!(current.overlap().held, original.overlap().held);
             } else {
                 result.expect("sufficient");
             }
@@ -222,8 +222,8 @@ fn exercise(kind: &str, label: &'static str, limit: Limit, seed: u64) -> Trial {
             let digest = (0..prefix as u64).fold(seed, |a, k| {
                 a.rotate_left(17) ^ t.get(&k).copied().expect("live")
             });
-            assert_eq!(book.snapshot().blocks.held, 1);
-            assert_eq!(book.snapshot().transient.charged, 0);
+            assert_eq!(book.snapshot().blocks().held, 1);
+            assert_eq!(book.snapshot().transient().charged, 0);
             drop(t);
             (prefix, before, after, digest)
         }};
@@ -253,15 +253,15 @@ fn exercise(kind: &str, label: &'static str, limit: Limit, seed: u64) -> Trial {
     };
     let snapshot = book.snapshot();
     assert!(!snapshot.corrupt);
-    assert_eq!(snapshot.transient.charged, 0);
-    assert_eq!(snapshot.overlap.charged, 0);
-    assert_eq!(snapshot.metadata.charged, 0);
-    assert_eq!(snapshot.blocks.charged, 0);
+    assert_eq!(snapshot.transient().charged, 0);
+    assert_eq!(snapshot.overlap().charged, 0);
+    assert_eq!(snapshot.metadata().charged, 0);
+    assert_eq!(snapshot.blocks().charged, 0);
     assert_eq!(model.inspect_stats().live_blocks(), Some(0));
     let peak = Peak {
-        stage: snapshot.transient.peak_charged,
-        metadata: snapshot.metadata.peak_charged,
-        overlap: snapshot.overlap.peak_charged,
+        stage: snapshot.transient().peak_charged,
+        metadata: snapshot.metadata().peak_charged,
+        overlap: snapshot.overlap().peak_charged,
     };
     let seen = gate.requests_seen();
     assert_eq!(

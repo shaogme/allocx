@@ -18,6 +18,7 @@ use super::{
     },
     retention::{DrainReport, Local, Retention},
 };
+
 #[cfg(feature = "managed-retire")]
 use super::{
     control::{CLAIMED, READY},
@@ -84,6 +85,29 @@ impl From<TlsError> for ContextError {
     }
 }
 
+// Keep the back-pointer typed without making Slot depend on its controller's layout.
+// Only a slot bound to the concrete controller below implements Sync and StaticBinding.
+struct Slot<T: 'static, const C: usize, const S: usize> {
+    owner: AtomicPtr<T>,
+    control: Control<AtomicUsize>,
+    local: Local<C, S>,
+}
+
+pub(super) struct Controller<
+    A: Release + Sync + 'static,
+    const C: usize,
+    const S: usize,
+    P: CacheMetadata = Unmetered,
+> {
+    key: StaticBindingKey<Slot<Self, C, S>>,
+    slots: &'static [Slot<Self, C, S>],
+    retention: Retention<A, C, S, P>,
+    #[cfg(feature = "managed-retire")]
+    cursor: AtomicUsize,
+}
+
+type BoundSlot<A, const C: usize, const S: usize, P> = Slot<Controller<A, C, S, P>, C, S>;
+
 /// Caller-provided context storage. Each array of N slots can be leased once, to one cache.
 /// N bounds metadata even if destructors are skipped. It is not a remote queue capacity.
 pub struct OwnerRegistry<
@@ -95,31 +119,17 @@ pub struct OwnerRegistry<
 > {
     leased: AtomicBool,
     controller: UnsafeCell<MaybeUninit<Controller<A, C, S, P>>>,
-    slots: [Slot<A, C, S, P>; N],
+    slots: [BoundSlot<A, C, S, P>; N],
 }
 
-pub(super) struct Controller<
+pub(super) struct Claim<
     A: Release + Sync + 'static,
     const C: usize,
     const S: usize,
-    P: CacheMetadata = Unmetered,
+    const N: usize,
+    P: CacheMetadata,
 > {
-    key: StaticBindingKey<Slot<A, C, S, P>>,
-    slots: &'static [Slot<A, C, S, P>],
-    retention: Retention<A, C, S, P>,
-    #[cfg(feature = "managed-retire")]
-    cursor: AtomicUsize,
-}
-
-struct Slot<
-    A: Release + Sync + 'static,
-    const C: usize,
-    const S: usize,
-    P: CacheMetadata = Unmetered,
-> {
-    owner: AtomicPtr<Controller<A, C, S, P>>,
-    control: Control<AtomicUsize>,
-    local: Local<C, S>,
+    registry: &'static OwnerRegistry<A, C, S, N, P>,
 }
 
 // SAFETY: A successful lease allows a single initialization. The controller is immutable
@@ -139,7 +149,7 @@ unsafe impl<
 // raw blocks carry no customer values and can be returned on any context to the same
 // Sync upstream. TLS and exit callbacks never lend the table to the public.
 unsafe impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata> Sync
-    for Slot<A, C, S, P>
+    for Slot<Controller<A, C, S, P>, C, S>
 {
 }
 
@@ -177,16 +187,6 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, const N: usize
     }
 }
 
-pub(super) struct Claim<
-    A: Release + Sync + 'static,
-    const C: usize,
-    const S: usize,
-    const N: usize,
-    P: CacheMetadata,
-> {
-    registry: &'static OwnerRegistry<A, C, S, N, P>,
-}
-
 impl<A: Release + Sync + 'static, const C: usize, const S: usize, const N: usize, P: CacheMetadata>
     Claim<A, C, S, N, P>
 {
@@ -214,7 +214,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, const N: usize
 }
 
 impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata>
-    Slot<A, C, S, P>
+    Slot<Controller<A, C, S, P>, C, S>
 {
     fn controller(&'static self) -> Option<&'static Controller<A, C, S, P>> {
         // SAFETY: The only non-null publication points to the immutable static controller.
@@ -223,7 +223,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
 }
 
 impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata> StaticBinding
-    for Slot<A, C, S, P>
+    for Slot<Controller<A, C, S, P>, C, S>
 {
     fn on_exit(&'static self) {
         if let Some(controller) = self.controller() {
@@ -244,7 +244,7 @@ pub(super) struct Access<
     const S: usize,
     P: CacheMetadata = Unmetered,
 > {
-    slot: &'static Slot<A, C, S, P>,
+    slot: &'static BoundSlot<A, C, S, P>,
     owner: &'static Controller<A, C, S, P>,
     local: &'static Local<C, S>,
     state: State,
@@ -270,6 +270,57 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
     }
 }
 
+#[cfg(feature = "managed-retire")]
+/// Nonblocking scan bound plus the work allowed in one subsequent finish.
+#[derive(Clone, Copy, Debug)]
+pub struct ReapBudget {
+    /// Maximum registry entries examined.
+    pub slots: usize,
+    /// Maximum class visits, including credit refunds.
+    pub classes: usize,
+    /// Maximum upstream releases, not a latency guarantee.
+    pub blocks: usize,
+}
+
+#[cfg(feature = "managed-retire")]
+/// Exclusive right to release a bounded part of an explicitly detached table.
+/// Drop re-publishes untouched work; forgetting a claim pins that slot and its charges.
+#[must_use = "finish a claim at a point where calling the upstream is allowed"]
+pub struct RetiredWork<
+    A: Release + Sync + 'static,
+    const C: usize,
+    const S: usize,
+    P: CacheMetadata = Unmetered,
+> {
+    owner: &'static Controller<A, C, S, P>,
+    slot: &'static BoundSlot<A, C, S, P>,
+    state: State,
+    work: WorkBudget,
+    finished: bool,
+}
+
+#[cfg(feature = "managed-retire")]
+/// A bounded scan. No scan calls the upstream. Only an explicit detached handoff qualifies.
+pub struct ReapScan<
+    A: Release + Sync + 'static,
+    const C: usize,
+    const S: usize,
+    P: CacheMetadata = Unmetered,
+> {
+    /// Entries sampled.
+    pub inspected: usize,
+    /// Entries in use, changing state or lost to another scanner.
+    pub busy: usize,
+    /// Active registrations; inactivity is not evidence of quiescence.
+    pub unproven: usize,
+    /// Entries isolated after uncertain detachment or corruption.
+    pub quarantined: usize,
+    /// Permanently burned generations.
+    pub exhausted: usize,
+    /// At most one non-cloneable claim.
+    pub work: Option<RetiredWork<A, C, S, P>>,
+}
+
 impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetadata>
     Controller<A, C, S, P>
 {
@@ -277,13 +328,13 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         &self.retention
     }
 
-    fn isolate(&self, slot: &Slot<A, C, S, P>, state: State) {
+    fn isolate(&self, slot: &BoundSlot<A, C, S, P>, state: State) {
         self.retention.counters().isolate();
         slot.control.publish(state.at(QUARANTINED));
     }
 
     // Must be the last access by the previous owner, after irrevocable detachment.
-    fn recycle(&self, slot: &Slot<A, C, S, P>, state: State) {
+    fn recycle(&self, slot: &BoundSlot<A, C, S, P>, state: State) {
         let next = state.next(self.slots.len());
         if next.phase() == EXHAUSTED {
             self.retention.counters().exhausted();
@@ -331,7 +382,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         })
     }
 
-    fn active(slot: &Slot<A, C, S, P>) -> Result<State, ContextError> {
+    fn active(slot: &BoundSlot<A, C, S, P>) -> Result<State, ContextError> {
         let state = slot.control.load();
         match state.phase() {
             ACTIVE => Ok(state),
@@ -340,7 +391,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         }
     }
 
-    fn current(&'static self) -> Result<&'static Slot<A, C, S, P>, ContextError> {
+    fn current(&'static self) -> Result<&'static BoundSlot<A, C, S, P>, ContextError> {
         self.key.current()?.ok_or(ContextError::AlreadyDetached)
     }
 
@@ -368,7 +419,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
     // protect against an OS callback retained beyond that point.
     fn close(
         &'static self,
-        slot: &'static Slot<A, C, S, P>,
+        slot: &'static BoundSlot<A, C, S, P>,
         native: bool,
         handoff: bool,
     ) -> Result<DrainReport, ContextError> {
@@ -464,57 +515,6 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         }
         Ok(scan)
     }
-}
-
-#[cfg(feature = "managed-retire")]
-/// Nonblocking scan bound plus the work allowed in one subsequent finish.
-#[derive(Clone, Copy, Debug)]
-pub struct ReapBudget {
-    /// Maximum registry entries examined.
-    pub slots: usize,
-    /// Maximum class visits, including credit refunds.
-    pub classes: usize,
-    /// Maximum upstream releases, not a latency guarantee.
-    pub blocks: usize,
-}
-
-#[cfg(feature = "managed-retire")]
-/// A bounded scan. No scan calls the upstream. Only an explicit detached handoff qualifies.
-pub struct ReapScan<
-    A: Release + Sync + 'static,
-    const C: usize,
-    const S: usize,
-    P: CacheMetadata = Unmetered,
-> {
-    /// Entries sampled.
-    pub inspected: usize,
-    /// Entries in use, changing state or lost to another scanner.
-    pub busy: usize,
-    /// Active registrations; inactivity is not evidence of quiescence.
-    pub unproven: usize,
-    /// Entries isolated after uncertain detachment or corruption.
-    pub quarantined: usize,
-    /// Permanently burned generations.
-    pub exhausted: usize,
-    /// At most one non-cloneable claim.
-    pub work: Option<RetiredWork<A, C, S, P>>,
-}
-
-#[cfg(feature = "managed-retire")]
-/// Exclusive right to release a bounded part of an explicitly detached table.
-/// Drop re-publishes untouched work; forgetting a claim pins that slot and its charges.
-#[must_use = "finish a claim at a point where calling the upstream is allowed"]
-pub struct RetiredWork<
-    A: Release + Sync + 'static,
-    const C: usize,
-    const S: usize,
-    P: CacheMetadata = Unmetered,
-> {
-    owner: &'static Controller<A, C, S, P>,
-    slot: &'static Slot<A, C, S, P>,
-    state: State,
-    work: WorkBudget,
-    finished: bool,
 }
 
 #[cfg(feature = "managed-retire")]

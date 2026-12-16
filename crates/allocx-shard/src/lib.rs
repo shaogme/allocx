@@ -41,6 +41,15 @@ mod pools;
 mod table;
 mod windows;
 
+pub use policy::{BuildError, ConfigError, FixedHome, HomeHint, ProbePolicy};
+pub use windows::{Window, Windows};
+
+#[cfg(feature = "pools")]
+pub use pools::{BuddyPool, FixedPools, PoolError, SlabPool};
+
+#[cfg(feature = "owner-table")]
+pub use table::{Bucket, BudgetedOwnerTable, OwnerTable};
+
 use core::ptr::NonNull;
 
 use allocx_core::{
@@ -48,17 +57,10 @@ use allocx_core::{
     InspectOutput, MemoryStats, Release, Trim, TrimError, TrimReport,
 };
 
-#[cfg(feature = "owner-table")]
-use allocx_core::{BudgetPort, Metadata};
-
 use windows::{RegistrationError, Routing};
 
-pub use policy::{BuildError, ConfigError, FixedHome, HomeHint, ProbePolicy};
-#[cfg(feature = "pools")]
-pub use pools::{BuddyPool, FixedPools, PoolError, SlabPool};
 #[cfg(feature = "owner-table")]
-pub use table::{Bucket, BudgetedOwnerTable, OwnerTable};
-pub use windows::{Window, Windows};
+use allocx_core::{BudgetPort, Metadata};
 
 /// Independent endpoints with fixed ownership metadata. No global lock is
 /// added; sharing requires the actual endpoints and placement hint to be Sync.

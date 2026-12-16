@@ -146,12 +146,12 @@ fn probe(old: usize) -> Evidence {
     let marker = reject_growth(&quota, ptr, old, new + 1);
     assert_eq!(quota.stats(), live);
     let denied = book.snapshot();
-    assert_eq!(denied.transient.rejected, 1);
-    assert_eq!(denied.transient.attempted, new + 1);
-    assert_eq!(denied.transient.charged, 0);
-    assert_eq!(denied.transient.peak_charged, 0);
-    assert_eq!(denied.overlap, before.overlap);
-    assert_eq!(denied.blocks, before.blocks);
+    assert_eq!(denied.transient().rejected, 1);
+    assert_eq!(denied.transient().attempted, new + 1);
+    assert_eq!(denied.transient().charged, 0);
+    assert_eq!(denied.transient().peak_charged, 0);
+    assert_eq!(denied.overlap(), before.overlap());
+    assert_eq!(denied.blocks(), before.blocks());
     refusals.push(refused(
         3,
         "inner.transient",
@@ -170,11 +170,17 @@ fn probe(old: usize) -> Evidence {
     assert_eq!(quota.stats().live_requested_bytes(), new);
     assert_eq!(quota.stats().live_blocks(), 1);
     let settled = book.snapshot();
-    assert_eq!((settled.overlap.held, settled.overlap.charged), (new, new));
-    assert_eq!(settled.overlap.peak_held, old + new);
-    assert_eq!((settled.blocks.held, settled.blocks.peak_held), (1, 2));
     assert_eq!(
-        (settled.transient.peak_charged, settled.transient.charged),
+        (settled.overlap().held, settled.overlap().charged),
+        (new, new)
+    );
+    assert_eq!(settled.overlap().peak_held, old + new);
+    assert_eq!((settled.blocks().held, settled.blocks().peak_held), (1, 2));
+    assert_eq!(
+        (
+            settled.transient().peak_charged,
+            settled.transient().charged
+        ),
         (new, 0)
     );
     let full = InspectOutput::new(&mut [None; 8], &mut [None; 80])
@@ -206,8 +212,8 @@ impl Evidence {
         Datum {
             units_per_iter: self.refusals.len() as u64,
             digest: self.refusals.iter().map(|row| row.digest).sum::<u64>()
-                + self.settled.overlap.peak_held as u64
-                + self.settled.transient.peak_charged as u64,
+                + self.settled.overlap().peak_held as u64
+                + self.settled.transient().peak_charged as u64,
         }
     }
 
@@ -228,25 +234,30 @@ impl Evidence {
                 },
             )
         };
-        record("resized", "held", state.overlap.held, "bytes")?;
-        record("resized", "peak_overlap", state.overlap.peak_held, "bytes")?;
-        record("resized", "peak_blocks", state.blocks.peak_held, "blocks")?;
+        record("resized", "held", state.overlap().held, "bytes")?;
+        record(
+            "resized",
+            "peak_overlap",
+            state.overlap().peak_held,
+            "bytes",
+        )?;
+        record("resized", "peak_blocks", state.blocks().peak_held, "blocks")?;
         record(
             "resized",
             "peak_transient",
-            state.transient.peak_charged,
+            state.transient().peak_charged,
             "bytes",
         )?;
         record(
             "resized",
             "attempted_transient",
-            state.transient.attempted,
+            state.transient().attempted,
             "bytes",
         )?;
         record(
             "resized",
             "transient_denials",
-            state.transient.rejected,
+            state.transient().rejected,
             "requests",
         )?;
         for (stage, report) in [("inspect_full", self.full), ("inspect_short", self.short)] {

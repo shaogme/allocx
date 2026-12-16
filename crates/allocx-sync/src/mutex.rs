@@ -11,13 +11,16 @@ use allocx_core::{
 };
 use allocx_lock::{FifoRawMutex, RawMutex};
 
+#[cfg(feature = "inspect-ext")]
+use allocx_lock::{ProfiledFifoRawMutex, ProfiledRawMutex};
+
 enum RawLockRef<'a> {
     Lifo(&'a RawMutex),
     Fifo(&'a FifoRawMutex),
     #[cfg(feature = "inspect-ext")]
-    ProfiledLifo(&'a allocx_lock::ProfiledRawMutex),
+    ProfiledLifo(&'a ProfiledRawMutex),
     #[cfg(feature = "inspect-ext")]
-    ProfiledFifo(&'a allocx_lock::ProfiledFifoRawMutex),
+    ProfiledFifo(&'a ProfiledFifoRawMutex),
 }
 
 /// A blocking mutex that serializes access to a replaceable value using the LIFO `RawMutex`.
@@ -274,6 +277,14 @@ macro_rules! allocator_lock {
 allocator_lock!(AllocMutex, Mutex);
 allocator_lock!(FairAllocMutex, FairMutex);
 
+trait Observed {
+    fn observe(&self, _: &mut InspectOutput<'_>, _: InspectNodeIndex) {}
+}
+
+impl<A> Observed for Mutex<A> {}
+
+impl<A> Observed for FairMutex<A> {}
+
 fn inspect_locked<A: Inspect>(
     guard: MutexGuard<'_, A>,
     output: &mut InspectOutput<'_>,
@@ -288,16 +299,12 @@ fn inspect_locked<A: Inspect>(
     output.inspect_protected(&*guard, node);
 }
 
-trait Observed {
-    fn observe(&self, _: &mut InspectOutput<'_>, _: InspectNodeIndex) {}
-}
-impl<A> Observed for Mutex<A> {}
-impl<A> Observed for FairMutex<A> {}
 impl<A> Mutex<A> {
     fn quiet_lock(&self) -> MutexGuard<'_, A> {
         self.lock()
     }
 }
+
 impl<A> FairMutex<A> {
     fn quiet_lock(&self) -> MutexGuard<'_, A> {
         self.lock()
@@ -305,11 +312,10 @@ impl<A> FairMutex<A> {
 }
 
 #[cfg(feature = "inspect-ext")]
-/// Lifetime event descriptors for an individual profiled parking mutex.
-/// OS wait/wake calls differ from enqueue or notification intent. Counters
-/// are independently observed and may report sticky lower bounds.
-pub mod diag {
-    allocx_core::diagnostic_metrics! {"allocx-lock";
+mod metric_defs {
+    use allocx_core::diagnostic_metrics;
+
+    diagnostic_metrics! {"allocx-lock";
         LOCK:"lock_calls",Counter,Calls,Scalar,SinceInit;
         CONTENDED:"contended_calls",Counter,Calls,Scalar,SinceInit;
         TRY:"try_calls",Counter,Calls,Scalar,SinceInit;
@@ -321,32 +327,45 @@ pub mod diag {
         SPIN:"wake_spin_hints",Counter,Events,Scalar,SinceInit;
     }
 }
+
+#[cfg(feature = "inspect-ext")]
+/// Lifetime event descriptors for an individual profiled parking mutex.
+/// OS wait/wake calls differ from enqueue or notification intent. Counters
+/// are independently observed and may report sticky lower bounds.
+pub mod diag {
+    pub use super::metric_defs::{CONTENDED, ENQUEUE, FAILED, GATE, LOCK, PARK, SPIN, TRY, WAKE};
+}
+
+#[cfg(feature = "inspect-ext")]
+enum View<'a> {
+    Lifo(&'a ProfiledRawMutex),
+    Fifo(&'a ProfiledFifoRawMutex),
+}
+
 #[cfg(feature = "inspect-ext")]
 /// Observation-only independent reads. No payload lock, reset or parking.
 pub struct LockView<'a>(View<'a>);
+
 #[cfg(feature = "inspect-ext")]
-enum View<'a> {
-    Lifo(&'a allocx_lock::ProfiledRawMutex),
-    Fifo(&'a allocx_lock::ProfiledFifoRawMutex),
-}
-#[cfg(feature = "inspect-ext")]
-impl<'a> From<&'a allocx_lock::ProfiledRawMutex> for LockView<'a> {
-    fn from(lock: &'a allocx_lock::ProfiledRawMutex) -> Self {
+impl<'a> From<&'a ProfiledRawMutex> for LockView<'a> {
+    fn from(lock: &'a ProfiledRawMutex) -> Self {
         Self(View::Lifo(lock))
     }
 }
+
 #[cfg(feature = "inspect-ext")]
-impl<'a> From<&'a allocx_lock::ProfiledFifoRawMutex> for LockView<'a> {
-    fn from(lock: &'a allocx_lock::ProfiledFifoRawMutex) -> Self {
+impl<'a> From<&'a ProfiledFifoRawMutex> for LockView<'a> {
+    fn from(lock: &'a ProfiledFifoRawMutex) -> Self {
         Self(View::Fifo(lock))
     }
 }
+
 #[cfg(feature = "inspect-ext")]
 impl Observed for LockView<'_> {
     fn observe(&self, out: &mut InspectOutput<'_>, node: InspectNodeIndex) {
         use allocx_core::diagnostics::{Reading, Reason, Window};
         use allocx_lock::LockCount;
-        use diag::*;
+        use diag::{CONTENDED, ENQUEUE, FAILED, GATE, LOCK, PARK, SPIN, TRY, WAKE};
         if !out.wants_any(&[
             &LOCK, &CONTENDED, &TRY, &FAILED, &ENQUEUE, &PARK, &WAKE, &GATE, &SPIN,
         ]) {
@@ -380,6 +399,7 @@ impl Observed for LockView<'_> {
         }
     }
 }
+
 #[cfg(feature = "inspect-ext")]
 impl Inspect for LockView<'_> {
     fn inspect(&self, out: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
@@ -397,7 +417,7 @@ macro_rules! metered {
     ($lock:ident,$adapter:ident,$raw:ident,$variant:ident,$plain:ident) => {
         /// Explicit per-instance event counters, separate from benchmark-only globals.
         pub struct $lock<A> {
-            raw: allocx_lock::$raw,
+            raw: $raw,
             inner: UnsafeCell<A>,
         }
         // SAFETY: Lock and payload travel together; the owning guard is not Send.
@@ -408,7 +428,7 @@ macro_rules! metered {
             /// Wraps a payload in an initially unlocked mutex with zero counters.
             pub const fn new(inner: A) -> Self {
                 Self {
-                    raw: allocx_lock::$raw::new(),
+                    raw: $raw::new(),
                     inner: UnsafeCell::new(inner),
                 }
             }

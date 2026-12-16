@@ -38,42 +38,48 @@ use allocx_core::{
     TrimReport,
 };
 
-#[derive(Clone, Copy)]
-pub(crate) struct ErrorCounterSpec {
-    pub(crate) flag: ErrorFlags,
-    pub(crate) name: &'static str,
-}
+use errors::ERROR_COUNTER_SPECS;
 
-pub(crate) const ERROR_COUNTER_SPECS: [ErrorCounterSpec; 7] = [
-    ErrorCounterSpec {
-        flag: ErrorFlags::EXHAUSTED,
-        name: "allocx-stats::failed_exhausted",
-    },
-    ErrorCounterSpec {
-        flag: ErrorFlags::UNSUPPORTED_LAYOUT,
-        name: "allocx-stats::failed_unsupported_layout",
-    },
-    ErrorCounterSpec {
-        flag: ErrorFlags::QUOTA_EXCEEDED,
-        name: "allocx-stats::failed_quota_exceeded",
-    },
-    ErrorCounterSpec {
-        flag: ErrorFlags::METADATA_EXHAUSTED,
-        name: "allocx-stats::failed_metadata_exhausted",
-    },
-    ErrorCounterSpec {
-        flag: ErrorFlags::WOULD_BLOCK,
-        name: "allocx-stats::failed_would_block",
-    },
-    ErrorCounterSpec {
-        flag: ErrorFlags::CORRUPT_STATE,
-        name: "allocx-stats::failed_corrupt_state",
-    },
-    ErrorCounterSpec {
-        flag: ErrorFlags::BACKEND,
-        name: "allocx-stats::failed_backend",
-    },
-];
+mod errors {
+    use allocx_core::ErrorFlags;
+
+    #[derive(Clone, Copy)]
+    pub(super) struct ErrorCounterSpec {
+        pub(super) flag: ErrorFlags,
+        pub(super) name: &'static str,
+    }
+
+    pub(super) const ERROR_COUNTER_SPECS: [ErrorCounterSpec; 7] = [
+        ErrorCounterSpec {
+            flag: ErrorFlags::EXHAUSTED,
+            name: "allocx-stats::failed_exhausted",
+        },
+        ErrorCounterSpec {
+            flag: ErrorFlags::UNSUPPORTED_LAYOUT,
+            name: "allocx-stats::failed_unsupported_layout",
+        },
+        ErrorCounterSpec {
+            flag: ErrorFlags::QUOTA_EXCEEDED,
+            name: "allocx-stats::failed_quota_exceeded",
+        },
+        ErrorCounterSpec {
+            flag: ErrorFlags::METADATA_EXHAUSTED,
+            name: "allocx-stats::failed_metadata_exhausted",
+        },
+        ErrorCounterSpec {
+            flag: ErrorFlags::WOULD_BLOCK,
+            name: "allocx-stats::failed_would_block",
+        },
+        ErrorCounterSpec {
+            flag: ErrorFlags::CORRUPT_STATE,
+            name: "allocx-stats::failed_corrupt_state",
+        },
+        ErrorCounterSpec {
+            flag: ErrorFlags::BACKEND,
+            name: "allocx-stats::failed_backend",
+        },
+    ];
+}
 
 #[derive(Clone, Copy)]
 struct StatsState {
@@ -468,10 +474,17 @@ fn operation_failure_saturation_is_reported_by_inspect() {
 }
 
 #[cfg(feature = "inspect-ext")]
+mod metric_defs {
+    use allocx_core::diagnostic_metrics;
+
+    diagnostic_metrics! {"allocx-stats";
+        SNAPSHOT:"snapshot",Category,Code,Scalar,Current;
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
 /// Status of the existing atomic-stats snapshot: code 1 for success,
 /// otherwise an unavailable reading. Observing it does not retry the snapshot.
 pub mod diag {
-    allocx_core::diagnostic_metrics! {"allocx-stats";
-        SNAPSHOT:"snapshot",Category,Code,Scalar,Current;
-    }
+    pub use super::metric_defs::SNAPSHOT;
 }

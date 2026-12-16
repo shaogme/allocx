@@ -1,3 +1,5 @@
+pub use allocx_observe::SnapshotError;
+
 use core::{
     fmt,
     ptr::NonNull,
@@ -9,10 +11,9 @@ use allocx_core::{
     InspectOutput, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
     TrimReport,
 };
-pub use allocx_observe::SnapshotError;
 use allocx_observe::{Observer, Padded};
 
-use crate::ERROR_COUNTER_SPECS;
+use crate::errors::ERROR_COUNTER_SPECS;
 
 #[cfg(feature = "quota-lanes")]
 use allocx_quota::{QuotaLane, ShardedQuota};
@@ -544,10 +545,14 @@ impl<A: Release + Inspect, const N: usize> Inspect for StatsLane<'_, A, N> {
         };
         #[cfg(feature = "inspect-ext")]
         {
-            use allocx_core::diagnostics::{Reading::*, Reason, Window};
+            use crate::diag::SNAPSHOT;
+            use allocx_core::diagnostics::{
+                Reading::{Exact, Unavailable},
+                Reason, Window,
+            };
             output.record(
                 node,
-                &crate::diag::SNAPSHOT,
+                &SNAPSHOT,
                 match attempt {
                     Ok(_) => Exact(1),
                     Err(SnapshotError::Busy) => Unavailable(Reason::Busy),

@@ -46,23 +46,23 @@ fn enumerate_tiny_interleavings_against_an_independent_owner_model() {
                     let accepted_b = bytes >= held + b && blocks > usize::from(accepted_a);
                     assert_eq!(second.is_ok(), accepted_b);
                     let pending = held + usize::from(accepted_b) * b;
-                    assert_eq!(book.snapshot().overlap.pending, pending);
+                    assert_eq!(book.snapshot().overlap().pending, pending);
                     if let Ok(second) = second {
                         second.commit(cb);
                         let state = book.snapshot();
-                        assert_eq!(state.overlap.held, b);
-                        assert_eq!(state.overlap.charged, pending);
-                        assert_eq!(state.blocks.charged, 1 + usize::from(accepted_a));
+                        assert_eq!(state.overlap().held, b);
+                        assert_eq!(state.overlap().charged, pending);
+                        assert_eq!(state.blocks().charged, 1 + usize::from(accepted_a));
                         // SAFETY: This test returns the second synthetic holding once.
                         unsafe { right.release(cb) };
                     }
                     drop(first);
                     let state = book.snapshot();
-                    assert_eq!(state.overlap.charged, 0);
-                    assert_eq!(state.blocks.charged, 0);
-                    assert!(state.overlap.peak_charged <= bytes);
-                    assert!(state.blocks.peak_charged <= blocks);
-                    assert!(!state.corrupt);
+                    assert_eq!(state.overlap().charged, 0);
+                    assert_eq!(state.blocks().charged, 0);
+                    assert!(state.overlap().peak_charged <= bytes);
+                    assert!(state.blocks().peak_charged <= blocks);
+                    assert!(!state.corrupt());
                 }
             }
         }
@@ -91,9 +91,9 @@ fn atomic_multidimensional_rejection_and_overflow_do_not_inflate_success_peak() 
         }
     );
     let state = book.snapshot();
-    assert!(state.transient.attempted_overflow && state.counters_saturated);
-    assert_eq!(state.transient.peak_held, 0);
-    assert_eq!(state.transient.peak_charged, usize::MAX);
+    assert!(state.transient().attempted_overflow && state.counters_saturated());
+    assert_eq!(state.transient().peak_held, 0);
+    assert_eq!(state.transient().peak_charged, usize::MAX);
     first.commit(BudgetCharge::metadata(10));
     assert_eq!(
         p.try_hold(BudgetCharge::rebuild(7, 1))
@@ -105,7 +105,7 @@ fn atomic_multidimensional_rejection_and_overflow_do_not_inflate_success_peak() 
             available: 0,
         }
     );
-    assert_eq!(book.snapshot().transient.charged, 0);
+    assert_eq!(book.snapshot().transient().charged, 0);
     // SAFETY: The operation retired its one remaining metadata allocation.
     unsafe { p.release(BudgetCharge::metadata(10)) };
 }
@@ -132,7 +132,7 @@ fn generation_slot_bounds_and_debt_are_not_allocator_identity() {
     assert_ne!(p.generation(), generation);
     forget(p.try_hold(BudgetCharge::storage(50, 0)).expect("debt"));
     drop(p);
-    assert_eq!(book.snapshot().retained.pending, 50);
+    assert_eq!(book.snapshot().retained().pending, 50);
     assert!(matches!(
         book.bind::<Lease>(),
         Err(BudgetError::MetadataExhausted)
@@ -149,15 +149,15 @@ fn invalid_settlement_isolated_and_existing_releases_still_work() {
     let amount = BudgetCharge::metadata(8);
     good.try_hold(amount).expect("reserve").commit(amount);
     p.try_hold(amount).expect("reserve").settle(amount, amount);
-    assert!(book.snapshot().corrupt);
-    assert_eq!(book.snapshot().metadata.uncertain, 8);
+    assert!(book.snapshot().corrupt());
+    assert_eq!(book.snapshot().metadata().uncertain, 8);
     assert!(matches!(
         good.try_hold(amount),
         Err(BudgetError::CorruptState)
     ));
     // SAFETY: The other owner still holds its own exact 8 bytes.
     unsafe { good.release(amount) };
-    assert_eq!(book.snapshot().metadata.charged, 8);
+    assert_eq!(book.snapshot().metadata().charged, 8);
     let mut nodes = [None; 8];
     let mut counters = [None; 80];
     let mut out = InspectOutput::new(&mut nodes, &mut counters).expect("buffer");
@@ -177,13 +177,13 @@ fn static_binding_close_and_quarantine_are_explicit() {
     let total = BudgetCharge::vm(0, 12, 0);
     let page = BudgetCharge::vm(0, 4, 0);
     p.try_hold(total).expect("admitted").settle(page, page);
-    assert_eq!(book.snapshot().committed.charged, 8);
+    assert_eq!(book.snapshot().committed().charged, 8);
     let mut attempt = p.try_hold(page).expect("last attempt");
     attempt.mark_started();
     book.stop_admission();
     drop(attempt);
     assert!(matches!(p.try_hold(page), Err(BudgetError::Closed)));
-    assert_eq!(book.snapshot().committed.uncertain, 8);
+    assert_eq!(book.snapshot().committed().uncertain, 8);
     assert!(!book.is_drained());
     // SAFETY: Model one unproven discard, then confirmed repair, then close.
     unsafe {
@@ -192,7 +192,7 @@ fn static_binding_close_and_quarantine_are_explicit() {
         p.release(page);
         p.resolve(BudgetCharge::vm(0, 8, 0), false);
     }
-    assert_eq!(book.snapshot().metadata.held, size);
+    assert_eq!(book.snapshot().metadata().held, size);
     assert!(book.is_drained());
     let mut nodes = [None; 2];
     let mut counters = [None; 2];
@@ -243,9 +243,9 @@ fn moving_growing_shrinking_and_same_size_reorders_always_cover_both_blocks() {
                         let moved = result.expect("fits");
                         assert_eq!(q.stats().live_requested_bytes(), after);
                         let final_state = book.snapshot();
-                        assert_eq!(final_state.overlap.peak_held, before + after);
-                        assert_eq!(final_state.blocks.peak_charged, 2);
-                        assert_eq!(final_state.transient.peak_charged, after);
+                        assert_eq!(final_state.overlap().peak_held, before + after);
+                        assert_eq!(final_state.blocks().peak_charged, 2);
+                        assert_eq!(final_state.transient().peak_charged, after);
                         // SAFETY: Successful move published two initialized bytes.
                         unsafe {
                             assert_eq!(moved.read(), 29);
@@ -254,7 +254,7 @@ fn moving_growing_shrinking_and_same_size_reorders_always_cover_both_blocks() {
                         }
                     } else {
                         assert_eq!(result, Err(AllocError::quota_exceeded()));
-                        assert_eq!(book.snapshot().overlap.held, before);
+                        assert_eq!(book.snapshot().overlap().held, before);
                         assert_eq!(q.stats().live_requested_bytes(), before);
                         // SAFETY: A failed move preserves the original initialized bytes.
                         unsafe {
@@ -263,8 +263,8 @@ fn moving_growing_shrinking_and_same_size_reorders_always_cover_both_blocks() {
                             q.release(ptr, old);
                         }
                     }
-                    assert_eq!(book.snapshot().overlap.charged, 0);
-                    assert_eq!(book.snapshot().transient.charged, 0);
+                    assert_eq!(book.snapshot().overlap().charged, 0);
+                    assert_eq!(book.snapshot().transient().charged, 0);
                 }
             }
         }
@@ -302,7 +302,7 @@ fn explicit_helper_does_not_infer_a_transaction_and_rejects_invalid_ranges_first
     // SAFETY: Same request after refusal. The helper exposes two ordinary allocations.
     let moved =
         unsafe { a.try_resize_via_allocate_copy_release(ptr, old, new, &[]) }.expect("O only");
-    assert_eq!(book.snapshot().overlap.peak_charged, 160);
+    assert_eq!(book.snapshot().overlap().peak_charged, 160);
     // SAFETY: Return the published replacement.
     unsafe { a.release(moved, new) };
 }
@@ -320,9 +320,9 @@ fn downstream_error_preserves_old_and_only_successful_allocations_raise_held_pea
         Err(AllocError::exhausted())
     );
     let state = book.snapshot();
-    assert_eq!(state.overlap.peak_held, 64);
-    assert_eq!(state.overlap.peak_charged, 160);
-    assert_eq!(state.transient.charged, 0);
+    assert_eq!(state.overlap().peak_held, 64);
+    assert_eq!(state.overlap().peak_charged, 160);
+    assert_eq!(state.transient().charged, 0);
     // SAFETY: Original pointer is still live.
     unsafe { a.release(ptr, old) };
     let p = book.bind::<Endpoint>();
@@ -336,7 +336,7 @@ fn downstream_error_preserves_old_and_only_successful_allocations_raise_held_pea
         panic!("injected before ownership transfer");
     }));
     assert!(unwind.is_err());
-    assert_eq!(book.snapshot().overlap.charged, 0);
+    assert_eq!(book.snapshot().overlap().charged, 0);
 }
 
 struct Prefix(ModelAllocator);
@@ -392,8 +392,65 @@ fn proven_prefix_only_changes_the_delta_even_if_moving_is_disabled() {
         a.release(ptr, old);
     }
     let state = book.snapshot();
-    assert_eq!(state.overlap.peak_held, 96);
-    assert_eq!(state.blocks.peak_held, 1);
-    assert_eq!(state.transient.peak_charged, 0);
-    assert_eq!(state.overlap.held, 0);
+    assert_eq!(state.overlap().peak_held, 96);
+    assert_eq!(state.blocks().peak_held, 1);
+    assert_eq!(state.transient().peak_charged, 0);
+    assert_eq!(state.overlap().held, 0);
+}
+
+#[test]
+fn seven_snapshot_dimensions_match_the_inspect_order_and_stay_frozen() {
+    let limits = BudgetLimits::unlimited()
+        .with_overlap(19, 2)
+        .with_transient(31)
+        .with_retained(43)
+        .with_metadata(59)
+        .with_committed(61)
+        .with_reservation(73);
+    let book = Book::<1>::new(limits);
+    let snapshot = book.snapshot();
+    book.stop_admission();
+    assert!(!snapshot.stopped());
+    assert!(book.snapshot().stopped());
+    assert!(!snapshot.corrupt());
+    assert!(!snapshot.counters_saturated());
+    assert_eq!(snapshot.sequence(), 0);
+    assert_eq!(snapshot.bootstrap_bytes(), 0);
+    let named = [
+        snapshot.overlap(),
+        snapshot.blocks(),
+        snapshot.transient(),
+        snapshot.retained(),
+        snapshot.metadata(),
+        snapshot.committed(),
+        snapshot.reservation(),
+    ];
+    let expected = [
+        ("overlap_bytes", 19),
+        ("overlap_blocks", 2),
+        ("transient_bytes", 31),
+        ("retained_bytes", 43),
+        ("metadata_bytes", 59),
+        ("committed_bytes", 61),
+        ("reservation_bytes", 73),
+    ];
+    let mut nodes = [None; 8];
+    let mut counters = [None; 68];
+    let mut out = InspectOutput::new(&mut nodes, &mut counters).expect("buffers");
+    let report = out.capture(&snapshot);
+    assert!(!report.nodes_truncated() && !report.counters_truncated());
+    for (i, (name, limit)) in expected.into_iter().enumerate() {
+        assert_eq!(named[i], snapshot.axis(BudgetAxis::ALL[i]));
+        assert_eq!(named[i].limit, limit);
+        let node = out.nodes()[i + 1].expect("axis node");
+        assert_eq!(node.component(), name);
+        assert_eq!(node.instance_index(), Some(i));
+        let counter = out
+            .counters()
+            .iter()
+            .flatten()
+            .find(|c| c.node().as_usize() == i + 1 && c.name() == "limit")
+            .expect("axis limit");
+        assert_eq!(counter.value(), limit);
+    }
 }

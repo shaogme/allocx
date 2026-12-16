@@ -10,6 +10,12 @@ use crate::{
     storage::{Store, Tables},
 };
 
+#[cfg(feature = "diagnostic-events")]
+use allocx_core::EventCount;
+
+#[cfg(feature = "inspect-ext")]
+use allocx_core::{InspectNodeIndex, InspectOutput};
+
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct Node<C> {
@@ -19,7 +25,7 @@ struct Node<C> {
 
 struct Control {
     #[cfg(feature = "diagnostic-events")]
-    changes: [allocx_core::EventCount; 2],
+    changes: [EventCount; 2],
     index: Directory,
     nonempty: usize,
     blocks: usize,
@@ -50,7 +56,7 @@ impl<B: Store> State<B> {
         Self {
             control: Control {
                 #[cfg(feature = "diagnostic-events")]
-                changes: [allocx_core::EventCount::ZERO; 2],
+                changes: [EventCount::ZERO; 2],
                 index,
                 nonempty: 0,
                 blocks: 0,
@@ -456,48 +462,53 @@ impl<C: Links> View<'_, C> {
 
 #[cfg(feature = "inspect-ext")]
 impl<C: Links> View<'_, C> {
-    pub(crate) fn export(
-        &self,
-        out: &mut allocx_core::InspectOutput<'_>,
-        node: allocx_core::InspectNodeIndex,
-    ) {
-        use crate::diag::*;
-        use allocx_core::diagnostics::{Reading::*, Window::Node};
+    pub(crate) fn export(&self, out: &mut InspectOutput<'_>, node: InspectNodeIndex) {
+        use crate::diag::{
+            BRANCHES, CHECKS, FREE_BLOCKS, FREE_BYTES, LARGEST_BLOCK, MERGES, SPLITS,
+        };
+        use allocx_core::diagnostics::{Reading, Window};
+
+        #[cfg(not(all(feature = "diagnostic-events", feature = "diagnostics")))]
+        use allocx_core::diagnostics::Reason;
+
         let mask = self.control.nonempty;
         let largest = if mask == 0 {
             0
         } else {
             1usize << (mask.ilog2() + self.options.min_order)
         };
-        out.record(node, &LARGEST_BLOCK, Exact(largest), Node);
+        out.record(node, &LARGEST_BLOCK, Reading::Exact(largest), Window::Node);
         #[cfg(feature = "diagnostic-events")]
         let events = self.control.changes.map(Into::into);
         #[cfg(not(feature = "diagnostic-events"))]
-        let events = [Unavailable(allocx_core::diagnostics::Reason::Disabled); 2];
+        let events = [Reading::Unavailable(Reason::Disabled); 2];
         #[cfg(feature = "diagnostics")]
         let work = [(self.control.checks, 1), (self.control.branches, 2)].map(|(v, bit)| {
             if self.control.exceeded & bit != 0 {
-                Saturated
+                Reading::Saturated
             } else {
-                Exact(v)
+                Reading::Exact(v)
             }
         });
         #[cfg(not(feature = "diagnostics"))]
-        let work = [Unavailable(allocx_core::diagnostics::Reason::Disabled); 2];
+        let work = [Reading::Unavailable(Reason::Disabled); 2];
         for (def, value) in [&SPLITS, &MERGES, &CHECKS, &BRANCHES]
             .into_iter()
             .zip(events.into_iter().chain(work))
         {
-            out.record(node, def, value, Node);
+            out.record(node, def, value, Window::Node);
         }
         if out.requested(&FREE_BLOCKS, true) || out.requested(&FREE_BYTES, true) {
             self.scan(out, node);
         }
     }
+
     #[inline(never)]
-    fn scan(&self, out: &mut allocx_core::InspectOutput<'_>, node: allocx_core::InspectNodeIndex) {
-        use crate::diag::*;
-        use allocx_core::diagnostics::{Cost, Coverage, Reading::Exact, Window::Node};
+    fn scan(&self, out: &mut InspectOutput<'_>, node: InspectNodeIndex) {
+        use crate::diag::{FREE_BLOCKS, FREE_BYTES};
+        use allocx_core::diagnostics::{
+            Cost, Coverage, Reading::Exact, Window::Node as NodeWindow,
+        };
         let min = self.options.min_order;
         let top = self.options.root_order;
         let n = (top - min + 1) as usize;
@@ -550,9 +561,9 @@ impl<C: Links> View<'_, C> {
                 sum
             });
             if def == &FREE_BLOCKS {
-                batch.counts(min as usize, &counts[..n], Node, Coverage::Whole);
+                batch.counts(min as usize, &counts[..n], NodeWindow, Coverage::Whole);
             } else {
-                batch.scalar(Exact(bytes), Node);
+                batch.scalar(Exact(bytes), NodeWindow);
             }
         }
     }

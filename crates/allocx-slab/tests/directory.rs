@@ -504,35 +504,35 @@ fn metered_directory_and_page_have_separate_release_boundaries() {
             book.bind::<Metadata>().expect("directory slot"),
         );
         let mut slab = Slab::try_indexed_in(supply, single(), directory).expect("valid binding");
-        assert_eq!(book.snapshot().metadata.held, table);
+        assert_eq!(book.snapshot().metadata().held, table);
         let r = request(80);
         if limits.0 < 128 || limits.1 < table + prefix {
             assert_eq!(slab.try_allocate(r), Err(AllocError::quota_exceeded()));
             assert_eq!(pages.calls.get(), 0);
-            assert_eq!(book.snapshot().retained.peak_charged, 0);
-            assert_eq!(book.snapshot().metadata.peak_charged, table);
+            assert_eq!(book.snapshot().retained().peak_charged, 0);
+            assert_eq!(book.snapshot().metadata().peak_charged, table);
         } else {
             pages.failure.set(Some(AllocError::exhausted()));
             assert_eq!(slab.try_allocate(r), Err(AllocError::exhausted()));
-            assert_eq!(book.snapshot().metadata.charged, table);
-            assert_eq!(book.snapshot().retained.charged, 0);
+            assert_eq!(book.snapshot().metadata().charged, table);
+            assert_eq!(book.snapshot().retained().charged, 0);
             let p = slab.try_allocate(r).expect("space available");
             assert_eq!(slab.try_allocate(r), Err(AllocError::metadata_exhausted()));
-            assert_eq!(book.snapshot().metadata.held, table + prefix);
+            assert_eq!(book.snapshot().metadata().held, table + prefix);
             // SAFETY: The sole live slot is paired with its issued request.
             unsafe { slab.release(p, r) };
-            assert_eq!(book.snapshot().retained.held, 128);
-            assert_eq!(book.snapshot().metadata.held, table + prefix);
+            assert_eq!(book.snapshot().retained().held, 128);
+            assert_eq!(book.snapshot().metadata().held, table + prefix);
             book.stop_admission();
             assert_eq!(slab.try_trim(1), Ok(TrimReport::new(128, 1)));
             assert_eq!(pages.returns.get(), 1);
             assert!(!pages.mismatch.get());
-            assert_eq!(book.snapshot().retained.held, 0);
-            assert_eq!(book.snapshot().metadata.held, table);
+            assert_eq!(book.snapshot().retained().held, 0);
+            assert_eq!(book.snapshot().metadata().held, table);
         }
         drop(slab);
-        assert_eq!(book.snapshot().metadata.charged, 0);
-        assert!(!book.snapshot().corrupt);
+        assert_eq!(book.snapshot().metadata().charged, 0);
+        assert!(!book.snapshot().corrupt());
     }
 }
 
@@ -551,7 +551,7 @@ fn metered_directory_uses_the_lent_suffix_or_the_precise_independent_request() {
         .err()
         .expect("short table");
     assert_eq!(invalid.alloc_error(), AllocError::metadata_exhausted());
-    assert_eq!(book.snapshot().metadata.attempted, 0);
+    assert_eq!(book.snapshot().metadata().attempted, 0);
     let borrowed = BudgetedDirectory::new(Borrowed::new(3, &mut large.0[..n + 1]), &port);
     let error = Slab::try_indexed_in(Heap, single(), borrowed)
         .err()
@@ -568,19 +568,19 @@ fn metered_directory_uses_the_lent_suffix_or_the_precise_independent_request() {
         .err()
         .expect("injected refusal");
     assert_eq!(error.alloc_error(), AllocError::exhausted());
-    assert_eq!(book.snapshot().metadata.charged, 0);
+    assert_eq!(book.snapshot().metadata().charged, 0);
     let (upstream, policy) = error.into_parts();
     // SAFETY: The returned domains are unchanged and still independent.
     let slab = unsafe { Slab::try_indexed_allocated_in(upstream, single(), policy) }
         .expect("valid binding");
-    assert_eq!(book.snapshot().metadata.held, n);
+    assert_eq!(book.snapshot().metadata().held, n);
     assert_eq!(meta.block.get().expect("table").1.layout().size(), n);
     let CloseOutcome::Released((_, _)) = slab.try_into_parts() else {
         panic!("idle")
     };
     assert_eq!(meta.returns.get(), 1);
     assert!(!meta.mismatch.get());
-    assert_eq!(book.snapshot().metadata.charged, 0);
+    assert_eq!(book.snapshot().metadata().charged, 0);
 }
 
 #[cfg(feature = "window")]
@@ -603,28 +603,28 @@ fn metered_window_charges_whole_oversized_leases_and_returns_unpublished_pages()
         );
         let mut slab =
             WindowSlab::try_in_window(supply, start, single(), policy).expect("valid binding");
-        assert_eq!(book.snapshot().metadata.held, 2048);
+        assert_eq!(book.snapshot().metadata().held, 2048);
         if limit < 512 {
             assert_eq!(slab.try_allocate(r), Err(AllocError::quota_exceeded()));
-            assert_eq!(book.snapshot().retained.peak_held, 0);
+            assert_eq!(book.snapshot().retained().peak_held, 0);
         } else if index < 16 {
             assert_eq!(slab.try_allocate(r), Err(AllocError::unsupported_layout()));
-            assert_eq!(book.snapshot().retained.peak_held, 512);
+            assert_eq!(book.snapshot().retained().peak_held, 512);
         } else {
             let p = slab.try_allocate(r).expect("space available");
-            assert_eq!(book.snapshot().retained.held, 512);
-            assert_eq!(book.snapshot().metadata.held, 2048 + prefix);
+            assert_eq!(book.snapshot().retained().held, 512);
+            assert_eq!(book.snapshot().metadata().held, 2048 + prefix);
             // SAFETY: Registered page's only slot, exact live request.
             unsafe { slab.release(p, r) };
             assert_eq!(slab.try_trim(1), Ok(TrimReport::new(512, 1)));
         }
-        assert_eq!(book.snapshot().retained.charged, 0);
-        assert_eq!(book.snapshot().metadata.charged, 2048);
+        assert_eq!(book.snapshot().retained().charged, 0);
+        assert_eq!(book.snapshot().metadata().charged, 2048);
         let CloseOutcome::Released((source, directory)) = slab.try_into_parts() else {
             panic!("idle")
         };
         assert!(!source.into_parts().0.is_leased());
         assert_eq!(directory.into_parts().0.into_buffer().len(), 2048);
-        assert_eq!(book.snapshot().metadata.charged, 0);
+        assert_eq!(book.snapshot().metadata().charged, 0);
     }
 }

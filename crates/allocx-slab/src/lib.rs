@@ -43,6 +43,18 @@ mod bitmap;
 mod mode;
 mod storage;
 
+pub use bitmap::{PageLayout, SlabOptions};
+pub use mode::BudgetedPages;
+pub use storage::{
+    Allocated, Borrowed, Budget, BudgetedDirectory, IndexedPlan, InitStage, Inline, StorageKind,
+};
+
+#[cfg(feature = "window")]
+pub use storage::WindowPlan;
+
+#[cfg(feature = "diagnostics")]
+pub use bitmap::Work;
+
 use core::{
     alloc::Layout,
     cell::RefCell,
@@ -58,21 +70,11 @@ use allocx_core::{
 };
 use allocx_index::Heads;
 
-pub use bitmap::{PageLayout, SlabOptions};
-pub use mode::BudgetedPages;
 use mode::{Indexed, Mode, Supply};
-pub use storage::{
-    Allocated, Borrowed, Budget, BudgetedDirectory, IndexedPlan, InitStage, Inline, StorageKind,
-};
 use storage::{Factory, Failure, Local, Plan, Separate, Store};
 
 #[cfg(feature = "window")]
 use mode::Window;
-#[cfg(feature = "window")]
-pub use storage::WindowPlan;
-
-#[cfg(feature = "diagnostics")]
-pub use bitmap::Work;
 
 #[cfg(not(feature = "diagnostics"))]
 use bitmap::Work;
@@ -757,7 +759,7 @@ impl<A, I: Supply<A>, M: Factory<I>> Inspect for Engine<A, I, M> {
             #[cfg(feature = "inspect-ext")]
             if let Some(node) = _node {
                 use allocx_core::diagnostics::{Reading, Reason, Window};
-                use diag::*;
+                use diag::{EMPTY_PAGES, OCCUPANCY, PREFIX, REQUESTED, TAIL, VACANT, WASTE};
                 for def in [&WASTE, &VACANT, &PREFIX, &TAIL, &REQUESTED] {
                     output.record(node, def, Reading::Unavailable(Reason::Busy), Window::Node);
                 }
@@ -826,12 +828,10 @@ fn close_detects_incomplete_retirement_and_preserves_progress() {
 }
 
 #[cfg(feature = "inspect-ext")]
-/// Slab occupancy and fragmentation. The six occupancy bins represent empty,
-/// (0,25%], (25%,50%], (50%,75%], (75%,100%), and full pages. Vacant slots are
-/// not live-object waste. Without request accounting the live-slot waste
-/// reading is bounded, not exact.
-pub mod diag {
-    allocx_core::diagnostic_metrics! {"allocx-slab";
+mod metric_defs {
+    use allocx_core::diagnostic_metrics;
+
+    diagnostic_metrics! {"allocx-slab";
         OCCUPANCY:"occupancy_pages",Bucket,Pages,Bin,Current;
         EMPTY_PAGES:"empty_pages",Gauge,Pages,Scalar,Current;
         WASTE:"live_internal_waste_bytes",Gauge,Bytes,Scalar,Current;
@@ -840,6 +840,15 @@ pub mod diag {
         TAIL:"page_tail_bytes",Gauge,Bytes,Scalar,Current;
         REQUESTED:"live_request_bytes",Gauge,Bytes,Scalar,Current;
     }
+}
+
+#[cfg(feature = "inspect-ext")]
+/// Slab occupancy and fragmentation. The six occupancy bins represent empty,
+/// (0,25%], (25%,50%], (50%,75%], (75%,100%), and full pages. Vacant slots are
+/// not live-object waste. Without request accounting the live-slot waste
+/// reading is bounded, not exact.
+pub mod diag {
+    pub use super::metric_defs::{EMPTY_PAGES, OCCUPANCY, PREFIX, REQUESTED, TAIL, VACANT, WASTE};
 }
 #[cfg(feature = "inspect-ext")]
 impl<I: Mode, T: Store<I>> State<I, T> {
@@ -855,31 +864,39 @@ impl<I: Mode, T: Store<I>> State<I, T> {
             Reading::{self, Exact},
             Window::Node,
         };
-        use diag::*;
+        use core::array::from_fn;
+        use diag::{EMPTY_PAGES, OCCUPANCY, PREFIX, REQUESTED, TAIL, VACANT, WASTE};
+
+        #[cfg(not(feature = "diagnostic-events"))]
+        use allocx_core::diagnostics::Reason;
+
         let c = &self.control;
-        let (d, l, s, t, o) = (
-            c.count,
-            c.live,
-            page.slots(),
-            page.stride(),
-            page.data_offset(),
-        );
+        let pages = c.count;
+        let live = c.live;
+        let slots = page.slots();
+        let stride = page.stride();
+        let offset = page.data_offset();
         // PageLayout validates slot arithmetic; registered lengths fit retained bytes.
-        out.record(node, &VACANT, Exact((d * s - l) * t), Node);
-        out.record(node, &PREFIX, Exact(d * o), Node);
-        out.record(node, &TAIL, Exact(d * (opts.slab_size - o - s * t)), Node);
+        out.record(node, &VACANT, Exact((pages * slots - live) * stride), Node);
+        out.record(node, &PREFIX, Exact(pages * offset), Node);
+        out.record(
+            node,
+            &TAIL,
+            Exact(pages * (opts.slab_size - offset - slots * stride)),
+            Node,
+        );
         #[cfg(feature = "diagnostic-events")]
         let (waste, requested) = (
-            Reading::checked(c.requests.and_then(|r| (l * t).checked_sub(r))),
+            Reading::checked(c.requests.and_then(|r| (live * stride).checked_sub(r))),
             Reading::checked(c.requests),
         );
         #[cfg(not(feature = "diagnostic-events"))]
         let (waste, requested) = (
             Reading::Bounds {
-                low: l * (t - opts.slot_size),
-                high: l * (t - 1),
+                low: live * (stride - opts.slot_size),
+                high: live * (stride - 1),
             },
-            Reading::Unavailable(allocx_core::diagnostics::Reason::Disabled),
+            Reading::Unavailable(Reason::Disabled),
         );
         out.record(node, &WASTE, waste, Node);
         out.record(node, &REQUESTED, requested, Node);
@@ -909,13 +926,13 @@ impl<I: Mode, T: Store<I>> State<I, T> {
                     let m = unsafe { I::base(owner).cast::<usize>().read() };
                     let j = if m == 0 {
                         0
-                    } else if m == s {
+                    } else if m == slots {
                         5
-                    } else if m <= s / 4 {
+                    } else if m <= slots / 4 {
                         1
-                    } else if m <= s / 2 {
+                    } else if m <= slots / 2 {
                         2
-                    } else if m <= s - s.div_ceil(4) {
+                    } else if m <= slots - slots.div_ceil(4) {
                         3
                     } else {
                         4
@@ -927,7 +944,7 @@ impl<I: Mode, T: Store<I>> State<I, T> {
             if n == 1 {
                 batch.scalar(Exact(data[0]), Node);
             } else {
-                let records: [_; 6] = core::array::from_fn(|j| (Some(j), Exact(data[j])));
+                let records: [_; 6] = from_fn(|j| (Some(j), Exact(data[j])));
                 batch.write(&records, Node, Coverage::Whole);
             }
         }

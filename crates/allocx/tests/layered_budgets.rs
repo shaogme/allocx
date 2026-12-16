@@ -134,15 +134,15 @@ fn moving_release_keeps_both_overlapping_blocks_and_staging_until_acceptance() {
         let snapshot = book.snapshot();
         let denied = other.try_allocate(request(1));
         pause.resume.store(true, Ordering::Release);
-        assert_eq!(snapshot.overlap.held, 160);
-        assert_eq!(snapshot.blocks.held, 2);
-        assert_eq!(snapshot.transient.pending, 96);
+        assert_eq!(snapshot.overlap().held, 160);
+        assert_eq!(snapshot.blocks().held, 2);
+        assert_eq!(snapshot.transient().pending, 96);
         assert_eq!(denied, Err(AllocError::quota_exceeded()));
         worker.join().expect("thread")
     });
     assert_eq!(q.try_snapshot().expect("Q").live_requested_bytes(), 96);
-    assert_eq!(book.snapshot().overlap.held, 96);
-    assert_eq!(book.snapshot().transient.pending, 0);
+    assert_eq!(book.snapshot().overlap().held, 96);
+    assert_eq!(book.snapshot().transient().pending, 0);
     result.finish(&q.lane(1).expect("other lane"), new);
     book.stop_admission();
     assert!(book.is_drained());
@@ -155,16 +155,8 @@ fn config() -> CacheConfig<1> {
     let bytes = class.storage_request().layout().size();
     CacheConfig {
         classes: [class],
-        budget: Some(CacheBudget {
-            block_bytes: bytes * 4,
-            class_bytes: [bytes * 4],
-            low_bytes: bytes,
-            high_bytes: bytes * 3,
-        }),
-        policy: CachePolicy {
-            credit_batch: 2,
-            ..CachePolicy::default()
-        },
+        budget: Some(CacheBudget::new(bytes * 4, [bytes * 4], bytes, bytes * 3)),
+        policy: CachePolicy::default().with_credit_batch(2),
     }
 }
 
@@ -194,9 +186,9 @@ fn cached_backings_and_idle_credits_do_not_alias_live_or_prefix_charges() {
         let book = BOOK.snapshot();
         assert_eq!(q.stats().live_requested_bytes(), live);
         let backing = if live == 0 && retained == 0 { 0 } else { bytes };
-        assert_eq!(book.overlap.held, backing);
+        assert_eq!(book.overlap().held, backing);
         assert_eq!(
-            book.metadata.held,
+            book.metadata().held,
             fixed + usize::from(backing != 0) * prefix
         );
         assert_eq!(state.retained_bytes, retained);
@@ -228,7 +220,7 @@ fn cached_backings_and_idle_credits_do_not_alias_live_or_prefix_charges() {
     // An unclassified request with exactly the backing layout is not a prefix.
     let raw = config().classes[0].storage_request();
     let plain = cache.try_allocate(raw).expect("bypass");
-    assert_eq!(BOOK.snapshot().metadata.held, fixed);
+    assert_eq!(BOOK.snapshot().metadata().held, fixed);
     unsafe { cache.release(plain, raw) };
     check(0, 0, 0);
 }
@@ -254,7 +246,7 @@ fn registration_preflight_and_partial_refill_are_failure_atomic() {
         Err(ThreadCacheInitError::Metadata(BudgetError::Limit { .. }))
     ));
     assert!(STORAGE.get().is_none());
-    assert_eq!(LOW.snapshot().metadata.charged, 0);
+    assert_eq!(LOW.snapshot().metadata().charged, 0);
     let cache = STORAGE
         .try_init_budgeted(
             &Heap,
@@ -265,10 +257,10 @@ fn registration_preflight_and_partial_refill_are_failure_atomic() {
         .expect("reused");
     cache.try_register_current_thread().expect("registered");
     assert_eq!(cache.prefill_current_thread(0, 2), Ok(1));
-    assert_eq!(BOOK.snapshot().metadata.held, FIXED + 32);
+    assert_eq!(BOOK.snapshot().metadata().held, FIXED + 32);
     assert_eq!(cache.snapshot().charged_bytes, Some(96));
     assert_eq!(cache.try_flush_current_thread().expect("flush").bytes, 96);
-    assert_eq!(BOOK.snapshot().metadata.held, FIXED);
+    assert_eq!(BOOK.snapshot().metadata().held, FIXED);
     cache.retire_current_thread().expect("retire");
 }
 
@@ -280,7 +272,7 @@ fn managed_handoff_does_not_refund_the_prefix_before_actual_drain() {
     static STORAGE: S = S::new();
     static REGISTRY: OwnerRegistry<Heap, 1, 2, 2, Meta> = OwnerRegistry::new();
     let mut options = config();
-    options.policy.managed = true;
+    options.policy = options.policy.with_managed(true);
     let cache = STORAGE
         .try_init_budgeted(
             &Heap,
@@ -302,7 +294,10 @@ fn managed_handoff_does_not_refund_the_prefix_before_actual_drain() {
         .expect("scan")
         .work
         .expect("claim");
-    assert_eq!(BOOK.snapshot().metadata.held, S::metadata_bytes::<2>() + 32);
+    assert_eq!(
+        BOOK.snapshot().metadata().held,
+        S::metadata_bytes::<2>() + 32
+    );
     assert_eq!(work.finish().bytes, 96);
-    assert_eq!(BOOK.snapshot().metadata.held, S::metadata_bytes::<2>());
+    assert_eq!(BOOK.snapshot().metadata().held, S::metadata_bytes::<2>());
 }
