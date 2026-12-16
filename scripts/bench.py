@@ -884,7 +884,14 @@ def self_checks(output, args):
 
 def signal_check(scratch, args):
     pidfile = scratch / "timed-child"
-    pidcode = "import os,sys,time;open(sys.argv[1],'w').write(str(os.getpid()));time.sleep(30)"
+    # The parent's existence check is the readiness signal. Publish the closed
+    # PID file atomically so the parent cannot read it between open and write.
+    pidcode = (
+        "import os,sys,time;from pathlib import Path;"
+        "ready=Path(sys.argv[1]);pending=ready.with_suffix('.pending');"
+        "pending.write_text(str(os.getpid()),encoding='ascii');"
+        "pending.replace(ready);time.sleep(30)"
+    )
     wrapper = (
         "import runpy,sys,types;"
         "m=runpy.run_path(sys.argv[1]);m['install_signals']();"
