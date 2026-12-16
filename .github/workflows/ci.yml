@@ -71,6 +71,16 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Verify current contracts and generated Core links
+        run: |
+          python3 scripts/check-docs.py --self-test
+          # Strict mode does not require the frozen history in shallow checkouts.
+          python3 scripts/check-docs.py --rustdoc target/doc/allocx_core
+      - name: Check that Core builds from its published file set
+        run: |
+          cargo package -p allocx-core --list --locked --offline > "$RUNNER_TEMP/core-files"
+          grep -Fx 'src/invariants.md' "$RUNNER_TEMP/core-files"
+          cargo package -p allocx-core --locked --offline --target-dir "$RUNNER_TEMP/core-package"
       - name: Verify benchmark protocol and offline reduction
         run: |
           python3 scripts/bench.py self-test --out "$RUNNER_TEMP/allocx-bench-protocol"
@@ -232,6 +242,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@miri
       - run: cargo miri setup
       - run: cargo miri test -p allocx-core --test ownership
+      - name: Vec panic-drop with strict provenance and leak checking
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx-vec --all-features --test vec
       - name: Metered owners and modeled VM failures
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

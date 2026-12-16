@@ -1,4 +1,6 @@
-//! Deterministic, hosted public-API replay. See RFC 0007 for measurement scope.
+//! Deterministic hosted public-API replay: compare the same trace and report
+//! admission and rejection separately. The repository measurement protocol
+//! is `docs/benchmarks/README.md#hash-measurement`; this example reads no docs.
 use std::{
     collections::{HashMap as StdMap, HashSet as StdSet},
     env,

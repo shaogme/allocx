@@ -1,0 +1,102 @@
+version = 1
+
+[pages]
+"budgets.book" = "spec/budgets.md"
+"budgets.endpoint" = "spec/budgets.md"
+"budgets.quota" = "spec/budgets.md"
+"collection.common" = "spec/collection-common.md"
+"collection.hash" = "spec/hash.md"
+"collection.ordered" = "spec/ordered.md"
+"collection.ownership" = "spec/ownership.md"
+"collection.sequence" = "spec/sequence.md"
+"core" = "spec/core.md"
+"core.invariants" = "../crates/allocx-core/src/invariants.md"
+"domain" = "spec/domain.md"
+"engine.arena" = "spec/arena.md"
+"engine.buddy" = "spec/buddy.md"
+"engine.slab" = "spec/slab.md"
+"inspection.observation" = "spec/inspection.md"
+"inspection.statistics" = "spec/inspection.md"
+"inspection.tree" = "spec/inspection.md"
+"list.transfer" = "spec/list.md"
+"locking" = "spec/locking.md"
+"numa.placement" = "spec/numa.md"
+"routing.fallback" = "spec/routing.md"
+"routing.layout" = "spec/routing.md"
+"sharding.owner" = "spec/sharding.md"
+"sharding.place" = "spec/sharding.md"
+"source" = "spec/source.md"
+"tls-cache" = "spec/tls-cache.md"
+"vm.mapping" = "spec/vm.md"
+"workspace" = "spec/workspace.md"
+
+[carried]
+"budgets.book" = ["BUDGET-AXES", "BUDGET-PORT", "BUDGET-HOLD", "BUDGET-ERROR", "BOOK-SLOTS", "BOOK-SNAPSHOT", "BOOK-SHARED"]
+"budgets.endpoint" = ["OVERLAP-MOVE", "OVERLAP-INPLACE"]
+"budgets.quota" = ["QUOTA-ADMIT", "QUOTA-RESIZE", "QUOTA-LANES", "QUOTA-PRESSURE"]
+"collection.common" = ["COLL-HANDLE", "COLL-STREAM", "COLL-ADAPTER", "COLL-UNWIND"]
+"collection.hash" = ["HASH-IDENTITY", "HASH-OP", "HASH-CAPACITY", "HASH-REBUILD", "HASH-OBSERVE"]
+"collection.ordered" = ["ORDERED-KEY", "ORDERED-RANGE", "ORDERED-SORTED", "ORDERED-REBUILD"]
+"collection.ownership" = ["OWNER-BOX", "OWNER-COW", "OWNER-SHARED", "OWNER-CYCLIC", "OWNER-SEPARATE"]
+"collection.sequence" = ["SEQ-STORAGE", "SEQ-RANGE", "SEQ-RING", "SEQ-UTF8", "SEQ-FORMAT", "SEQ-HEAP"]
+"core" = ["CORE-REQUEST", "CORE-ERROR", "CORE-CAPABILITY", "CORE-RESIZE", "CORE-OWNERSHIP", "CORE-RECOVERY", "CORE-TRIM", "CORE-CONFORMANCE"]
+"core.invariants" = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11"]
+"domain" = ["DOMAIN-ENDPOINT", "DOMAIN-PROOF", "DOMAIN-TRANSFER"]
+"engine.arena" = ["ARENA-SEGMENTS", "ARENA-TAIL", "ARENA-SCOPE", "ARENA-RETIRE"]
+"engine.buddy" = ["BUDDY-GEOMETRY", "BUDDY-DIRECTORY", "BUDDY-ALLOCATE", "BUDDY-COALESCE", "BUDDY-RETIRE"]
+"engine.slab" = ["SLAB-GEOMETRY", "SLAB-DIRECTORY", "SLAB-WINDOW", "SLAB-SLOTS", "SLAB-RETIRE"]
+"inspection.observation" = ["OBSERVE-WRITE", "OBSERVE-VALIDATE", "OBSERVE-UNAVAILABLE"]
+"inspection.statistics" = ["STATS-BOUNDARY", "STATS-FAILURES", "STATS-LANES", "STATS-PEAK"]
+"inspection.tree" = ["INSPECT-TREE", "INSPECT-VALUES", "INSPECT-DETAIL", "INSPECT-COST"]
+"list.transfer" = ["LIST-NODE", "LIST-CURSOR", "LIST-TRANSFER"]
+"locking" = ["LOCK-RAW", "LOCK-LIFO", "LOCK-FIFO", "LOCK-WAITER", "LOCK-FATAL", "LOCK-POLICY", "LOCK-GUARD", "LOCK-ENDPOINT", "LOCK-RESIZE", "LOCK-MAINTAIN", "LOCK-MEASURE"]
+"numa.placement" = ["NUMA-POLICY", "NUMA-OUTCOME", "NUMA-OBSERVATION"]
+"routing.fallback" = ["ROUTE-RETRY", "ROUTE-HEADER", "ROUTE-CHARGES"]
+"routing.layout" = ["ROUTE-SEPARATION", "ROUTE-CLASS", "ROUTE-LAYOUT", "ROUTE-RESIZE"]
+"sharding.owner" = ["SHARD-WINDOW", "SHARD-POOLS", "SHARD-TABLE", "SHARD-RETURN", "SHARD-MAINTAIN"]
+"sharding.place" = ["SHARD-ROOT", "SHARD-HINT", "SHARD-PROBE"]
+"source" = ["SOURCE-LEASE", "SOURCE-RETURN", "SOURCE-OFFER", "SOURCE-MAINTENANCE", "SOURCE-BUFFER"]
+"tls-cache" = ["TLS-CONTEXT", "TLS-OWNED", "TLS-BINDING", "TLS-EXIT", "CACHE-CLASS", "CACHE-LOCAL", "CACHE-INIT", "CACHE-REGISTER", "CACHE-RETURN", "CACHE-BUDGET", "CACHE-DRAIN", "CACHE-RETIRE", "CACHE-HANDOFF", "CACHE-OBSERVE"]
+"vm.mapping" = ["VM-PLAN", "VM-PAGES", "VM-ACTIVATE", "VM-RECLAIM", "VM-CLOSE"]
+"workspace" = ["WS-PRODUCTION", "WS-FACADE", "WS-FEATURES", "WS-TARGETS", "WS-PACKAGE", "WS-BENCH"]
+
+[requires]
+"locking" = ["core.invariants/C5"]
+"budgets.endpoint" = ["budgets.book/BUDGET-HOLD"]
+"budgets.quota" = ["inspection.observation/OBSERVE-VALIDATE"]
+"collection.common" = ["core.invariants/C5", "core/CORE-RECOVERY"]
+"collection.hash" = ["collection.common/COLL-STREAM", "budgets.book/BUDGET-PORT", "inspection.tree/INSPECT-DETAIL"]
+"collection.ordered" = ["collection.common/COLL-STREAM", "collection.common/COLL-UNWIND"]
+"collection.ownership" = ["core/CORE-RECOVERY", "collection.common/COLL-UNWIND"]
+"collection.sequence" = ["collection.common/COLL-STREAM", "collection.common/COLL-UNWIND"]
+"core" = ["core.invariants/C1", "core.invariants/C2", "core.invariants/C3", "core.invariants/C4", "core.invariants/C5", "core.invariants/C6", "core.invariants/C7", "core.invariants/C8", "core.invariants/C9", "core.invariants/C10", "core.invariants/C11"]
+"domain" = ["core.invariants/C5", "core.invariants/C11", "core/CORE-RESIZE"]
+"engine.arena" = ["core.invariants/C5", "core/CORE-RESIZE", "core/CORE-TRIM", "source/SOURCE-LEASE", "source/SOURCE-RETURN", "source/SOURCE-MAINTENANCE"]
+"engine.buddy" = ["core.invariants/C5", "core/CORE-RESIZE", "core/CORE-TRIM", "source/SOURCE-LEASE", "source/SOURCE-RETURN", "source/SOURCE-MAINTENANCE"]
+"engine.slab" = ["core.invariants/C5", "core/CORE-RESIZE", "core/CORE-TRIM", "source/SOURCE-LEASE", "source/SOURCE-RETURN", "source/SOURCE-OFFER"]
+"inspection.observation" = ["inspection.tree/INSPECT-VALUES"]
+"inspection.statistics" = ["inspection.observation/OBSERVE-VALIDATE"]
+"list.transfer" = ["domain/DOMAIN-PROOF", "domain/DOMAIN-TRANSFER"]
+"numa.placement" = ["vm.mapping/VM-ACTIVATE", "vm.mapping/VM-CLOSE", "vm.mapping/VM-RECLAIM"]
+"routing.fallback" = ["routing.layout/ROUTE-SEPARATION"]
+"sharding.owner" = ["sharding.place/SHARD-ROOT", "budgets.book/BUDGET-PORT"]
+"sharding.place" = ["routing.layout/ROUTE-SEPARATION"]
+"source" = ["core.invariants/C11", "core/CORE-REQUEST", "core/CORE-TRIM"]
+"vm.mapping" = ["budgets.book/BUDGET-HOLD", "source/SOURCE-LEASE", "source/SOURCE-RETURN", "source/SOURCE-MAINTENANCE"]
+
+[architecture]
+
+[[rfc]]
+id = "AX-1001"
+state = "proposed"
+decision = "decisions/AX-1001-bplus-range.md"
+
+[[rfc]]
+id = "AX-1002"
+state = "proposed"
+decision = "decisions/AX-1002-lock-provenance.md"
+
+[[rfc]]
+id = "AX-1003"
+state = "proposed"
+decision = "decisions/AX-1003-bench-policy.md"

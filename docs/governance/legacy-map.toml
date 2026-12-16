@@ -1,0 +1,3622 @@
+version = 1
+base_commit = "f922e99f4aad85537739412ba8df7354e52c6c95"
+
+[[source]]
+id = "R0"
+path = "docs/rfcs/RFC-0000-allocx.md"
+blob = "f13932d9fa468c7706bec7ec27e841ee62bc78fd"
+lines = 1539
+
+[[source.section]]
+line = 1
+title = "RFC 0000: allocx — Composable Memory Allocation Framework"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：总纲18。"
+
+[[source.section]]
+line = 18
+title = "目录"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：目录18。"
+
+[[source.section]]
+line = 42
+title = "1. Summary"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：架构15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FACADE", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 59
+title = "2. Motivation"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：动机18。"
+
+[[source.section]]
+line = 69
+title = "3. Goals and non-goals"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：范围18。"
+target = ["spec/workspace.md#WS-PRODUCTION", "README.md"]
+
+[[source.section]]
+line = 71
+title = "3.1 Goals"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：范围18。"
+target = ["spec/workspace.md#WS-PRODUCTION", "README.md"]
+
+[[source.section]]
+line = 84
+title = "3.2 Non-goals"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：范围18。"
+target = ["spec/workspace.md#WS-PRODUCTION", "README.md"]
+
+[[source.section]]
+line = 93
+title = "4. Guide-level explanation"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：引导15。"
+target = ["spec/workspace.md#WS-FACADE", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 95
+title = "4.1 独立集合与外部 allocator"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：引导15。"
+target = ["spec/workspace.md#WS-FACADE", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 157
+title = "4.2 通过 facade 选择组件"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：引导15。"
+target = ["spec/workspace.md#WS-FACADE", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 170
+title = "4.3 组合示例"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：引导15。"
+target = ["spec/workspace.md#WS-FACADE", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 182
+title = "5. Workspace architecture"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：清单15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 184
+title = "5.1 Crate decomposition"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：清单15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 220
+title = "5.2 Dependency graph"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：清单15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 270
+title = "5.3 Workspace layout"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：清单15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 307
+title = "6. Core allocation contracts"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/core.md#CORE-CAPABILITY", "spec/core.md"]
+
+[[source.section]]
+line = 311
+title = "6.1 Layout 与非零请求"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/core.md#CORE-REQUEST", "spec/core.md"]
+
+[[source.section]]
+line = 355
+title = "6.2 最小能力：Allocate + Release"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/core.md#CORE-CAPABILITY", "spec/core.md"]
+
+[[source.section]]
+line = 407
+title = "6.3 Resize and optional capability traits"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/core.md#CORE-RESIZE", "spec/core.md#CORE-TRIM", "spec/core.md"]
+
+[[source.section]]
+line = 504
+title = "6.4 资源所有权与可选 guard"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/core.md#CORE-OWNERSHIP", "spec/core.md"]
+
+[[source.section]]
+line = 510
+title = "6.5 动态分发与扩展"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/core.md#CORE-CAPABILITY", "status/allocx-core.md", "spec/core.md"]
+
+[[source.section]]
+line = 514
+title = "6.6 安全操作能力（0.2）"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/core.md#CORE-RECOVERY", "status/allocx-core.md", "spec/core.md"]
+
+[[source.section]]
+line = 522
+title = "7. Composable allocation model"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：组合05/06。"
+target = ["spec/routing.md#ROUTE-SEPARATION", "spec/routing.md", "spec/sharding.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 524
+title = "7.1 Responsibilities"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：组合05/06。"
+target = ["spec/routing.md#ROUTE-CLASS", "spec/budgets.md#QUOTA-ADMIT", "spec/routing.md", "spec/sharding.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 538
+title = "7.2 Composition invariants"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：组合05/06。"
+target = ["spec/routing.md#ROUTE-SEPARATION", "spec/routing.md", "spec/sharding.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 550
+title = "7.3 Routing: ownership is not a heuristic"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：组合05/06。"
+target = ["spec/routing.md#ROUTE-LAYOUT", "spec/routing.md#ROUTE-HEADER", "spec/sharding.md#SHARD-ROOT", "spec/routing.md", "spec/sharding.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 562
+title = "7.4 Quota"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：组合05/06。"
+target = ["spec/budgets.md#QUOTA-ADMIT", "spec/budgets.md#QUOTA-RESIZE", "spec/routing.md", "spec/sharding.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 568
+title = "7.5 Cache and statistics"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：组合05/06。"
+target = ["spec/inspection.md#STATS-BOUNDARY", "spec/inspection.md#STATS-FAILURES", "spec/tls-cache.md#CACHE-OBSERVE", "spec/routing.md", "spec/sharding.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 582
+title = "8. Memory sources and allocation engines"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：来源02/03。"
+target = ["spec/source.md#SOURCE-LEASE", "spec/source.md", "spec/arena.md", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 584
+title = "8.1 Source contracts"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：来源02/03。"
+target = ["spec/source.md#SOURCE-LEASE", "spec/source.md#SOURCE-RETURN", "spec/source.md", "spec/arena.md", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 616
+title = "8.2 Arena / Region"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：来源02/03。"
+target = ["spec/arena.md#ARENA-SEGMENTS", "spec/source.md", "spec/arena.md", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 627
+title = "8.3 Buddy"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：来源02/03。"
+target = ["spec/buddy.md#BUDDY-GEOMETRY", "spec/source.md", "spec/arena.md", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 633
+title = "8.4 Slab / Pool"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：来源02/03。"
+target = ["spec/slab.md#SLAB-GEOMETRY", "spec/source.md", "spec/arena.md", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 637
+title = "8.5 Size classes / Large objects / NUMA"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：来源02/03。"
+target = ["spec/routing.md#ROUTE-CLASS", "spec/numa.md#NUMA-POLICY", "spec/source.md", "spec/arena.md", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 645
+title = "9. Error and panic policy"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：错误01。"
+target = ["spec/core.md#CORE-ERROR", "spec/core.md"]
+
+[[source.section]]
+line = 647
+title = "9.1 Errors"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：错误01。"
+target = ["spec/core.md#CORE-ERROR", "spec/core.md"]
+
+[[source.section]]
+line = 677
+title = "9.2 Fallible-first semantics"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：错误01。"
+target = ["spec/core.md#CORE-RECOVERY", "spec/core.md"]
+
+[[source.section]]
+line = 698
+title = "9.3 Panic feature"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：错误01。"
+target = ["spec/collection-common.md#COLL-ADAPTER", "spec/core.md"]
+
+[[source.section]]
+line = 721
+title = "10. Independent Vec"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/collection-common.md#COLL-HANDLE", "spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 723
+title = "10.1 Public representation and API"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 772
+title = "10.2 Representation invariants"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 780
+title = "10.3 Growth algorithm"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 807
+title = "10.4 Drop, iteration and extensions"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 817
+title = "11. Independent B-tree"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 819
+title = "11.1 Choice of data structure"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 825
+title = "11.2 Node layout"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 864
+title = "11.3 Structural invariants"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 878
+title = "11.4 Public API and ownership semantics"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 929
+title = "11.5 Search"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 949
+title = "11.6 Insertion: plan → reserve → commit"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 953
+title = "Phase A — plan"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 962
+title = "Phase B — reserve"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 966
+title = "Phase C — commit"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 1014
+title = "11.7 Deletion: search → extract → repair"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 1086
+title = "11.8 Iteration and ranges"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-RANGE", "spec/ordered.md"]
+
+[[source.section]]
+line = 1099
+title = "11.9 Destruction, bulk operations and set"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 1109
+title = "11.10 Complexity and failure bounds"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 1127
+title = "11.11 Independent B+ tree crate"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：B+13。"
+target = ["spec/ordered.md#ORDERED-RANGE", "status/allocx-bplus.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 1149
+title = "12. Other independent collections"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：集合09–14。"
+target = ["spec/collection-common.md#COLL-HANDLE", "spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md", "spec/hash.md"]
+
+[[source.section]]
+line = 1155
+title = "13. Concurrency, lifetime and typestate"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：并发07/08。"
+target = ["spec/locking.md#LOCK-ENDPOINT", "spec/locking.md", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 1157
+title = "13.1 Thread semantics"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：同步07。"
+target = ["spec/locking.md#LOCK-ENDPOINT", "spec/locking.md"]
+
+[[source.section]]
+line = 1178
+title = "13.2 Thread-local state and lifetime"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：绑定08。"
+target = ["spec/tls-cache.md#TLS-CONTEXT", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 1182
+title = "13.3 Typestate and scoped lifetime"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：作用域02。"
+target = ["spec/arena.md#ARENA-SCOPE", "spec/domain.md", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 1190
+title = "14. Features and distribution"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：分发15。"
+target = ["spec/workspace.md#WS-FEATURES", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 1192
+title = "14.1 Cargo workspace example"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：分发15。"
+target = ["spec/workspace.md#WS-FEATURES", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 1316
+title = "14.2 API stability"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：分发15。"
+target = ["spec/workspace.md#WS-PACKAGE", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 1322
+title = "Explicit resource boundaries"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分层06。"
+target = ["spec/budgets.md#BUDGET-AXES", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 1340
+title = "15. Safety, security and resource limits"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 1342
+title = "15.1 Unsafe boundaries"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 1363
+title = "15.2 Guarantees and limits"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 1371
+title = "16. Verification and performance"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：证据16/18。"
+target = ["benchmarks/README.md", "README.md"]
+
+[[source.section]]
+line = 1373
+title = "16.1 Test matrix"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：证据16/18。"
+target = ["benchmarks/README.md", "README.md"]
+
+[[source.section]]
+line = 1400
+title = "16.2 Allocator conformance"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：证据16/18。"
+target = ["spec/core.md#CORE-CONFORMANCE", "status/allocx-testkit.md", "benchmarks/README.md", "README.md"]
+
+[[source.section]]
+line = 1406
+title = "16.3 B-tree verification"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：证据16/18。"
+target = ["benchmarks/README.md#benchmark-policy", "benchmarks/README.md", "README.md"]
+
+[[source.section]]
+line = 1416
+title = "16.4 Benchmarks and metrics"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：计量16。"
+target = ["spec/workspace.md#WS-BENCH", "status/allocx-bench.md", "benchmarks/README.md#benchmark-policy", "benchmarks/README.md#hash-measurement", "benchmarks/README.md"]
+
+[[source.section]]
+line = 1436
+title = "17. Drawbacks and alternatives"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：权衡18。"
+
+[[source.section]]
+line = 1438
+title = "17.1 Drawbacks"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：权衡18。"
+
+[[source.section]]
+line = 1448
+title = "17.2 Alternatives"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：权衡18。"
+
+[[source.section]]
+line = 1459
+title = "18. Implementation roadmap"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：里程碑18。"
+
+[[source.section]]
+line = 1472
+title = "19. Unresolved questions"
+action = "history"
+reason = "总纲的候选问题迁至待议索引；退出旧章，不批准 typed owner、usable-size、实时标签或命名版本。"
+target = ["governance/open-issues.md#cross-cutting"]
+
+[[source.section]]
+line = 1483
+title = "20. Acceptance criteria"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：门槛18。"
+target = ["README.md"]
+
+[[source.section]]
+line = 1516
+title = "附录：诊断扩展的边界（`inspect-ext`）"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：观察01/06。"
+target = ["spec/inspection.md#INSPECT-DETAIL", "spec/inspection.md#INSPECT-COST", "spec/core.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 1522
+title = "21. References"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：参考18。"
+
+[[source]]
+id = "R1"
+path = "docs/rfcs/RFC-0001-core.md"
+blob = "e50c749d2361fbbd1d19e3d62344c53eb2b0bf75"
+lines = 927
+
+[[source.section]]
+line = 1
+title = "RFC 0001: Core — Workspace, Allocation Contracts, Safety, and Testkit"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M0。"
+
+[[source.section]]
+line = 15
+title = "目录"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：目录18。"
+
+[[source.section]]
+line = 32
+title = "1. Summary and relationship to RFC 0000"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：边界01。"
+target = ["status/allocx-core.md", "spec/core.md"]
+
+[[source.section]]
+line = 52
+title = "2. Goals and non-goals"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：范围01。"
+target = ["status/allocx-core.md", "spec/core.md"]
+
+[[source.section]]
+line = 54
+title = "2.1 Goals"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：范围01。"
+target = ["status/allocx-core.md", "spec/core.md"]
+
+[[source.section]]
+line = 63
+title = "2.2 Non-goals"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：范围01。"
+target = ["status/allocx-core.md", "spec/core.md"]
+
+[[source.section]]
+line = 71
+title = "3. Workspace and crate boundaries"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：初始架构15。"
+
+[[source.section]]
+line = 73
+title = "3.1 M0 workspace manifest"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：初始架构15。"
+
+[[source.section]]
+line = 115
+title = "3.2 Initial package responsibilities"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：初始架构15。"
+
+[[source.section]]
+line = 124
+title = "3.3 Workspace layout"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：初始架构15。"
+
+[[source.section]]
+line = 164
+title = "3.4 Dependency direction"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：依赖01。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/core.md"]
+
+[[source.section]]
+line = 175
+title = "3.5 Core package manifest and crate root"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：初始架构15。"
+
+[[source.section]]
+line = 214
+title = "4. Core compatibility and dependency rules"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：依赖01。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/core.md"]
+
+[[source.section]]
+line = 222
+title = "5. Request and error model"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：请求01。"
+target = ["spec/core.md#CORE-REQUEST", "spec/core.md"]
+
+[[source.section]]
+line = 224
+title = "5.1 `AllocRequest`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：请求01。"
+target = ["spec/core.md#CORE-REQUEST", "spec/core.md"]
+
+[[source.section]]
+line = 252
+title = "5.2 `AllocError`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：请求01。"
+target = ["spec/core.md#CORE-ERROR", "status/allocx-core.md", "spec/core.md"]
+
+[[source.section]]
+line = 294
+title = "5.3 Consumer capacity errors"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：请求01。"
+target = ["spec/core.md#CORE-REQUEST", "spec/core.md#CORE-RECOVERY", "spec/core.md"]
+
+[[source.section]]
+line = 313
+title = "6. Allocation capability traits"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：能力01。"
+target = ["spec/core.md#CORE-CAPABILITY", "spec/core.md"]
+
+[[source.section]]
+line = 315
+title = "6.1 Required capabilities: `Allocate` and `Release`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：能力01。"
+target = ["spec/core.md#CORE-CAPABILITY", "spec/core.md"]
+
+[[source.section]]
+line = 350
+title = "6.2 Unified `Release` resize"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：能力01。"
+target = ["spec/core.md#CORE-RESIZE", "spec/core.md"]
+
+[[source.section]]
+line = 392
+title = "6.3 Optional `InPlaceResize`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：能力01。"
+target = ["spec/core.md#CORE-RESIZE", "spec/core.md"]
+
+[[source.section]]
+line = 413
+title = "6.4 Optional `Trim` and `Inspect`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：能力01。"
+target = ["spec/core.md#CORE-TRIM", "status/allocx-core.md", "spec/inspection.md#INSPECT-TREE", "spec/inspection.md#INSPECT-VALUES", "spec/inspection.md#INSPECT-DETAIL", "spec/inspection.md#INSPECT-COST", "spec/core.md"]
+
+[[source.section]]
+line = 589
+title = "6.5 Capability composition"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：能力01。"
+target = ["spec/core.md#CORE-CAPABILITY", "spec/domain.md#DOMAIN-ENDPOINT", "spec/core.md"]
+
+[[source.section]]
+line = 599
+title = "6.6 Raw ownership helpers"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：能力01。"
+target = ["spec/core.md#CORE-OWNERSHIP", "spec/core.md"]
+
+[[source.section]]
+line = 611
+title = "6.7 Admission does not grant ownership"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：能力01。"
+target = ["spec/domain.md#DOMAIN-ENDPOINT", "status/allocx-core.md", "spec/budgets.md#BUDGET-PORT", "spec/budgets.md#BUDGET-HOLD", "spec/budgets.md#BUDGET-ERROR", "spec/core.md"]
+
+[[source.section]]
+line = 644
+title = "7. Unsafe contract documentation"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：不变量17。"
+target = ["../crates/allocx-core/src/invariants.md#stable-invariant-identifiers", "status/allocx-core.md", "safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 646
+title = "7.1 Required documentation locations"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：不变量17。"
+target = ["../crates/allocx-core/src/invariants.md#stable-invariant-identifiers", "status/allocx-core.md", "safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 657
+title = "7.2 Core invariant identifiers"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：不变量17。"
+target = ["../crates/allocx-core/src/invariants.md#stable-invariant-identifiers", "status/allocx-core.md", "safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 679
+title = "7.3 Review checklist"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：复核17。"
+target = ["../crates/allocx-core/src/invariants.md#stable-invariant-identifiers", "status/allocx-core.md", "safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 696
+title = "8. `allocx-testkit`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：测试01。"
+target = ["spec/core.md#CORE-CONFORMANCE", "status/allocx-testkit.md", "spec/core.md"]
+
+[[source.section]]
+line = 698
+title = "8.1 Purpose and boundary"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：测试01。"
+target = ["spec/core.md#CORE-CONFORMANCE", "status/allocx-testkit.md", "spec/core.md"]
+
+[[source.section]]
+line = 704
+title = "8.2 Reusable fixture interface"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：测试01。"
+target = ["spec/core.md#CORE-CONFORMANCE", "status/allocx-testkit.md", "spec/core.md"]
+
+[[source.section]]
+line = 759
+title = "8.3 Required conformance cases"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：测试01。"
+target = ["spec/core.md#CORE-CONFORMANCE", "status/allocx-testkit.md", "spec/core.md"]
+
+[[source.section]]
+line = 778
+title = "8.4 Fault injection and traces"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：测试01。"
+target = ["spec/core.md#CORE-CONFORMANCE", "status/allocx-testkit.md", "spec/core.md"]
+
+[[source.section]]
+line = 784
+title = "8.5 Reference model allocator"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：测试01。"
+target = ["spec/core.md#CORE-CONFORMANCE", "status/allocx-testkit.md", "spec/core.md"]
+
+[[source.section]]
+line = 790
+title = "8.6 Testkit must not leak into production"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：测试01。"
+target = ["spec/core.md#CORE-CONFORMANCE", "status/allocx-testkit.md", "spec/core.md"]
+
+[[source.section]]
+line = 794
+title = "9. Security model and resource limits"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 796
+title = "9.1 Threat model"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 802
+title = "9.2 Required defenses"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 812
+title = "9.3 Panics, release, and secret data"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 818
+title = "9.4 Resource exhaustion"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 824
+title = "10. Verification and release gates"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：验证18。"
+target = ["spec/workspace.md#WS-TARGETS", "README.md"]
+
+[[source.section]]
+line = 826
+title = "10.1 Required CI matrix for M0"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：验证18。"
+target = ["spec/workspace.md#WS-TARGETS", "README.md"]
+
+[[source.section]]
+line = 843
+title = "10.2 Consumer conformance and property testing"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：验证18。"
+target = ["spec/core.md#CORE-CONFORMANCE", "status/allocx-testkit.md", "README.md"]
+
+[[source.section]]
+line = 849
+title = "10.3 Compile-time and dependency checks"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：验证18。"
+target = ["spec/workspace.md#WS-TARGETS", "README.md"]
+
+[[source.section]]
+line = 855
+title = "11. Compatibility and versioning"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：版本18。"
+target = ["spec/workspace.md#WS-PACKAGE", "README.md"]
+
+[[source.section]]
+line = 874
+title = "12. Drawbacks and alternatives"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：理由01。"
+
+[[source.section]]
+line = 876
+title = "12.1 Drawbacks"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：理由01。"
+
+[[source.section]]
+line = 884
+title = "12.2 Alternatives considered"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：理由01。"
+
+[[source.section]]
+line = 892
+title = "13. Implementation plan and acceptance criteria"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M0验收18。"
+
+[[source.section]]
+line = 894
+title = "13.1 M0 implementation order"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M0验收18。"
+
+[[source.section]]
+line = 904
+title = "13.2 Acceptance criteria"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M0验收18。"
+
+[[source.section]]
+line = 923
+title = "14. Unresolved questions"
+action = "history"
+reason = "标准 Allocator 互操作为未批准的后续方向；旧问答只留历史。"
+target = ["governance/open-issues.md#interop"]
+
+[[source]]
+id = "R2"
+path = "docs/rfcs/RFC-0002-bootstrap.md"
+blob = "2aafc391ec2497149d3bd9e2b23a476de64b2f27"
+lines = 695
+
+[[source.section]]
+line = 1
+title = "RFC 0002: Bootstrap — Raw、Source、Buffer、Arena、Vec 与 Facade"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M1。"
+
+[[source.section]]
+line = 14
+title = "目录"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：目录18。"
+
+[[source.section]]
+line = 34
+title = "1. 摘要与决策"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：引导02。"
+target = ["spec/source.md#SOURCE-LEASE", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 61
+title = "2. 背景与范围"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：背景02。"
+
+[[source.section]]
+line = 76
+title = "3. 名词与层次"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分层01。"
+target = ["spec/source.md#SOURCE-LEASE", "spec/core.md#CORE-REQUEST", "spec/core.md"]
+
+[[source.section]]
+line = 78
+title = "3.1 Byte block 与 extent"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分层01。"
+target = ["spec/source.md#SOURCE-LEASE", "spec/core.md#CORE-REQUEST", "spec/core.md"]
+
+[[source.section]]
+line = 84
+title = "3.2 Typed storage 与初始化"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分层01。"
+target = ["spec/core.md#CORE-OWNERSHIP", "spec/core.md"]
+
+[[source.section]]
+line = 88
+title = "3.3 Storage 所有权和 allocator handle"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分层01。"
+target = ["spec/core.md#CORE-OWNERSHIP", "spec/core.md"]
+
+[[source.section]]
+line = 92
+title = "4. M1 crate 边界与依赖"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 94
+title = "4.1 Crate 职责"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 107
+title = "4.2 依赖图"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 126
+title = "4.3 Cargo package 与 feature 基线"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 152
+title = "5. Core raw ownership helpers"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：原始所有权01。"
+target = ["spec/core.md#CORE-OWNERSHIP", "spec/core.md"]
+
+[[source.section]]
+line = 154
+title = "5.1 职责"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：原始所有权01。"
+target = ["spec/core.md#CORE-OWNERSHIP", "spec/core.md"]
+
+[[source.section]]
+line = 176
+title = "5.2 所有权规则"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：原始所有权01。"
+target = ["spec/core.md#CORE-OWNERSHIP", "spec/core.md"]
+
+[[source.section]]
+line = 188
+title = "5.3 依赖与构建"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：原始所有权01。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/core.md"]
+
+[[source.section]]
+line = 192
+title = "6. `allocx-source`：extent 来源契约"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：租约02。"
+target = ["spec/source.md#SOURCE-LEASE", "status/allocx-source.md", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 194
+title = "6.1 Source 与 allocator 的区分"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：租约02。"
+target = ["spec/source.md#SOURCE-LEASE", "status/allocx-source.md", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 200
+title = "6.2 拟议接口"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：租约02。"
+target = ["spec/source.md#SOURCE-LEASE", "status/allocx-source.md", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 256
+title = "6.3 分配域与来源元数据"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：租约02。"
+target = ["spec/source.md#SOURCE-RETURN", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 264
+title = "6.4 分层预算扩展：先证明上界，再建立租约"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：租约02。"
+target = ["spec/source.md#SOURCE-OFFER", "spec/budgets.md#BUDGET-PORT", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 274
+title = "7. `allocx-buffer`：调用方缓冲区来源"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：缓冲02。"
+target = ["spec/source.md#SOURCE-BUFFER", "status/allocx-buffer.md", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 276
+title = "7.1 契约与限制"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：缓冲02。"
+target = ["spec/source.md#SOURCE-BUFFER", "status/allocx-buffer.md", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 288
+title = "7.2 拟议 API"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：缓冲02。"
+target = ["spec/source.md#SOURCE-BUFFER", "status/allocx-buffer.md", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 310
+title = "8. `allocx-arena`：region 分配器"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：单段02。"
+target = ["spec/arena.md#ARENA-SEGMENTS", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 312
+title = "8.1 角色与表示"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：单段02。"
+target = ["spec/arena.md#ARENA-SEGMENTS", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 361
+title = "8.2 分配、release 与 reset"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：释放02。"
+target = ["spec/arena.md#ARENA-RETIRE", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 375
+title = "8.3 与 Vec 组合"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：组合09。"
+target = ["spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/arena.md#ARENA-TAIL", "spec/sequence.md"]
+
+[[source.section]]
+line = 394
+title = "9. `allocx-vec`：拥有型连续集合"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 396
+title = "9.1 类型边界"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 422
+title = "9.2 最小 fallible API"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 464
+title = "9.3 表示不变量"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 481
+title = "9.4 增长与失败原子性"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 505
+title = "9.5 元素所有权、析构和迭代"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/collection-common.md#COLL-UNWIND", "status/allocx-vec.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 519
+title = "9.6 区间移出与立即交换"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：序列09。"
+target = ["spec/sequence.md#SEQ-RANGE", "spec/sequence.md"]
+
+[[source.section]]
+line = 532
+title = "10. `allocx`：选择性 facade"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：门面15。"
+target = ["spec/workspace.md#WS-FACADE", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 534
+title = "10.1 公开面"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：门面15。"
+target = ["spec/workspace.md#WS-FACADE", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 555
+title = "10.2 Feature 规则"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：门面15。"
+target = ["spec/workspace.md#WS-FEATURES", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 566
+title = "11. 所有权和失败路径"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：恢复02/09。"
+target = ["spec/collection-common.md#COLL-HANDLE", "spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/source.md", "spec/arena.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 568
+title = "11.1 初始化 extent"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：恢复02/09。"
+target = ["spec/source.md#SOURCE-RETURN", "spec/source.md", "spec/arena.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 579
+title = "11.2 Vec 分配并增长"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：恢复02/09。"
+target = ["spec/collection-common.md#COLL-HANDLE", "spec/sequence.md#SEQ-STORAGE", "status/allocx-vec.md", "spec/source.md", "spec/arena.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 591
+title = "11.3 析构与 arena reset"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：恢复02/09。"
+target = ["spec/collection-common.md#COLL-UNWIND", "status/allocx-vec.md", "spec/source.md", "spec/arena.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 597
+title = "12. no_std、分配与 panic 边界"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FACADE", "spec/collection-common.md#COLL-ADAPTER", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 611
+title = "13. 安全与资源限制"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 626
+title = "14. 实施顺序与验收条件"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M1验收18。"
+
+[[source.section]]
+line = 628
+title = "14.1 实施顺序"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M1验收18。"
+
+[[source.section]]
+line = 640
+title = "14.2 M1 验收"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M1验收18。"
+
+[[source.section]]
+line = 656
+title = "15. 替代方案"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：备选02。"
+
+[[source.section]]
+line = 658
+title = "15.1 让 buffer 本身实现 `Allocate`"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：备选02。"
+
+[[source.section]]
+line = 662
+title = "15.2 让 Vec 直接依赖 Arena"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：备选02。"
+
+[[source.section]]
+line = 666
+title = "15.3 每次 Vec 增长都要求快速 resize override"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：备选02。"
+
+[[source.section]]
+line = 670
+title = "15.4 用标准 `alloc::vec::Vec` 实现内部元数据"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：备选02。"
+
+[[source.section]]
+line = 674
+title = "15.5 facade 默认启用完整 bootstrap"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：备选02。"
+
+[[source.section]]
+line = 678
+title = "16. 已决事项与明确延期"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：延期02。"
+target = ["spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 689
+title = "17. 参考"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：参考18。"
+
+[[source]]
+id = "R3"
+path = "docs/rfcs/RFC-0003-collections.md"
+blob = "daaf72cb3357ef9221d4df2612185ae0e804bedf"
+lines = 908
+
+[[source.section]]
+line = 1
+title = "RFC 0003: Collections — Owned Containers, Strings, and Shared Pointers"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M2。"
+
+[[source.section]]
+line = 15
+title = "目录"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：目录18。"
+
+[[source.section]]
+line = 36
+title = "1. 摘要与决策"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：范围09–13。"
+target = ["spec/collection-common.md#COLL-HANDLE", "spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 58
+title = "2. 背景、目标与非目标"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：背景09–13。"
+target = ["spec/collection-common.md#COLL-HANDLE", "spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 60
+title = "2.1 背景"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：背景09–13。"
+target = ["spec/collection-common.md#COLL-HANDLE", "spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 66
+title = "2.2 目标"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：背景09–13。"
+target = ["spec/collection-common.md#COLL-HANDLE", "spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 75
+title = "2.3 非目标"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：背景09–13。"
+target = ["spec/collection-common.md#COLL-HANDLE", "spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 83
+title = "3. Crate 边界与 feature"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 85
+title = "3.1 Package 职责"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 102
+title = "3.2 Facade features"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 108
+title = "Feature 与目标兼容矩阵"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 131
+title = "3.3 依赖和源码约束"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 137
+title = "4. 共享所有权与错误规则"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：恢复01。"
+target = ["spec/core.md#CORE-RECOVERY", "spec/collection-common.md#COLL-HANDLE", "spec/core.md"]
+
+[[source.section]]
+line = 139
+title = "4.1 allocator handle"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：恢复01。"
+target = ["spec/domain.md#DOMAIN-ENDPOINT", "spec/collection-common.md#COLL-HANDLE", "spec/core.md"]
+
+[[source.section]]
+line = 145
+title = "4.2 错误必须保留所有权"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：恢复01。"
+target = ["spec/core.md#CORE-RECOVERY", "spec/collection-common.md#COLL-STREAM", "spec/core.md"]
+
+[[source.section]]
+line = 179
+title = "4.3 泛型用户代码"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：恢复01。"
+target = ["spec/core.md#CORE-RECOVERY", "spec/collection-common.md#COLL-UNWIND", "spec/core.md"]
+
+[[source.section]]
+line = 185
+title = "4.4 0.2 操作与恢复协议"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：恢复01。"
+target = ["spec/core.md#CORE-RECOVERY", "spec/collection-common.md#COLL-STREAM", "spec/core.md"]
+
+[[source.section]]
+line = 227
+title = "迭代构造与追加"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：恢复01。"
+target = ["spec/core.md#CORE-RECOVERY", "spec/collection-common.md#COLL-STREAM", "spec/core.md"]
+
+[[source.section]]
+line = 245
+title = "5. `Box`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：独占11。"
+target = ["spec/ownership.md#OWNER-BOX", "status/allocx-box.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 247
+title = "5.1 表示和构造"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：独占11。"
+target = ["spec/ownership.md#OWNER-BOX", "status/allocx-box.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 269
+title = "5.2 API 范围"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：独占11。"
+target = ["spec/ownership.md#OWNER-BOX", "status/allocx-box.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 273
+title = "6. `BTreeMap` 与 `BTreeSet`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 275
+title = "6.1 算法依据"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 283
+title = "6.2 Map API 与拥有型结果"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 333
+title = "6.3 Set API"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 370
+title = "6.3.1 经典树公开接口扩展"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 381
+title = "两树的严格批建、分裂与合并"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-SORTED", "spec/ordered.md#ORDERED-REBUILD", "status/allocx-btree.md", "status/allocx-bplus.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 391
+title = "6.4 清理"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
+target = ["spec/collection-common.md#COLL-UNWIND", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 395
+title = "6.5 Independent B+ tree crate"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "spec/ordered.md#ORDERED-RANGE", "status/allocx-bplus.md", "governance/open-issues.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 413
+title = "B+ Map/Set API 扩展"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
+target = ["spec/ordered.md#ORDERED-KEY", "spec/ordered.md#ORDERED-RANGE", "status/allocx-bplus.md", "governance/open-issues.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 427
+title = "7. `String`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：字符串09。"
+target = ["spec/sequence.md#SEQ-UTF8", "status/allocx-string.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 429
+title = "7.1 表示与不变量"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：字符串09。"
+target = ["spec/sequence.md#SEQ-UTF8", "status/allocx-string.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 470
+title = "7.2 展示与格式化"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：字符串09。"
+target = ["spec/sequence.md#SEQ-FORMAT", "status/allocx-string.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 480
+title = "8. `VecDeque`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：双端队列10。"
+target = ["spec/sequence.md#SEQ-RING", "status/allocx-deque.md", "spec/list.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 482
+title = "8.1 存储模型"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：双端队列10。"
+target = ["spec/sequence.md#SEQ-RING", "status/allocx-deque.md", "spec/list.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 488
+title = "8.2 API 与增长"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：双端队列10。"
+target = ["spec/sequence.md#SEQ-RING", "status/allocx-deque.md", "spec/list.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 525
+title = "9. `LinkedList`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：链表10。"
+target = ["spec/list.md#LIST-NODE", "spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "spec/list.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 527
+title = "9.1 节点和 allocator 域"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：链表10。"
+target = ["spec/list.md#LIST-NODE", "spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "spec/list.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 533
+title = "9.2 API 和失败保证"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：链表10。"
+target = ["spec/list.md#LIST-NODE", "spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "spec/list.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 571
+title = "9.3 复杂度与代价"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：链表10。"
+target = ["spec/list.md#LIST-NODE", "spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "spec/list.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 575
+title = "10. `BinaryHeap`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：堆10。"
+target = ["spec/sequence.md#SEQ-HEAP", "status/allocx-binary-heap.md", "spec/list.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 612
+title = "11. `Cow`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：借用转拥有11。"
+target = ["spec/ownership.md#OWNER-COW", "status/allocx-cow.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 614
+title = "11.1 类型范围"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：借用转拥有11。"
+target = ["spec/ownership.md#OWNER-COW", "status/allocx-cow.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 640
+title = "11.2 API"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：借用转拥有11。"
+target = ["spec/ownership.md#OWNER-COW", "status/allocx-cow.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 661
+title = "12. `Rc`、`Arc` 与 `Weak`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：共享12。"
+target = ["spec/ownership.md#OWNER-SHARED", "status/allocx-rc.md", "status/allocx-arc.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 663
+title = "12.1 两种共享指针"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：共享12。"
+target = ["spec/ownership.md#OWNER-SHARED", "status/allocx-rc.md", "status/allocx-arc.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 671
+title = "12.2 fallible API 与计数溢出"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：共享12。"
+target = ["spec/ownership.md#OWNER-SHARED", "status/allocx-rc.md", "status/allocx-arc.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 703
+title = "12.3 弱引用失效和释放顺序"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：共享12。"
+target = ["spec/ownership.md#OWNER-SHARED", "status/allocx-rc.md", "status/allocx-arc.md", "governance/open-issues.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 715
+title = "12.4 Rc 与 Arc 的线程约束"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：共享12。"
+target = ["spec/ownership.md#OWNER-SHARED", "status/allocx-rc.md", "status/allocx-arc.md", "spec/ownership.md"]
+
+[[source.section]]
+line = 737
+title = "13. Panic、析构与失败原子性"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：清理09–13。"
+target = ["spec/collection-common.md#COLL-UNWIND", "spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 739
+title = "13.1 正常错误路径"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：清理09–13。"
+target = ["spec/collection-common.md#COLL-STREAM", "spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 747
+title = "13.2 用户析构 panic"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：清理09–13。"
+target = ["spec/collection-common.md#COLL-UNWIND", "governance/open-issues.md", "spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 755
+title = "13.3 用户比较、Clone 与格式化 panic"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：清理09–13。"
+target = ["spec/collection-common.md#COLL-UNWIND", "governance/open-issues.md", "spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 761
+title = "重叠申请与事务临时空间"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：峰值06。"
+target = ["spec/budgets.md#OVERLAP-MOVE", "spec/hash.md#HASH-REBUILD", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 773
+title = "14. 安全边界与自动 trait"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 775
+title = "14.1 Unsafe 实现"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 785
+title = "14.2 Send/Sync 规则"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 791
+title = "15. 验证与性能要求"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：核验16。"
+target = ["benchmarks/README.md"]
+
+[[source.section]]
+line = 793
+title = "15.1 共通检查"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：核验16。"
+target = ["benchmarks/README.md"]
+
+[[source.section]]
+line = 801
+title = "15.2 按类型验证"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：核验16。"
+target = ["benchmarks/README.md"]
+
+[[source.section]]
+line = 818
+title = "15.3 性能报告"
+action = "history"
+reason = "旧正式性能政策只保留历史，筛选仍遵守现行基准协议；正式标准继续待裁决。"
+target = ["governance/open-issues.md#policy"]
+
+[[source.section]]
+line = 826
+title = "16. 实施顺序与验收条件"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M2验收18。"
+
+[[source.section]]
+line = 828
+title = "16.1 推荐顺序"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M2验收18。"
+
+[[source.section]]
+line = 840
+title = "16.2 RFC 0003 验收"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M2验收18。"
+
+[[source.section]]
+line = 856
+title = "16.3 验收记录"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M2验收18。"
+
+[[source.section]]
+line = 875
+title = "17. 取舍与已决事项"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：扩展09–13。"
+target = ["spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 877
+title = "17.1 取舍"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：扩展09–13。"
+target = ["spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 886
+title = "17.2 已决事项与明确延期"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：扩展09–13。"
+target = ["spec/sequence.md", "spec/list.md", "spec/ownership.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 902
+title = "18. 参考"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：参考18。"
+
+[[source]]
+id = "R4"
+path = "docs/rfcs/RFC-0004-composition.md"
+blob = "842b894413af4aeb1435059b0ae68b3b5151c295"
+lines = 852
+
+[[source.section]]
+line = 1
+title = "RFC 0004: Composition — Buddy、Slab、Size Classes、Quota、Route 与 Sync"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M3。"
+
+[[source.section]]
+line = 14
+title = "目录"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：目录18。"
+
+[[source.section]]
+line = 35
+title = "1. 摘要与决策"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：组合05。"
+target = ["spec/routing.md#ROUTE-SEPARATION", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 61
+title = "2. 背景、目标与非目标"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：动机05。"
+
+[[source.section]]
+line = 63
+title = "2.1 背景"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：动机05。"
+
+[[source.section]]
+line = 69
+title = "2.2 目标"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：动机05。"
+
+[[source.section]]
+line = 78
+title = "2.3 非目标"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：动机05。"
+
+[[source.section]]
+line = 82
+title = "3. 术语与组合模型"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分层05。"
+target = ["spec/routing.md#ROUTE-SEPARATION", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 84
+title = "3.1 层级"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分层05。"
+target = ["spec/routing.md#ROUTE-CHARGES", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 98
+title = "3.2 组合只保证明确的能力"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分层05。"
+target = ["spec/routing.md#ROUTE-RESIZE", "spec/core.md#CORE-CAPABILITY", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 102
+title = "3.3 分配域"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分层05。"
+target = ["spec/routing.md#ROUTE-SEPARATION", "spec/domain.md#DOMAIN-ENDPOINT", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 106
+title = "4. 共通契约"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/core.md#CORE-CAPABILITY", "spec/core.md"]
+
+[[source.section]]
+line = 120
+title = "5. Crate 边界与依赖"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 122
+title = "5.1 Package 职责"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 137
+title = "5.2 依赖方向"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 159
+title = "6. Buddy"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：分裂03。"
+target = ["spec/buddy.md#BUDDY-GEOMETRY", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 161
+title = "6.1 表示与初始化"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：分裂03。"
+target = ["spec/buddy.md#BUDDY-GEOMETRY", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 201
+title = "6.2 请求分级"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：分裂03。"
+target = ["spec/buddy.md#BUDDY-GEOMETRY", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 213
+title = "6.3 分配与拆分"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：分裂03。"
+target = ["spec/buddy.md#BUDDY-ALLOCATE", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 217
+title = "6.4 释放与合并"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：分裂03。"
+target = ["spec/buddy.md#BUDDY-COALESCE", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 223
+title = "6.5 生命周期、能力与限制"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：分裂03。"
+target = ["spec/buddy.md#BUDDY-RETIRE", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 229
+title = "7. Slab"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：槽位03。"
+target = ["spec/slab.md#SLAB-GEOMETRY", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 231
+title = "7.1 固定 class 与 page 布局"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：槽位03。"
+target = ["spec/slab.md#SLAB-GEOMETRY", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 270
+title = "7.2 分配"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：槽位03。"
+target = ["spec/slab.md#SLAB-SLOTS", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 276
+title = "7.3 释放"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：槽位03。"
+target = ["spec/slab.md#SLAB-SLOTS", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 282
+title = "7.4 Trim 与销毁"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：空页03。"
+target = ["spec/slab.md#SLAB-RETIRE", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 288
+title = "7.5 线程边界"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：槽位03。"
+target = ["status/allocx-slab.md", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 292
+title = "8. Size classes"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：类别05。"
+target = ["spec/routing.md#ROUTE-CLASS", "status/allocx-classes.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 294
+title = "8.1 配置与确定性选择"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：类别05。"
+target = ["spec/routing.md#ROUTE-CLASS", "status/allocx-classes.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 336
+title = "8.2 Release 与对象归属"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：类别05。"
+target = ["spec/routing.md#ROUTE-RESIZE", "spec/routing.md#ROUTE-CLASS", "status/allocx-classes.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 344
+title = "8.3 典型表"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：类别05。"
+target = ["spec/routing.md#ROUTE-CLASS", "status/allocx-classes.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 359
+title = "9. Route"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：选路05。"
+target = ["spec/routing.md#ROUTE-LAYOUT", "status/allocx-route.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 361
+title = "9.1 Deterministic `ByLayout`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：选路05。"
+target = ["spec/routing.md#ROUTE-LAYOUT", "spec/routing.md#ROUTE-RESIZE", "status/allocx-route.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 396
+title = "9.2 `Fallback<A, B>` 与 owner header"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：选路05。"
+target = ["spec/routing.md#ROUTE-HEADER", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 443
+title = "9.3 Retry policy"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：选路05。"
+target = ["spec/routing.md#ROUTE-RETRY", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 449
+title = "9.4 缓存与 domain route 的边界"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：选路05。"
+target = ["spec/routing.md#ROUTE-SEPARATION", "spec/tls-cache.md#CACHE-RETURN", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 453
+title = "9.5 allocx-shard：选片与归属分离"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：选路05。"
+target = ["spec/sharding.md#SHARD-ROOT", "spec/sharding.md#SHARD-HINT", "spec/sharding.md#SHARD-PROBE", "spec/sharding.md#SHARD-WINDOW", "spec/sharding.md#SHARD-TABLE", "spec/sharding.md#SHARD-RETURN", "spec/sharding.md#SHARD-MAINTAIN", "status/allocx-shard.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 471
+title = "10. Quota"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：配额06。"
+target = ["spec/budgets.md#QUOTA-ADMIT", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 473
+title = "10.1 预算定义"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：配额06。"
+target = ["spec/budgets.md#QUOTA-ADMIT", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 502
+title = "10.2 Allocate 的预留与回滚"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：配额06。"
+target = ["spec/budgets.md#QUOTA-ADMIT", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 513
+title = "10.3 Release"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：配额06。"
+target = ["spec/budgets.md#QUOTA-RESIZE", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 519
+title = "10.4 并发"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：配额06。"
+target = ["spec/budgets.md#QUOTA-LANES", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 523
+title = "10.5 ShardedQuota"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：配额06。"
+target = ["spec/budgets.md#QUOTA-LANES", "spec/budgets.md#QUOTA-PRESSURE", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 543
+title = "10.6 分层预算与覆盖边界"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：配额06。"
+target = ["spec/budgets.md#BUDGET-AXES", "spec/budgets.md#BUDGET-PORT", "spec/budgets.md#BUDGET-HOLD", "spec/budgets.md#BUDGET-ERROR", "spec/budgets.md#BOOK-SLOTS", "spec/budgets.md#BOOK-SNAPSHOT", "spec/budgets.md#BOOK-SHARED", "spec/budgets.md#OVERLAP-MOVE", "spec/budgets.md#OVERLAP-INPLACE", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 612
+title = "11. Sync"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：锁07。"
+target = ["spec/locking.md#LOCK-GUARD", "status/allocx-sync.md", "spec/locking.md"]
+
+[[source.section]]
+line = 614
+title = "11.1 `SpinLock<A>`"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：锁07。"
+target = ["spec/locking.md#LOCK-ENDPOINT", "status/allocx-sync.md", "spec/locking.md"]
+
+[[source.section]]
+line = 643
+title = "11.2 临界区与重入"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：锁07。"
+target = ["spec/locking.md#LOCK-GUARD", "status/allocx-sync.md", "spec/locking.md"]
+
+[[source.section]]
+line = 649
+title = "11.3 `Send`/`Sync` 不传染"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：锁07。"
+target = ["spec/locking.md#LOCK-GUARD", "status/allocx-sync.md", "spec/locking.md"]
+
+[[source.section]]
+line = 663
+title = "12. 组合配方与顺序语义"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：组合05/07。"
+target = ["spec/routing.md#ROUTE-CHARGES", "spec/routing.md", "spec/sharding.md", "spec/locking.md"]
+
+[[source.section]]
+line = 665
+title = "12.1 单线程 caller-buffer pool"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：组合05/07。"
+target = ["spec/source.md#SOURCE-BUFFER", "spec/routing.md", "spec/sharding.md", "spec/locking.md"]
+
+[[source.section]]
+line = 683
+title = "12.2 客户 live quota"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：组合05/07。"
+target = ["spec/budgets.md#QUOTA-ADMIT", "spec/routing.md", "spec/sharding.md", "spec/locking.md"]
+
+[[source.section]]
+line = 691
+title = "12.3 后端保留预算"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：组合05/07。"
+target = ["spec/budgets.md#BUDGET-AXES", "spec/routing.md", "spec/sharding.md", "spec/locking.md"]
+
+[[source.section]]
+line = 699
+title = "12.4 线程安全组合"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：组合05/07。"
+target = ["spec/sharding.md#SHARD-ROOT", "status/allocx-sync.md", "spec/routing.md", "spec/sharding.md", "spec/locking.md"]
+
+[[source.section]]
+line = 707
+title = "12.5 顺序不等价"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：组合05/07。"
+target = ["spec/routing.md#ROUTE-CHARGES", "spec/inspection.md#STATS-BOUNDARY", "spec/routing.md", "spec/sharding.md", "spec/locking.md"]
+
+[[source.section]]
+line = 720
+title = "13. 错误、释放与安全边界"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：清理17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 722
+title = "13.1 失败矩阵"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：清理17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 733
+title = "13.2 释放、析构与泄漏"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：清理17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 739
+title = "13.3 No-alloc/no_std 边界"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：清理17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 743
+title = "14. Feature、no_std 与分发"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：分发15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 764
+title = "15. 验证与性能要求"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：门槛16。"
+target = ["benchmarks/README.md"]
+
+[[source.section]]
+line = 778
+title = "16. 实施顺序与验收"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M3验收18。"
+
+[[source.section]]
+line = 780
+title = "16.1 实施顺序"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M3验收18。"
+
+[[source.section]]
+line = 790
+title = "16.2 RFC 0004 验收"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M3验收18。"
+
+[[source.section]]
+line = 811
+title = "16.3 分片扩展的独立验收"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：分片05。"
+target = ["spec/sharding.md#SHARD-HINT", "spec/sharding.md#SHARD-RETURN", "status/allocx-shard.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 819
+title = "17. 取舍与延期"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：权衡03/05。"
+target = ["spec/buddy.md", "spec/slab.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 821
+title = "17.1 取舍"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：权衡03/05。"
+target = ["spec/buddy.md", "spec/slab.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 830
+title = "17.2 明确延期"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：权衡03/05。"
+target = ["spec/buddy.md", "spec/slab.md", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 839
+title = "附录：组合观察（`inspect-ext`）"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：观察06/07。"
+target = ["spec/inspection.md#INSPECT-COST", "spec/inspection.md#OBSERVE-UNAVAILABLE", "spec/budgets.md", "spec/inspection.md", "spec/locking.md"]
+
+[[source.section]]
+line = 845
+title = "18. 参考"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：参考18。"
+
+[[source]]
+id = "R5"
+path = "docs/rfcs/RFC-0005-advanced.md"
+blob = "92665831754c7ed4c0011f74d900baec3146a8d5"
+lines = 734
+
+[[source.section]]
+line = 1
+title = "RFC 0005: M4 Advanced — 阻塞同步、TLS、线程缓存、VM 与 NUMA"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M4。"
+
+[[source.section]]
+line = 27
+title = "目录"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：目录18。"
+
+[[source.section]]
+line = 47
+title = "1. 摘要与决定"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：决策04/07/08。"
+target = ["spec/vm.md", "spec/numa.md", "spec/locking.md", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 65
+title = "2. 动机、目标与非目标"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：目标04/07/08。"
+target = ["spec/vm.md", "spec/numa.md", "spec/locking.md", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 67
+title = "2.1 目标"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：目标04/07/08。"
+target = ["spec/vm.md", "spec/numa.md", "spec/locking.md", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 76
+title = "2.2 非目标"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：目标04/07/08。"
+target = ["spec/vm.md", "spec/numa.md", "spec/locking.md", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 82
+title = "3. Crate 边界、依赖和 feature"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 84
+title = "3.1 Crate 职责"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 107
+title = "3.2 Feature 约定"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：依赖15。"
+target = ["spec/workspace.md#WS-PRODUCTION", "spec/workspace.md#WS-FEATURES", "status/allocx.md#target-matrix", "status/allocx.md", "spec/workspace.md"]
+
+[[source.section]]
+line = 126
+title = "4. 共通契约与错误语义"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/core.md#CORE-ERROR", "spec/core.md"]
+
+[[source.section]]
+line = 128
+title = "4.1 分配域和无分配路径"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/domain.md#DOMAIN-ENDPOINT", "spec/core.md"]
+
+[[source.section]]
+line = 134
+title = "4.2 错误映射"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/core.md#CORE-ERROR", "spec/core.md"]
+
+[[source.section]]
+line = 142
+title = "4.3 Wrapper 顺序"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：契约01。"
+target = ["spec/inspection.md#STATS-BOUNDARY", "spec/core.md"]
+
+[[source.section]]
+line = 146
+title = "5. `allocx-lock`：平台原始阻塞锁"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：阻塞07。"
+target = ["spec/locking.md#LOCK-RAW", "status/allocx-lock.md", "spec/locking.md"]
+
+[[source.section]]
+line = 148
+title = "5.1 边界和 API"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：阻塞07。"
+target = ["spec/locking.md#LOCK-RAW", "status/allocx-lock.md", "spec/locking.md"]
+
+[[source.section]]
+line = 159
+title = "5.2 Waiter 策略与状态"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：阻塞07。"
+target = ["spec/locking.md#LOCK-WAITER", "spec/locking.md#LOCK-LIFO", "governance/open-issues.md", "spec/locking.md"]
+
+[[source.section]]
+line = 186
+title = "FIFO 获取与入队"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：阻塞07。"
+target = ["spec/locking.md#LOCK-FIFO", "spec/locking.md"]
+
+[[source.section]]
+line = 192
+title = "FIFO 释放与直接交接"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：阻塞07。"
+target = ["spec/locking.md#LOCK-FIFO", "spec/locking.md"]
+
+[[source.section]]
+line = 210
+title = "与 `usync 0.2.1` 的具体差异"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：对照07。"
+
+[[source.section]]
+line = 216
+title = "5.3 线程与调度边界"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：阻塞07。"
+target = ["spec/locking.md#LOCK-WAITER", "spec/locking.md"]
+
+[[source.section]]
+line = 222
+title = "5.4 不可恢复错误与进程终止"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：阻塞07。"
+target = ["spec/locking.md#LOCK-FATAL", "spec/locking.md"]
+
+[[source.section]]
+line = 238
+title = "6. `allocx-sync`：`Mutex`、guard 与 allocator wrapper"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：包装07。"
+target = ["spec/locking.md#LOCK-GUARD", "spec/locking.md#LOCK-ENDPOINT", "spec/locking.md"]
+
+[[source.section]]
+line = 240
+title = "6.1 高层 API"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：包装07。"
+target = ["spec/locking.md#LOCK-GUARD", "spec/locking.md#LOCK-ENDPOINT", "spec/locking.md"]
+
+[[source.section]]
+line = 256
+title = "6.2 Thread safety 与能力转发"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：包装07。"
+target = ["spec/locking.md#LOCK-GUARD", "spec/locking.md#LOCK-ENDPOINT", "spec/locking.md"]
+
+[[source.section]]
+line = 274
+title = "6.3 与 SpinLock 的关系"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：包装07。"
+target = ["spec/locking.md#LOCK-ENDPOINT", "status/allocx-sync.md", "spec/locking.md"]
+
+[[source.section]]
+line = 278
+title = "7. `allocx-tls`：显式 `TLS` key 与退出清理"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：绑定08。"
+target = ["spec/tls-cache.md#TLS-OWNED", "status/allocx-tls.md", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 280
+title = "7.1 `LocalKey` 规则"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：绑定08。"
+target = ["spec/tls-cache.md#TLS-OWNED", "status/allocx-tls.md", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 292
+title = "7.2 OS key 与析构"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：绑定08。"
+target = ["spec/tls-cache.md#TLS-EXIT", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 300
+title = "7.3 初始化与并发"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：绑定08。"
+target = ["spec/tls-cache.md#TLS-BINDING", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 306
+title = "7.4 静态绑定：只传引用，不分配每线程外壳"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：绑定08。"
+target = ["spec/tls-cache.md#TLS-BINDING", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 314
+title = "8. `allocx-cache`：线程本地策略"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：缓存08。"
+target = ["spec/tls-cache.md#CACHE-REGISTER", "status/allocx-cache.md", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 316
+title = "8.1 迁移、存储与登记"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：缓存08。"
+target = ["spec/tls-cache.md#CACHE-REGISTER", "status/allocx-cache.md", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 342
+title = "8.2 原请求决定归还域"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：缓存08。"
+target = ["spec/tls-cache.md#CACHE-RETURN", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 348
+title = "8.3 硬账、信用与批次"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：缓存08。"
+target = ["spec/tls-cache.md#CACHE-BUDGET", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 364
+title = "8.4 协作回收"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：缓存08。"
+target = ["spec/tls-cache.md#CACHE-DRAIN", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 370
+title = "9. 登记代次、显式退休与托管交接"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：退休08。"
+target = ["spec/tls-cache.md#CACHE-RETIRE", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 372
+title = "9.1 唯一访问资格"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：退休08。"
+target = ["spec/tls-cache.md#CACHE-RETIRE", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 388
+title = "9.2 有限托管"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：退休08。"
+target = ["spec/tls-cache.md#CACHE-HANDOFF", "spec/tls-cache.md"]
+
+[[source.section]]
+line = 396
+title = "10. `allocx-stats`：统计与 `Inspect`"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：观察06。"
+target = ["spec/inspection.md#STATS-BOUNDARY", "status/allocx-stats.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 398
+title = "10.1 现有 Stats 的口径"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：观察06。"
+target = ["spec/inspection.md#STATS-FAILURES", "status/allocx-stats.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 406
+title = "10.2 Inspect 与 Cache 指标"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：观察06。"
+target = ["spec/inspection.md#INSPECT-TREE", "spec/inspection.md#INSPECT-VALUES", "spec/tls-cache.md#CACHE-OBSERVE", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 416
+title = "10.3 包装顺序与校验"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：观察06。"
+target = ["spec/inspection.md#STATS-BOUNDARY", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 422
+title = "10.4 AtomicStats"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：观察06。"
+target = ["spec/inspection.md#STATS-LANES", "spec/inspection.md#STATS-PEAK", "spec/inspection.md#OBSERVE-WRITE", "spec/inspection.md#OBSERVE-VALIDATE", "spec/inspection.md#OBSERVE-UNAVAILABLE", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 436
+title = "11. `allocx-vm`：虚拟地址、commit 与回收"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：页状态04。"
+target = ["spec/vm.md#VM-PAGES", "status/allocx-vm.md", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 438
+title = "11.1 类型与状态"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：页状态04。"
+target = ["spec/vm.md#VM-PAGES", "status/allocx-vm.md", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 449
+title = "11.2 从候选区间到唯一租约"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：页状态04。"
+target = ["spec/vm.md#VM-ACTIVATE", "spec/source.md#SOURCE-LEASE", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 474
+title = "11.3 失败、显式维护与映射生命周期"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：页状态04。"
+target = ["spec/vm.md#VM-RECLAIM", "spec/vm.md#VM-CLOSE", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 488
+title = "11.4 目标 API"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：页状态04。"
+target = ["spec/vm.md#VM-PAGES", "status/allocx-vm.md", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 500
+title = "11.5 分层预算与批量状态的结算"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：页状态04。"
+target = ["spec/budgets.md#BUDGET-HOLD", "spec/vm.md#VM-ACTIVATE", "spec/vm.md#VM-RECLAIM", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 510
+title = "12. `allocx-numa`：显式 placement policy"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：放置04。"
+target = ["spec/numa.md#NUMA-POLICY", "status/allocx-numa.md", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 512
+title = "12.1 Policy"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：放置04。"
+target = ["spec/numa.md#NUMA-POLICY", "status/allocx-numa.md", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 524
+title = "12.2 后端适配和保证"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：放置04。"
+target = ["spec/numa.md#NUMA-OUTCOME", "spec/vm.md#VM-CLOSE", "governance/open-issues.md", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 558
+title = "12.3 与 VM 的关系"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：放置04。"
+target = ["spec/numa.md#NUMA-OUTCOME", "spec/vm.md#VM-CLOSE", "governance/open-issues.md", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 566
+title = "13. 安全、auto traits 与资源限制"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 568
+title = "13.1 Unsafe 边界"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 574
+title = "13.2 Auto traits"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 585
+title = "13.3 资源上界和失败原子性"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 591
+title = "13.4 重入与锁顺序"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：安全17。"
+target = ["safety/README.md", "safety/review.md"]
+
+[[source.section]]
+line = 595
+title = "14. 验证、平台矩阵与性能基线"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：验证18。"
+target = ["README.md"]
+
+[[source.section]]
+line = 597
+title = "14.1 构建与依赖矩阵"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：验证18。"
+target = ["spec/workspace.md#WS-TARGETS", "README.md"]
+
+[[source.section]]
+line = 605
+title = "14.2 Mutex 验证"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：验证18。"
+target = ["status/allocx-lock.md", "status/allocx-sync.md", "README.md"]
+
+[[source.section]]
+line = 630
+title = "14.3 TLS 与 ThreadCache 验证"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：验证18。"
+target = ["status/allocx-tls.md", "status/allocx-cache.md", "README.md"]
+
+[[source.section]]
+line = 638
+title = "14.4 VM / NUMA 验证"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：验证18。"
+target = ["status/allocx-vm.md", "status/allocx-numa.md", "README.md"]
+
+[[source.section]]
+line = 644
+title = "14.5 Benchmarks"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：性能16。"
+target = ["spec/workspace.md#WS-BENCH", "status/allocx-bench.md", "benchmarks/README.md"]
+
+[[source.section]]
+line = 657
+title = "15. 实施顺序与验收"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：M4验收18。"
+
+[[source.section]]
+line = 689
+title = "16. 取舍与未决事项"
+action = "history"
+reason = "旧父标题的目录功能退出；其后续平台与策略事项仍待逐项举证。"
+target = ["governance/open-issues.md#platform"]
+
+[[source.section]]
+line = 691
+title = "16.1 取舍"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：取舍18。"
+
+[[source.section]]
+line = 700
+title = "16.2 仍需平台审议"
+action = "history"
+reason = "新增 ABI、终止、内存后端及托管撤销等缺证事项已迁移为独立待议条目，不认定通过。"
+target = ["governance/open-issues.md#platform"]
+
+[[source.section]]
+line = 708
+title = "附录：实验计量与分层观察（`inspect-ext`）"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：计量06。"
+target = ["spec/inspection.md#INSPECT-DETAIL", "spec/inspection.md#INSPECT-COST", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 720
+title = "17. 参考"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：参考18。"
+
+[[source]]
+id = "R6"
+path = "docs/rfcs/RFC-0006-indexed-engines.md"
+blob = "1d6d7aaf3f11205d1eb462f6b629bfd1c9d4eca5"
+lines = 174
+
+[[source.section]]
+line = 1
+title = "RFC 0006：有界索引、分段引擎与 Arena 作用域"
+action = "supersede"
+reason = "旧段存在后续覆盖或不再反映当前状态；阅读新责任点确认适用范围。 责任主题：旧策略02/03。"
+target = ["spec/arena.md#ARENA-SEGMENTS", "spec/source.md", "spec/arena.md", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 5
+title = "迁移与容量"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：容量03。"
+target = ["spec/buddy.md#BUDDY-DIRECTORY", "spec/slab.md#SLAB-DIRECTORY", "status/allocx-index.md", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 19
+title = "Slab：目录与页内位图"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：目录03。"
+target = ["spec/slab.md#SLAB-GEOMETRY", "spec/slab.md#SLAB-SLOTS", "spec/slab.md#SLAB-WINDOW", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 33
+title = "Buddy：迁移与预算"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：根03。"
+target = ["spec/buddy.md#BUDDY-GEOMETRY", "spec/buddy.md#BUDDY-DIRECTORY", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 56
+title = "引擎的保留量 R 和元数据 M"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：计费06。"
+target = ["spec/budgets.md#BUDGET-AXES", "spec/source.md#SOURCE-OFFER", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 91
+title = "固定分片使用受控来源"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分片05。"
+target = ["spec/sharding.md#SHARD-POOLS", "spec/routing.md", "spec/sharding.md"]
+
+[[source.section]]
+line = 97
+title = "索引与安全边界"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：索引03。"
+target = ["spec/buddy.md#BUDDY-DIRECTORY", "spec/slab.md#SLAB-DIRECTORY", "status/allocx-index.md", "spec/buddy.md", "spec/slab.md"]
+
+[[source.section]]
+line = 106
+title = "Arena：尾策略和完整 resize"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：末块02。"
+target = ["spec/arena.md#ARENA-TAIL", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 129
+title = "作用域"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：作用域02。"
+target = ["spec/arena.md#ARENA-SCOPE", "spec/domain.md", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 137
+title = "受限临时 Vec"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：作用域02。"
+target = ["spec/arena.md#ARENA-SCOPE", "spec/domain.md", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 153
+title = "Arena 回退与保留量"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：作用域02。"
+target = ["spec/arena.md#ARENA-RETIRE", "spec/budgets.md#BUDGET-HOLD", "spec/domain.md", "spec/source.md", "spec/arena.md"]
+
+[[source.section]]
+line = 157
+title = "回收协议"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：回收02/04。"
+target = ["spec/source.md#SOURCE-MAINTENANCE", "spec/core.md#CORE-TRIM", "spec/vm.md#VM-RECLAIM", "spec/source.md", "spec/arena.md", "spec/vm.md", "spec/numa.md"]
+
+[[source.section]]
+line = 168
+title = "附录：有界引擎观察（`inspect-ext`）"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：观测06。"
+target = ["spec/inspection.md#INSPECT-DETAIL", "spec/budgets.md", "spec/inspection.md"]
+
+[[source]]
+id = "R7"
+path = "docs/rfcs/RFC-0007-hash-collections.md"
+blob = "97b41407b0978c9f8df109fbf4c355394c8780b5"
+lines = 182
+
+[[source.section]]
+line = 1
+title = "RFC 0007：共享 Map / Set 语义的显式分配哈希表"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：选型14。"
+target = ["spec/hash.md#HASH-IDENTITY", "status/allocx-hash.md", "spec/hash.md"]
+
+[[source.section]]
+line = 5
+title = "入口与能力"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：入口14。"
+target = ["spec/hash.md#HASH-OP", "status/allocx-hash.md", "spec/hash.md"]
+
+[[source.section]]
+line = 53
+title = "借用键批查"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：批查14。"
+target = ["spec/hash.md#HASH-OP", "status/allocx-hash.md", "spec/hash.md"]
+
+[[source.section]]
+line = 63
+title = "预计算和预留的选择"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：批查14。"
+target = ["spec/hash.md#HASH-CAPACITY", "status/allocx-hash.md", "spec/hash.md"]
+
+[[source.section]]
+line = 74
+title = "容量与所有权协议"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：重建14。"
+target = ["spec/hash.md#HASH-CAPACITY", "spec/hash.md#HASH-REBUILD", "status/allocx-hash.md", "spec/hash.md"]
+
+[[source.section]]
+line = 82
+title = "重建预算：先准入，再申请"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：预算06。"
+target = ["spec/budgets.md#BUDGET-AXES", "spec/hash.md#HASH-REBUILD", "status/allocx-hash.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 136
+title = "Swiss 重建计时与复现"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧样本16。"
+
+[[source.section]]
+line = 153
+title = "同轨性能测量"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：测量16。"
+target = ["spec/hash.md#HASH-OBSERVE", "status/allocx-hash.md", "benchmarks/README.md#hash-measurement", "status/allocx-bench.md", "benchmarks/README.md"]
+
+[[source.section]]
+line = 161
+title = "Swiss"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分组14。"
+target = ["spec/hash.md#HASH-IDENTITY", "status/allocx-hash.md", "spec/hash.md"]
+
+[[source.section]]
+line = 167
+title = "TPHT Chained-FullKey（实验）"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：显式实验14。"
+target = ["spec/hash.md#HASH-IDENTITY", "status/allocx-hash.md", "spec/hash.md"]
+
+[[source.section]]
+line = 176
+title = "附录：集合与显式查询样本（`inspect-ext`）"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：样本14。"
+target = ["spec/hash.md#HASH-OBSERVE", "status/allocx-hash.md", "spec/hash.md"]
+
+[[source]]
+id = "R8"
+path = "docs/rfcs/RFC-0008-allocation-domain.md"
+blob = "eecf50a9bda022c4fc34ae475e619b2b06bdea2d"
+lines = 98
+
+[[source.section]]
+line = 1
+title = "RFC 0008：共享分配域与 LinkedList 节点转接"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：域01。"
+target = ["spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "../crates/allocx-core/src/invariants.md#C5", "spec/domain.md", "spec/core.md"]
+
+[[source.section]]
+line = 7
+title = "1. 使用和迁移"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：迁移10。"
+target = ["spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "spec/list.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 39
+title = "2. Core：充分而非必要条件"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：证明01。"
+target = ["spec/domain.md#DOMAIN-PROOF", "spec/domain.md#DOMAIN-TRANSFER", "spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "../crates/allocx-core/src/invariants.md#C5", "spec/domain.md", "spec/core.md"]
+
+[[source.section]]
+line = 51
+title = "3. 端点连续性审查"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：端点07。"
+target = ["spec/domain.md#DOMAIN-ENDPOINT", "spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "spec/domain.md", "spec/locking.md"]
+
+[[source.section]]
+line = 65
+title = "预算身份不是分配域证明"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：身份06。"
+target = ["spec/domain.md#DOMAIN-ENDPOINT", "spec/budgets.md#BUDGET-PORT", "spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "spec/budgets.md", "spec/inspection.md"]
+
+[[source.section]]
+line = 73
+title = "4. 转接协议"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：转接10。"
+target = ["spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "spec/domain.md#DOMAIN-TRANSFER", "spec/list.md", "spec/sequence.md"]
+
+[[source.section]]
+line = 92
+title = "4.1 独占间隙游标"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：转接10。"
+target = ["spec/list.md#LIST-CURSOR", "spec/list.md#LIST-TRANSFER", "status/allocx-deque.md", "spec/list.md", "spec/sequence.md"]
+
+[[source]]
+id = "P1"
+path = "docs/plans/bplus-tree-crate.md"
+blob = "20b11b05c432fe17cfc759750ddcc0cc02e989a3"
+lines = 220
+
+[[source.section]]
+line = 1
+title = "独立 B+ 树 crate 实施方案"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧计划16。"
+
+[[source.section]]
+line = 9
+title = "1. 实施方案"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-bplus.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 11
+title = "Crate 与依赖"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-bplus.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 15
+title = "节点与路由"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-bplus.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 21
+title = "修改与资源失败"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-bplus.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 27
+title = "后续维护顺序"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-bplus.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 34
+title = "2. 验证要求"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：核验13。"
+target = ["status/allocx-bplus.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 40
+title = "3. 已验证不应重试的方案"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：空清单16。"
+
+[[source.section]]
+line = 42
+title = "4. 尚未解决的边界"
+action = "history"
+reason = "满叶大载荷的小栈边界和 B+ 作为默认树均未获准；旧计划退出，风险不关闭。"
+target = ["governance/open-issues.md#bplus-stack"]
+
+[[source.section]]
+line = 48
+title = "5. B+ 性能运行记录"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧样本16。"
+
+[[source.section]]
+line = 56
+title = "工作集 profile"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧样本16。"
+
+[[source.section]]
+line = 70
+title = "逐 workload 计时结果"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧样本16。"
+
+[[source.section]]
+line = 216
+title = "6. 参考"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：参考18。"
+
+[[source]]
+id = "P2"
+path = "docs/plans/btree-crate.md"
+blob = "cc4eb0275fe8797cceffb256c40b20051ccef244"
+lines = 268
+
+[[source.section]]
+line = 1
+title = "经典 B-tree crate 实施方案"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧计划16。"
+
+[[source.section]]
+line = 9
+title = "1. 实施方案"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 11
+title = "Crate 边界"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 15
+title = "节点与搜索"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 21
+title = "修改与失败保证"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 27
+title = "API、迭代与清理"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 33
+title = "接口对齐与迁移"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 42
+title = "基准实施"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["benchmarks/README.md#benchmark-policy", "status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 46
+title = "源码对应关系"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 53
+title = "2. 验证要求"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：核验13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 55
+title = "正确性与结构"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：核验13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 61
+title = "资源失败、panic 与所有权"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：核验13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 67
+title = "Unsafe、依赖与性能"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：核验13。"
+target = ["status/allocx-btree.md", "benchmarks/README.md#benchmark-policy", "spec/ordered.md"]
+
+[[source.section]]
+line = 74
+title = "3. 已验证不应重试的方案"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：空清单16。"
+
+[[source.section]]
+line = 76
+title = "4. 尚未解决的边界"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：范围13。"
+target = ["status/allocx-btree.md", "spec/ordered.md"]
+
+[[source.section]]
+line = 84
+title = "5. B-tree 性能运行记录"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧样本16。"
+
+[[source.section]]
+line = 92
+title = "工作集 profile"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧样本16。"
+
+[[source.section]]
+line = 106
+title = "逐 workload 计时结果"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧样本16。"
+
+[[source.section]]
+line = 252
+title = "6. 验收条件"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：验收16。"
+target = ["benchmarks/README.md#benchmark-policy", "status/allocx-bench.md", "benchmarks/README.md"]
+
+[[source.section]]
+line = 262
+title = "7. 参考"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：参考18。"
+
+[[source]]
+id = "P3"
+path = "docs/plans/collections-performance.md"
+blob = "503540352a4b64ebf1450a8ef54ca0f7104f67c4"
+lines = 153
+
+[[source.section]]
+line = 1
+title = "集合性能重构计划"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧阶段16。"
+
+[[source.section]]
+line = 10
+title = "1. 目标与约束"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：条件16。"
+target = ["spec/workspace.md#WS-BENCH", "benchmarks/README.md#benchmark-policy", "status/allocx-bench.md", "benchmarks/README.md"]
+
+[[source.section]]
+line = 18
+title = "2. 基线与已核实热点"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧基线16。"
+
+[[source.section]]
+line = 35
+title = "3. 阶段与执行顺序"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧次序16。"
+
+[[source.section]]
+line = 37
+title = "阶段 0：诊断、样本与覆盖"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧次序16。"
+
+[[source.section]]
+line = 53
+title = "阶段 0 实施与验收记录"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧次序16。"
+
+[[source.section]]
+line = 68
+title = "阶段 1：B-tree 数据结构与节点路径"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧次序16。"
+
+[[source.section]]
+line = 82
+title = "阶段 1 实施记录"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧次序16。"
+
+[[source.section]]
+line = 91
+title = "阶段 2：BinaryHeap 热路径"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧次序16。"
+
+[[source.section]]
+line = 102
+title = "阶段 3：VecDeque 后端游标"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧次序16。"
+
+[[source.section]]
+line = 112
+title = "阶段 4：Rc/Arc/Weak 计数路径"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧次序16。"
+
+[[source.section]]
+line = 120
+title = "阶段 5：短序列定点优化与覆盖收口"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧次序16。"
+
+[[source.section]]
+line = 129
+title = "4. 跨阶段验收与文档"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：核验16。"
+target = ["spec/workspace.md#WS-BENCH", "benchmarks/README.md#benchmark-policy", "status/allocx-bench.md", "benchmarks/README.md"]
+
+[[source.section]]
+line = 144
+title = "5. 参考"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：参考18。"
+
+[[source]]
+id = "P4"
+path = "docs/plans/hash-crate.md"
+blob = "c7873098c21158a2580536ee11ae5c46ff23f962"
+lines = 136
+
+[[source.section]]
+line = 1
+title = "allocx HashMap / HashSet：以同轨比较为基准，分开测时间、空间与失败边界"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧计划16。"
+
+[[source.section]]
+line = 9
+title = "1. 运行边界"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：运行16。"
+target = ["benchmarks/README.md#hash-measurement", "status/allocx-bench.md", "status/allocx-hash.md", "benchmarks/README.md"]
+
+[[source.section]]
+line = 13
+title = "2. 同轨与比较口径"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：同轨16。"
+target = ["benchmarks/README.md#hash-measurement", "status/allocx-bench.md", "status/allocx-hash.md", "benchmarks/README.md"]
+
+[[source.section]]
+line = 17
+title = "Core-26"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：同轨16。"
+target = ["benchmarks/README.md#hash-measurement", "status/allocx-bench.md", "status/allocx-hash.md", "benchmarks/README.md"]
+
+[[source.section]]
+line = 30
+title = "扩展矩阵"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：同轨16。"
+target = ["benchmarks/README.md#hash-measurement", "status/allocx-bench.md", "status/allocx-hash.md", "benchmarks/README.md"]
+
+[[source.section]]
+line = 42
+title = "3. 分轨解释"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：分轨16。"
+target = ["benchmarks/README.md#hash-measurement", "status/allocx-bench.md", "status/allocx-hash.md", "benchmarks/README.md"]
+
+[[source.section]]
+line = 63
+title = "4. 本机验收：只筛选下一步方向"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：筛选16。"
+
+[[source.section]]
+line = 67
+title = "4.1 筛选结果"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：筛选16。"
+
+[[source.section]]
+line = 110
+title = "4.2 为什么不能按最终表大小选后端"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：筛选16。"
+
+[[source.section]]
+line = 132
+title = "4.3 可复核边界"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：筛选16。"
+
+[[source]]
+id = "S1"
+path = "docs/safety/README.md"
+blob = "1ab93ef300594c3f7c70661adbb216923fc9c92d"
+lines = 15
+
+[[source.section]]
+line = 1
+title = "allocx safety documentation"
+action = "retire"
+reason = "退出旧入口与重复导航，不保留为现行条款。 责任主题：旧索引17。"
+
+[[source]]
+id = "S2"
+path = "docs/safety/accounting-review.md"
+blob = "6e7121b1deee0188ccf873ebf4242cd32d0d6d32"
+lines = 29
+
+[[source.section]]
+line = 1
+title = "Concurrent accounting: invariants and evidence"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：并发账06。"
+target = ["spec/budgets.md#QUOTA-LANES", "spec/inspection.md#OBSERVE-WRITE", "spec/inspection.md#OBSERVE-VALIDATE", "safety/accounting.md"]
+
+[[source.section]]
+line = 19
+title = "Tests and limits"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：模型06。"
+target = ["safety/accounting.md"]
+
+[[source]]
+id = "S3"
+path = "docs/safety/core-allocation-contracts.md"
+blob = "3e44fa0b25ff189cba89d1cf9266d8e0c53edc1c"
+lines = 118
+
+[[source.section]]
+line = 1
+title = "Core allocation contracts"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：包内契约01。"
+target = ["../crates/allocx-core/src/invariants.md#C1", "../crates/allocx-core/src/invariants.md", "safety/core.md"]
+
+[[source.section]]
+line = 7
+title = "Stable invariant identifiers"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：编号01。"
+target = ["../crates/allocx-core/src/invariants.md#C1", "../crates/allocx-core/src/invariants.md", "safety/core.md"]
+
+[[source.section]]
+line = 23
+title = "Applying the invariants"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：应用01。"
+target = ["spec/domain.md#DOMAIN-ENDPOINT", "spec/core.md#CORE-RESIZE", "../crates/allocx-core/src/invariants.md", "safety/core.md"]
+
+[[source.section]]
+line = 74
+title = "Raw storage ownership"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：所有权01。"
+target = ["spec/core.md#CORE-OWNERSHIP", "../crates/allocx-core/src/invariants.md", "safety/core.md"]
+
+[[source.section]]
+line = 105
+title = "Error and cleanup behavior"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：清理01。"
+target = ["spec/core.md#CORE-ERROR", "../crates/allocx-core/src/invariants.md", "safety/core.md"]
+
+[[source]]
+id = "S4"
+path = "docs/safety/remote-free-review.md"
+blob = "a4444dcea358857d59420ec8a58d9ca4d7e9574e"
+lines = 103
+
+[[source.section]]
+line = 1
+title = "Remote-free review (historical, `48fbed3`)"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：旧队列08。"
+
+[[source.section]]
+line = 10
+title = "Unsafe review"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：描述符08。"
+
+[[source.section]]
+line = 12
+title = "Owner descriptor allocation and lifetime"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：描述符08。"
+
+[[source.section]]
+line = 26
+title = "Header and slot pointer boundaries"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：描述符08。"
+
+[[source.section]]
+line = 45
+title = "Unsafe implementation review result"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：描述符08。"
+
+[[source.section]]
+line = 57
+title = "Concurrent state-machine review"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：交错08。"
+
+[[source.section]]
+line = 59
+title = "Slot transitions and linearization"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：交错08。"
+
+[[source.section]]
+line = 73
+title = "Close gate and owner references"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：交错08。"
+
+[[source.section]]
+line = 88
+title = "Concurrent state-machine review result"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：交错08。"
+
+[[source.section]]
+line = 99
+title = "Remaining platform checks"
+action = "history"
+reason = "保留不可变 Git 来源作为历史依据；旧计划、参数、示例或结果不是现行保证。 责任主题：历史平台08。"
+
+[[source]]
+id = "S5"
+path = "docs/safety/sharded-allocator.md"
+blob = "3ee7f6d096108c7a84a4d08e74e6587f924763d1"
+lines = 39
+
+[[source.section]]
+line = 1
+title = "分片分配器：归还路径的安全审查"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：分片05。"
+target = ["spec/sharding.md#SHARD-ROOT", "safety/routes.md"]
+
+[[source.section]]
+line = 5
+title = "哪一层可以承担证明"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：证明05。"
+target = ["spec/sharding.md#SHARD-WINDOW", "spec/sharding.md#SHARD-TABLE", "spec/sharding.md#SHARD-POOLS", "safety/routes.md"]
+
+[[source.section]]
+line = 15
+title = "从申请到归还"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：归还05。"
+target = ["spec/sharding.md#SHARD-RETURN", "spec/sharding.md#SHARD-PROBE", "safety/routes.md"]
+
+[[source.section]]
+line = 25
+title = "可复核的证据"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：证据05。"
+target = ["safety/routes.md"]
+
+[[source]]
+id = "S6"
+path = "docs/safety/unsafe-review-checklist.md"
+blob = "1834e314880fe0c1e720c939c74d618f8e8f427e"
+lines = 32
+
+[[source.section]]
+line = 1
+title = "Unsafe review checklist"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：复核表17。"
+target = ["safety/review.md"]
+
+[[source]]
+id = "S7"
+path = "docs/safety/vm-range.md"
+blob = "e242099c5c7f2cf774fb04ebee433e51c4485692"
+lines = 33
+
+[[source.section]]
+line = 1
+title = "VM：只有确认可用的完整租约才能交付"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：页面04。"
+target = ["safety/vm-numa.md"]
+
+[[source.section]]
+line = 5
+title = "所有权与失败边界"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：失权04。"
+target = ["spec/vm.md#VM-PAGES", "spec/vm.md#VM-RECLAIM", "spec/budgets.md#BUDGET-HOLD", "safety/vm-numa.md"]
+
+[[source.section]]
+line = 13
+title = "逐项核对 [Core 契约](core-allocation-contracts.md)"
+action = "retain"
+reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：核对04。"
+target = ["spec/vm.md#VM-PAGES", "spec/vm.md#VM-RECLAIM", "spec/budgets.md#BUDGET-HOLD", "safety/vm-numa.md"]
+
+[[source.section]]
+line = 29
+title = "复核与不覆盖范围"
+action = "narrow"
+reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：范围04。"
+target = ["safety/vm-numa.md"]

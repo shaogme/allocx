@@ -2,8 +2,9 @@
 //! UTF-8 for str). Read probes take a single byte of a hot view. Promotion,
 //! whole-view ASCII uppercasing, and owned-payload cloning have fresh inputs;
 //! no operation times fixture setup, verification or final destruction.
-//! RFC 0003 §11 deliberately excludes Clone for Cow: clone-owner explicitly
+//! Cow has no Clone convenience here: clone-owner explicitly
 //! clones the contained String or Vec, retaining the original in both arms.
+//! Repository contract: `docs/spec/ownership.md#OWNER-COW`.
 
 mod audit;
 
