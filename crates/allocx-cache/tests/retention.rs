@@ -3,7 +3,7 @@
 use std::{
     alloc::{Layout, alloc, dealloc},
     panic::{AssertUnwindSafe, catch_unwind},
-    ptr::NonNull,
+    ptr::{NonNull, eq},
     sync::{
         Barrier, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -11,13 +11,16 @@ use std::{
     thread,
 };
 
-#[cfg(feature = "managed-retire")]
-use allocx_cache::ReapBudget;
 use allocx_cache::{
-    CacheBudget, CachePolicy, ContextError, OwnerRegistry, ThreadCacheClass, ThreadCacheInitError,
-    ThreadCacheStorage, ThreadCacheTableError, WorkBudget,
+    CacheBudget, CacheConfig, CachePolicy, ContextError, OwnerRegistry, ThreadCacheClass,
+    ThreadCacheInitError, ThreadCacheStorage, ThreadCacheTableError, WorkBudget,
 };
 use allocx_core::{AllocError, AllocRequest, Allocate, Release, ResizeRange};
+
+#[cfg(feature = "managed-retire")]
+use allocx_cache::ReapBudget;
+#[cfg(feature = "managed-retire")]
+use std::mem::forget;
 
 type Records = [Option<(usize, Layout)>; 64];
 
@@ -115,12 +118,7 @@ fn bytes(value: ThreadCacheClass) -> usize {
 }
 
 fn budget<const C: usize>(total: usize) -> CacheBudget<C> {
-    CacheBudget {
-        block_bytes: total,
-        class_bytes: [total; C],
-        low_bytes: 0,
-        high_bytes: total,
-    }
+    CacheBudget::new(total, [total; C], 0, total)
 }
 
 fn pair(cache: &impl Release, req: AllocRequest) {
@@ -146,70 +144,133 @@ fn validation_is_transactional_and_registry_has_a_single_lease() {
     let classes = [small, large];
     let policy = CachePolicy::default();
     assert_eq!(
-        X.try_init_in(&A, classes, &EMPTY, None, policy).err(),
+        X.try_init_in(
+            &A,
+            &EMPTY,
+            CacheConfig {
+                classes,
+                budget: None,
+                policy
+            }
+        )
+        .err(),
         Some(ThreadCacheInitError::InvalidCapacity)
     );
     assert_eq!(
-        X.try_init_in(&A, [large, small], &P, None, policy).err(),
+        X.try_init_in(
+            &A,
+            &P,
+            CacheConfig {
+                classes: [large, small],
+                budget: None,
+                policy
+            }
+        )
+        .err(),
         Some(ThreadCacheInitError::InvalidTable(
             ThreadCacheTableError::UnsortedOrDuplicate
         ))
     );
     let huge = class(isize::MAX as usize / 2, 1);
     assert_eq!(
-        X.try_init_in(&A, [small, huge], &P, None, policy).err(),
+        X.try_init_in(
+            &A,
+            &P,
+            CacheConfig {
+                classes: [small, huge],
+                budget: None,
+                policy
+            }
+        )
+        .err(),
         Some(ThreadCacheInitError::InvalidTable(
             ThreadCacheTableError::RetainedCapacityOverflow
         ))
     );
     for bad in [
         budget(usize::MAX),
-        CacheBudget {
-            low_bytes: 4,
-            high_bytes: 4,
-            ..budget(8)
-        },
-        CacheBudget {
-            high_bytes: 7,
-            ..budget(6)
-        },
+        CacheBudget::new(8, [8; 2], 4, 4),
+        CacheBudget::new(6, [6; 2], 0, 7),
     ] {
         assert_eq!(
-            X.try_init_in(&A, classes, &P, Some(bad), policy).err(),
+            X.try_init_in(
+                &A,
+                &P,
+                CacheConfig {
+                    classes,
+                    budget: Some(bad),
+                    policy
+                }
+            )
+            .err(),
             Some(ThreadCacheInitError::InvalidPolicy)
         );
     }
-    for bad in [
-        CachePolicy {
-            credit_batch: 0,
-            ..policy
-        },
-        CachePolicy {
-            flush_batch: 0,
-            ..policy
-        },
-    ] {
+    for bad in [policy.with_credit_batch(0), policy.with_flush_batch(0)] {
         assert_eq!(
-            X.try_init_in(&A, classes, &P, None, bad).err(),
+            X.try_init_in(
+                &A,
+                &P,
+                CacheConfig {
+                    classes,
+                    budget: None,
+                    policy: bad
+                }
+            )
+            .err(),
             Some(ThreadCacheInitError::InvalidPolicy)
         );
     }
     assert!(X.get().is_none());
     let x = X
-        .try_init_in(&A, classes, &P, Some(budget(0)), policy)
+        .try_init_in(
+            &A,
+            &P,
+            CacheConfig {
+                classes,
+                budget: Some(budget(0)),
+                policy,
+            },
+        )
         .expect("first");
-    assert!(X.get().is_some_and(|p| std::ptr::eq(p, x)));
+    assert!(X.get().is_some_and(|p| eq(p, x)));
     assert_eq!(
-        X.try_init_in(&A, classes, &Q, None, policy).err(),
+        X.try_init_in(
+            &A,
+            &Q,
+            CacheConfig {
+                classes,
+                budget: None,
+                policy
+            }
+        )
+        .err(),
         Some(ThreadCacheInitError::AlreadyInitialized)
     );
     assert_eq!(
-        Y.try_init_in(&A, classes, &P, None, policy).err(),
+        Y.try_init_in(
+            &A,
+            &P,
+            CacheConfig {
+                classes,
+                budget: None,
+                policy
+            }
+        )
+        .err(),
         Some(ThreadCacheInitError::AlreadyLeased)
     );
     assert!(Y.get().is_none());
     let y = Y
-        .try_init_in(&A, classes, &Q, None, policy)
+        .try_init_in(
+            &A,
+            &Q,
+            CacheConfig {
+                classes,
+                budget: None,
+                policy,
+            },
+        )
         .expect("rollback");
     for cache in [x, y] {
         cache.try_register_current_thread().expect("register");
@@ -233,7 +294,15 @@ fn bounded_registration_falls_back_and_old_tags_do_not_revive() {
     let c = class(49, 128);
     let req = c.request();
     let cache = CELL
-        .try_init_in(&A, [c], &ONE, None, Default::default())
+        .try_init_in(
+            &A,
+            &ONE,
+            CacheConfig {
+                classes: [c],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .expect("cache");
     let untagged = cache.try_allocate(req).expect("bypass");
     let first = cache.try_register_current_thread().expect("register");
@@ -287,7 +356,15 @@ fn resize_failure_and_late_success_use_the_original_normalizations() {
     static REG: OwnerRegistry<Tracker, 2, 2, 1> = OwnerRegistry::new();
     let classes = [class(16, 8), class(64, 64)];
     let cache = CELL
-        .try_init_in(&A, classes, &REG, Some(budget(1024)), Default::default())
+        .try_init_in(
+            &A,
+            &REG,
+            CacheConfig {
+                classes,
+                budget: Some(budget(1024)),
+                policy: Default::default(),
+            },
+        )
         .expect("cache");
     cache.try_register_current_thread().expect("active");
     let [old, new] = classes.map(|c| c.request());
@@ -331,12 +408,11 @@ fn failed_and_panicking_speculation_do_not_consume_the_customer_or_extra_credit(
     let cache = CELL
         .try_init_in(
             &A,
-            [c],
             &REG,
-            Some(budget(size * 6)),
-            CachePolicy {
-                refill: 3,
-                ..Default::default()
+            CacheConfig {
+                classes: [c],
+                budget: Some(budget(size * 6)),
+                policy: CachePolicy::default().with_refill(3),
             },
         )
         .expect("cache");
@@ -377,25 +453,27 @@ fn batch_credits_respect_both_limits_and_manual_reclaim_is_bounded() {
     let classes = [class(16, 8), class(80, 64)];
     let [s, t] = classes.map(bytes);
     let limit = 3 * s + 2 * t + 1;
-    let b = CacheBudget {
-        class_bytes: [3 * s + 1, 4 * t],
-        ..budget(limit)
-    };
-    let policy = CachePolicy {
-        credit_batch: 3,
-        flush_batch: 1,
-        ..Default::default()
-    };
+    let b = CacheBudget::new(limit, [3 * s + 1, 4 * t], 0, limit);
+    let policy = CachePolicy::default()
+        .with_credit_batch(3)
+        .with_flush_batch(1);
     let cache = CELL
-        .try_init_in(&A, classes, &REG, Some(b), policy)
+        .try_init_in(
+            &A,
+            &REG,
+            CacheConfig {
+                classes,
+                budget: Some(b),
+                policy,
+            },
+        )
         .expect("cache");
     cache.try_register_current_thread().expect("active");
     pair(cache, classes[0].request());
     let snap = cache.snapshot();
-    assert_eq!(
-        (snap.retained_bytes, snap.credit_bytes, snap.charged_bytes),
-        (s, 2 * s, Some(3 * s))
-    );
+    assert_eq!(snap.retained_bytes, s);
+    assert_eq!(snap.credit_bytes, 2 * s);
+    assert_eq!(snap.charged_bytes, Some(3 * s));
     let calls = snap.budget_attempts;
     pair(cache, classes[0].request());
     assert_eq!(cache.snapshot().budget_attempts, calls);
@@ -416,10 +494,9 @@ fn batch_credits_respect_both_limits_and_manual_reclaim_is_bounded() {
         blocks: 1,
     };
     let first = cache.poll_current_thread(step).expect("first");
-    assert_eq!(
-        (first.blocks, first.bytes, first.credit_bytes),
-        (1, s, 2 * s)
-    );
+    assert_eq!(first.blocks, 1);
+    assert_eq!(first.bytes, s);
+    assert_eq!(first.credit_bytes, 2 * s);
     assert!(!first.complete);
     let mut total = 0;
     for _ in 0..3 {
@@ -441,7 +518,15 @@ fn in_flight_returns_are_charged_until_upstream_completion() {
     let c = class(24, 8);
     let size = bytes(c);
     let cache = CELL
-        .try_init_in(&A, [c], &REG, Some(budget(size + 1)), Default::default())
+        .try_init_in(
+            &A,
+            &REG,
+            CacheConfig {
+                classes: [c],
+                budget: Some(budget(size + 1)),
+                policy: Default::default(),
+            },
+        )
         .expect("cache");
     A.slow.store(true, Ordering::Relaxed);
     let worker = thread::spawn(move || {
@@ -457,14 +542,9 @@ fn in_flight_returns_are_charged_until_upstream_completion() {
     worker.join().expect("joined");
     registration.expect("peer");
     assert_eq!(during, Ok(0));
-    assert_eq!(
-        (
-            snap.returning_bytes,
-            snap.retained_bytes,
-            snap.charged_bytes
-        ),
-        (size, size, Some(size))
-    );
+    assert_eq!(snap.returning_bytes, size);
+    assert_eq!(snap.retained_bytes, size);
+    assert_eq!(snap.charged_bytes, Some(size));
     assert_eq!(snap.cached_blocks, [0]);
     assert_eq!(cache.prefill_current_thread(0, 1), Ok(1));
     cache.retire_current_thread().expect("peer retirement");
@@ -478,13 +558,17 @@ fn pressure_ends_at_low_and_manual_epoch_remains_independent() {
     static REG: OwnerRegistry<Tracker, 1, 4, 1> = OwnerRegistry::new();
     let c = class(8, 8);
     let size = bytes(c);
-    let b = CacheBudget {
-        low_bytes: 2 * size,
-        high_bytes: 3 * size,
-        ..budget(4 * size)
-    };
+    let b = CacheBudget::new(4 * size, [4 * size; 1], 2 * size, 3 * size);
     let cache = CELL
-        .try_init_in(&A, [c], &REG, Some(b), Default::default())
+        .try_init_in(
+            &A,
+            &REG,
+            CacheConfig {
+                classes: [c],
+                budget: Some(b),
+                policy: Default::default(),
+            },
+        )
         .expect("cache");
     cache.try_register_current_thread().expect("owner");
     assert_eq!(cache.prefill_current_thread(0, 4), Ok(3));
@@ -513,12 +597,17 @@ fn only_detached_handoffs_can_be_claimed_and_dropped_tickets_publish_once() {
     static REG: OwnerRegistry<Tracker, 1, 4, 1> = OwnerRegistry::new();
     let c = class(8, 8);
     let size = bytes(c);
-    let policy = CachePolicy {
-        managed: true,
-        ..Default::default()
-    };
+    let policy = CachePolicy::default().with_managed(true);
     let cache = CELL
-        .try_init_in(&A, [c], &REG, Some(budget(size * 4)), policy)
+        .try_init_in(
+            &A,
+            &REG,
+            CacheConfig {
+                classes: [c],
+                budget: Some(budget(size * 4)),
+                policy,
+            },
+        )
         .expect("cache");
     let first = cache.try_register_current_thread().expect("first");
     cache.prefill_current_thread(0, 3).expect("prefill");
@@ -580,12 +669,11 @@ fn forgotten_claim_keeps_a_slot_without_authorizing_a_second_owner() {
     let cache = CELL
         .try_init_in(
             &A,
-            [c],
             &REG,
-            None,
-            CachePolicy {
-                managed: true,
-                ..Default::default()
+            CacheConfig {
+                classes: [c],
+                budget: None,
+                policy: CachePolicy::default().with_managed(true),
             },
         )
         .expect("cache");
@@ -597,12 +685,13 @@ fn forgotten_claim_keeps_a_slot_without_authorizing_a_second_owner() {
         blocks: 1,
     };
     let work = cache.reap_retired(step).expect("scan").work.expect("claim");
-    std::mem::forget(work);
+    forget(work);
     assert_eq!(cache.reap_retired(step).expect("retry").busy, 1);
     assert_eq!(cache.try_register_current_thread(), Err(ContextError::Full));
     pair(cache, c.request());
     A.verify(0);
 }
+
 #[test]
 fn upstream_reentry_cannot_retire_or_mutate_a_live_table() {
     struct Reenter;
@@ -636,7 +725,15 @@ fn upstream_reentry_cannot_retire_or_mutate_a_live_table() {
     }
     let c = class(8, 8);
     let cache = CELL
-        .try_init_in(&Reenter, [c], &REG, None, Default::default())
+        .try_init_in(
+            &Reenter,
+            &REG,
+            CacheConfig {
+                classes: [c],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .expect("cache");
     cache.try_register_current_thread().expect("owner");
     #[cfg(feature = "managed-retire")]

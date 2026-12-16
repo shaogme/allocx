@@ -7,6 +7,7 @@ use core::{
 
 use crate::{
     fatal::{FatalLock, FatalOperation, FatalResult},
+    parking::{LockEvent as Event, Trace},
     raw_mutex_backend::{AtomicBackend, NativeBackend},
 };
 
@@ -38,9 +39,9 @@ use std::{
     time::Duration,
 };
 
-use crate::profile::{Event, Trace};
 #[cfg(feature = "diagnostic-events")]
-crate::profile::profiled!(ProfiledFifoRawMutex, FifoRawMutex);
+use crate::profile::{Counters, Delta, LockSnapshot};
+
 const ALGORITHM: FatalLock = FatalLock::Fifo;
 const LOCKED: usize = 1;
 const QUEUE_GATE: usize = 2;
@@ -308,6 +309,81 @@ impl FifoRawMutex {
 impl Default for FifoRawMutex {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(feature = "diagnostic-events")]
+/// Experimental per-instance counters, independent of benchmark
+/// instrumentation. The underlying lock's safety contract applies.
+pub struct ProfiledFifoRawMutex {
+    raw: FifoRawMutex,
+    stats: Counters,
+}
+
+#[cfg(feature = "diagnostic-events")]
+impl Default for ProfiledFifoRawMutex {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "diagnostic-events")]
+impl ProfiledFifoRawMutex {
+    /// Creates an unlocked instance with zero observations.
+    pub const fn new() -> Self {
+        Self {
+            raw: FifoRawMutex::new(),
+            stats: Counters::new(),
+        }
+    }
+
+    /// Reads independent event counters without acquiring or parking.
+    pub fn snapshot(&self) -> LockSnapshot {
+        self.stats.snapshot()
+    }
+
+    /// Raw unmetered access for observation. Uses the same lock.
+    pub fn unmetered(&self) -> &FifoRawMutex {
+        &self.raw
+    }
+
+    /// # Safety
+    /// No recursion, cancellation or forced termination. Pair with
+    /// one unlock by the acquiring thread; keep the lock alive.
+    pub unsafe fn lock(&self) {
+        let mut d = Delta::default();
+        // SAFETY: The caller supplies the original lock contract.
+        unsafe {
+            self.raw.state.lock_traced(&mut d);
+        }
+        d.tick(Event::Lock);
+        self.stats.merge(d);
+    }
+
+    /// # Safety
+    /// As for lock; only a successful acquisition requires unlock.
+    pub unsafe fn try_lock(&self) -> bool {
+        // SAFETY: The caller supplies the original lock contract.
+        let success = unsafe { self.raw.try_lock() };
+        let mut d = Delta::default();
+        d.tick(Event::Try);
+        if !success {
+            d.tick(Event::Failed);
+        }
+        self.stats.merge(d);
+        success
+    }
+
+    /// # Safety
+    /// The caller holds this lock and keeps it alive for the call.
+    pub unsafe fn unlock(&self) {
+        let mut d = Delta::default();
+        // SAFETY: The caller owns the acquisition. After release
+        // only this frame's local counters and the lock are read.
+        unsafe {
+            self.raw.state.unlock_traced(&mut d);
+        }
+        self.stats.merge(d);
     }
 }
 

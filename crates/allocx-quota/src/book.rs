@@ -1,3 +1,17 @@
+#[cfg(all(
+    feature = "shared-book",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+pub use private::Shared;
+
 use core::{cell::UnsafeCell, fmt, marker::PhantomData, mem::size_of};
 
 use allocx_core::{
@@ -33,6 +47,113 @@ pub struct Book<const N: usize, G = Local> {
     state: UnsafeCell<Ledger<N>>,
 }
 
+mod private {
+    #[cfg(all(
+        feature = "shared-book",
+        target_has_atomic = "ptr",
+        any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            all(target_os = "android", target_arch = "aarch64"),
+            all(target_os = "windows", target_arch = "x86_64")
+        )
+    ))]
+    pub use shared::Shared;
+
+    pub trait Access {
+        fn enter<R>(&self, run: impl FnOnce() -> R) -> R;
+    }
+
+    #[cfg(all(
+        feature = "shared-book",
+        target_has_atomic = "ptr",
+        any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            all(target_os = "android", target_arch = "aarch64"),
+            all(target_os = "windows", target_arch = "x86_64")
+        )
+    ))]
+    mod shared {
+        use core::sync::atomic::Ordering;
+
+        use super::Access;
+        use crate::Gate;
+
+        #[cfg(not(all(test, not(miri))))]
+        use core::{hint::spin_loop, sync::atomic::AtomicUsize};
+
+        #[cfg(all(test, not(miri)))]
+        use loom::{sync::atomic::AtomicUsize, thread};
+
+        /// Exclusive, non-fair synchronization of the book only.
+        #[repr(align(128))]
+        pub struct Shared {
+            word: AtomicUsize,
+        }
+
+        struct Guard<'a>(&'a AtomicUsize);
+
+        impl Gate for Shared {}
+
+        impl Access for Shared {
+            fn enter<R>(&self, run: impl FnOnce() -> R) -> R {
+                #[cfg(not(all(test, not(miri))))]
+                let mut pause = 1;
+                while self
+                    .word
+                    .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+                    .is_err()
+                {
+                    // Wait on reads instead of continuously invalidating the
+                    // word being published by the owner. Only a successful CAS
+                    // grants access, not an observation of zero.
+                    #[cfg(not(all(test, not(miri))))]
+                    while self.word.load(Ordering::Relaxed) != 0 {
+                        for _ in 0..pause {
+                            spin_loop();
+                        }
+                        pause = (pause * 2).min(64);
+                    }
+                    #[cfg(all(test, not(miri)))]
+                    thread::yield_now();
+                }
+                let _guard = Guard(&self.word);
+                run()
+            }
+        }
+
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.store(0, Ordering::Release);
+            }
+        }
+
+        impl Shared {
+            #[cfg(not(all(test, not(miri))))]
+            pub(crate) const fn new() -> Self {
+                Self {
+                    word: AtomicUsize::new(0),
+                }
+            }
+
+            #[cfg(all(test, not(miri)))]
+            pub(crate) fn new() -> Self {
+                Self {
+                    word: AtomicUsize::new(0),
+                }
+            }
+        }
+    }
+}
+
+/// Sealed storage modes keep arbitrary client code out of the critical section.
+pub trait Gate: private::Access {}
+
 /// A non-copyable registration. Dropping it with debt strands its slot and
 /// leaves all charges in the book. Only a clean slot can be reused.
 ///
@@ -57,15 +178,6 @@ pub struct Pending<'a, const N: usize, G: Gate> {
     reserved: BudgetCharge,
     started: bool,
     settled: bool,
-}
-
-/// Sealed storage modes keep arbitrary client code out of the critical section.
-pub trait Gate: private::Access {}
-
-mod private {
-    pub trait Access {
-        fn enter<R>(&self, run: impl FnOnce() -> R) -> R;
-    }
 }
 
 impl Gate for Local {}
@@ -141,16 +253,16 @@ impl<const N: usize, G: Gate> Book<N, G> {
     /// Only a stopped book can report a stable, complete drain.
     pub fn is_drained(&self) -> bool {
         let state = self.snapshot();
-        state.stopped
-            && !state.corrupt
-            && state.metadata.charged == state.bootstrap_bytes
+        state.stopped()
+            && !state.corrupt()
+            && state.metadata().charged == state.bootstrap_bytes()
             && [
-                state.overlap,
-                state.blocks,
-                state.transient,
-                state.retained,
-                state.committed,
-                state.reservation,
+                state.overlap(),
+                state.blocks(),
+                state.transient(),
+                state.retained(),
+                state.committed(),
+                state.reservation(),
             ]
             .iter()
             .all(|row| row.charged == 0)
@@ -286,105 +398,81 @@ impl<const N: usize, G: Gate> Drop for Pending<'_, N, G> {
         all(target_os = "windows", target_arch = "x86_64")
     )
 ))]
-mod shared {
-    use core::{cell::UnsafeCell, sync::atomic::Ordering};
+/// A shared ledger with the same precision as the single-thread version.
+/// Not for asynchronous cancellation, interrupts or signal handlers.
+pub type SharedBook<const N: usize> = Book<N, Shared>;
 
-    use super::{Book, BudgetError, BudgetLimits, Gate, Ledger, private};
+#[cfg(all(
+    feature = "shared-book",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+// SAFETY: Shared::enter obtains exclusive access before any references
+// are formed, publishing every mutation to the next acquirer.
+unsafe impl<const N: usize> Sync for Book<N, Shared> {}
 
+#[cfg(all(
+    feature = "shared-book",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+impl<const N: usize> Book<N, Shared> {
+    /// Construct a shared book using a fixed in-object gate.
     #[cfg(not(all(test, not(miri))))]
-    use core::{hint::spin_loop, sync::atomic::AtomicUsize};
-
-    #[cfg(all(test, not(miri)))]
-    use {
-        crate::ledger::Transition,
-        allocx_core::{BudgetCharge, BudgetHold, BudgetPort, Endpoint, Vm},
-        loom::{
-            model::Builder,
-            sync::{Arc, atomic::AtomicUsize},
-            thread,
-        },
-    };
-
-    /// Exclusive, non-fair synchronization of the book only.
-    #[repr(align(128))]
-    pub struct Shared {
-        word: AtomicUsize,
-    }
-
-    struct Guard<'a>(&'a AtomicUsize);
-
-    /// A shared ledger with the same precision as the single-thread version.
-    /// Not for asynchronous cancellation, interrupts or signal handlers.
-    pub type SharedBook<const N: usize> = Book<N, Shared>;
-
-    impl Gate for Shared {}
-
-    impl private::Access for Shared {
-        fn enter<R>(&self, run: impl FnOnce() -> R) -> R {
-            #[cfg(not(all(test, not(miri))))]
-            let mut pause = 1;
-            while self
-                .word
-                .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-                .is_err()
-            {
-                // Wait on reads instead of continuously invalidating the
-                // word being published by the owner. Only a successful CAS
-                // grants access, not an observation of zero.
-                #[cfg(not(all(test, not(miri))))]
-                while self.word.load(Ordering::Relaxed) != 0 {
-                    for _ in 0..pause {
-                        spin_loop();
-                    }
-                    pause = (pause * 2).min(64);
-                }
-                #[cfg(all(test, not(miri)))]
-                thread::yield_now();
-            }
-            let _guard = Guard(&self.word);
-            run()
-        }
-    }
-
-    impl Drop for Guard<'_> {
-        fn drop(&mut self) {
-            self.0.store(0, Ordering::Release);
-        }
-    }
-
-    // SAFETY: Shared::enter obtains exclusive access before any references
-    // are formed, publishing every mutation to the next acquirer.
-    unsafe impl<const N: usize> Sync for Book<N, Shared> {}
-
-    impl<const N: usize> Book<N, Shared> {
-        /// Construct a shared book using a fixed in-object gate.
-        #[cfg(not(all(test, not(miri))))]
-        pub const fn new(limits: BudgetLimits) -> Self {
-            Self {
-                gate: Shared {
-                    word: AtomicUsize::new(0),
-                },
-                state: UnsafeCell::new(Ledger::new(limits)),
-            }
-        }
-
-        #[cfg(all(test, not(miri)))]
-        pub fn new(limits: BudgetLimits) -> Self {
-            Self {
-                gate: Shared {
-                    word: AtomicUsize::new(0),
-                },
-                state: UnsafeCell::new(Ledger::new(limits)),
-            }
-        }
-
-        /// Charge the exact shared-book size at bootstrap.
-        pub fn try_new_accounted(limits: BudgetLimits) -> Result<Self, BudgetError> {
-            Self::new(limits).accounted()
+    pub const fn new(limits: BudgetLimits) -> Self {
+        Self {
+            gate: Shared::new(),
+            state: UnsafeCell::new(Ledger::new(limits)),
         }
     }
 
     #[cfg(all(test, not(miri)))]
+    pub fn new(limits: BudgetLimits) -> Self {
+        Self {
+            gate: Shared::new(),
+            state: UnsafeCell::new(Ledger::new(limits)),
+        }
+    }
+
+    /// Charge the exact shared-book size at bootstrap.
+    pub fn try_new_accounted(limits: BudgetLimits) -> Result<Self, BudgetError> {
+        Self::new(limits).accounted()
+    }
+}
+
+#[cfg(all(
+    test,
+    not(miri),
+    feature = "shared-book",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
+mod models {
+    use super::{BudgetCharge, BudgetHold, BudgetLimits, BudgetPort, SharedBook, Transition};
+    use allocx_core::{Endpoint, Vm};
+    use loom::{model::Builder, sync::Arc, thread};
+
     #[test]
     fn shared_admission_and_snapshot_are_whole_vectors() {
         let mut model = Builder::new();
@@ -408,15 +496,14 @@ mod shared {
             let p = book.bind::<Endpoint>().expect("main");
             let amount = BudgetCharge::overlap(8, 1);
             let observed = book.snapshot();
-            assert_eq!(observed.overlap.pending, 8 * observed.blocks.pending);
-            assert_eq!(observed.overlap.held, 8 * observed.blocks.held);
+            assert_eq!(observed.overlap().pending, 8 * observed.blocks().pending);
+            assert_eq!(observed.overlap().held, 8 * observed.blocks().held);
             let second = p.try_hold(amount).map(|hold| hold.commit(amount)).is_ok();
             assert_ne!(first.join().expect("join"), second);
-            assert_eq!(book.snapshot().overlap.held, 8);
+            assert_eq!(book.snapshot().overlap().held, 8);
         });
     }
 
-    #[cfg(all(test, not(miri)))]
     #[test]
     fn migrated_request_releases_on_the_destination_only_after_handoff() {
         let mut model = Builder::new();
@@ -434,17 +521,17 @@ mod shared {
             // Model transfer of the sole request, not a second registration.
             // The scoped-thread integration test also moves a live pointer.
             let worker = thread::spawn(move || {
-                assert_eq!(receiver.snapshot().overlap.held, 5);
+                assert_eq!(receiver.snapshot().overlap().held, 5);
                 thread::yield_now();
                 receiver.access(|state| state.transfer(id, Transition::Release(block)));
             });
             let attempt = peer.try_hold(block);
             let observed = book.snapshot();
-            assert!(observed.overlap.charged <= 5);
-            assert_eq!(observed.overlap.charged, observed.blocks.charged * 5);
+            assert!(observed.overlap().charged <= 5);
+            assert_eq!(observed.overlap().charged, observed.blocks().charged * 5);
             if attempt.is_ok() {
-                assert_eq!(observed.overlap.held, 0);
-                assert_eq!(observed.overlap.pending, 5);
+                assert_eq!(observed.overlap().held, 0);
+                assert_eq!(observed.overlap().pending, 5);
             }
             worker.join().expect("join");
             drop(attempt);
@@ -453,7 +540,6 @@ mod shared {
         });
     }
 
-    #[cfg(all(test, not(miri)))]
     #[test]
     fn shared_unknown_pages_are_not_available_again() {
         let mut model = Builder::new();
@@ -470,28 +556,14 @@ mod shared {
             let peer = thread::spawn(move || {
                 let port = other.bind::<Vm>().expect("peer");
                 assert!(port.try_hold(page).is_err());
-                assert_eq!(other.snapshot().committed.charged, 1);
+                assert_eq!(other.snapshot().committed().charged, 1);
             });
             drop(hold);
             peer.join().expect("join");
-            assert_eq!(book.snapshot().committed.uncertain, 1);
+            assert_eq!(book.snapshot().committed().uncertain, 1);
             // SAFETY: Mock owner confirms discard after both observations.
             unsafe { port.resolve(page, false) };
-            assert_eq!(book.snapshot().committed.charged, 0);
+            assert_eq!(book.snapshot().committed().charged, 0);
         });
     }
 }
-
-#[cfg(all(
-    feature = "shared-book",
-    target_has_atomic = "ptr",
-    any(
-        all(
-            target_os = "linux",
-            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-        ),
-        all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )
-))]
-pub use shared::{Shared, SharedBook};

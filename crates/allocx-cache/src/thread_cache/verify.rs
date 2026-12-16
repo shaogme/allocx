@@ -1,5 +1,3 @@
-#[cfg(any(not(miri), feature = "managed-retire"))]
-use core::alloc::Layout;
 use core::ptr::NonNull;
 use std::alloc::{alloc, dealloc};
 
@@ -7,8 +5,12 @@ use allocx_core::{AllocError, AllocRequest, Allocate, Release};
 
 #[cfg(any(not(miri), feature = "managed-retire"))]
 use super::{CacheBudget, CachePolicy, ThreadCacheClass};
+#[cfg(any(not(miri), feature = "managed-retire"))]
+use core::alloc::Layout;
+
 #[cfg(feature = "managed-retire")]
-use super::{OwnerRegistry, ReapBudget, ThreadCacheStorage};
+use super::{CacheConfig, OwnerRegistry, ReapBudget, ThreadCacheStorage};
+
 #[cfg(not(miri))]
 use super::{
     WorkBudget,
@@ -24,6 +26,7 @@ unsafe impl Allocate for System {
         NonNull::new(unsafe { alloc(*r.layout()) }).ok_or_else(AllocError::exhausted)
     }
 }
+
 // SAFETY: The caller must supply the same live block and original layout.
 unsafe impl Release for System {
     unsafe fn release(&self, p: NonNull<u8>, r: AllocRequest) {
@@ -44,19 +47,20 @@ fn handoff_drains_exactly_once() {
     static OWNERS: OwnerRegistry<System, 1, 3, 1> = OwnerRegistry::new();
     let c = class(73, 128);
     let bytes = c.storage_request().layout().size();
-    let budget = CacheBudget {
-        block_bytes: bytes * 4,
-        class_bytes: [bytes * 4],
-        low_bytes: 0,
-        high_bytes: bytes * 4,
-    };
-    let policy = CachePolicy {
-        managed: true,
-        credit_batch: 3,
-        ..Default::default()
-    };
+    let budget = CacheBudget::new(bytes * 4, [bytes * 4], 0, bytes * 4);
+    let policy = CachePolicy::default()
+        .with_managed(true)
+        .with_credit_batch(3);
     let cache = STORAGE
-        .try_init_in(&System, [c], &OWNERS, Some(budget), policy)
+        .try_init_in(
+            &System,
+            &OWNERS,
+            CacheConfig {
+                classes: [c],
+                budget: Some(budget),
+                policy,
+            },
+        )
         .expect("init");
     let tag = cache.try_register_current_thread().expect("worker").tag;
     let request = c.request();
@@ -111,22 +115,11 @@ fn small_tables_exhaustive_three_step_two_class_traces() {
         // All three-step traces of fill/allocate-release for both classes on N
         // contexts. Verify at each quiescent point, then flush all owners.
         for limit in [0, x - 1, x, x + y + 1, 4 * y] {
-            let mut budget = CacheBudget {
-                block_bytes: limit,
-                class_bytes: [x + 1, 2 * y],
-                low_bytes: 0,
-                high_bytes: limit,
-            };
-            if limit > 0 {
-                budget.low_bytes = limit / 3;
-            }
-            let policy = CachePolicy {
-                credit_batch: 2,
-                refill: 1,
-                flush_batch: 1,
-                #[cfg(feature = "managed-retire")]
-                managed: false,
-            };
+            let budget = CacheBudget::new(limit, [x + 1, 2 * y], limit / 3, limit);
+            let policy = CachePolicy::default()
+                .with_credit_batch(2)
+                .with_refill(1)
+                .with_flush_batch(1);
             for mut trace in 0..(4 * N).pow(3) {
                 let r = Retention::<System, 2, S>::new(&System, classes, Some(budget), policy);
                 let tables = [const { Local::<2, S>::new() }; N];
@@ -156,7 +149,11 @@ fn small_tables_exhaustive_three_step_two_class_traces() {
                         snap.retained_bytes,
                         snap.cached_blocks[0] * x + snap.cached_blocks[1] * y
                     );
-                    for (k, max) in snap.class_charged.into_iter().zip(budget.class_bytes) {
+                    for (k, max) in snap
+                        .class_charged
+                        .into_iter()
+                        .zip(budget.class_bytes().iter().copied())
+                    {
                         assert!(k <= max);
                     }
                     assert!(!snap.faulted);

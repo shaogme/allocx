@@ -11,19 +11,14 @@ use std::{
 
 use allocx_bench::HostSystem;
 use allocx_cache::{
-    CacheBudget, CachePolicy, CacheSnapshot, OwnerRegistry, ThreadCache, ThreadCacheClass,
-    ThreadCacheStorage,
+    CacheBudget, CacheConfig, CachePolicy, CacheSnapshot, OwnerRegistry, ThreadCache,
+    ThreadCacheClass, ThreadCacheStorage,
 };
 use allocx_core::{AllocError, AllocRequest, Allocate, Release};
 
 pub(super) const OWNERS: usize = 16;
 pub(super) const SLOTS: usize = 16;
-pub(super) const LIMIT: CacheBudget<2> = CacheBudget {
-    block_bytes: 98_304,
-    class_bytes: [24_576, 73_728],
-    low_bytes: 49_152,
-    high_bytes: 86_016,
-};
+pub(super) const LIMIT: CacheBudget<2> = CacheBudget::new(98_304, [24_576, 73_728], 49_152, 86_016);
 
 pub(super) struct Contract;
 
@@ -61,13 +56,13 @@ impl Policy {
     }
 
     fn build(self) -> CachePolicy {
-        CachePolicy {
-            credit_batch: if self == Self::Single { 1 } else { 8 },
-            refill: if self == Self::Refill { 7 } else { 0 },
-            flush_batch: 2,
-            #[cfg(feature = "managed-retire")]
-            managed: true,
-        }
+        let policy = CachePolicy::default()
+            .with_credit_batch(if self == Self::Single { 1 } else { 8 })
+            .with_refill(if self == Self::Refill { 7 } else { 0 })
+            .with_flush_batch(2);
+        #[cfg(feature = "managed-retire")]
+        let policy = policy.with_managed(true);
+        policy
     }
 }
 
@@ -151,10 +146,12 @@ impl<const AUDIT: bool, const N: usize> Instance<AUDIT, N> {
             .storage
             .try_init_in(
                 &self.host,
-                classes(),
                 &self.registry,
-                Some(LIMIT),
-                policy.build(),
+                CacheConfig {
+                    classes: classes(),
+                    budget: Some(LIMIT),
+                    policy: policy.build(),
+                },
             )
             .map_err(Error::other)?;
         // Publish the key once, not as a racing side-effect of first registration.
@@ -187,11 +184,11 @@ impl<const AUDIT: bool, const N: usize> Instance<AUDIT, N> {
         let charged = state.retained_bytes + state.credit_bytes;
         Contract::require(
             state.charged_bytes == Some(charged)
-                && charged <= LIMIT.block_bytes
+                && charged <= LIMIT.block_bytes()
                 && state.class_charged.iter().sum::<usize>() == charged
                 && (0..2).all(|i| {
                     let used = state.class_charged[i];
-                    used <= LIMIT.class_bytes[i]
+                    used <= LIMIT.class_bytes()[i]
                         && used.is_multiple_of(bytes[i])
                         && state.cached_blocks[i] * bytes[i] <= used
                 })

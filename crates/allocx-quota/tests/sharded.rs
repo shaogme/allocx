@@ -369,6 +369,8 @@ fn detail_sharded_snapshot_reuses_the_same_read() {
         InspectOutput,
         diagnostics::{DiagnosticRequest, Reading},
     };
+    use allocx_quota::diag::SNAPSHOT;
+
     let q = ShardedQuota::<_, 2>::try_new(model(), QuotaLimits::new(16, 2), Watermarks::GLOBAL)
         .expect("quota");
     let req = request(8, 1);
@@ -390,7 +392,7 @@ fn detail_sharded_snapshot_reuses_the_same_read() {
         Some(8)
     );
     let row = out.diagnostics()[0].expect("status");
-    assert_eq!(row.def, &allocx_quota::diag::SNAPSHOT);
+    assert_eq!(row.def, &SNAPSHOT);
     assert_eq!(row.value, Reading::Exact(1));
     // SAFETY: Same live address and exact request.
     unsafe { q.release(p, req) };

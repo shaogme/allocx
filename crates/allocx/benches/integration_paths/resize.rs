@@ -148,30 +148,30 @@ struct Cut {
 impl Cut {
     fn read(stage: &'static str, book: &Book<3>, q: QuotaStats) -> Self {
         let b = book.snapshot();
-        assert!(!b.corrupt && !b.counters_saturated);
+        assert!(!b.corrupt() && !b.counters_saturated());
         for axis in [
-            b.blocks,
-            b.overlap,
-            b.transient,
-            b.retained,
-            b.committed,
-            b.reservation,
-            b.metadata,
+            b.blocks(),
+            b.overlap(),
+            b.transient(),
+            b.retained(),
+            b.committed(),
+            b.reservation(),
+            b.metadata(),
         ] {
             assert_eq!((axis.pending, axis.uncertain), (0, 0));
             assert_eq!(axis.charged, axis.held);
         }
-        assert_eq!(b.transient.charged, 0);
-        assert_eq!(b.overlap.held, q.live_requested_bytes());
-        assert_eq!(b.blocks.held, q.live_blocks());
+        assert_eq!(b.transient().charged, 0);
+        assert_eq!(b.overlap().held, q.live_requested_bytes());
+        assert_eq!(b.blocks().held, q.live_blocks());
         Self {
             stage,
             requested: q.live_requested_bytes(),
-            held: b.overlap.held,
-            retained: b.retained.held,
-            committed: b.committed.held,
-            reserved: b.reservation.held,
-            metadata: b.metadata.held,
+            held: b.overlap().held,
+            retained: b.retained().held,
+            committed: b.committed().held,
+            reserved: b.reservation().held,
+            metadata: b.metadata().held,
         }
     }
 }
@@ -216,11 +216,11 @@ impl Evidence {
         }
         let b = self.peaks;
         for (key, value) in [
-            ("overlap_held", b.overlap.peak_held),
-            ("overlap_charged", b.overlap.peak_charged),
-            ("transient_charged", b.transient.peak_charged),
-            ("retained_charged", b.retained.peak_charged),
-            ("committed_charged", b.committed.peak_charged),
+            ("overlap_held", b.overlap().peak_held),
+            ("overlap_charged", b.overlap().peak_charged),
+            ("transient_charged", b.transient().peak_charged),
+            ("retained_charged", b.retained().peak_charged),
+            ("committed_charged", b.committed().peak_charged),
         ] {
             emit("peak", key, value)?;
         }
@@ -252,10 +252,10 @@ fn check_peaks(trace: &Trace, path: Path, b: BudgetSnapshot) {
     let old = trace.old();
     let chunk = trace.chunk;
     for (axis, cut) in [
-        (b.transient, Path::Transient),
-        (b.overlap, Path::Overlap),
-        (b.retained, Path::Retained),
-        (b.committed, Path::Committed),
+        (b.transient(), Path::Transient),
+        (b.overlap(), Path::Overlap),
+        (b.retained(), Path::Retained),
+        (b.committed(), Path::Committed),
     ] {
         assert_eq!(axis.rejected, usize::from(cut == path));
         if cut == path {
@@ -264,34 +264,34 @@ fn check_peaks(trace: &Trace, path: Path, b: BudgetSnapshot) {
     }
     // Each rejected admission cancels all outer pending holds. The peaks
     // distinguish them from a refusal that never reached that cut.
-    assert_eq!(b.transient.peak_held, 0);
-    assert_eq!(b.blocks.rejected, 0);
+    assert_eq!(b.transient().peak_held, 0);
+    assert_eq!(b.blocks().rejected, 0);
     let admitted = path == Path::Grow;
     let endpoint = matches!(path, Path::Grow | Path::Retained | Path::Committed);
     assert_eq!(
-        b.transient.peak_charged,
+        b.transient().peak_charged,
         if path == Path::Transient { 0 } else { chunk }
     );
     assert_eq!(
-        b.overlap.peak_charged,
+        b.overlap().peak_charged,
         if endpoint { old + chunk } else { old }
     );
     assert_eq!(
-        b.overlap.peak_held,
+        b.overlap().peak_held,
         if admitted { old + chunk } else { old }
     );
-    assert_eq!(b.blocks.peak_held, if admitted { 2 } else { 1 });
+    assert_eq!(b.blocks().peak_held, if admitted { 2 } else { 1 });
     let leased = if admitted { 2 * chunk } else { chunk };
     assert_eq!(
-        b.retained.peak_charged,
+        b.retained().peak_charged,
         if path == Path::Committed {
             2 * chunk
         } else {
             leased
         }
     );
-    assert_eq!(b.retained.peak_held, leased);
-    assert_eq!(b.committed.peak_charged, leased);
+    assert_eq!(b.retained().peak_held, leased);
+    assert_eq!(b.committed().peak_charged, leased);
 }
 
 fn trial(trace: &Trace, path: Path, timed: bool) -> Evidence {

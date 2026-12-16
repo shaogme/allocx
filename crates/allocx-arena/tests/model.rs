@@ -319,7 +319,7 @@ impl Model {
         );
         #[cfg(all(feature = "inspect-ext", feature = "diagnostic-events"))]
         {
-            use allocx_arena::diag::*;
+            use allocx_arena::diag::{BLOCKED, CAPACITY, DEAD, PADDING, REQUESTED, USED};
             use allocx_core::diagnostics::{DiagnosticRequest, Reading::Exact};
             let mut nodes = [None];
             let mut rows = [None; 6];

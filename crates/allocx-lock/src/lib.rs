@@ -37,17 +37,19 @@
 extern crate std;
 
 mod fatal;
+mod fifo_raw_mutex;
+mod parking;
+#[cfg(feature = "diagnostic-events")]
 mod profile;
+mod raw_mutex;
+mod raw_mutex_backend;
+
 #[cfg(feature = "diagnostic-events")]
 pub use fifo_raw_mutex::ProfiledFifoRawMutex;
 #[cfg(feature = "diagnostic-events")]
 pub use profile::{LockCount, LockSnapshot};
 #[cfg(feature = "diagnostic-events")]
 pub use raw_mutex::ProfiledRawMutex;
-mod fifo_raw_mutex;
-mod parking;
-mod raw_mutex;
-mod raw_mutex_backend;
 
 pub use fatal::{
     AlreadyInstalled, FatalInfo, FatalLock, FatalOperation, FatalPlatform, FatalPolicy,
@@ -81,4 +83,53 @@ pub use raw_mutex_backend::BenchmarkCounters;
 /// ```
 pub fn try_install_fatal_policy(policy: &'static FatalPolicy) -> Result<(), AlreadyInstalled> {
     policy.try_install()
+}
+
+#[cfg(all(test, feature = "diagnostic-events"))]
+#[test]
+fn profile_wrappers_share_the_raw_lock_without_metering_quiet_access() {
+    use self::LockCount::Exact;
+    use std::thread::scope;
+
+    let lifo = ProfiledRawMutex::new();
+    let fifo = ProfiledFifoRawMutex::default();
+    // SAFETY: The scope keeps both locks alive. The owner neither re-enters
+    // nor cancels while held. Each acquisition has exactly one paired release.
+    unsafe {
+        lifo.unmetered().lock();
+        fifo.unmetered().lock();
+    }
+    scope(|s| {
+        s.spawn(|| {
+            // SAFETY: A different thread owns the locks throughout this scope;
+            // these attempts cannot succeed or enqueue.
+            unsafe {
+                assert!(!lifo.try_lock());
+                assert!(!fifo.try_lock());
+            }
+        });
+    });
+    // SAFETY: This is the original owner. Release before starting the
+    // independent metered acquisitions, without nesting or cancellation.
+    unsafe {
+        fifo.unmetered().unlock();
+        lifo.unmetered().unlock();
+        lifo.lock();
+        lifo.unlock();
+        fifo.lock();
+        fifo.unlock();
+        assert!(lifo.try_lock());
+        lifo.unlock();
+        assert!(fifo.try_lock());
+        fifo.unlock();
+    }
+    for counts in [lifo.snapshot(), fifo.snapshot()] {
+        assert_eq!(counts.lock_calls, Exact(1));
+        assert_eq!(counts.contended_calls, Exact(0));
+        assert_eq!(counts.try_calls, Exact(2));
+        assert_eq!(counts.try_failed, Exact(1));
+        assert_eq!(counts.enqueue_events, Exact(0));
+        assert_eq!(counts.park_calls, Exact(0));
+        assert_eq!(counts.wake_calls, Exact(0));
+    }
 }

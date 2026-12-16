@@ -1,3 +1,6 @@
+#[cfg(test)]
+extern crate std;
+
 use core::{
     array,
     error::Error,
@@ -194,14 +197,11 @@ fn pool_end(offset: usize, count: usize) -> Result<usize, PoolError> {
 }
 
 #[cfg(test)]
-mod tests {
-    extern crate std;
-
-    use core::{cell::Cell, mem::MaybeUninit, ptr::NonNull};
-
-    use allocx_core::{AllocError, AllocRequest, Allocate, Release};
-
-    use super::{FixedHome, FixedPools, PoolError, ProbePolicy, pool_end};
+#[test]
+fn checked_geometry_and_reverse_rollback_of_every_partial_prefix() {
+    use allocx_core::{AllocRequest, Allocate};
+    use core::{cell::Cell, ptr::NonNull};
+    use std::vec;
 
     struct FailedShard<'a> {
         dropped: &'a Cell<usize>,
@@ -226,41 +226,38 @@ mod tests {
         unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {}
     }
 
-    #[test]
-    fn checked_geometry_and_reverse_rollback_of_every_partial_prefix() {
-        assert_eq!(pool_end(0, usize::MAX), Err(PoolError::Overflow));
-        assert_eq!(pool_end(usize::MAX, 1), Err(PoolError::Overflow));
-        let mut backing = std::vec![MaybeUninit::uninit(); 4 * 65536];
-        for (fail, expected) in [0, 1, 21].into_iter().enumerate() {
-            let dropped = Cell::new(0);
-            let mut index = 0;
-            // SAFETY: These closed test endpoints can never expose any allocation.
-            let result = unsafe {
-                FixedPools::<3>::build(
-                    &mut backing,
-                    FixedHome::default(),
-                    ProbePolicy::OnlyHome,
-                    |_| {
-                        if index == fail {
-                            return Err(AllocError::exhausted());
-                        }
-                        let shard = FailedShard {
-                            dropped: &dropped,
-                            index,
-                        };
-                        index += 1;
-                        Ok(shard)
-                    },
-                )
-            };
-            assert_eq!(
-                result.err(),
-                Some(PoolError::Engine {
-                    index: fail,
-                    cause: AllocError::exhausted(),
-                })
-            );
-            assert_eq!(dropped.get(), expected);
-        }
+    assert_eq!(pool_end(0, usize::MAX), Err(PoolError::Overflow));
+    assert_eq!(pool_end(usize::MAX, 1), Err(PoolError::Overflow));
+    let mut backing = vec![MaybeUninit::uninit(); 4 * 65536];
+    for (fail, expected) in [0, 1, 21].into_iter().enumerate() {
+        let dropped = Cell::new(0);
+        let mut index = 0;
+        // SAFETY: These closed test endpoints can never expose any allocation.
+        let result = unsafe {
+            FixedPools::<3>::build(
+                &mut backing,
+                FixedHome::default(),
+                ProbePolicy::OnlyHome,
+                |_| {
+                    if index == fail {
+                        return Err(AllocError::exhausted());
+                    }
+                    let shard = FailedShard {
+                        dropped: &dropped,
+                        index,
+                    };
+                    index += 1;
+                    Ok(shard)
+                },
+            )
+        };
+        assert_eq!(
+            result.err(),
+            Some(PoolError::Engine {
+                index: fail,
+                cause: AllocError::exhausted(),
+            })
+        );
+        assert_eq!(dropped.get(), expected);
     }
 }

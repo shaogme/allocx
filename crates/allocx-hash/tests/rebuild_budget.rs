@@ -66,8 +66,8 @@ impl Audit<'_> {
             *entry = Some(Event {
                 allocate,
                 request: request.layout().size(),
-                transient: snapshot.transient.charged,
-                metadata: snapshot.metadata.charged,
+                transient: snapshot.transient().charged,
+                metadata: snapshot.metadata().charged,
             });
             self.events.set(events);
         }
@@ -103,10 +103,10 @@ fn model() -> ModelAllocator {
 
 fn stable<const N: usize>(book: &Book<N>, metadata: usize) {
     let snapshot = book.snapshot();
-    assert!(!snapshot.corrupt);
-    assert_eq!(snapshot.transient.charged, 0);
-    assert_eq!(snapshot.metadata.held, metadata);
-    assert_eq!(snapshot.metadata.charged, metadata);
+    assert!(!snapshot.corrupt());
+    assert_eq!(snapshot.transient().charged, 0);
+    assert_eq!(snapshot.metadata().held, metadata);
+    assert_eq!(snapshot.metadata().charged, metadata);
 }
 
 #[test]
@@ -163,12 +163,12 @@ fn control_bytes_exclude_tail_padding_but_transient_includes_it() {
     map.try_insert(AlignedZst, AlignedZst)
         .expect("first allocation");
     stable(&book, 16);
-    assert_eq!(book.snapshot().transient.peak_charged, 0);
+    assert_eq!(book.snapshot().transient().peak_charged, 0);
     map.try_reserve(20)
         .expect("two 128-byte blocks and 2 bytes of scratch");
     assert_eq!(model.inspect_stats().peak_live_bytes(), Some(258));
-    assert_eq!(book.snapshot().transient.peak_charged, 130);
-    assert_eq!(book.snapshot().metadata.peak_charged, 50);
+    assert_eq!(book.snapshot().transient().peak_charged, 130);
+    assert_eq!(book.snapshot().metadata().peak_charged, 50);
     stable(&book, 32);
     map.clear();
     stable(&book, 32);
@@ -217,7 +217,7 @@ fn deleted_group_cleanup_needs_staging_even_without_capacity_growth() {
             assert_eq!(*result.expect("exact limit"), 3);
             assert_eq!(gate.requests_seen(), 3);
             assert_eq!(map.capacity(), 56);
-            assert_eq!(book.snapshot().metadata.peak_charged, 64 * 2 + 80);
+            assert_eq!(book.snapshot().metadata().peak_charged, 64 * 2 + 80);
         }
         assert_eq!(map.get(&64), Some(&777));
         stable(&book, 64);
@@ -247,12 +247,12 @@ fn faults<B: Backend<u64>>() {
                 parts.allocator.1,
             );
             recovered.try_insert(5).expect("reuse handles");
-            assert!(book.snapshot().metadata.held > 0);
+            assert!(book.snapshot().metadata().held > 0);
             drop(recovered);
         } else {
             let mut set = constructed.ok().expect("initial allocation");
             set.try_insert(5).expect("first key");
-            let old = book.snapshot().metadata.held;
+            let old = book.snapshot().metadata().held;
             let ptr = ptr::from_ref(set.get(&5).expect("key"));
             assert_eq!(
                 set.try_shrink_to_fit(),
@@ -263,7 +263,7 @@ fn faults<B: Backend<u64>>() {
             stable(&book, old);
             assert_eq!(model.inspect_stats().live_blocks(), Some(1));
             set.try_shrink_to_fit().expect("retry");
-            assert!(book.snapshot().metadata.held < old);
+            assert!(book.snapshot().metadata().held < old);
             drop(set);
         }
         stable(&book, 0);
@@ -299,7 +299,7 @@ fn recover_prefix<B: Backend<u64>>() {
     assert_eq!(parts.failed, (n << 32, n));
     assert_eq!(parts.remaining.next(), Some(((n + 1) << 32, n + 1)));
     assert_eq!(gate.requests_seen(), 1);
-    let control = book.snapshot().metadata.held;
+    let control = book.snapshot().metadata().held;
     stable(&book, control);
     assert!(control > 0);
     let copy = map
@@ -376,8 +376,8 @@ fn detailed_refusal_identifies_the_failing_owner_axis_not_a_global_last_error() 
         })
     );
     assert_eq!(why.reserve_error(), DENIED);
-    assert_eq!(book.snapshot().transient.pending, 155);
-    assert_eq!(book.snapshot().metadata.charged, 32);
+    assert_eq!(book.snapshot().transient().pending, 155);
+    assert_eq!(book.snapshot().metadata().charged, 32);
     drop(occupied);
     let occupied = peer
         .try_hold(BudgetCharge::metadata(1))
@@ -391,8 +391,8 @@ fn detailed_refusal_identifies_the_failing_owner_axis_not_a_global_last_error() 
             available: 17,
         }))
     );
-    assert_eq!(book.snapshot().transient.charged, 0);
-    assert_eq!(book.snapshot().metadata.charged, 33);
+    assert_eq!(book.snapshot().transient().charged, 0);
+    assert_eq!(book.snapshot().metadata().charged, 33);
     assert_eq!(gate.requests_seen(), 1);
     drop(occupied);
     assert_eq!(
@@ -480,8 +480,8 @@ fn swiss_scratch_width_and_pre_admission_are_exact_at_the_65536_slot_boundary() 
                 );
             }
         }
-        assert_eq!(snapshot.transient.attempted, S);
-        assert_eq!(snapshot.metadata.attempted, M);
+        assert_eq!(snapshot.transient().attempted, S);
+        assert_eq!(snapshot.metadata().attempted, M);
         if transient < S || metadata < M || overlap < O || blocks < 3 {
             let error = result.expect_err("insufficient bytes or blocks");
             assert_eq!(error.error(), DENIED);
@@ -491,31 +491,31 @@ fn swiss_scratch_width_and_pre_admission_are_exact_at_the_65536_slot_boundary() 
             if transient < S || metadata < M {
                 assert_eq!(gate.requests_seen(), 1);
                 assert_eq!(model.inspect_stats().peak_live_bytes(), Some(1_114_112));
-                assert_eq!(snapshot.transient.peak_charged, 0);
-                assert_eq!(snapshot.metadata.peak_charged, 65_536);
+                assert_eq!(snapshot.transient().peak_charged, 0);
+                assert_eq!(snapshot.metadata().peak_charged, 65_536);
             } else {
                 assert_eq!(gate.requests_seen(), 2);
                 assert_eq!(model.inspect_stats().peak_live_bytes(), Some(3_342_336));
-                assert_eq!(snapshot.overlap.attempted, O);
-                assert_eq!(snapshot.overlap.peak_held, 3_342_336);
-                assert_eq!(snapshot.blocks.peak_held, 2);
-                assert_eq!(snapshot.transient.peak_charged, S);
-                assert_eq!(snapshot.metadata.peak_charged, M);
+                assert_eq!(snapshot.overlap().attempted, O);
+                assert_eq!(snapshot.overlap().peak_held, 3_342_336);
+                assert_eq!(snapshot.blocks().peak_held, 2);
+                assert_eq!(snapshot.transient().peak_charged, S);
+                assert_eq!(snapshot.metadata().peak_charged, M);
             }
-            assert_eq!(snapshot.overlap.charged, 1_114_112);
-            assert_eq!(snapshot.blocks.charged, 1);
+            assert_eq!(snapshot.overlap().charged, 1_114_112);
+            assert_eq!(snapshot.blocks().charged, 1);
             stable(&book, 65_536);
         } else {
             assert_eq!(result.expect("at limit"), InsertOutcome::Inserted);
             assert_eq!(map.len(), 57_345);
             assert_eq!(gate.requests_seen(), 3);
             assert_eq!(model.inspect_stats().peak_live_bytes(), Some(O));
-            assert_eq!(snapshot.overlap.peak_held, O);
-            assert_eq!(snapshot.overlap.held, 2_228_224);
-            assert_eq!(snapshot.blocks.peak_held, 3);
-            assert_eq!(snapshot.blocks.held, 1);
-            assert_eq!(snapshot.transient.peak_charged, S);
-            assert_eq!(snapshot.metadata.peak_charged, M);
+            assert_eq!(snapshot.overlap().peak_held, O);
+            assert_eq!(snapshot.overlap().held, 2_228_224);
+            assert_eq!(snapshot.blocks().peak_held, 3);
+            assert_eq!(snapshot.blocks().held, 1);
+            assert_eq!(snapshot.transient().peak_charged, S);
+            assert_eq!(snapshot.metadata().peak_charged, M);
             stable(&book, 131_072);
         }
         for i in 0..map.len() as u64 {
@@ -523,8 +523,8 @@ fn swiss_scratch_width_and_pre_admission_are_exact_at_the_65536_slot_boundary() 
         }
         drop(map);
         stable(&book, 0);
-        assert_eq!(book.snapshot().overlap.charged, 0);
-        assert_eq!(book.snapshot().blocks.charged, 0);
+        assert_eq!(book.snapshot().overlap().charged, 0);
+        assert_eq!(book.snapshot().blocks().charged, 0);
     }
 }
 
@@ -564,8 +564,8 @@ fn chained_precharges_new_geometry_not_old_length_or_incoming_edges() {
             stable(&book, 45_935);
             let result = map.try_reserve_detailed(target - map.len());
             let snapshot = book.snapshot();
-            assert_eq!(snapshot.metadata.attempted, m);
-            assert_eq!(snapshot.transient.attempted, s);
+            assert_eq!(snapshot.metadata().attempted, m);
+            assert_eq!(snapshot.transient().attempted, s);
             if allowance < s {
                 assert_eq!(
                     result,
@@ -582,10 +582,10 @@ fn chained_precharges_new_geometry_not_old_length_or_incoming_edges() {
                 result.expect("exact allowance");
                 assert_eq!(gate.requests_seen(), 3);
                 assert_eq!(model.inspect_stats().peak_live_bytes(), Some(568_160 + s));
-                assert_eq!(snapshot.overlap.peak_held, 568_160 + s);
-                assert_eq!(snapshot.overlap.charged, main);
-                assert_eq!(snapshot.transient.peak_charged, s);
-                assert_eq!(snapshot.metadata.peak_charged, m);
+                assert_eq!(snapshot.overlap().peak_held, 568_160 + s);
+                assert_eq!(snapshot.overlap().charged, main);
+                assert_eq!(snapshot.transient().peak_charged, s);
+                assert_eq!(snapshot.metadata().peak_charged, m);
                 stable(&book, control);
             }
             for key in 0..31_700 {
@@ -664,7 +664,7 @@ fn first_control_charge_is_required_for_construction_insertion_and_clone() {
     );
     assert_eq!(original.get(&7), Some(&9));
     assert_eq!(gate.requests_seen(), 0);
-    assert_eq!(book.snapshot().metadata.rejected, 3);
+    assert_eq!(book.snapshot().metadata().rejected, 3);
     stable(&book, 0);
 }
 

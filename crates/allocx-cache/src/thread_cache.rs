@@ -2,25 +2,22 @@
 
 mod budget;
 mod class;
-mod control;
 mod counters;
-mod events;
-#[cfg(feature = "inspect-ext")]
-pub use events::{ClassEvents, diag};
-pub use events::{ClassInstrumentation, NoClassEvents};
-#[cfg(all(test, not(miri)))]
-mod loom_tests;
 mod registry;
 mod retention;
 #[cfg(test)]
 mod verify;
 
+#[cfg(feature = "inspect-ext")]
+pub use self::counters::{ClassEvents, diag};
+
 #[cfg(feature = "managed-retire")]
 pub use self::registry::{ReapBudget, ReapScan, RetiredWork};
+
 pub use self::{
     budget::{CacheBudget, CacheMetadata, CachePolicy},
     class::{ThreadCacheClass, ThreadCacheClassError, ThreadCacheTableError},
-    counters::CacheSnapshot,
+    counters::{CacheSnapshot, ClassInstrumentation, NoClassEvents},
     registry::{ContextError, OwnerRegistry, Registration},
     retention::{DrainReport, WorkBudget},
 };
@@ -99,7 +96,8 @@ pub struct ThreadCache<
     controller: &'static Controller<A, C, S, P>,
 }
 
-/// Static cache configuration for [`ThreadCacheStorage::try_init_budgeted`].
+/// Static cache configuration for [`ThreadCacheStorage::try_init_in`] and
+/// [`ThreadCacheStorage::try_init_budgeted`].
 pub struct CacheConfig<const C: usize> {
     /// Sorted payload classes.
     pub classes: [ThreadCacheClass; C],
@@ -185,7 +183,9 @@ impl<
         if N == 0 || N > MAX_TAG {
             return Err(ThreadCacheInitError::InvalidCapacity);
         }
-        if policy.credit_batch == 0 || policy.flush_batch == 0 || budget.is_some_and(|b| !b.valid())
+        if policy.credit_batch() == 0
+            || policy.flush_batch() == 0
+            || budget.is_some_and(|b| !b.valid())
         {
             return Err(ThreadCacheInitError::InvalidPolicy);
         }
@@ -414,20 +414,288 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, E: ClassInstru
     pub fn try_init_in<const N: usize>(
         &'static self,
         upstream: &'static A,
-        classes: [ThreadCacheClass; C],
         registry: &'static OwnerRegistry<A, C, S, N>,
-        budget: Option<CacheBudget<C>>,
-        policy: CachePolicy,
+        config: CacheConfig<C>,
     ) -> Result<&'static ThreadCache<A, C, S, Unmetered, E>, ThreadCacheInitError> {
-        self.try_init_budgeted(
-            upstream,
-            registry,
-            CacheConfig {
-                classes,
-                budget,
-                policy,
-            },
-            Unmetered,
-        )
+        self.try_init_budgeted(upstream, registry, config, Unmetered)
+    }
+}
+
+mod control {
+    //! Cache ownership transitions shared by native and model execution.
+
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    #[cfg(test)]
+    use loom::sync::atomic::AtomicUsize as ModelWord;
+
+    pub(super) const FREE: usize = 0;
+    pub(super) const BINDING: usize = 1;
+    pub(super) const ACTIVE: usize = 2;
+    pub(super) const BUSY: usize = 3;
+    pub(super) const CLOSING: usize = 4;
+    pub(super) const DRAINING: usize = 5;
+    pub(super) const QUARANTINED: usize = 6;
+    pub(super) const EXHAUSTED: usize = 7;
+    #[cfg(feature = "managed-retire")]
+    pub(super) const READY: usize = 8;
+    #[cfg(feature = "managed-retire")]
+    pub(super) const CLAIMED: usize = 9;
+    const BITS: usize = 4;
+    pub(super) const MAX_TAG: usize = usize::MAX >> BITS;
+
+    pub(super) trait Word {
+        fn read(&self, order: Ordering) -> usize;
+
+        fn write(&self, value: usize, order: Ordering);
+
+        fn cas(&self, old: usize, new: usize, order: Ordering) -> Result<usize, usize>;
+    }
+
+    impl Word for AtomicUsize {
+        fn read(&self, order: Ordering) -> usize {
+            self.load(order)
+        }
+
+        fn write(&self, value: usize, order: Ordering) {
+            self.store(value, order);
+        }
+
+        fn cas(&self, old: usize, new: usize, order: Ordering) -> Result<usize, usize> {
+            self.compare_exchange(old, new, order, Ordering::Acquire)
+        }
+    }
+
+    #[cfg(test)]
+    impl Word for ModelWord {
+        fn read(&self, order: Ordering) -> usize {
+            self.load(order)
+        }
+
+        fn write(&self, value: usize, order: Ordering) {
+            self.store(value, order);
+        }
+
+        fn cas(&self, old: usize, new: usize, order: Ordering) -> Result<usize, usize> {
+            self.compare_exchange(old, new, order, Ordering::Acquire)
+        }
+    }
+
+    // Every transition compares the phase AND the non-wrapping incarnation in one word.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct State(usize);
+
+    pub(super) struct Control<W>(W);
+
+    impl State {
+        pub(super) const fn free(tag: usize) -> Self {
+            Self(tag << BITS)
+        }
+
+        pub(super) const fn tag(self) -> usize {
+            self.0 >> BITS
+        }
+
+        pub(super) const fn phase(self) -> usize {
+            self.0 & ((1 << BITS) - 1)
+        }
+
+        pub(super) const fn at(self, phase: usize) -> Self {
+            Self((self.tag() << BITS) | phase)
+        }
+
+        pub(super) fn next(self, stride: usize) -> Self {
+            match self.tag().checked_add(stride) {
+                Some(tag) if tag <= MAX_TAG => Self::free(tag),
+                _ => self.at(EXHAUSTED),
+            }
+        }
+    }
+
+    impl<W: Word> Control<W> {
+        pub(super) const fn new(value: W) -> Self {
+            Self(value)
+        }
+
+        pub(super) fn load(&self) -> State {
+            State(self.0.read(Ordering::Acquire))
+        }
+
+        pub(super) fn claim(&self, state: State, new_phase: usize) -> bool {
+            self.0
+                .cas(state.0, state.at(new_phase).0, Ordering::AcqRel)
+                .is_ok()
+        }
+
+        // Only a party that has exclusive rights over this state may publish a successor.
+        pub(super) fn publish(&self, state: State) {
+            self.0.write(state.0, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{ACTIVE, BUSY, CLOSING, Control, EXHAUSTED, MAX_TAG, State};
+        use core::sync::atomic::AtomicUsize;
+
+        #[test]
+        fn old_incarnation_cannot_claim_or_wrap() {
+            let cell = Control::new(AtomicUsize::new(0));
+            let old = State::free(2).at(ACTIVE);
+            cell.publish(old);
+            assert!(cell.claim(old, BUSY));
+            assert!(!cell.claim(old, CLOSING));
+            cell.publish(old);
+            assert!(cell.claim(old, CLOSING));
+            cell.publish(old.next(3).at(ACTIVE));
+            assert!(!cell.claim(old, CLOSING));
+            assert_eq!(cell.load().tag(), 5);
+            assert_eq!(State::free(MAX_TAG).next(1).phase(), EXHAUSTED);
+        }
+    }
+}
+
+#[cfg(all(test, not(miri)))]
+mod loom_tests {
+    //! Bounded schedules over the same atomic primitives, paired reservation code and
+    //! tagged transitions as the production implementation. This does not model native TLS.
+    use loom::{
+        model::Builder,
+        sync::{Arc, atomic::AtomicUsize},
+        thread,
+    };
+
+    use super::{
+        budget::{CacheBudget, Ledger},
+        control::{ACTIVE, BUSY, CLOSING, Control, DRAINING, State},
+    };
+
+    #[cfg(feature = "managed-retire")]
+    use super::control::{CLAIMED, READY};
+    #[cfg(feature = "managed-retire")]
+    use core::sync::atomic::Ordering;
+
+    fn schedules(run: impl Fn() + Send + Sync + 'static) {
+        let mut builder = Builder::new();
+        builder.preemption_bound = Some(2);
+        builder.check(run);
+    }
+
+    #[test]
+    fn reservations_linearize_together_or_roll_back_including_pressure() {
+        for peer_index in 0..=1 {
+            schedules(move || {
+                let budget = CacheBudget::new(7, [6, 6], 1, 5);
+                let ledger = Arc::new(Ledger::new(Some(budget), || AtomicUsize::new(0)));
+                let peer = Arc::clone(&ledger);
+                let other = thread::spawn(move || {
+                    if let Some(ticket) = peer.reserve(peer_index, 5) {
+                        assert_eq!(peer.charged(), Some(5));
+                        assert!(peer.pressure());
+                        // Release credential by RAII (a failed fill).
+                        drop(ticket);
+                    }
+                });
+                if let Some(ticket) = ledger.reserve(0, 4) {
+                    ticket.commit();
+                    // Reservation is still unpaid until the backing release completes.
+                    assert_eq!(ledger.charged(), Some(4));
+                    assert!(!ledger.pressure());
+                    ledger.refund(0, 4);
+                }
+                other.join().expect("worker");
+                assert_eq!(ledger.charged(), Some(0));
+                assert_eq!(ledger.charges_by_class(), [0, 0]);
+                assert!(!ledger.pressure());
+                assert!(!ledger.faulted());
+            });
+        }
+    }
+
+    #[test]
+    fn a_busy_owner_cannot_be_claimed_by_an_exit_path() {
+        schedules(|| {
+            let cell = Arc::new(Control::new(AtomicUsize::new(0)));
+            let active = State::free(1).at(ACTIVE);
+            cell.publish(active);
+            let observer = Arc::clone(&cell);
+            let other = thread::spawn(move || {
+                if observer.claim(active, CLOSING) {
+                    observer.publish(active.at(DRAINING));
+                    observer.publish(active.next(1));
+                }
+            });
+            if cell.claim(active, BUSY) {
+                thread::yield_now();
+                assert_eq!(cell.load().phase(), BUSY);
+                // Simulated loss of a notification: never forcibly reset Busy.
+            }
+            other.join().expect("observer");
+            assert!(matches!(cell.load(),s if s == active.at(BUSY) || s==active.next(1)));
+        });
+    }
+
+    #[cfg(feature = "managed-retire")]
+    #[test]
+    fn simultaneous_exit_and_handoff_choose_only_one_retirement() {
+        schedules(|| {
+            let cell = Arc::new(Control::new(AtomicUsize::new(0)));
+            let active = State::free(1).at(ACTIVE);
+            cell.publish(active);
+            let callback = Arc::clone(&cell);
+            let other = thread::spawn(move || {
+                if !callback.claim(active, CLOSING) {
+                    return false;
+                }
+                callback.publish(active.at(DRAINING));
+                callback.publish(active.next(1));
+                true
+            });
+            let handoff = cell.claim(active, CLOSING);
+            if handoff {
+                cell.publish(active.at(READY));
+            }
+            assert_ne!(handoff, other.join().expect("callback"));
+            assert_eq!(
+                cell.load(),
+                if handoff {
+                    active.at(READY)
+                } else {
+                    active.next(1)
+                }
+            );
+            assert!(!cell.claim(active, CLOSING));
+        });
+    }
+
+    #[cfg(feature = "managed-retire")]
+    #[test]
+    fn competing_reapers_race_a_dropped_claim_and_stale_generation() {
+        schedules(|| {
+            let cell = Arc::new(Control::new(AtomicUsize::new(0)));
+            let releases = Arc::new(AtomicUsize::new(0));
+            let ready = State::free(3).at(READY);
+            cell.publish(ready);
+            let peer = Arc::clone(&cell);
+            let returned = Arc::clone(&releases);
+            let other = thread::spawn(move || {
+                if peer.claim(ready, CLAIMED) {
+                    assert_eq!(returned.fetch_add(1, Ordering::Relaxed), 0);
+                    peer.publish(ready.next(2));
+                }
+            });
+            if cell.claim(ready, CLAIMED) {
+                // Drop, not finish: no upstream call and no tag change.
+                cell.publish(ready);
+            }
+            if cell.claim(ready, CLAIMED) {
+                assert_eq!(releases.fetch_add(1, Ordering::Relaxed), 0);
+                cell.publish(ready.next(2));
+            }
+            other.join().expect("second scanner");
+            assert_eq!(cell.load(), ready.next(2));
+            assert_eq!(releases.load(Ordering::Relaxed), 1);
+            assert!(!cell.claim(ready, CLAIMED));
+        });
     }
 }

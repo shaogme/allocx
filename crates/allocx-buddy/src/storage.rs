@@ -121,6 +121,7 @@ pub trait Store {
 pub trait Factory: Sized {
     type Code: Links;
     type Bound: Store<Input = Self, Code = Self::Code>;
+
     const KIND: StorageKind;
 
     fn bind(self, geometry: Geometry) -> Result<Self::Bound, (Self, Failure)>;
@@ -281,6 +282,7 @@ impl<A: Release, C: Links> Allocated<A, C> {
 /// must imply that this ownership may cross threads. Release cannot unwind.
 pub unsafe trait Region {
     type Code: Links;
+
     const KIND: StorageKind;
 
     fn validate(&self, _: AllocRequest) -> Result<(), Failure> {

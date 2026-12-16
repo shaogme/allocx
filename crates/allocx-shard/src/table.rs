@@ -13,6 +13,14 @@ use crate::{
     windows::{RegistrationError, Routing},
 };
 
+struct Record {
+    // A Send pointer carrier, not the publication mechanism. Slots are
+    // always protected by the mutex. Never dereference this old alias.
+    ptr: AtomicPtr<u8>,
+    request: AllocRequest,
+    owner: usize,
+}
+
 /// One fixed-capacity bucket in the experimental address directory.
 ///
 /// Use `[const { Bucket::<8>::new() }; 32]` for 32 independent locks
@@ -39,14 +47,6 @@ pub struct OwnerTable<'a, const K: usize> {
 pub struct BudgetedOwnerTable<'a, const K: usize, P: BudgetPort<Metadata>> {
     inner: OwnerTable<'a, K>,
     port: &'a P,
-}
-
-struct Record {
-    // A Send pointer carrier, not the publication mechanism. Slots are
-    // always protected by the mutex. Never dereference this old alias.
-    ptr: AtomicPtr<u8>,
-    request: AllocRequest,
-    owner: usize,
 }
 
 impl<const K: usize> Bucket<K> {
@@ -206,8 +206,8 @@ mod tests {
             BudgetedOwnerTable::bind(&mut buckets, &port).err(),
             Some(ConfigError::OccupiedBucket(0))
         );
-        assert_eq!(book.snapshot().metadata.charged, 0);
-        assert_eq!(book.snapshot().metadata.peak_held, 0);
+        assert_eq!(book.snapshot().metadata().charged, 0);
+        assert_eq!(book.snapshot().metadata().peak_held, 0);
         // The bind checks did not erase or rewrite the previous record.
         assert_eq!(
             buckets[0].slots.get_mut()[0]

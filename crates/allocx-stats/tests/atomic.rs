@@ -195,8 +195,19 @@ fn separated_lane_high_water_marks_are_not_summed() {
 #[cfg(feature = "inspect-ext")]
 #[test]
 fn detail_busy_is_reported_without_hiding_children_or_retrying() {
-    use allocx_core::diagnostics::{DiagnosticRequest, Reading, Reason};
-    use std::sync::Barrier;
+    use allocx_core::{
+        InspectNode,
+        diagnostics::{Diagnostic, DiagnosticRequest, Reading, Reason},
+    };
+    use allocx_stats::diag::SNAPSHOT;
+    use std::{sync::Barrier, thread::scope};
+
+    struct Capture {
+        count: usize,
+        row: Option<Diagnostic>,
+        node: Option<InspectNode>,
+    }
+
     struct Paused(Barrier);
     // SAFETY: Always fails without publishing any block.
     unsafe impl Allocate for Paused {
@@ -229,9 +240,13 @@ fn detail_busy_is_reported_without_hiding_children_or_retrying() {
         )
         .expect("out");
         let report = out.capture(&a);
-        (report.nodes_written(), out.diagnostics()[0], out.nodes()[0])
+        Capture {
+            count: report.nodes_written(),
+            row: out.diagnostics()[0],
+            node: out.nodes()[0],
+        }
     };
-    let (n, row, node) = std::thread::scope(|s| {
+    let busy = scope(|s| {
         let writer = s.spawn(|| a.try_allocate(request(8, 1)).is_err());
         inner.0.wait();
         let result = capture();
@@ -239,12 +254,13 @@ fn detail_busy_is_reported_without_hiding_children_or_retrying() {
         assert!(writer.join().expect("worker"));
         result
     });
-    assert_eq!(n, 2);
-    let row = row.expect("status");
-    assert_eq!(row.def, &allocx_stats::diag::SNAPSHOT);
+    assert_eq!(busy.count, 2);
+    let row = busy.row.expect("status");
+    assert_eq!(row.def, &SNAPSHOT);
     assert_eq!(row.value, Reading::Unavailable(Reason::Busy));
-    assert_eq!(node.expect("node").stats().failed_requests(), None);
-    let (_, row, node) = capture();
+    assert_eq!(busy.node.expect("node").stats().failed_requests(), None);
+    let Capture { count, row, node } = capture();
+    assert_eq!(count, 2);
     assert_eq!(row.expect("status").value, Reading::Exact(1));
     assert_eq!(node.expect("node").stats().failed_requests(), Some(1));
 }

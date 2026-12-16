@@ -346,10 +346,10 @@ fn user_callbacks_never_see_partially_moved_storage() {
             switch.set(None);
             assert!(r.is_err(), "{trigger} not invoked");
             let state = book.snapshot();
-            assert!(!state.corrupt);
-            assert_eq!(state.metadata.held, 16);
-            assert_eq!(state.metadata.charged, 16);
-            assert_eq!(state.transient.charged, 0);
+            assert!(!state.corrupt());
+            assert_eq!(state.metadata().held, 16);
+            assert_eq!(state.metadata().charged, 16);
+            assert_eq!(state.transient().charged, 0);
             assert_eq!(m.len(), 8);
             assert_eq!(m.capacity(), old);
             assert_eq!(a.inspect_stats().live_blocks(), Some(1));
@@ -373,18 +373,18 @@ fn panic_in_clear_detaches_the_block_before_dropping() {
     for i in 0..5 {
         m.try_insert(i, PanicDrop(&panic)).expect("insert");
     }
-    assert_eq!(book.snapshot().metadata.held, 16);
+    assert_eq!(book.snapshot().metadata().held, 16);
     assert!(catch_unwind(AssertUnwindSafe(|| m.clear())).is_err());
-    assert_eq!(book.snapshot().metadata.charged, 0);
+    assert_eq!(book.snapshot().metadata().charged, 0);
     assert!(m.is_empty());
     assert_eq!(m.capacity(), 0);
     assert_eq!(a.inspect_stats().live_blocks(), Some(0));
     m.try_insert(8, PanicDrop(&panic))
         .expect("reuse after unwind");
-    assert_eq!(book.snapshot().metadata.held, 16);
+    assert_eq!(book.snapshot().metadata().held, 16);
     panic.set(true);
     assert!(catch_unwind(AssertUnwindSafe(|| drop(m.into_iter()))).is_err());
-    assert_eq!(book.snapshot().metadata.charged, 0);
+    assert_eq!(book.snapshot().metadata().charged, 0);
     assert_eq!(a.inspect_stats().live_blocks(), Some(0));
 }
 

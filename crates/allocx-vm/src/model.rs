@@ -47,8 +47,8 @@ fn preflight_charges_full_borrowed_table_and_rounded_reservation_before_mapping(
         let (unchanged, port) = error.into_parts();
         assert!(matches!(unchanged, VmMetadata::Flat(slice) if slice == [PageState::Leased; 11]));
         drop(port);
-        assert_eq!(book.snapshot().metadata.charged, 0);
-        assert_eq!(book.snapshot().reservation.charged, 0);
+        assert_eq!(book.snapshot().metadata().charged, 0);
+        assert_eq!(book.snapshot().reservation().charged, 0);
     }
     let book = Book::<1>::new(limits().with_metadata(table));
     for invalid in [0, usize::MAX, isize::MAX as usize] {
@@ -72,12 +72,12 @@ fn preflight_charges_full_borrowed_table_and_rounded_reservation_before_mapping(
     let (VmMetadata::Flat(states), port) = failure.into_parts() else {
         panic!("flat table")
     };
-    assert_eq!(book.snapshot().metadata.held, 0);
-    assert_eq!(book.snapshot().reservation.charged, 0);
+    assert_eq!(book.snapshot().metadata().held, 0);
+    assert_eq!(book.snapshot().reservation().charged, 0);
     let source = VmSource::try_new_with_backend(LEN - 1, states, &OS, port).expect("exact caps");
     assert_eq!(source.page_states().len(), 8);
-    assert_eq!(book.snapshot().metadata.held, table);
-    assert_eq!(book.snapshot().reservation.held, LEN);
+    assert_eq!(book.snapshot().metadata().held, table);
+    assert_eq!(book.snapshot().reservation().held, LEN);
     drop(source);
     assert_eq!(states[8..], [PageState::Leased; 3]);
     book.stop_admission();
@@ -109,10 +109,13 @@ fn failed_construction_cleanup_keeps_only_unreturned_mapping_debt() {
         assert!(failure.cleanup_bytes() == if expected == (0, 0) { 0 } else { LEN });
         // Before dropping the failed owner, record any conservative mapping debit.
         let snapshot = book.snapshot();
-        assert!(!snapshot.corrupt);
-        assert_eq!(snapshot.metadata.charged, 0);
+        assert!(!snapshot.corrupt());
+        assert_eq!(snapshot.metadata().charged, 0);
         assert_eq!(
-            (snapshot.reservation.held, snapshot.reservation.uncertain),
+            (
+                snapshot.reservation().held,
+                snapshot.reservation().uncertain
+            ),
             expected
         );
         assert!(
@@ -120,7 +123,7 @@ fn failed_construction_cleanup_keeps_only_unreturned_mapping_debt() {
         );
         // Known retained addresses get one final close attempt, not a presumed refund.
         if expected.0 != 0 {
-            assert_eq!(book.snapshot().reservation.charged, 0);
+            assert_eq!(book.snapshot().reservation().charged, 0);
         }
         if expected.1 != 0 {
             assert_eq!(
@@ -155,16 +158,16 @@ fn partial_activation_and_discard_charge_only_confirmed_progress() {
         Err(SourceError::Backend { code: 2, .. })
     ));
     let progress = book.snapshot();
-    assert_eq!(progress.reservation.held, LEN);
-    assert_eq!(progress.committed.peak_charged, 3 * PAGE);
-    assert_eq!(progress.committed.held, PAGE);
-    assert_eq!(progress.committed.uncertain, 0);
-    assert_eq!(progress.retained.charged, 0);
+    assert_eq!(progress.reservation().held, LEN);
+    assert_eq!(progress.committed().peak_charged, 3 * PAGE);
+    assert_eq!(progress.committed().held, PAGE);
+    assert_eq!(progress.committed().uncertain, 0);
+    assert_eq!(progress.retained().charged, 0);
     let extent = roots.try_acquire(over_aligned).expect("retry");
     assert_eq!(extent.base().as_ptr().addr() % (2 * PAGE), 0);
     assert_eq!(OS.commit_fault().count(), 4);
-    assert_eq!(book.snapshot().committed.held, 3 * PAGE);
-    assert_eq!(book.snapshot().retained.held, 3 * PAGE);
+    assert_eq!(book.snapshot().committed().held, 3 * PAGE);
+    assert_eq!(book.snapshot().retained().held, 3 * PAGE);
     assert_eq!(
         roots
             .try_reclaim_free(usize::MAX)
@@ -174,8 +177,8 @@ fn partial_activation_and_discard_charge_only_confirmed_progress() {
     );
     // SAFETY: This entire lease is live and has no derived owners.
     unsafe { roots.release_extent(extent) };
-    assert_eq!(book.snapshot().retained.held, 0);
-    assert_eq!(book.snapshot().committed.held, 3 * PAGE);
+    assert_eq!(book.snapshot().retained().held, 0);
+    assert_eq!(book.snapshot().committed().held, 3 * PAGE);
     OS.discard_fault().fail_after(1, false);
     let failure = roots
         .try_reclaim_free(usize::MAX)
@@ -186,7 +189,7 @@ fn partial_activation_and_discard_charge_only_confirmed_progress() {
         Some(2 * PAGE)
     );
     assert_eq!(failure.quarantined_bytes(), 0);
-    assert_eq!(book.snapshot().committed.held, 2 * PAGE);
+    assert_eq!(book.snapshot().committed().held, 2 * PAGE);
     let SourceOutcome::Released((mut source, _)) = roots.try_into_parts() else {
         panic!("no lease should remain")
     };
@@ -221,8 +224,8 @@ fn uncertain_pages_require_positive_reactivation_or_whole_mapping_release() {
     );
     assert_eq!(source.leased_pages(), 0);
     assert_eq!(source.committed_bytes(), None);
-    assert_eq!(book.snapshot().committed.held, PAGE);
-    assert_eq!(book.snapshot().committed.uncertain, PAGE);
+    assert_eq!(book.snapshot().committed().held, PAGE);
+    assert_eq!(book.snapshot().committed().uncertain, PAGE);
     let mut nodes = [None; 1];
     let mut counters = [None; 9];
     let mut inspect = InspectOutput::new(&mut nodes, &mut counters).expect("inspect");
@@ -317,11 +320,11 @@ fn uncertain_pages_require_positive_reactivation_or_whole_mapping_release() {
     assert_eq!(OS.discard_fault().count(), 0);
     OS.commit_fault().fail_after(0, false);
     assert!(source.try_reactivate_quarantined(1).is_err());
-    assert_eq!(book.snapshot().committed.uncertain, PAGE);
+    assert_eq!(book.snapshot().committed().uncertain, PAGE);
     assert_eq!(source.try_reactivate_quarantined(1), Ok(PAGE));
     assert_eq!(source.committed_bytes(), Some(2 * PAGE));
-    assert_eq!(book.snapshot().committed.held, 2 * PAGE);
-    assert_eq!(book.snapshot().committed.uncertain, 0);
+    assert_eq!(book.snapshot().committed().held, 2 * PAGE);
+    assert_eq!(book.snapshot().committed().uncertain, 0);
     // SAFETY: The first page remains leased and unaliased.
     unsafe { source.release_extent(extent) };
     OS.discard_fault().fail_after(1, true);
@@ -331,8 +334,8 @@ fn uncertain_pages_require_positive_reactivation_or_whole_mapping_release() {
     assert_eq!(partial.completed().bytes_decommitted(), PAGE);
     assert_eq!(partial.completed().committed_bytes_remaining(), None);
     assert_eq!(partial.quarantined_bytes(), PAGE);
-    assert_eq!(book.snapshot().committed.held, 0);
-    assert_eq!(book.snapshot().committed.uncertain, PAGE);
+    assert_eq!(book.snapshot().committed().held, 0);
+    assert_eq!(book.snapshot().committed().uncertain, PAGE);
     source.try_close().expect("confirmed unmap");
     drop(source);
     book.stop_admission();
@@ -357,7 +360,7 @@ fn placement_reset_requires_a_new_v_ticket_and_never_reuses_a_stale_address() {
         source.try_reset_placement(),
         Err(VmPlacementError::Reset(VmOperation::Release))
     );
-    assert_eq!(book.snapshot().reservation.held, LEN);
+    assert_eq!(book.snapshot().reservation().held, LEN);
     assert_eq!(OS.reserve_fault().count(), 1);
     assert_eq!(source.confirmed_reserved_bytes(), Some(LEN));
     book.stop_admission();
@@ -366,8 +369,8 @@ fn placement_reset_requires_a_new_v_ticket_and_never_reuses_a_stale_address() {
         Err(VmPlacementError::Budget(BudgetError::Closed))
     );
     assert_eq!(source.confirmed_reserved_bytes(), Some(0));
-    assert_eq!(book.snapshot().reservation.charged, 0);
-    assert_eq!(book.snapshot().metadata.held, 8);
+    assert_eq!(book.snapshot().reservation().charged, 0);
+    assert_eq!(book.snapshot().metadata().held, 8);
     assert!(source.try_acquire(request(1)).is_err());
     assert_eq!(OS.reserve_fault().count(), 1);
     source.try_close().expect("already unmapped");
@@ -405,9 +408,9 @@ fn placement_replacement_preserves_only_the_bound_table_across_mappings() {
         }
         assert_eq!(os.reserve_fault().count(), 2);
         assert_eq!(os.release_fault().count(), 1);
-        assert_eq!(book.snapshot().metadata.held, 8);
+        assert_eq!(book.snapshot().metadata().held, 8);
         assert_eq!(
-            book.snapshot().reservation.held,
+            book.snapshot().reservation().held,
             if success { LEN } else { 0 }
         );
         if success {
@@ -438,9 +441,9 @@ fn uncertain_close_detaches_address_once_and_cannot_double_quarantine() {
     assert_eq!(source.try_close(), Err(VmError::OwnershipLost));
     assert_eq!(source.confirmed_reserved_bytes(), None);
     assert_eq!(source.commit_bounds().quarantined_bytes(), 2 * PAGE);
-    assert_eq!(book.snapshot().reservation.uncertain, LEN);
-    assert_eq!(book.snapshot().committed.uncertain, 2 * PAGE);
-    assert_eq!(book.snapshot().committed.held, 0);
+    assert_eq!(book.snapshot().reservation().uncertain, LEN);
+    assert_eq!(book.snapshot().committed().uncertain, 2 * PAGE);
+    assert_eq!(book.snapshot().committed().held, 0);
     assert!(source.try_acquire(request(1)).is_err());
     assert!(source.try_reactivate_quarantined(1).is_err());
     let stopped = source
@@ -450,10 +453,10 @@ fn uncertain_close_detaches_address_once_and_cannot_double_quarantine() {
     assert!(source.try_close().is_err());
     assert_eq!(OS.release_fault().count(), 1);
     drop(source);
-    assert_eq!(book.snapshot().metadata.charged, 0);
-    assert_eq!(book.snapshot().reservation.charged, LEN);
-    assert_eq!(book.snapshot().committed.charged, 2 * PAGE);
-    assert!(!book.snapshot().corrupt);
+    assert_eq!(book.snapshot().metadata().charged, 0);
+    assert_eq!(book.snapshot().reservation().charged, LEN);
+    assert_eq!(book.snapshot().committed().charged, 2 * PAGE);
+    assert!(!book.snapshot().corrupt());
 }
 
 #[test]
@@ -469,9 +472,9 @@ fn live_drop_unbinds_table_without_cancelling_v_or_c() {
     assert_eq!(error, VmError::ActiveLeases(1));
     drop(source);
     assert_eq!(OS.release_fault().count(), 0);
-    assert_eq!(book.snapshot().reservation.held, LEN);
-    assert_eq!(book.snapshot().committed.held, PAGE);
-    assert_eq!(book.snapshot().metadata.held, 0);
+    assert_eq!(book.snapshot().reservation().held, LEN);
+    assert_eq!(book.snapshot().committed().held, PAGE);
+    assert_eq!(book.snapshot().metadata().held, 0);
     assert_eq!(states[0], PageState::Leased);
     assert_eq!(extent.len(), PAGE);
     assert_eq!(
@@ -501,13 +504,13 @@ fn failed_replacement_cleanup_cannot_claim_the_reservation_was_freed() {
     );
     assert_eq!(source.confirmed_reserved_bytes(), None);
     assert_eq!(source.reserved_bytes(), LEN);
-    assert_eq!(book.snapshot().reservation.uncertain, LEN);
+    assert_eq!(book.snapshot().reservation().uncertain, LEN);
     assert!(source.try_acquire(request(1)).is_err());
     assert!(source.try_close().is_err());
     assert_eq!(OS.release_fault().count(), 2);
     drop(source);
-    assert_eq!(book.snapshot().metadata.held, 0);
-    assert!(!book.snapshot().corrupt);
+    assert_eq!(book.snapshot().metadata().held, 0);
+    assert!(!book.snapshot().corrupt());
 }
 
 #[test]
@@ -532,7 +535,7 @@ fn alignment_gap_stays_unleased_and_unactivated() {
         PageState::ReservedFree
     );
     assert_eq!(source.leased_pages(), 3);
-    assert_eq!(book.snapshot().committed.charged, 3 * PAGE);
+    assert_eq!(book.snapshot().committed().charged, 3 * PAGE);
     // SAFETY: The two entire leases are disjoint and unused.
     unsafe {
         source.release_extent(first);
@@ -589,7 +592,7 @@ fn every_failed_page_preserves_its_confirmed_prefix_and_unvisited_suffix() {
                     };
                     assert_eq!(state, expected_state);
                 }
-                let c = book.snapshot().committed;
+                let c = book.snapshot().committed();
                 assert_eq!(c.held, expected * PAGE);
                 assert_eq!(c.uncertain, isolated * PAGE);
                 assert_eq!(c.pending, 0);
@@ -627,7 +630,7 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
     let mut source =
         VmSource::open_budgeted(Ok(plan), VmMetadata::Indexed(&mut storage.0), &OS, port)
             .expect("source");
-    assert_eq!(book.snapshot().metadata.held, 1024);
+    assert_eq!(book.snapshot().metadata().held, 1024);
     OS.commit_fault().fail_with_prefix(1);
     let error = source
         .try_acquire_detailed(request(4 * PAGE))
@@ -639,8 +642,8 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
     );
     assert_eq!(
         (
-            book.snapshot().committed.held,
-            book.snapshot().committed.uncertain
+            book.snapshot().committed().held,
+            book.snapshot().committed().uncertain
         ),
         (PAGE, PAGE)
     );
@@ -691,7 +694,7 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
         )
         .expect("repair");
     assert_eq!(report.completed_pages, 1);
-    assert_eq!(book.snapshot().committed.charged, 2 * PAGE);
+    assert_eq!(book.snapshot().committed().charged, 2 * PAGE);
     let lease = source
         .try_acquire(request(4 * PAGE))
         .expect("no duplicate charge");
@@ -710,8 +713,8 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
     );
     assert_eq!(
         (
-            book.snapshot().committed.held,
-            book.snapshot().committed.uncertain
+            book.snapshot().committed().held,
+            book.snapshot().committed().uncertain
         ),
         (2 * PAGE, PAGE)
     );

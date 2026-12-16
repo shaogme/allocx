@@ -23,28 +23,72 @@ impl<P: BudgetPort<Metadata> + Send + Sync + 'static> CacheMetadata for P {}
 /// A ticket includes the whole normalized class request, even when unused or in transit.
 #[derive(Clone, Copy, Debug)]
 pub struct CacheBudget<const C: usize> {
-    /// Sum of all outstanding tickets. At most `usize::MAX >> 1`.
-    pub block_bytes: usize,
-    /// Independent ceilings; the sum need not equal the instance limit.
-    pub class_bytes: [usize; C],
-    /// End automatic pressure at or below this level.
-    pub low_bytes: usize,
-    /// Enter pressure when crossing this level; no new tickets while set.
-    pub high_bytes: usize,
+    block_bytes: usize,
+    class_bytes: [usize; C],
+    low_bytes: usize,
+    high_bytes: usize,
 }
 
-/// A generation-independent cache policy. Use `..Default::default()` for disabled options.
+/// A generation-independent cache policy. Start with `CachePolicy::default()` and opt into batching or speculation.
 #[derive(Clone, Copy, Debug)]
 pub struct CachePolicy {
-    /// Maximum tickets reserved together. One disables keeping unused local credits.
-    pub credit_batch: usize,
-    /// Maximum extra blocks requested after satisfying a miss. Zero disables speculation.
-    pub refill: usize,
-    /// Per-access budget for pressure/epoch maintenance. Must be non-zero.
-    pub flush_batch: usize,
-    /// Allow explicit transfer of already detached registrations to a maintenance caller.
+    credit_batch: usize,
+    refill: usize,
+    flush_batch: usize,
     #[cfg(feature = "managed-retire")]
-    pub managed: bool,
+    managed: bool,
+}
+
+impl CachePolicy {
+    /// Maximum tickets reserved together. One disables keeping unused local credits.
+    pub const fn credit_batch(&self) -> usize {
+        self.credit_batch
+    }
+
+    /// Returns this policy with a new [`credit_batch`](Self::credit_batch) setting.
+    #[must_use]
+    pub const fn with_credit_batch(mut self, credit_batch: usize) -> Self {
+        self.credit_batch = credit_batch;
+        self
+    }
+
+    /// Maximum extra blocks requested after satisfying a miss. Zero disables speculation.
+    pub const fn refill(&self) -> usize {
+        self.refill
+    }
+
+    /// Returns this policy with a new [`refill`](Self::refill) setting.
+    #[must_use]
+    pub const fn with_refill(mut self, refill: usize) -> Self {
+        self.refill = refill;
+        self
+    }
+
+    /// Per-access budget for pressure/epoch maintenance. Must be non-zero.
+    pub const fn flush_batch(&self) -> usize {
+        self.flush_batch
+    }
+
+    /// Returns this policy with a new [`flush_batch`](Self::flush_batch) setting.
+    #[must_use]
+    pub const fn with_flush_batch(mut self, flush_batch: usize) -> Self {
+        self.flush_batch = flush_batch;
+        self
+    }
+
+    #[cfg(feature = "managed-retire")]
+    /// Allow explicit transfer of already detached registrations to a maintenance caller.
+    pub const fn managed(&self) -> bool {
+        self.managed
+    }
+
+    #[cfg(feature = "managed-retire")]
+    /// Returns this policy with a new [`managed`](Self::managed) setting.
+    #[must_use]
+    pub const fn with_managed(mut self, managed: bool) -> Self {
+        self.managed = managed;
+        self
+    }
 }
 
 impl Default for CachePolicy {
@@ -60,6 +104,43 @@ impl Default for CachePolicy {
 }
 
 impl<const C: usize> CacheBudget<C> {
+    /// Describes candidate limits. Initialization validates the watermarks and
+    /// representability before taking the storage lease. A zero ceiling with
+    /// zero watermarks disables retention, unlike an absent budget.
+    pub const fn new(
+        block_bytes: usize,
+        class_bytes: [usize; C],
+        low_bytes: usize,
+        high_bytes: usize,
+    ) -> Self {
+        Self {
+            block_bytes,
+            class_bytes,
+            low_bytes,
+            high_bytes,
+        }
+    }
+
+    /// Sum of all outstanding tickets. At most `usize::MAX >> 1`.
+    pub const fn block_bytes(&self) -> usize {
+        self.block_bytes
+    }
+
+    /// Independent ceilings; the sum need not equal the instance limit.
+    pub const fn class_bytes(&self) -> &[usize; C] {
+        &self.class_bytes
+    }
+
+    /// End automatic pressure at or below this level.
+    pub const fn low_bytes(&self) -> usize {
+        self.low_bytes
+    }
+
+    /// Enter pressure when crossing this level; no new tickets while set.
+    pub const fn high_bytes(&self) -> usize {
+        self.high_bytes
+    }
+
     pub(super) fn valid(&self) -> bool {
         if self.block_bytes == 0 {
             self.high_bytes == 0 && self.low_bytes == 0
@@ -281,27 +362,46 @@ impl<const C: usize, W: Word> Drop for Ticket<'_, C, W> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BYTES, CacheBudget, Ledger, Word};
+    use super::{CacheBudget, CachePolicy, Ledger, Word};
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::{sync::Barrier, thread};
 
-    fn budget() -> CacheBudget<2> {
-        CacheBudget {
-            block_bytes: 11,
-            class_bytes: [8, 9],
-            low_bytes: 1,
-            high_bytes: 10,
+    const BYTES: usize = usize::MAX >> 1;
+
+    #[test]
+    fn candidate_limits_and_default_policy_are_explicit() {
+        const LIMIT: CacheBudget<2> = CacheBudget::new(0, [0, usize::MAX], 0, 0);
+        assert!(LIMIT.valid());
+        assert_eq!(LIMIT.block_bytes(), 0);
+        assert_eq!(LIMIT.class_bytes(), &[0, usize::MAX]);
+        assert_eq!(LIMIT.low_bytes(), 0);
+        assert_eq!(LIMIT.high_bytes(), 0);
+        assert!(!CacheBudget::new(BYTES + 1, [1], 0, 1).valid());
+        let plain = CachePolicy::default();
+        let batched = plain
+            .with_credit_batch(3)
+            .with_flush_batch(4)
+            .with_refill(2);
+        assert_eq!(plain.credit_batch(), 1);
+        assert_eq!(plain.flush_batch(), 8);
+        assert_eq!(plain.refill(), 0);
+        assert_eq!(batched.credit_batch(), 3);
+        assert_eq!(batched.flush_batch(), 4);
+        assert_eq!(batched.refill(), 2);
+        #[cfg(feature = "managed-retire")]
+        {
+            assert!(!plain.managed());
+            assert!(plain.with_managed(true).managed());
         }
+    }
+
+    fn budget() -> CacheBudget<2> {
+        CacheBudget::new(11, [8, 9], 1, 10)
     }
 
     #[test]
     fn watermarks_exhaustion_and_corrupt_debits_fail_closed() {
-        let limit = CacheBudget {
-            block_bytes: BYTES,
-            class_bytes: [usize::MAX],
-            low_bytes: 0,
-            high_bytes: BYTES,
-        };
+        let limit = CacheBudget::new(BYTES, [usize::MAX], 0, BYTES);
         assert!(limit.valid());
         let ledger = Ledger::new(Some(limit), || AtomicUsize::new(0));
         ledger.manual.store(usize::MAX - 1, Ordering::Relaxed);
@@ -328,13 +428,16 @@ mod tests {
     static PAUSE: AtomicBool = AtomicBool::new(true);
 
     struct PauseAfterFirstCas(AtomicUsize);
+
     impl Word for PauseAfterFirstCas {
         fn read(&self, order: Ordering) -> usize {
             self.0.read(order)
         }
+
         fn write(&self, value: usize, order: Ordering) {
             self.0.write(value, order);
         }
+
         fn cas(&self, old: usize, new: usize, order: Ordering) -> Result<usize, usize> {
             let result = self.0.cas(old, new, order);
             if result.is_ok() && PAUSE.swap(false, Ordering::Relaxed) {

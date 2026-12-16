@@ -399,8 +399,8 @@ fn bitmap_capacity_is_reserved_before_the_first_lease() {
 #[cfg(feature = "inspect-ext")]
 #[test]
 fn detail_scans_maps_once_and_accounts_levels() {
-    use allocx_buddy::diag::*;
-    use allocx_core::diagnostics::*;
+    use allocx_buddy::diag::{FREE_BLOCKS, FREE_BYTES, LARGEST_BLOCK, MERGES, SPLITS};
+    use allocx_core::diagnostics::{DiagnosticRequest, Reading};
     let mut storage = AlignedStorage([MaybeUninit::uninit(); 1024]);
     let buddy = Buddy::try_new_in(
         BufferSource::new(&mut storage.0),
@@ -455,6 +455,13 @@ fn detail_scans_maps_once_and_accounts_levels() {
                 read(&MERGES, None),
                 Reading::Exact(if released { 4 } else { 0 })
             );
+        }
+        #[cfg(not(feature = "diagnostic-events"))]
+        {
+            use allocx_core::diagnostics::Reason;
+            for def in [&SPLITS, &MERGES] {
+                assert_eq!(read(def, None), Reading::Unavailable(Reason::Disabled));
+            }
         }
         assert_eq!(o.diagnostic_report().expect("enabled").scan_used, 9);
     }

@@ -620,8 +620,12 @@ impl<P: BudgetPort<Vm>> Inspect for NumaVmSource<'_, P> {
         );
         #[cfg(feature = "inspect-ext")]
         if output.diagnostic_report().is_some() {
-            use allocx_core::diagnostics::{Reading::*, Reason, Window::Node};
-            use diag::*;
+            use allocx_core::diagnostics::{
+                Reading::{Exact, Saturated, Unavailable},
+                Reason,
+                Window::Node,
+            };
+            use diag::{DEGRADED, POLICY, REASON, RESULT};
             let policy = match self.report.requested {
                 PolicyKind::Default => 0,
                 PolicyKind::LocalAtFault => 1,
@@ -662,9 +666,9 @@ impl<P: BudgetPort<Vm>> Inspect for NumaVmSource<'_, P> {
 
 #[cfg(test)]
 mod tests {
-    use allocx_core::{BudgetAxis, BudgetError, Vm};
+    use allocx_core::{AllocRequest, BudgetAxis, BudgetError, Inspect, InspectOutput, Vm};
     use allocx_quota::{Book, BudgetLimits};
-    use allocx_source::{BoundedExtentSource, SourceError};
+    use allocx_source::{BoundedExtentSource, ExtentSource, SourceError};
     use core::alloc::Layout;
 
     use super::{
@@ -672,8 +676,6 @@ mod tests {
         PlacementResult, PolicyKind,
     };
 
-    use allocx_core::{AllocRequest, Inspect, InspectOutput};
-    use allocx_source::ExtentSource;
     use allocx_vm::{PageState, VmError, VmPlacementKind, VmSource};
 
     #[cfg(target_os = "linux")]
@@ -867,6 +869,7 @@ mod tests {
         assert_eq!(error.failure(), NumaInitFailure::BackendRejected);
         assert!(error.into_source().try_close().is_ok());
     }
+
     #[test]
     fn default_numa_wrapper_reuses_exact_vm_admission_and_forwards_lease_bound() {
         let mut metadata = [PageState::ReservedFree; 4];
@@ -892,9 +895,9 @@ mod tests {
         let outcome = source
             .try_acquire_detailed(request)
             .expect("one activation");
-        assert_eq!(book.snapshot().reservation.held, 2 * page);
-        assert_eq!(book.snapshot().metadata.held, 4);
-        assert_eq!(book.snapshot().committed.held, page);
+        assert_eq!(book.snapshot().reservation().held, 2 * page);
+        assert_eq!(book.snapshot().metadata().held, 4);
+        assert_eq!(book.snapshot().committed().held, page);
         let denied = source.try_acquire_detailed(request).err().expect("C cap");
         assert_eq!(denied.error(), SourceError::QuotaExceeded);
         assert!(matches!(
@@ -907,10 +910,10 @@ mod tests {
         assert_eq!(source.try_close(), Err(VmError::ActiveLeases(1)));
         // SAFETY: No derived blocks remain; the error returned the same owner.
         unsafe { source.release_extent(outcome.extent) };
-        assert_eq!(book.snapshot().committed.held, page);
+        assert_eq!(book.snapshot().committed().held, page);
         source.try_decommit_free(1).expect("discard");
         assert_eq!(source.committed_bytes(), Some(0));
-        assert_eq!(book.snapshot().committed.held, 0);
+        assert_eq!(book.snapshot().committed().held, 0);
         source.try_close().expect("close");
         drop(source);
         book.stop_admission();
@@ -944,8 +947,8 @@ mod tests {
             };
             let mut source = error.into_source();
             assert_eq!(source.confirmed_reserved_bytes(), Some(remaining));
-            assert_eq!(book.snapshot().reservation.held, remaining);
-            assert_eq!(book.snapshot().metadata.held, 2);
+            assert_eq!(book.snapshot().reservation().held, remaining);
+            assert_eq!(book.snapshot().metadata().held, 2);
             let request = AllocRequest::try_new(Layout::new::<u8>()).expect("request");
             assert!(source.try_acquire(request).is_err());
             source.try_close().expect("cleanup");
@@ -956,13 +959,10 @@ mod tests {
 }
 
 #[cfg(feature = "inspect-ext")]
-/// Requested policy and realized configuration, separate from explicit
-/// placement observations. Policy codes 0–4 denote default, local-at-fault,
-/// preferred, bind, and interleave. Configuration result 0 is accepted, 1 is
-/// degraded; reason codes 1 and 2 mean unsupported and backend rejection.
-/// Observation buckets include repeated observations, not unique pages.
-pub mod diag {
-    allocx_core::diagnostic_metrics! {"allocx-numa";
+mod metric_defs {
+    use allocx_core::diagnostic_metrics;
+
+    diagnostic_metrics! {"allocx-numa";
         POLICY:"requested_policy",Category,Code,Scalar,Current;
         RESULT:"placement_result",Category,Code,Scalar,Current;
         REASON:"degradation_reason",Category,Code,Scalar,Current;
@@ -975,6 +975,18 @@ pub mod diag {
         ATTEMPTED:"attempted",Counter,Observations,Scalar,Batch;
     }
 }
+
+#[cfg(feature = "inspect-ext")]
+/// Requested policy and realized configuration, separate from explicit
+/// placement observations. Policy codes 0–4 denote default, local-at-fault,
+/// preferred, bind, and interleave. Configuration result 0 is accepted, 1 is
+/// degraded; reason codes 1 and 2 mean unsupported and backend rejection.
+/// Observation buckets include repeated observations, not unique pages.
+pub mod diag {
+    pub use super::metric_defs::{
+        ATTEMPTED, DEGRADED, ERRORS, HITS, OTHER, POLICY, REASON, RESULT, UNAVAILABLE, UNSUPPORTED,
+    };
+}
 #[cfg(feature = "inspect-ext")]
 /// Fixed observation batch, never stores addresses or makes OS calls.
 /// Caller supplies strictly increasing node IDs (at most 32). Counted
@@ -986,6 +998,7 @@ pub struct PlacementSamples<const N: usize> {
     attempted: usize,
     limit: usize,
 }
+
 #[cfg(feature = "inspect-ext")]
 impl<const N: usize> PlacementSamples<N> {
     /// Starts an empty batch of at most `limit` submitted results. Rejects
@@ -1003,10 +1016,12 @@ impl<const N: usize> PlacementSamples<N> {
             limit,
         })
     }
+
     /// Number of additional results this batch accepts, including errors.
     pub fn remaining(&self) -> usize {
         self.limit - self.attempted
     }
+
     /// Records one explicitly obtained result, including a failed query.
     /// Returns false without changing the batch if its limit is exhausted.
     pub fn record(&mut self, result: Result<PlacementObservation, VmPlacementQueryError>) -> bool {
@@ -1029,11 +1044,12 @@ impl<const N: usize> PlacementSamples<N> {
         true
     }
 }
+
 #[cfg(feature = "inspect-ext")]
 impl<const N: usize> Inspect for PlacementSamples<N> {
     fn inspect(&self, out: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         use allocx_core::diagnostics::{Cost, Coverage, Reading::Exact, Window::Batch};
-        use diag::*;
+        use diag::{ATTEMPTED, ERRORS, HITS, OTHER, UNAVAILABLE, UNSUPPORTED};
         let Some(node) = out.push_node(
             "allocx-numa::PlacementSamples",
             None,
@@ -1071,8 +1087,15 @@ impl<const N: usize> Inspect for PlacementSamples<N> {
 #[cfg(all(test, feature = "inspect-ext"))]
 #[test]
 fn detail_explicit_observation_counts_errors_without_fabricating_node_zero() {
-    use allocx_core::diagnostics::{DiagnosticRequest, Reading::Exact, Window};
-    use diag::*;
+    use allocx_core::diagnostics::{DiagnosticRequest, MetricDef, Reading::Exact, Window};
+    use diag::{ATTEMPTED, ERRORS, HITS, OTHER, UNAVAILABLE, UNSUPPORTED};
+
+    struct Expected {
+        def: &'static MetricDef,
+        index: Option<usize>,
+        count: usize,
+    }
+
     assert!(PlacementSamples::new([2, 2], 4).is_none());
     let mut batch = PlacementSamples::new([0, 2], 5).expect("batch");
     for observation in [
@@ -1098,14 +1121,42 @@ fn detail_explicit_observation_counts_errors_without_fabricating_node_zero() {
     out.capture(&batch);
     let values = out.diagnostics();
     assert_eq!(values.len(), 7);
-    for (def, index, count) in [
-        (&ATTEMPTED, None, 5),
-        (&HITS, Some(2), 2),
-        (&HITS, Some(0), 0),
-        (&OTHER, None, 1),
-        (&UNSUPPORTED, None, 1),
-        (&UNAVAILABLE, None, 1),
-        (&ERRORS, None, 0),
+    for Expected { def, index, count } in [
+        Expected {
+            def: &ATTEMPTED,
+            index: None,
+            count: 5,
+        },
+        Expected {
+            def: &HITS,
+            index: Some(2),
+            count: 2,
+        },
+        Expected {
+            def: &HITS,
+            index: Some(0),
+            count: 0,
+        },
+        Expected {
+            def: &OTHER,
+            index: None,
+            count: 1,
+        },
+        Expected {
+            def: &UNSUPPORTED,
+            index: None,
+            count: 1,
+        },
+        Expected {
+            def: &UNAVAILABLE,
+            index: None,
+            count: 1,
+        },
+        Expected {
+            def: &ERRORS,
+            index: None,
+            count: 0,
+        },
     ] {
         assert!(values.iter().flatten().any(|r| r.def == def
             && r.index == index

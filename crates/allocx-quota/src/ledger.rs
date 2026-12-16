@@ -1,6 +1,8 @@
 use allocx_core::{BudgetAxis, BudgetCharge, BudgetCut, BudgetError};
 
-use crate::metrics::{AxisSnapshot, BudgetLimits, BudgetSnapshot, OwnerBalance, OwnerSnapshot};
+use crate::metrics::{
+    AxisSnapshot, BookStatus, BudgetLimits, BudgetSnapshot, OwnerBalance, OwnerSnapshot,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Identity {
@@ -326,29 +328,16 @@ impl<const N: usize> Ledger<N> {
     }
 
     pub(crate) fn snapshot(&self) -> BudgetSnapshot {
-        let [
-            overlap,
-            blocks,
-            transient,
-            retained,
-            metadata,
-            committed,
-            reservation,
-        ] = self.axes;
-        BudgetSnapshot {
-            overlap,
-            blocks,
-            transient,
-            retained,
-            metadata,
-            committed,
-            reservation,
-            sequence: self.sequence,
-            stopped: self.stopped,
-            corrupt: self.corrupt,
-            counters_saturated: self.saturated,
-            bootstrap_bytes: self.bootstrap,
-        }
+        BudgetSnapshot::from_parts(
+            self.axes,
+            BookStatus {
+                sequence: self.sequence,
+                stopped: self.stopped,
+                corrupt: self.corrupt,
+                counters_saturated: self.saturated,
+                bootstrap_bytes: self.bootstrap,
+            },
+        )
     }
 }
 
@@ -364,7 +353,7 @@ fn stale_registration_or_exhausted_generation_never_grants_credit() {
         ledger.admit(id, BudgetCharge::overlap(1, 1)),
         Err(BudgetError::CorruptState)
     );
-    assert!(ledger.snapshot().corrupt);
+    assert!(ledger.snapshot().corrupt());
     let mut ledger = Ledger::<1>::new(BudgetLimits::unlimited());
     ledger.owners[0].generation = usize::MAX;
     assert!(matches!(

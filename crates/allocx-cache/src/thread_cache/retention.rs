@@ -11,8 +11,11 @@ use allocx_core::{
 use super::{
     budget::{CacheBudget, CacheMetadata, CachePolicy, Ledger},
     class::{HEADER_CACHED, HEADER_LIVE, HEADER_RELEASED, ThreadCacheClass, ThreadCacheHeader},
-    counters::{CacheSnapshot, Counters},
+    counters::{CacheSnapshot, ClassInstrumentation, Counters},
 };
+
+#[cfg(test)]
+use super::counters::NoClassEvents;
 
 /// Maximum class visits and actual block releases in a maintenance step.
 #[derive(Clone, Copy, Debug)]
@@ -159,7 +162,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         &self,
         output: &mut InspectOutput<'_>,
         parent: Option<InspectNodeIndex>,
-        _events: &impl super::ClassInstrumentation<C>,
+        _events: &impl ClassInstrumentation<C>,
     ) where
         A: Inspect,
     {
@@ -167,7 +170,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         if let Some(node) = self.metrics.inspect(&snap, output, parent) {
             #[cfg(feature = "inspect-ext")]
             if output.diagnostic_report().is_some() {
-                super::events::export(_events, &self.classes, &snap, output, node);
+                Counters::<C>::export(_events, &self.classes, &snap, output, node);
             }
             self.upstream.inspect(output, Some(node));
         }
@@ -179,7 +182,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
 
     #[cfg(feature = "managed-retire")]
     pub(super) fn managed(&self) -> bool {
-        self.policy.managed
+        self.policy.managed()
     }
 
     pub(super) fn request_reclaim(&self) -> usize {
@@ -200,8 +203,8 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             self.poll(
                 local,
                 WorkBudget {
-                    classes: self.policy.flush_batch,
-                    blocks: self.policy.flush_batch,
+                    classes: self.policy.flush_batch(),
+                    blocks: self.policy.flush_batch(),
                 },
             );
         }
@@ -271,7 +274,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
                 local,
                 WorkBudget {
                     classes: C,
-                    blocks: self.policy.flush_batch,
+                    blocks: self.policy.flush_batch(),
                 },
             );
             total.blocks += batch.blocks;
@@ -364,13 +367,14 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         request: AllocRequest,
         current: Option<(&Local<C, S>, usize)>,
     ) -> Result<NonNull<u8>, AllocError> {
-        self.allocate_instrumented(request, current, &super::NoClassEvents)
+        self.allocate_instrumented(request, current, &NoClassEvents)
     }
+
     pub(super) fn allocate_instrumented(
         &self,
         request: AllocRequest,
         current: Option<(&Local<C, S>, usize)>,
-        events: &impl super::ClassInstrumentation<C>,
+        events: &impl ClassInstrumentation<C>,
     ) -> Result<NonNull<u8>, AllocError> {
         if let Some((local, _)) = current {
             self.maintain(local);
@@ -391,8 +395,8 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
                 // Delivery is now infallible. A ticket can stay local OR be refunded.
                 self.metrics.consume(bytes);
                 if self.ledger.enabled()
-                    && self.policy.credit_batch > 1
-                    && local.credits[i].get() < self.policy.credit_batch
+                    && self.policy.credit_batch() > 1
+                    && local.credits[i].get() < self.policy.credit_batch()
                     && !self.maintenance_due(local)
                 {
                     local.add_credits(i, 1);
@@ -419,10 +423,10 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             .try_hold(amount)
             .map_err(BudgetError::alloc_error)?;
         let main = BlockGuard::try_new(self.upstream, storage)?;
-        if self.policy.refill > 0
+        if self.policy.refill() > 0
             && let Some((local, _)) = current
         {
-            self.prefill(local, i, self.policy.refill);
+            self.prefill(local, i, self.policy.refill());
         }
         let result = self.payload(main.pointer(), i, tag);
         main.into_raw_parts();
@@ -440,7 +444,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             local.take_credits(index, 1);
             self.metrics.take_credit(bytes);
         } else if self.ledger.enabled() {
-            let mut count = self.policy.credit_batch.min(S - used);
+            let mut count = self.policy.credit_batch().min(S - used);
             let mut ticket = self.ledger.reserve(index, count * bytes);
             if count > 1 && ticket.is_none() {
                 count = 1;
@@ -469,14 +473,15 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         current: Option<(&Local<C, S>, usize)>,
     ) {
         // SAFETY: The test caller provides the original owner and request.
-        unsafe { self.release_instrumented(pointer, request, current, &super::NoClassEvents) }
+        unsafe { self.release_instrumented(pointer, request, current, &NoClassEvents) }
     }
+
     pub(super) unsafe fn release_instrumented(
         &self,
         pointer: NonNull<u8>,
         request: AllocRequest,
         current: Option<(&Local<C, S>, usize)>,
-        events: &impl super::ClassInstrumentation<C>,
+        events: &impl ClassInstrumentation<C>,
     ) {
         if let Some((local, _)) = current {
             self.maintain(local);
@@ -537,12 +542,7 @@ fn corrupt_cached_header_is_not_delivered_or_speculatively_refunded() {
     let class =
         ThreadCacheClass::try_new(Layout::from_size_align(8, 8).expect("layout")).expect("class");
     let bytes = class.storage_request().layout().size();
-    let budget = CacheBudget {
-        block_bytes: 2 * bytes,
-        class_bytes: [2 * bytes],
-        low_bytes: 0,
-        high_bytes: 2 * bytes,
-    };
+    let budget = CacheBudget::new(2 * bytes, [2 * bytes], 0, 2 * bytes);
     let r = Retention::<System, 1, 1>::new(&System, [class], Some(budget), CachePolicy::default());
     let table = Local::new();
     assert_eq!(r.prefill(&table, 0, 1), 1);

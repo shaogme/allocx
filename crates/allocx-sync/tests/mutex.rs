@@ -272,7 +272,10 @@ fn fair_mutex_uses_the_same_allocator_capability_contract() {
 #[test]
 fn detail_profiles_are_local_and_readable_while_held() {
     use allocx_core::diagnostics::{DiagnosticRequest, Reading, Window};
-    use allocx_sync::{ProfiledFairMutex, ProfiledMutex, lock_diag::*};
+    use allocx_sync::{
+        ProfiledFairMutex, ProfiledMutex,
+        lock_diag::{FAILED, LOCK, TRY},
+    };
     let counts = |v: &dyn Inspect| {
         let mut nodes = [None];
         let mut fields = [None; 3];
@@ -312,7 +315,10 @@ fn detail_profiles_are_local_and_readable_while_held() {
 #[test]
 fn detail_contention_preserves_mutual_exclusion_and_distinguishes_failed_merges() {
     use allocx_core::diagnostics::{DiagnosticRequest, Reading};
-    use allocx_sync::{ProfiledFairMutex, ProfiledMutex, lock_diag::*};
+    use allocx_sync::{
+        ProfiledFairMutex, ProfiledMutex,
+        lock_diag::{LOCK, TRY},
+    };
     macro_rules! exercise {
         ($lock:ident) => {{
             let lock = $lock::new(0usize);

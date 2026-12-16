@@ -1,5 +1,8 @@
 mod ledger;
 
+pub use allocx_observe::SnapshotError;
+pub use ledger::{QuotaInitReason, QuotaSnapshot, Watermarks};
+
 use core::{fmt, ptr::NonNull};
 
 use allocx_core::{
@@ -7,8 +10,6 @@ use allocx_core::{
     MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport,
 };
 use allocx_observe::Observer;
-pub use allocx_observe::SnapshotError;
-pub use ledger::{QuotaInitReason, QuotaSnapshot, Watermarks};
 
 use crate::QuotaLimits;
 use ledger::{Config, Ledger};
@@ -287,10 +288,16 @@ impl<A: Release + Inspect, const N: usize> Inspect for ShardedQuota<A, N> {
         };
         #[cfg(feature = "inspect-ext")]
         {
-            use allocx_core::diagnostics::{Reading::*, Reason, Window};
+            use allocx_core::diagnostics::{
+                Reading::{Exact, Unavailable},
+                Reason, Window,
+            };
+
+            use crate::diag::SNAPSHOT;
+
             output.record(
                 node,
-                &crate::diag::SNAPSHOT,
+                &SNAPSHOT,
                 match attempt {
                     Ok(_) => Exact(1),
                     Err(SnapshotError::Busy) => Unavailable(Reason::Busy),

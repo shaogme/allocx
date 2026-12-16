@@ -261,11 +261,14 @@ fn transaction(trace: &Trace<'_>, count: usize, port: &impl BudgetPort<Rebuild>)
 fn audit<G: Gate>(book: &Book<LANES, G>, trace: &Trace<'_>, count: usize) -> [AxisSnapshot; 2] {
     book.stop_admission();
     let state = book.snapshot();
-    assert!(book.is_drained() && !state.counters_saturated);
-    assert_eq!((state.transient.rejected, state.metadata.rejected), (0, 0));
-    assert_eq!(state.transient.peak_held, 0);
+    assert!(book.is_drained() && !state.counters_saturated());
+    assert_eq!(
+        (state.transient().rejected, state.metadata().rejected),
+        (0, 0)
+    );
+    assert_eq!(state.transient().peak_held, 0);
     assert!(
-        state.transient.peak_charged
+        state.transient().peak_charged
             >= trace
                 .operations
                 .iter()
@@ -273,17 +276,17 @@ fn audit<G: Gate>(book: &Book<LANES, G>, trace: &Trace<'_>, count: usize) -> [Ax
                 .max()
                 .expect("input")
     );
-    for axis in [state.transient, state.metadata] {
+    for axis in [state.transient(), state.metadata()] {
         assert!(axis.peak_held <= axis.peak_charged && axis.peak_charged <= axis.limit);
     }
-    assert!(state.metadata.peak_held >= 8);
+    assert!(state.metadata().peak_held >= 8);
     // One bind and unbind per worker; admit, settle and release per
     // transaction; one final administrative stop. Check the actual book,
     // not just the aggregate checksum produced by the driving loop.
     let workers = trace.cpus.len() as u128;
     let calls = workers * trace.operations.len() as u128 * count as u128;
-    assert_eq!(state.sequence as u128, 2 * workers + 3 * calls + 1);
-    [state.transient, state.metadata]
+    assert_eq!(state.sequence() as u128, 2 * workers + 3 * calls + 1);
+    [state.transient(), state.metadata()]
 }
 
 fn rebuild(trace: &Trace<'_>, arm: Arm, count: usize) -> Result<Trial> {

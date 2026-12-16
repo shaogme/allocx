@@ -320,14 +320,13 @@ pthread 在析构前清除该 key。静态回调先设退出标记，失败则�
 ```rust
 static STORAGE: ThreadCacheStorage<A, 2, 16> = ThreadCacheStorage::new();
 static OWNERS: OwnerRegistry<A, 2, 16, 64> = OwnerRegistry::new();
-let budget = CacheBudget {
-    block_bytes: 64 * 1024,
-    class_bytes: [48 * 1024, 32 * 1024],
-    high_bytes: 56 * 1024,
-    low_bytes: 32 * 1024,
+let budget = CacheBudget::new(64 * 1024, [48 * 1024, 32 * 1024], 32 * 1024, 56 * 1024);
+let config = CacheConfig {
+    classes,
+    budget: Some(budget),
+    policy: CachePolicy::default(),
 };
-let cache = STORAGE.try_init_in(&UPSTREAM, classes, &OWNERS, Some(budget),
-                                CachePolicy::default())?;
+let cache = STORAGE.try_init_in(&UPSTREAM, &OWNERS, config)?;
 // 下列操作在同一个 worker 的 TLS / FLS context 内执行。
 let registration = cache.try_register_current_thread()?;
 run_worker(cache);
@@ -388,7 +387,7 @@ Free(g) → Binding → Active ⇄ Busy
 
 ### 9.2 有限托管
 
-托管同时要求 `managed-retire` feature 和实例 `CachePolicy { managed: true, ..Default::default() }`，只接收 `handoff_current_thread()` 明确脱绑后发布的 Ready。未提供可构造的死亡凭证，未启动后台线程。普通退出仍同步清理。
+托管同时要求 `managed-retire` feature 和实例 `CachePolicy::default().with_managed(true)`，只接收 `handoff_current_thread()` 明确脱绑后发布的 Ready。未提供可构造的死亡凭证，未启动后台线程。普通退出仍同步清理。
 
 - `reap_retired(ReapBudget { slots, classes, blocks })` 轮转检查至多 min(slots,N) 个控制字，每项至多一次强 CAS，报告本次检查、忙、待证、隔离、耗尽并最多返回一份独占 `work`。任一预算为零则不尝试。扫描不等待持有人、不读取活跃表、不申请内存、不调用 A。
 - `work.finish()` 在宿主允许调用上游的维护点执行，按 class / block 预算退还，可能因 A 阻塞。部分完成持久化游标并重新发布 Ready，清空才换代。丢弃未处理工作票只重新发布 Ready；遗忘票会搁置 Claimed 和全部剩余额度，绝不另发一票。结果的 `complete`、块数、实还字节与空票退款分别记录。

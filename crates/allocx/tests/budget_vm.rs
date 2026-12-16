@@ -78,9 +78,9 @@ fn two_reservations_share_only_one_activation() {
         assert_ne!(first.join().expect("worker"), second);
     });
     let snapshot = book.snapshot();
-    assert_eq!(snapshot.reservation.peak_held, 2 * page);
-    assert_eq!(snapshot.committed.peak_held, page);
-    assert_eq!(snapshot.committed.rejected, 1);
+    assert_eq!(snapshot.reservation().peak_held, 2 * page);
+    assert_eq!(snapshot.committed().peak_held, page);
+    assert_eq!(snapshot.committed().rejected, 1);
     book.stop_admission();
     assert!(book.is_drained());
 }

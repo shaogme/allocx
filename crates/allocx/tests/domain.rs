@@ -28,7 +28,7 @@ use allocx::{
 use allocx_testkit::InspectStatsExt;
 
 #[cfg(not(miri))]
-use allocx::cache::{OwnerRegistry, ThreadCacheClass, ThreadCacheStorage};
+use allocx::cache::{CacheConfig, OwnerRegistry, ThreadCacheClass, ThreadCacheStorage};
 
 struct Heap(AtomicUsize);
 
@@ -259,7 +259,15 @@ fn foreign_release_of_a_transferred_node_bypasses_both_registered_contexts() {
     let class =
         ThreadCacheClass::try_new(Layout::from_size_align(64, 16).expect("layout")).expect("class");
     let cache = STORAGE
-        .try_init_in(&UPSTREAM, [class], &OWNERS, None, Default::default())
+        .try_init_in(
+            &UPSTREAM,
+            &OWNERS,
+            CacheConfig {
+                classes: [class],
+                budget: None,
+                policy: Default::default(),
+            },
+        )
         .expect("init");
     thread::spawn(move || {
         cache

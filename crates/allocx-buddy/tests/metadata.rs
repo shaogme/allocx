@@ -404,17 +404,15 @@ fn failed_resize_preserves_the_owner_and_its_contents() {
     assert_eq!(b.live_blocks(), 0);
 }
 
-type Reentrant<'a> = Buddy<ReleasingSource<'a>, Inline<2, 4, 5>>;
-
-struct Hooks<'a> {
-    engine: RefCell<Weak<Reentrant<'a>>>,
+struct Hooks<T> {
+    engine: RefCell<Weak<T>>,
     pending: Cell<Option<NonNull<u8>>>,
     nested: Cell<Option<AllocError>>,
     releases: Cell<usize>,
 }
 
 struct ReleasingSource<'a> {
-    hooks: Rc<Hooks<'a>>,
+    hooks: Rc<Hooks<Buddy<Self, Inline<2, 4, 5>>>>,
     first: BufferSource<'a>,
     second: BufferSource<'a>,
     initial: usize,
@@ -502,20 +500,20 @@ fn metered_inline_and_borrowed_charge_actual_capacity_until_unbinding() {
     .expect("valid binding");
     let usage = engine.metadata_usage();
     assert!(usage.reserved_bytes > minimum);
-    assert_eq!(book.snapshot().metadata.held, usage.reserved_bytes);
+    assert_eq!(book.snapshot().metadata().held, usage.reserved_bytes);
     assert_eq!(engine.capacity(), 256);
-    assert_eq!(book.snapshot().retained.held, 4096);
+    assert_eq!(book.snapshot().retained().held, 4096);
     assert_eq!(engine.try_trim(1), Ok(TrimReport::new(4096, 1)));
-    assert_eq!(book.snapshot().metadata.held, usage.reserved_bytes);
-    assert_eq!(book.snapshot().retained.held, 0);
+    assert_eq!(book.snapshot().metadata().held, usage.reserved_bytes);
+    assert_eq!(book.snapshot().retained().held, 0);
     let r = request(64, 8);
     let p = engine.try_allocate(r).expect("space available");
-    assert_eq!(book.snapshot().retained.held, 4096);
+    assert_eq!(book.snapshot().retained().held, 4096);
     // SAFETY: The newly acquired root's only live block.
     unsafe { engine.release(p, r) };
     drop(engine);
-    assert_eq!(book.snapshot().metadata.charged, 0);
-    assert_eq!(book.snapshot().retained.charged, 0);
+    assert_eq!(book.snapshot().metadata().charged, 0);
+    assert_eq!(book.snapshot().retained().charged, 0);
 
     for limit in [4095, 4096] {
         let book = Book::<1>::new(BudgetLimits::unlimited().with_metadata(limit));
@@ -526,7 +524,7 @@ fn metered_inline_and_borrowed_charge_actual_capacity_until_unbinding() {
         let (source, policy) = match Buddy::try_new_in(data.source(), g, policy) {
             Ok(engine) => {
                 assert_eq!(limit, 4096);
-                assert_eq!(book.snapshot().metadata.held, 4096);
+                assert_eq!(book.snapshot().metadata().held, 4096);
                 let SourceOutcome::Released(parts) = engine.try_into_parts() else {
                     panic!("idle")
                 };
@@ -539,7 +537,7 @@ fn metered_inline_and_borrowed_charge_actual_capacity_until_unbinding() {
                 e.into_parts()
             }
         };
-        assert_eq!(book.snapshot().metadata.charged, 0);
+        assert_eq!(book.snapshot().metadata().charged, 0);
         assert!(!source.is_leased());
         assert_eq!(policy.into_parts().0.into_buffer().len(), 4096);
     }
@@ -589,11 +587,11 @@ fn metered_allocated_releases_the_original_table_when_first_root_is_refused() {
         assert_eq!(meta.releases.get(), meta.calls.get());
         assert_eq!(meta.allocator.live_blocks(), 0);
         assert_eq!(
-            book.snapshot().metadata.peak_held,
+            book.snapshot().metadata().peak_held,
             if limit == cost { cost } else { 0 }
         );
-        assert_eq!(book.snapshot().metadata.charged, 0);
-        assert_eq!(book.snapshot().retained.charged, 0);
+        assert_eq!(book.snapshot().metadata().charged, 0);
+        assert_eq!(book.snapshot().retained().charged, 0);
         let (source, policy) = e.into_parts();
         assert!(eq(policy.into_parts().0.into_allocator(), &meta));
         let SourceOutcome::Released((buffer, _)) = source.try_into_parts() else {
@@ -622,5 +620,5 @@ fn metered_invalid_geometry_and_short_input_are_not_quota_failures() {
         .expect("short buffer");
     assert_eq!(error.stage(), InitStage::Buffer);
     assert_eq!(error.alloc_error(), AllocError::metadata_exhausted());
-    assert_eq!(book.snapshot().metadata.attempted, 0);
+    assert_eq!(book.snapshot().metadata().attempted, 0);
 }
