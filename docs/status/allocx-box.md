@@ -25,20 +25,20 @@
 
 ## 证据
 
-源码行号按 `64ff1e2`。[AX-1004](../decisions/AX-1004-typed-prefix.md) 候选版本本机严格来源 Miri 0.1.0（995a63205e）通过 7 项，含泄漏检测。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 5 项通过（含文档测试）。
+源码行号按 `8e6781e`。[AX-1004](../decisions/AX-1004-typed-prefix.md) 候选版本本机严格来源 Miri 0.1.0（995a63205e）通过 7 项，含泄漏检测。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 5 项通过（含文档测试）。
 `RUN` 只记录该测试集的运行结果，不代表每个泛型、功能组合、析构路径都实测。
 
 `into_inner` 清理句柄时若展开，已移出的局部值也可能随栈清理；这不表示从原槽再次析构同一值。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
-| NEW | crates/allocx-box/src/lib.rs:15,43,51 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| ERR | crates/allocx-box/src/lib.rs:6; crates/allocx-core/src/recovery.rs:98,109,131 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| VIEW | crates/allocx-box/src/lib.rs:19,61,66,111,119 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| TAKE | crates/allocx-box/src/lib.rs:71; crates/allocx-core/src/prefix.rs:193,346 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| COPY | crates/allocx-box/src/lib.rs:27,35,80,102 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| THREAD | crates/allocx-box/src/lib.rs:15; crates/allocx-core/src/ownership.rs:89,93 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| PT | crates/allocx-box/tests/box.rs | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-box --test box` | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | pass |
+| NEW | crates/allocx-box/src/lib.rs:15,43,51 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| ERR | crates/allocx-box/src/lib.rs:6; crates/allocx-core/src/recovery.rs:98,109,131 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| VIEW | crates/allocx-box/src/lib.rs:19,61,66,111,119 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| TAKE | crates/allocx-box/src/lib.rs:71; crates/allocx-core/src/prefix.rs:193,346 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| COPY | crates/allocx-box/src/lib.rs:27,35,80,102 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| THREAD | crates/allocx-box/src/lib.rs:15; crates/allocx-core/src/ownership.rs:89,93 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| PT | crates/allocx-box/tests/box.rs | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-box --test box` | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | pass |
 | RUN | `crates/allocx-box/tests/box.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-box --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 
 本页安全列如列出 `SAFE-BOX`，指[组件论证与缺口](../safety/owners.md#SAFE-BOX)，不是单项安全签收。

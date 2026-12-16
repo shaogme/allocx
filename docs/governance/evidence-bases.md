@@ -9,5 +9,6 @@
 | `0b31a08` | `bbddf75f98ddb344180d2aecb8743dfd9afd2346` | `f23a2f8ad61e441f40e3aabffe8de18bea0f2635` | 阶段二局部结果，包括包内 Core 文档输入。该快照不代表最终切换。 |
 | `08a2057` | `d689a55f406f6aeaec4dfa470d3497c7ced2c980` | `2553d882b42ee2164a0abe29d3c6488fb6649523` | 集合规范重构独立验收；不包含同阶改容。 |
 | `347e5cb` | `b3caed9652910c009d6762f4f022f1ded8c1238f` | `4141f2d0a06e630f778f0d6a8c7c8b1f8e038946` | Buddy／Slab 同阶改容独立原生与 Miri 取证；不包含集合重构。 |
+| `8e6781e` | `da2db74be087ecd33742cda3c3ad3a97d88272d0` | `b661e8d75fdc1114ea8a7fcfce480596869eaecf` | Typed Owner：Box／Vec 所有权交接与预留 push 验收。 |
 
 用 `git rev-parse <可检出的来源>^{tree}` 复核文件树；再按状态表中的命令、目标和功能开关复测。没有运行的目标不能从快照等价推定通过。

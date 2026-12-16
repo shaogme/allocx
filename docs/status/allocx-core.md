@@ -153,7 +153,7 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 历史基线 `0b31a08` 的 Core 默认 23 项、全特性 32 项（均含文档用例），两次有重叠，不能相加。
 当时单独启用 I、E 也分别运行；裸机只交叉编译。证据列指向相关用例或源码，不代表所有分支均被触发。
 
-候选实现 `64ff1e2`：宿主 rustc 1.100.1，Core 独立打包 20 文件并通过验证。严格来源 Miri 0.1.0（995a63205e）在不忽略泄漏的设置下通过 16 项；未宣称其他平台运行通过。
+候选实现 `8e6781e`：宿主 rustc 1.100.1，Core 独立打包 20 文件并通过验证。严格来源 Miri 0.1.0（995a63205e）在不忽略泄漏的设置下通过 16 项；未宣称其他平台运行通过。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -165,9 +165,9 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 | K-OPT | crates/allocx-core/src/contracts.rs:228-433 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-RAW | crates/allocx-core/src/ownership.rs:12-164,327-338 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-MOVE | crates/allocx-core/src/ownership.rs:166-325 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| K-PREFIX | crates/allocx-core/src/lib.rs:40-50; crates/allocx-core/src/prefix.rs:71-428 | source-only | 基础 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| K-TPKG | crates/allocx-core/src/prefix.rs; crates/allocx-core/src/invariants.md | packaged | x86_64-unknown-linux-gnu | cargo package -p allocx-core --locked --offline | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | pass |
-| K-PT | crates/allocx-core/tests/typed.rs; crates/allocx-core/tests/ownership.rs | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-core --test ownership --test typed` | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | pass |
+| K-PREFIX | crates/allocx-core/src/lib.rs:40-50; crates/allocx-core/src/prefix.rs:71-428 | source-only | 基础 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| K-TPKG | crates/allocx-core/src/prefix.rs; crates/allocx-core/src/invariants.md | packaged | x86_64-unknown-linux-gnu | cargo package -p allocx-core --locked --offline | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | pass |
+| K-PT | crates/allocx-core/tests/typed.rs; crates/allocx-core/tests/ownership.rs | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-core --test ownership --test typed` | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | pass |
 | K-INIT | crates/allocx-core/src/ownership.rs:340-403 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-DOMAIN | crates/allocx-core/src/domain.rs:10-176; crates/allocx-core/src/lib.rs:143-148 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-CLONE | crates/allocx-core/src/capabilities.rs:13-89 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

@@ -228,7 +228,7 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
 | manifest | `Cargo.toml:1-112, crates/allocx/Cargo.toml:1-99` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| typed-src | crates/allocx-core/src/lib.rs:40-50 | source-only | 基础 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
+| typed-src | crates/allocx-core/src/lib.rs:40-50 | source-only | 基础 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | lib | `crates/allocx/src/lib.rs:1-230` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | core | `crates/allocx-core/src/lib.rs:15-95` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | via | `crates/allocx-core/src/capabilities.rs:34-62` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

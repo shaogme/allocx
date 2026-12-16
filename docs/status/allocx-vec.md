@@ -45,25 +45,25 @@
 
 ## 证据
 
-源码行号按 `64ff1e2`。[AX-1004](../decisions/AX-1004-typed-prefix.md) 候选版本本机严格来源 Miri 0.1.0（995a63205e）通过 30 项，含泄漏检测。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 29 项通过（含文档测试）。
+源码行号按 `8e6781e`。[AX-1004](../decisions/AX-1004-typed-prefix.md) 候选版本本机严格来源 Miri 0.1.0（995a63205e）通过 30 项，含泄漏检测。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 29 项通过（含文档测试）。
 `RUN` 只记录该测试集的运行结果，不代表每个泛型、功能组合、析构路径都实测。
 
 旧实测 `da24e65` 的 `MIRI-OLD` 中，两例刻意触发析构 panic，断言通过但各有 24 B 的共享测试资源未回收，进程退出失败。不能据此前推为缓冲区未归还或已证 UB，也不能用原生回归覆盖该记录。切换使用借用标志的探针，并在 CI 加入同一严格来源命令；当时严格重跑 18 项均通过，未使用忽略泄漏的配置。见 [COLLECTION-PANIC](../governance/open-issues.md)。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
-| BASE | crates/allocx-vec/src/lib.rs:55,77,193,200 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| VIEW | crates/allocx-vec/src/lib.rs:239,568,670 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| CAP | crates/allocx-vec/src/lib.rs:43,271,284,465 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| EDIT | crates/allocx-vec/src/lib.rs:322,334,350,368,389,394 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| RANGE | crates/allocx-vec/src/lib.rs:404,432; crates/allocx-vec/src/range.rs:10,31,56 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| CLEAN | crates/allocx-vec/src/lib.rs:455; crates/allocx-core/src/prefix.rs:200,346,381,420 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| STREAM | crates/allocx-vec/src/lib.rs:60,135,157,473 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| COPY | crates/allocx-vec/src/lib.rs:88,178,481,501,526 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| ITER | crates/allocx-vec/src/lib.rs:547,686,695,704; crates/allocx-vec/src/range.rs:89 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| PAN | crates/allocx-vec/src/lib.rs:164,171,420,553,561 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| SER | crates/allocx-vec/src/lib.rs:66,583,594,639 | source-only | 按接口行 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
-| PT | crates/allocx-vec/tests/vec.rs; crates/allocx-vec/tests/ranges.rs | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-vec --all-features --test vec --test ranges` | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | pass |
+| BASE | crates/allocx-vec/src/lib.rs:55,77,193,200 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| VIEW | crates/allocx-vec/src/lib.rs:239,569,671 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| CAP | crates/allocx-vec/src/lib.rs:43,271,284,466 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| EDIT | crates/allocx-vec/src/lib.rs:322,335,351,369,390,395 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| RANGE | crates/allocx-vec/src/lib.rs:405,433; crates/allocx-vec/src/range.rs:10,31,56 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| CLEAN | crates/allocx-vec/src/lib.rs:456; crates/allocx-core/src/prefix.rs:200,346,381,420 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| STREAM | crates/allocx-vec/src/lib.rs:60,135,157,474 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| COPY | crates/allocx-vec/src/lib.rs:88,178,482,502,527 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| ITER | crates/allocx-vec/src/lib.rs:548,687,696,705; crates/allocx-vec/src/range.rs:89 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| PAN | crates/allocx-vec/src/lib.rs:164,171,421,554,562 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| SER | crates/allocx-vec/src/lib.rs:66,584,595,640 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| PT | crates/allocx-vec/tests/vec.rs; crates/allocx-vec/tests/ranges.rs | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-vec --all-features --test vec --test ranges` | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | pass |
 | RUN | `crates/allocx-vec/tests/ranges.rs`；`crates/allocx-vec/tests/vec.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-vec --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | MIRI-OLD | `crates/allocx-vec/tests/vec.rs:479,533` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --offline --locked -p allocx-vec --all-features --test vec` | da24e653068566af1e054639124b410814bfefe0 | fail |
 
