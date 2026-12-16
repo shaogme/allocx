@@ -1,5 +1,7 @@
 # 哈希 Map 与 Set
 
+[构造 API 与迁移示例](../status/allocx-hash.md)区分默认 builder 的构造和显式配置后的逐项追加，恢复边界见[集合协议](collection-common.md#COLL-STREAM)。
+
 <a id="HASH-IDENTITY"></a>
 ## 谁决定等价与散列
 

@@ -2,9 +2,17 @@
 
 mod config;
 mod harness;
+#[cfg(feature = "host-allocator")]
+mod trees;
 
 pub use config::{BenchConfig, RunInputs, Stage};
 pub use harness::{Comparison, Datum, Failure, Observation, Output, Records, Workload};
+
+#[cfg(feature = "host-allocator")]
+pub use trees::{
+    Meter as TreeMeter, Mode as TreeMode, Provider as TreeProvider, Shape as TreeShape,
+    Suite as TreeSuite, Tree, Word as TreeWord,
+};
 
 use std::io::{Error, ErrorKind, Result as IoResult};
 

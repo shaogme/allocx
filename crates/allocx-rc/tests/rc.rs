@@ -7,7 +7,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use allocx_core::{AllocError, AllocRequest, Allocate, Release, ReserveError, TryClone};
+use allocx_core::{
+    AllocError, AllocRequest, Allocate, RefCountError, Release, ReserveError, TryClone,
+};
 use allocx_rc::{CyclicError, MakeMutError, Rc, Weak};
 use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
 
@@ -369,7 +371,7 @@ fn cyclic_self_reference_stays_on_the_original_block_after_a_move() {
         |ticket| {
             assert_eq!((ticket.strong_count(), ticket.weak_count()), (0, 1));
             assert!(matches!(ticket.try_upgrade(), Ok(None)));
-            Ok::<_, allocx_core::RefCountError>(Node {
+            Ok::<_, RefCountError>(Node {
                 parent: ticket.try_clone()?,
                 value: 7,
             })
@@ -403,6 +405,7 @@ struct Value(Option<u8>);
 
 impl TryClone for Value {
     type Error = u8;
+
     fn try_clone(&self) -> Result<Self, Self::Error> {
         fn copy(n: u8) -> Value {
             assert_ne!(n, 0, "clone panic");
@@ -445,7 +448,9 @@ fn cow_separates_domains_and_cleans_up_unpublished_copies_on_error_or_panic() {
         }
         assert_eq!(peer.0, n);
         assert_eq!(weak.try_upgrade().expect("count").expect("live").0, n);
-        drop((owner, peer, weak));
+        drop(owner);
+        drop(peer);
+        drop(weak);
         assert_eq!(source.inspect_stats().live_blocks(), Some(0));
         assert_eq!(target.inspect_stats().live_blocks(), Some(0));
     }
@@ -552,6 +557,7 @@ fn cow_copy_commits_before_the_original_payload_panics_while_dropping() {
     }
     impl TryClone for Payload<'_> {
         type Error = ();
+
         fn try_clone(&self) -> Result<Self, Self::Error> {
             drop(self.peer.take());
             Ok(Self {

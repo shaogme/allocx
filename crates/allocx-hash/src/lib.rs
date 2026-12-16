@@ -5,9 +5,35 @@
 //! to scanning the pool. It is experimental, **not** a compressed-key format.
 //! Neither implementation chooses a hash function or an entropy source. For
 //! untrusted keys supply a collision-resistant, secretly seeded builder.
-//! [`HashMap::try_from_iter_in`] and [`HashSet::try_from_iter_in`] use
+//! [`TryFromIterIn`](allocx_core::TryFromIterIn) constructors for both collections use
 //! the selected builder type's `Default` once. Neither that choice nor
 //! `panic-api` collection implies any particular randomness or security.
+//!
+//! # Collecting and recovering a prefix
+//!
+//! Import `allocx_core::TryFromIterIn` to use `try_from_iter_in` with a
+//! default builder. For an explicit builder, replace the former
+//! `try_from_iter_with_hasher_in` or `try_from_iter_with_budget_in` with
+//! `with_hasher_in` or `with_budget_in` followed by `try_extend`. The caller
+//! keeps the prefix (including any live charges) and the iterator. Only the
+//! rejected item and its error travel back across the call.
+//!
+//! ```
+//! use allocx_core::{Release, ReserveError};
+//! use allocx_hash::HashSet;
+//! use core::hash::BuildHasher;
+//!
+//! fn build<A: Release, S: BuildHasher>(allocator: A, builder: S) {
+//!     let mut set = HashSet::<u32, _, _>::with_hasher_in(builder, allocator);
+//!     let mut tail = [1, 2, 3].into_iter();
+//!     if let Err(rejected) = set.try_extend(&mut tail) {
+//!         let reason: ReserveError = rejected.error();
+//!         let first_missing = rejected.into_value();
+//!         assert_eq!(set.len() + 1 + tail.len(), 3);
+//!         assert!(!set.contains(&first_missing));
+//!     }
+//! }
+//! ```
 //!
 //! A successful reserve covers that many consecutive fresh insertions without
 //! another allocation by the table. Rebuilding is synchronous and holds the old
@@ -82,6 +108,9 @@ mod entry;
 mod invariants;
 mod iter;
 mod map;
+#[cfg(feature = "inspect-ext")]
+mod metrics;
+mod plan;
 mod set;
 mod storage;
 mod swiss;
@@ -110,6 +139,15 @@ pub use backend::{ChainedMap, ChainedSet, TphtChained};
 pub use backend::ChainedConfig;
 
 #[cfg(feature = "inspect-ext")]
-pub mod diag;
+pub use metrics::LookupSamples;
+
+/// Hash metrics. Backend 0 is Swiss; 1 is Chained. Sampling describes a
+/// batch of observed lookups, not every query over the table's lifetime.
 #[cfg(feature = "inspect-ext")]
-pub use diag::LookupSamples;
+pub mod diag {
+    pub use crate::metrics::{
+        BACKEND, BACKING, CAPACITY, COMPLETED, DELETED, ELIGIBLE, HEADS, HELD_PEAK, HIT_CMP,
+        HIT_GROUPS, HIT_SCAN, LEN, LONGEST, LookupSamples, MARKED, MISS_CMP, MISS_GROUPS,
+        MISS_SCAN, PLACEMENTS, PLAN_PEAK, SAMPLED, SLOTS, SPILLS, STRIDE,
+    };
+}

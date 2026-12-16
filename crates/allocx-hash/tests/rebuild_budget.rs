@@ -282,22 +282,19 @@ fn recover_prefix<B: Backend<u64>>() {
     let model = model();
     let gate = FaultInjectingAllocator::new(&model, None);
     let book = Book::<2>::new(BudgetLimits::unlimited().with_transient(0));
-    let input = (0..256u64).map(|i| (i << 32, i));
-    let mut parts = HashMap::<_, _, _, _, B, _>::try_from_iter_with_budget_in(
-        input,
+    let mut input = (0..256u64).map(|i| (i << 32, i));
+    let mut map = HashMap::<_, _, _, _, B, _>::with_budget_in(
         BuildHasherDefault::<Identity>::default(),
         &gate,
         book.bind::<Rebuild>().expect("map"),
-    )
-    .expect_err("growth is forbidden")
-    .into_parts();
-    assert_eq!(parts.error, DENIED);
-    let mut map = parts.partial;
+    );
+    let rejected = map.try_extend(&mut input).expect_err("growth is forbidden");
+    assert_eq!(rejected.error(), DENIED);
     let n = map.capacity() as u64;
     assert!(n > 0);
     assert_eq!(map.len(), n as usize);
-    assert_eq!(parts.failed, (n << 32, n));
-    assert_eq!(parts.remaining.next(), Some(((n + 1) << 32, n + 1)));
+    assert_eq!(rejected.into_value(), (n << 32, n));
+    assert_eq!(input.next(), Some(((n + 1) << 32, n + 1)));
     assert_eq!(gate.requests_seen(), 1);
     let control = book.snapshot().metadata().held;
     stable(&book, control);
@@ -317,19 +314,18 @@ fn recover_prefix<B: Backend<u64>>() {
     assert_eq!(map.try_reserve(n as usize + 1), Err(DENIED));
     map.try_shrink_to_fit().expect("release");
     stable(&book, 0);
-    let mut set_parts = HashSet::<_, _, _, B, _>::try_from_iter_with_budget_in(
-        0..256u64,
+    let mut input = 0..256u64;
+    let mut set = HashSet::<_, _, _, B, _>::with_budget_in(
         Builder::default(),
         &gate,
         book.bind::<Rebuild>().expect("set"),
-    )
-    .expect_err("growth refused")
-    .into_parts();
-    assert_eq!(set_parts.error, DENIED);
-    assert_eq!(set_parts.failed, n);
-    assert_eq!(set_parts.remaining.next(), Some(n + 1));
+    );
+    let rejected = set.try_extend(&mut input).expect_err("growth refused");
+    assert_eq!(rejected.error(), DENIED);
+    assert_eq!(rejected.into_value(), n);
+    assert_eq!(input.next(), Some(n + 1));
     stable(&book, control);
-    drop(set_parts);
+    drop(set);
     stable(&book, 0);
 }
 
@@ -338,6 +334,52 @@ fn streaming_failure_retains_prefix_binding_and_clone_needs_its_own_charge() {
     recover_prefix::<Swiss>();
     #[cfg(feature = "tpht-chained")]
     recover_prefix::<TphtChained>();
+}
+
+fn resume_last<B: Backend<u64>>() {
+    const LIMIT: usize = 1024 * 1024;
+    let domain = model();
+    let book = Book::<2>::new(BudgetLimits::unlimited().with_transient(LIMIT));
+    let peer = book.bind::<Rebuild>().expect("peer");
+    let mut map = HashMap::<u64, u64, _, _, B, _>::with_budget_in(
+        Builder::default(),
+        &domain,
+        book.bind::<Rebuild>().expect("map"),
+    );
+    map.try_reserve(1).expect("first block");
+    let n = map.capacity() as u64;
+    let mut prefix = (0..n).map(|key| (key, key));
+    map.try_extend(&mut prefix).expect("fill reserved slots");
+    let charged = book.snapshot().metadata().held;
+    let held = peer
+        .try_hold(BudgetCharge::rebuild(LIMIT, 0))
+        .expect("occupy budget");
+    let mut input = [(0, n + 1), (n, 42)].into_iter();
+    let rejected = map
+        .try_extend(&mut input)
+        .expect_err("last pair needs growth");
+    assert_eq!(rejected.error(), DENIED);
+    assert_eq!(map.get(&0), Some(&(n + 1)));
+    assert_eq!(map.len(), n as usize);
+    assert_eq!(input.next(), None);
+    assert_eq!(book.snapshot().metadata().held, charged);
+    drop(held);
+    let pair = rejected.into_value();
+    assert_eq!(pair, (n, 42));
+    map.try_extend(&mut [pair].into_iter())
+        .expect("resume only the rejected pair");
+    assert_eq!(map.get(&n), Some(&42));
+    assert_eq!(map.len(), n as usize + 1);
+    drop(map);
+    stable(&book, 0);
+    assert_eq!(domain.inspect_stats().live_blocks(), Some(0));
+}
+
+#[test]
+fn configured_stream_recovers_a_final_refusal_after_an_equal_key_replacement() {
+    resume_last::<Swiss>();
+    #[cfg(feature = "tpht-chained")]
+    resume_last::<TphtChained>();
 }
 
 #[test]
@@ -672,10 +714,16 @@ fn first_control_charge_is_required_for_construction_insertion_and_clone() {
 #[test]
 fn detail_same_probe_map_and_set() {
     use allocx_core::{
-        InspectOutput,
+        Inspect, InspectOutput,
         diagnostics::{Coverage, DiagnosticRequest, Reading::Exact},
     };
-    use allocx_hash::{LookupSamples, diag::*};
+    use allocx_hash::{
+        LookupSamples,
+        diag::{
+            BACKEND, ELIGIBLE, HIT_CMP, HIT_GROUPS, HIT_SCAN, MISS_CMP, MISS_GROUPS, MISS_SCAN,
+            SAMPLED, STRIDE,
+        },
+    };
     fn run<B: Backend<u64>>(chained: bool) {
         let m = model();
         let mut map = HashMap::<u64, u64, _, _, B>::with_hasher_in(Builder::default(), &m);
@@ -691,7 +739,7 @@ fn detail_same_probe_map_and_set() {
             assert_eq!(map.get_observed(&k, &mut ms), map.get(&k));
             assert_eq!(set.get_observed(&k, &mut ss), set.get(&k));
         }
-        for sample in [&ms as &dyn allocx_core::Inspect, &ss] {
+        for sample in [&ms as &dyn Inspect, &ss] {
             let mut nodes = [None];
             let mut details = [None; 40];
             let mut out = InspectOutput::with_diagnostics(
@@ -748,9 +796,10 @@ fn detail_same_probe_map_and_set() {
 fn detail_capture_has_no_hash_or_equality_callbacks_and_observed_looks_up_once() {
     use allocx_core::{InspectOutput, diagnostics::DiagnosticRequest};
     use allocx_hash::LookupSamples;
+    use std::hash::Hash;
     #[derive(Debug)]
     struct Key<'a>(&'a Cell<usize>, &'a Cell<usize>);
-    impl std::hash::Hash for Key<'_> {
+    impl Hash for Key<'_> {
         fn hash<H: Hasher>(&self, h: &mut H) {
             self.0.set(self.0.get() + 1);
             h.write_u64(1)
@@ -794,7 +843,11 @@ fn detail_capture_has_no_hash_or_equality_callbacks_and_observed_looks_up_once()
 fn detail_chained_structure_prepays_once_and_does_not_guess_the_backend_of_empty_tables() {
     use allocx_core::{
         InspectOutput,
-        diagnostics::{DiagnosticRequest, Reading::*, Reason},
+        diagnostics::{
+            DiagnosticRequest,
+            Reading::{Exact, Unavailable},
+            Reason,
+        },
     };
     use allocx_hash::diag::{BACKEND, DELETED, LONGEST, MARKED};
     let mem = model();

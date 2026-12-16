@@ -3,6 +3,8 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub use allocx_core::PushError;
+
 use core::{
     cmp::Ordering,
     mem::MaybeUninit,
@@ -10,7 +12,6 @@ use core::{
     slice,
 };
 
-pub use allocx_core::PushError;
 use allocx_core::{
     AllocatorAware, CollectError, NewIn, Release, ReserveError, TryClone, TryCloneIn, TryExtend,
     TryFromIterIn, TryPush, TryWithCapacityIn,

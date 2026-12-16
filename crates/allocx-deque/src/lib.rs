@@ -20,11 +20,9 @@ extern crate std;
 mod linked_list;
 mod vec_deque;
 
-pub use linked_list::CursorMut;
-
 pub use allocx_core::{InsertError, InsertErrorKind, PushError};
 pub use linked_list::{
-    LinkedList, LinkedListIntoIter, LinkedListIter, LinkedListIterMut, LinkedListTryFromIterError,
-    TransferError,
+    CursorMut, LinkedList, LinkedListIntoIter, LinkedListIter, LinkedListIterMut,
+    LinkedListTryFromIterError, TransferError,
 };
 pub use vec_deque::{IntoIter, Iter, IterMut, VecDeque, VecDequeTryFromIterError};

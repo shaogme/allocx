@@ -6,6 +6,8 @@
 
 mod write_fmt;
 
+pub use write_fmt::{WriteFmtCause, WriteFmtError};
+
 use core::{
     borrow::{Borrow, BorrowMut},
     fmt::{self, Display, Formatter},
@@ -21,7 +23,6 @@ use allocx_core::{
 };
 use allocx_vec::Vec;
 use write_fmt::FmtSink;
-pub use write_fmt::{WriteFmtCause, WriteFmtError};
 
 #[cfg(feature = "serde")]
 use serde::{

@@ -168,7 +168,9 @@ fn set_keeps_left_key_and_supports_borrowed_unsized_pivots() {
     };
     assert!(first.iter().map(|v| v.id).eq([0]));
     assert!(right.iter().map(|v| v.id).eq([1, 3]));
-    drop((first, second, right));
+    drop(first);
+    drop(second);
+    drop(right);
     assert_eq!(drops.get(), 15);
     assert_eq!(a.inspect_stats().live_blocks(), Some(0));
     assert_eq!(b.inspect_stats().live_blocks(), Some(0));

@@ -8,7 +8,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use allocx_core::{AllocError, Rebuild, ReserveError};
+use allocx_core::{AllocError, Rebuild, ReserveError, TryFromIterIn};
 use allocx_hash::{Backend, Entry, HashMap, HashSet, InsertOutcome, Swiss};
 use allocx_quota::{Book, BudgetLimits, Quota, QuotaLimits};
 use allocx_stats::Stats;
@@ -211,12 +211,9 @@ fn construction_and_iteration_failures_return_every_owner() {
     assert_eq!(gate.requests_seen(), 1);
     for fail in [1, 2, 3] {
         let gate = FaultInjectingAllocator::new(&a, NonZeroUsize::new(fail));
-        let e = HashMap::<u64, u64, _, _>::try_from_iter_with_hasher_in(
-            (0..40).map(|n| (n, n + 4)),
-            Builder::default(),
-            &gate,
-        )
-        .expect_err("growing");
+        let e =
+            HashMap::<u64, u64, _, Builder>::try_from_iter_in((0..40).map(|n| (n, n + 4)), &gate)
+                .expect_err("growing");
         let mut parts = e.into_parts();
         let i = if fail == 1 { 0 } else { 14 };
         assert_eq!(parts.failed, (i, i + 4));
@@ -224,9 +221,7 @@ fn construction_and_iteration_failures_return_every_owner() {
         assert_eq!(parts.remaining.next(), Some((i + 1, i + 5)));
         drop(parts);
         let gate = FaultInjectingAllocator::new(&a, NonZeroUsize::new(fail));
-        let e =
-            HashSet::<u64, _, _>::try_from_iter_with_hasher_in(0..40, Builder::default(), &gate)
-                .expect_err("growing");
+        let e = HashSet::<u64, _, Builder>::try_from_iter_in(0..40, &gate).expect_err("growing");
         let mut parts = e.into_parts();
         assert_eq!(parts.failed, i);
         assert_eq!(parts.remaining.next(), Some(i + 1));

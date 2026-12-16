@@ -2,19 +2,19 @@ use std::{
     alloc::Layout,
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
-    hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher},
+    hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash, Hasher},
     iter::once,
-    mem::MaybeUninit,
+    mem::{MaybeUninit, swap},
     num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
 };
-use std::{hash::Hash, mem::swap};
 
 use allocx_arena::{Arena, Bump};
 use allocx_buffer::BufferSource;
 use allocx_core::{
-    AllocRequest, Release, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryReserve,
+    AllocRequest, Release, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryFromIterIn,
+    TryReserve,
 };
 use allocx_hash::{
     Backend, DuplicateHit, Entry, HashMap, HashSet, InsertOutcome, SetInsertOutcome, Swiss,
@@ -439,13 +439,9 @@ fn arena_backed_set_operations() {
     type Other = TphtChained;
     #[cfg(not(feature = "tpht-chained"))]
     type Other = Swiss;
-    let right = HashSet::<u64, _, _, Other>::try_from_iter_with_hasher_in(
-        10..30,
-        BuildHasherDefault::<Constant>::default(),
-        &b,
-    )
-    .ok()
-    .expect("right");
+    let mut right =
+        HashSet::<u64, _, _, Other>::with_hasher_in(BuildHasherDefault::<Constant>::default(), &b);
+    right.try_extend(&mut (10..30)).expect("right");
     assert_eq!(
         left.union(&right).copied().collect::<BTreeSet<_>>(),
         (0..30).collect()
@@ -516,16 +512,11 @@ impl BuildHasher for Explicit {
 
 fn builder_lifetime<B: Backend<u64>>() {
     let domain = allocator();
-    let Ok(mut map) =
-        HashMap::<u64, u64, _, _, B>::try_from_iter_with_hasher_in([(1, 1)], Explicit(7), &domain)
-    else {
-        panic!("explicit map")
-    };
-    let Ok(mut set) =
-        HashSet::<u64, _, _, B>::try_from_iter_with_hasher_in([1], Explicit(8), &domain)
-    else {
-        panic!("explicit set")
-    };
+    let mut map = HashMap::<u64, u64, _, _, B>::with_hasher_in(Explicit(7), &domain);
+    map.try_extend(&mut [(1, 1)].into_iter())
+        .expect("explicit map");
+    let mut set = HashSet::<u64, _, _, B>::with_hasher_in(Explicit(8), &domain);
+    set.try_extend(&mut [1].into_iter()).expect("explicit set");
     map.try_extend(&mut [(1, 2)].into_iter()).expect("replace");
     set.try_extend(&mut [2].into_iter()).expect("append");
     #[cfg(feature = "panic-api")]

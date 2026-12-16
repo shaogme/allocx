@@ -5,24 +5,22 @@ use core::{
 
 use allocx_core::{Release, ReserveError};
 
-#[cfg(feature = "diagnostics")]
-use crate::diagnostics::BPlusDiagnostics;
-
 use crate::{
     map::{InsertOutcome, TreeInsertError},
     node::{
         BoundaryRef, InternalPtr, LeafPtr, MAX_HEIGHT, MAX_INTERNAL_SEPARATORS, MAX_LEAF_ENTRIES,
         MIN_INTERNAL_CHILDREN, MIN_LEAF_ENTRIES, NodePtr,
     },
-    ops::{
-        TreeOps,
-        prepared_insertion::{
-            OccupiedLocation, PreparedEntry, PreparedInsertion, PreparedInsertionParts,
-        },
+    ops::TreeOps,
+    prepared_insertion::{
+        OccupiedLocation, PreparedEntry, PreparedInsertion, PreparedInsertionParts,
     },
     search::{InsertSearchResult, RemovalPath, SearchFrame, SearchPath, SearchResult, TreeSearch},
     storage::TreeStorage,
 };
+
+#[cfg(feature = "diagnostics")]
+use crate::diagnostics::BPlusDiagnostics;
 
 const SMALL_INSERT_PAYLOAD_LIMIT: usize = 512;
 

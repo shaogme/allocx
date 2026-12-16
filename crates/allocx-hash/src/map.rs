@@ -18,6 +18,11 @@ use crate::{
     storage::{DuplicateHit, RebuildError, Table},
 };
 
+#[cfg(feature = "inspect-ext")]
+use crate::LookupSamples;
+#[cfg(feature = "inspect-ext")]
+use allocx_core::{Inspect, InspectNodeIndex, InspectOutput};
+
 #[cfg(feature = "diagnostics")]
 use crate::backend::{Diagnostics, Probe};
 
@@ -49,14 +54,13 @@ pub struct MapInsertError<K, V> {
 /// Use an explicit backend annotation (e.g. `HashMap::<u32,u64,_,_>`) for
 /// Swiss, or the `ChainedMap` alias for experimental tiny pointers.
 pub struct HashMap<K, V, A: Release, S, B: Backend<K> = Swiss, P: BudgetPort<Rebuild> = Unmetered> {
-    pub(crate) table: Table<K, V, A, B, P>,
-    pub(crate) builder: S,
+    table: Table<K, V, A, B, P>,
+    builder: S,
 }
 
 /// A recoverable constructor failure with its prefix, rejected pair and tail.
 pub type MapTryFromIterError<I, K, V, A, S, B = Swiss, P = Unmetered> =
     CollectError<HashMap<K, V, A, S, B, P>, (K, V), I>;
-type BuildResult<M, K, V, I> = Result<M, CollectError<M, (K, V), I>>;
 type EntryResult<'a, K, V, A, S, B, P> = Result<Entry<'a, K, V, A, S, B, P>, TryEntryError<K>>;
 
 /// A lazy filter. Dropping it leaves all unvisited entries in place.
@@ -144,36 +148,17 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>> HashMap<K, V, A, S, B> {
     }
 }
 
-impl<K: Hash + Eq, V, A: Release, S: BuildHasher, B: Backend<K>> HashMap<K, V, A, S, B> {
-    /// Builds in an explicit domain with recoverable prefix, failed pair and tail.
-    // The recoverable error must own the partial table, failed item and iterator;
-    // boxing it would implicitly allocate on the allocation-failure path.
-    #[cfg_attr(feature = "diagnostic-events", allow(clippy::result_large_err))]
-    pub fn try_from_iter_with_hasher_in<I: IntoIterator<Item = (K, V)>>(
-        input: I,
-        builder: S,
-        allocator: A,
-    ) -> BuildResult<Self, K, V, I::IntoIter> {
-        Self::try_from_iter_with_budget_in(input, builder, allocator, Unmetered)
-    }
-
-    /// Uses one default instance of the caller-selected builder type.
-    /// Use [`Self::try_from_iter_with_hasher_in`] for explicit seeds or state.
-    // The recoverable error must own the partial table, failed item and iterator;
-    // boxing it would implicitly allocate on the allocation-failure path.
-    #[cfg_attr(feature = "diagnostic-events", allow(clippy::result_large_err))]
-    pub fn try_from_iter_in<I: IntoIterator<Item = (K, V)>>(
-        input: I,
-        allocator: A,
-    ) -> BuildResult<Self, K, V, I::IntoIter>
-    where
-        S: Default,
-    {
-        <Self as TryFromIterIn>::try_from_iter_in(input, allocator)
-    }
-}
-
 impl<K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>> HashMap<K, V, A, S, B, P> {
+    #[cfg(feature = "inspect-ext")]
+    pub(crate) fn inspect_set(
+        &self,
+        out: &mut InspectOutput<'_>,
+        parent: Option<InspectNodeIndex>,
+    ) {
+        self.table
+            .inspect_table(out, parent, "allocx-hash::HashSet");
+    }
+
     /// Binds a rebuild port. No budget is used until a block is requested.
     ///
     /// Every replacement reserves transient bytes for the new block and
@@ -546,25 +531,6 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<R
         Ok(())
     }
 
-    /// Builds in an explicit domain with recoverable prefix, failed pair and tail.
-    /// The recovered prefix keeps the same port and all its live control charges.
-    // The recoverable error must own the partial table, failed item and iterator;
-    // boxing it would implicitly allocate on the allocation-failure path.
-    #[cfg_attr(feature = "diagnostic-events", allow(clippy::result_large_err))]
-    pub fn try_from_iter_with_budget_in<I: IntoIterator<Item = (K, V)>>(
-        input: I,
-        builder: S,
-        allocator: A,
-        budget: P,
-    ) -> BuildResult<Self, K, V, I::IntoIter> {
-        let mut map = Self::with_budget_in(builder, allocator, budget);
-        let mut remaining = input.into_iter();
-        if let Err(e) = map.try_extend(&mut remaining) {
-            return Err(CollectError::new(e.error(), map, e.into_value(), remaining));
-        }
-        Ok(map)
-    }
-
     /// Like `try_insert`, but panics on resource failure.
     #[cfg(feature = "panic-api")]
     pub fn insert(&mut self, key: K, value: V) -> InsertOutcome<K, V> {
@@ -621,7 +587,12 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher + Default, B: Backend<K>> TryFr
         input: I,
         allocator: A,
     ) -> Result<Self, Self::Error<I::IntoIter>> {
-        Self::try_from_iter_with_hasher_in(input, S::default(), allocator)
+        let mut map = Self::with_hasher_in(S::default(), allocator);
+        let mut remaining = input.into_iter();
+        if let Err(e) = map.try_extend(&mut remaining) {
+            return Err(CollectError::new(e.error(), map, e.into_value(), remaining));
+        }
+        Ok(map)
     }
 }
 
@@ -758,18 +729,15 @@ impl<K: Hash + Eq, V, A: Release + Default, S: BuildHasher + Default, B: Backend
 }
 
 #[cfg(feature = "inspect-ext")]
-impl<K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>> allocx_core::Inspect
+impl<K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>> Inspect
     for HashMap<K, V, A, S, B, P>
 {
-    fn inspect(
-        &self,
-        out: &mut allocx_core::InspectOutput<'_>,
-        parent: Option<allocx_core::InspectNodeIndex>,
-    ) {
+    fn inspect(&self, out: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         self.table
             .inspect_table(out, parent, "allocx-hash::HashMap");
     }
 }
+
 #[cfg(feature = "inspect-ext")]
 impl<K, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>>
     HashMap<K, V, A, S, B, P>
@@ -779,13 +747,23 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>>
     pub fn get_observed<Q: Hash + Eq + ?Sized>(
         &self,
         key: &Q,
-        samples: &mut crate::LookupSamples<B, false>,
+        samples: &mut LookupSamples<B, false>,
     ) -> Option<&V>
+    where
+        K: Borrow<Q>,
+    {
+        self.observed_pair(key, samples).map(|(_, v)| v)
+    }
+
+    pub(crate) fn observed_pair<Q: Hash + Eq + ?Sized, const SET: bool>(
+        &self,
+        key: &Q,
+        samples: &mut LookupSamples<B, SET>,
+    ) -> Option<(&K, &V)>
     where
         K: Borrow<Q>,
     {
         self.table
             .observed(self.builder.hash_one(key), |k| k.borrow() == key, samples)
-            .map(|(_, v)| v)
     }
 }

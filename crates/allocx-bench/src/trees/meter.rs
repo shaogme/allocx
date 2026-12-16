@@ -19,10 +19,9 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy)]
-pub(super) struct Meter;
-
-#[global_allocator]
-static SYSTEM: Meter = Meter;
+/// Counting system allocator. Only an audit executable may install it as
+/// its global allocator, so it also sees allocations made by std.
+pub struct Meter;
 
 // SAFETY: The original pointer and layout are always passed unchanged to
 // System. The counting path only updates atomics and cannot allocate or panic.
@@ -58,15 +57,15 @@ unsafe impl Allocate for Meter {
             return Err(AllocError::exhausted());
         }
         // SAFETY: AllocRequest contains a valid nonzero Layout.
-        NonNull::new(unsafe { SYSTEM.alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)
+        NonNull::new(unsafe { self.alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)
     }
 }
 
-// SAFETY: All successful allocations use SYSTEM with the unmodified request.
+// SAFETY: All successful allocations use the metered System adapter with the unmodified request.
 unsafe impl Release for Meter {
     unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
         // SAFETY: The caller owns this live block and supplies its exact layout.
-        unsafe { SYSTEM.dealloc(ptr.as_ptr(), *request.layout()) }
+        unsafe { self.dealloc(ptr.as_ptr(), *request.layout()) }
     }
 }
 

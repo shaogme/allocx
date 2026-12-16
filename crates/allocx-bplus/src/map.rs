@@ -10,10 +10,9 @@ use core::{
     ops::RangeBounds,
 };
 
-use allocx_core::BuildInError;
 use allocx_core::{
-    AllocatorAware, CollectError, CollectParts, NewIn, PushError, Release, ReserveError, TryClone,
-    TryCloneIn, TryExtend, TryFromIterIn,
+    AllocatorAware, BuildInError, CollectError, CollectParts, NewIn, PushError, Release,
+    ReserveError, TryClone, TryCloneIn, TryExtend, TryFromIterIn,
 };
 
 use crate::{
@@ -21,9 +20,10 @@ use crate::{
     iter::{Evacuation, IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
     merge::Merge,
     node::{MAX_HEIGHT, NodePtr},
-    ops::{PreparedEntry, TreeEditor},
+    prepared_insertion::PreparedEntry,
     search::{SearchResult, TreeSearch},
     storage::TreeStorage,
+    tree_editor::TreeEditor,
 };
 
 #[cfg(feature = "diagnostics")]
@@ -830,7 +830,7 @@ mod tests {
         collections::BTreeMap as OracleMap,
         mem::size_of,
         num::NonZeroUsize,
-        ptr::eq,
+        ptr::{eq, from_ref},
         sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
         vec::Vec,
     };
@@ -1056,8 +1056,7 @@ mod tests {
         for (owner, first) in [(left, stride), (root, ancestor_min)] {
             let slot = owner.boundary(0).expect("separator").key_pointer();
             assert_eq!(
-                map.get_key_value(&first)
-                    .map(|(k, _)| core::ptr::from_ref(k)),
+                map.get_key_value(&first).map(|(k, _)| from_ref(k)),
                 Some(slot)
             );
             assert_eq!(map.remove_entry(&first), oracle.remove_entry(&first));
@@ -1066,8 +1065,7 @@ mod tests {
             assert!(!set.contains(&first));
             let next = first + 1;
             assert_eq!(
-                map.get_key_value(&next)
-                    .map(|(k, _)| core::ptr::from_ref(k)),
+                map.get_key_value(&next).map(|(k, _)| from_ref(k)),
                 Some(slot)
             );
             assert!(set.contains(&next));
@@ -1313,6 +1311,7 @@ mod tests {
         assert!(map.try_insert(CountedKey(4_097), 4_097).is_ok());
         assert!(map.get(&CountedKey(4_097)).is_some());
     }
+
     #[test]
     fn sorted_slots_meet_each_occupancy_boundary() {
         let sizes: &[usize] = if cfg!(miri) {
@@ -1355,6 +1354,7 @@ mod tests {
             verify_map(&map);
         }
     }
+
     #[test]
     fn rebuild_failures_keep_roots_and_both_allocation_domains() {
         let n = if cfg!(miri) { 17 } else { 133 };

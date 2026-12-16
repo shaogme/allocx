@@ -303,6 +303,37 @@ impl<C: Links> View<'_, C> {
         Ok(Some(block))
     }
 
+    // C5, not the membership map, proves exact allocation identity. A set bit
+    // would contradict it: this whole block would still be on a free list.
+    pub(crate) fn live_block(&mut self, address: usize, order: u32) -> Option<NonNull<u8>> {
+        let max = self.options.root_order;
+        if !(self.options.min_order..=max).contains(&order) || self.control.blocks == 0 {
+            return None;
+        }
+        let i = self.lookup(address >> max)?;
+        let extent = self.tables.roots.get(i)?.as_ref()?;
+        let base = extent.base();
+        let start = base.addr().get();
+        let root = 1usize << max;
+        let block = 1usize << order;
+        let offset = address.checked_sub(start)?;
+        if self.tables.live[i] == 0
+            || start != address & !(root - 1)
+            || extent.len() < root
+            || !offset.is_multiple_of(block)
+            || offset.checked_add(block)? > root
+        {
+            return None;
+        }
+        let (byte, mask) = self.bit(i, order, offset);
+        if self.tables.maps[byte] & mask != 0 {
+            return None;
+        }
+        // SAFETY: The lease covers the entire block, even if the caller
+        // supplied a pointer reborrowed for only the old layout (C11).
+        Some(unsafe { base.add(offset) })
+    }
+
     // Fuse the short-lived column view into its caller so fixed array
     // lengths and stride remain constants rather than a spilled slice bundle.
     #[inline(always)]

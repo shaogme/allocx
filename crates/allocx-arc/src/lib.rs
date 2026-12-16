@@ -7,6 +7,13 @@
 #[cfg(test)]
 extern crate std;
 
+#[cfg(test)]
+mod loom_tests;
+
+pub use allocx_core::{
+    BuildError as SharedAllocError, BuildParts as SharedAllocParts, RefCountError,
+};
+
 use core::{
     alloc::Layout,
     fmt,
@@ -18,9 +25,6 @@ use core::{
 
 use allocx_core::{
     AllocRequest, Release, ReserveError, TryClone, TryDowngrade, TryNewIn, TryUpgrade,
-};
-pub use allocx_core::{
-    BuildError as SharedAllocError, BuildParts as SharedAllocParts, RefCountError,
 };
 
 #[cfg(not(test))]
@@ -909,4 +913,17 @@ impl<T, A: Release> Weak<T, A> {
 }
 
 #[cfg(test)]
-mod loom_tests;
+#[test]
+fn downgrade_can_reach_but_not_exceed_the_full_counter() {
+    loom_model(|| {
+        for limit in [2, usize::MAX] {
+            let weak = AtomicUsize::new(limit - 1);
+            assert_eq!(increment_for_downgrade(&weak, limit), Ok(()));
+            assert_eq!(
+                increment_for_downgrade(&weak, limit),
+                Err(RefCountError::WeakCountOverflow)
+            );
+            assert_eq!(weak.load(Ordering::Relaxed), limit);
+        }
+    });
+}

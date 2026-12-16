@@ -4,16 +4,57 @@
 //! batch, not every lookup in the table's lifetime.
 use crate::{Swiss, backend::Probe};
 use allocx_core::{
-    Inspect, InspectNodeIndex, InspectOutput,
+    Inspect, InspectNodeIndex, InspectOutput, diagnostic_metrics,
     diagnostics::{
         Cost, Coverage,
-        Reading::{self, *},
+        Reading::{self, Exact, Saturated, Unavailable},
         Reason,
         Window::Batch,
     },
 };
 use core::marker::PhantomData;
-allocx_core::diagnostic_metrics! {"allocx-hash";
+
+#[cfg(feature = "tpht-chained")]
+use crate::{backend::Geometry, tpht::Chains};
+
+#[cfg(feature = "tpht-chained")]
+pub(crate) struct ChainScan;
+
+#[cfg(feature = "tpht-chained")]
+impl ChainScan {
+    pub(crate) fn record(
+        out: &mut InspectOutput<'_>,
+        node: InspectNodeIndex,
+        metadata: &[u8],
+        g: Geometry,
+    ) {
+        use allocx_core::diagnostics::Window::Node;
+        // Reserve space and pay for the traversal first. Both values come from
+        // one walk, even when only the second metric was admitted.
+        let mut pair = None;
+        for def in [&MARKED, &LONGEST] {
+            let cost = if pair.is_some() {
+                Cost::Scan(0)
+            } else {
+                g.heads()
+                    .checked_add(g.slots())
+                    .map_or(Cost::Unbounded, Cost::Scan)
+            };
+            if let Some(batch) = out.prepare(node, def, 1, cost) {
+                let (marks, longest) = *pair.get_or_insert_with(|| {
+                    if g.heads() == 0 {
+                        (0, 0)
+                    } else {
+                        Chains::lengths(metadata, g)
+                    }
+                });
+                batch.scalar(Exact(if def == &MARKED { marks } else { longest }), Node);
+            }
+        }
+    }
+}
+
+diagnostic_metrics! {"allocx-hash";
     BACKEND:"backend",Category,Code,Scalar,Current;
     LEN:"len",Gauge,Entries,Scalar,Current;
     SLOTS:"slots",Gauge,Slots,Scalar,Current;
@@ -38,6 +79,7 @@ allocx_core::diagnostic_metrics! {"allocx-hash";
     HIT_CMP:"probe_hit_comparisons",Bucket,Queries,Bin,Batch;
     MISS_CMP:"probe_miss_comparisons",Bucket,Queries,Bin,Batch;
 }
+
 /// One backend and container kind per batch. Sampling advances only after
 /// normal returns; periodic selection can correlate with the input stream.
 /// The const argument is `false` for Map, `true` for Set. Capture the table
@@ -72,6 +114,7 @@ pub struct LookupSamples<B = Swiss, const SET: bool = false> {
     overflow: bool,
     bins: [[usize; 9]; 4],
 }
+
 impl<B, const SET: bool> LookupSamples<B, SET> {
     /// Starts an empty batch selecting every `every`-th normally returned
     /// observed lookup. A zero interval is invalid. Ordinary lookups are
@@ -91,9 +134,11 @@ impl<B, const SET: bool> LookupSamples<B, SET> {
             bins: [[0; 9]; 4],
         })
     }
+
     pub(crate) fn due(&self) -> bool {
         self.left == 1
     }
+
     pub(crate) fn finish(&mut self, hit: bool, work: Probe, chained: bool) {
         self.chained = Some(chained);
         self.overflow |= self.total == usize::MAX;
@@ -131,6 +176,7 @@ impl<B, const SET: bool> LookupSamples<B, SET> {
         }
     }
 }
+
 impl<B, const SET: bool> Inspect for LookupSamples<B, SET> {
     fn inspect(&self, out: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         let Some(node) = out.push_node(

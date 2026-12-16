@@ -1,5 +1,7 @@
 # 集合的恢复边界
 
+[哈希构造与续写示例](../status/allocx-hash.md)展示显式 builder 如何复用追加协议。
+
 <a id="COLL-HANDLE"></a>
 ## 存储从哪来
 

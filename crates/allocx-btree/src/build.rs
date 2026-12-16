@@ -4,7 +4,7 @@
 
 use crate::{
     node::{MAX_CHILDREN, MAX_HEIGHT, NodeKind, NodePtr, ReservedNode},
-    ops::TreeStorage,
+    storage::TreeStorage,
 };
 use allocx_core::{Release, ReserveError};
 use core::cmp::Ordering;

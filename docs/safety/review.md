@@ -73,6 +73,6 @@ git grep -nE 'asm!|extern "(C|system)" fn' -- 'crates/*/src/*.rs'
 <a id="SAFE-BENCH"></a>
 ## 测量代码不取得额外权限
 
-[绑核](../../crates/allocx-bench/src/lib.rs#L28-L104)只针对 Linux 调用线程，掩码保持对齐、注明字节数，设置后读回单核才算成功。回读失败不保证撤销先前设置。启用宿主分配器时，[HostSystem](../../crates/allocx-bench/src/lib.rs#L106-L125)只配对同一个 System 和精确布局，不能把这条工具路径当生产默认分配器。
+[绑核](../../crates/allocx-bench/src/lib.rs#L28-L104)只针对 Linux 调用线程，掩码保持对齐、注明字节数，设置后读回单核才算成功。回读失败不保证撤销先前设置。启用宿主分配器时，[HostSystem](../../crates/allocx-bench/src/lib.rs#L114-L133)只配对同一个 System 和精确布局，不能把这条工具路径当生产默认分配器。[TreeMeter](../../crates/allocx-bench/src/trees/meter.rs) 仅由树审计入口安装为全局分配器，拒绝注入只拦截显式候选请求，不拦截 std 的全局分配。
 
 额外 ABI 边界分开查：[B+ 计数](../../crates/allocx-bplus/benches/lookup/counters.rs#L75)、[锁测量](../../crates/allocx-lock/benches/native.rs#L28)、[VM 测量](../../crates/allocx-vm/benches/vm_recovery.rs#L21)和 [TLS fiber 测试](../../crates/allocx-tls/tests/local_key.rs#L27)。逐例检查缓冲与回调活期、错误码、线程及资源清理。终止测试进程不保证业务析构；通过[测量协议](../benchmarks/README.md)只说明相应轨迹与输出受检，不是全路径安全证明或性能达标。

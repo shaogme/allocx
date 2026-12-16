@@ -111,7 +111,9 @@ fn dense_move_only_overaligned_entries_and_zst_sets() {
     }
     assert_eq!(entries.next(), Some(&(64 * 3)));
     assert_eq!(entries.next_back(), None);
-    drop((set, copied, map));
+    drop(set);
+    drop(copied);
+    drop(map);
     let mut zst = [Some(())];
     let Ok(singleton) = Set::try_from_sorted_slots_in(&mut zst, &a) else {
         panic!("zst")

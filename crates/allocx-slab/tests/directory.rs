@@ -3,6 +3,7 @@ use core::{
     cell::Cell,
     mem::{MaybeUninit, size_of},
     ptr::NonNull,
+    slice::from_ref,
 };
 use std::alloc::{alloc, dealloc};
 
@@ -16,6 +17,14 @@ use allocx_slab::{
     Allocated, Borrowed, Budget, BudgetedDirectory, BudgetedPages, CloseOutcome, IndexedPlan,
     InitStage, Inline, PageLayout, Slab, SlabOptions, StorageKind,
 };
+
+#[cfg(feature = "inspect-ext")]
+use allocx_core::{
+    Inspect, InspectOutput,
+    diagnostics::{DiagnosticRequest, Reading},
+};
+#[cfg(feature = "inspect-ext")]
+use allocx_slab::diag::{REQUESTED, WASTE};
 
 #[cfg(feature = "window")]
 use allocx_buffer::BufferSource;
@@ -275,8 +284,13 @@ fn paired_allocator_failure_preserves_namespace_and_recoverable_owners() {
     for _ in 0..3 {
         let p = slab.try_allocate(r).expect("new page");
         assert_eq!(slab.try_allocate(r), Err(AllocError::metadata_exhausted()));
-        // SAFETY: The current slot owner is released once.
-        unsafe { slab.release(p, r) };
+        let new = request(65);
+        // SAFETY: There are no live values; commit the new request before release.
+        unsafe {
+            let q = slab.try_resize(p, r, new, &[]).expect("reuse slot");
+            assert_eq!(q, p);
+            slab.release(q, new);
+        }
         assert_eq!(slab.try_trim(usize::MAX), Ok(TrimReport::new(128, 1)));
         assert_eq!(metadata.returns.get(), 0);
     }
@@ -309,6 +323,259 @@ fn dropping_live_engine_still_releases_separate_table_once() {
     // SAFETY: The test fixture owns the recorded original heap block and
     // there will be no further accesses after the dropped engine.
     unsafe { pages.release(base, layout) };
+}
+
+fn aligned_request(bytes: usize, align: usize) -> AllocRequest {
+    AllocRequest::try_new(Layout::from_size_align(bytes, align).expect("layout")).expect("nonzero")
+}
+
+fn compact(page: usize) -> SlabOptions {
+    SlabOptions {
+        slot_size: 25,
+        slot_align: 8,
+        slab_size: page,
+    }
+}
+
+#[cfg(feature = "inspect-ext")]
+fn check_bytes(slab: &impl Inspect, live: usize, requested: usize) {
+    let mut nodes = [None];
+    let mut fields = [None; 2];
+    let definitions = [WASTE, REQUESTED];
+    let mut output = InspectOutput::with_diagnostics(
+        &mut nodes,
+        &mut [],
+        &mut fields,
+        DiagnosticRequest::selected(&definitions),
+    )
+    .expect("diagnostic buffers");
+    output.capture(slab);
+    let metrics = output.diagnostics();
+    assert_eq!(
+        output.nodes()[0].expect("Slab").stats().live_blocks(),
+        Some(live)
+    );
+    let waste = metrics[0].expect("live waste").value;
+    let sum = metrics[1].expect("request sum").value;
+    #[cfg(feature = "diagnostic-events")]
+    {
+        assert_eq!(waste, Reading::Exact(live * 32 - requested));
+        assert_eq!(sum, Reading::Exact(requested));
+    }
+    #[cfg(not(feature = "diagnostic-events"))]
+    {
+        use allocx_core::diagnostics::Reason;
+        assert_eq!(
+            waste,
+            Reading::Bounds {
+                low: live * 7,
+                high: live * 31
+            }
+        );
+        assert_eq!(sum, Reading::Unavailable(Reason::Disabled));
+        assert!(requested <= live * 25);
+    }
+}
+
+#[test]
+fn same_slot_uses_the_exact_new_request_and_never_acquires_a_page() {
+    let pages = Single::default();
+    let mut slab = Slab::try_indexed_in(&pages, compact(64), Inline::<2>::new())
+        .expect("directory with spare capacity");
+    let small = request(17);
+    let mut old = small;
+    let mut p = slab.try_allocate(old).expect("first page");
+    let addr = p.addr();
+    #[cfg(feature = "inspect-ext")]
+    check_bytes(&slab, 1, 17);
+    let range = ResizeRange {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 17,
+    };
+    // SAFETY: The same 17 initialized bytes survive each new exact request.
+    // No other reference exists and all rejections retain the current owner.
+    unsafe {
+        p.write_bytes(93, 17);
+        for new in [
+            aligned_request(24, 8),
+            request(25),
+            aligned_request(25, 8),
+            small,
+        ] {
+            p = slab
+                .try_resize(p, old, new, from_ref(&range))
+                .expect("same-slot resize");
+            old = new;
+            assert_eq!(p.addr(), addr);
+            assert_eq!(p.add(16).read(), 93);
+            for bad in [request(26), aligned_request(17, 16)] {
+                assert_eq!(
+                    slab.try_resize(p, old, bad, from_ref(&range)),
+                    Err(AllocError::unsupported_layout())
+                );
+            }
+            #[cfg(feature = "inspect-ext")]
+            check_bytes(&slab, 1, old.layout().size());
+            assert_eq!(pages.calls.get(), 1);
+        }
+        let new = aligned_request(25, 8);
+        let p = slab
+            .try_resize(p, old, new, &[])
+            .expect("discarded contents");
+        assert_eq!(p.addr(), addr);
+        p.write_bytes(11, 25);
+        slab.release(p, new);
+    }
+    #[cfg(feature = "inspect-ext")]
+    check_bytes(&slab, 0, 0);
+    assert_eq!(slab.try_trim(1), Ok(TrimReport::new(64, 1)));
+    assert_eq!((pages.calls.get(), pages.returns.get()), (1, 1));
+    assert!(!pages.mismatch.get());
+}
+
+#[test]
+fn resize_of_a_narrow_slot_keeps_neighbor_borrow_and_total_requests() {
+    let mut slab = Slab::try_new_in(Heap, compact(128)).expect("shared page");
+    let old = request(17);
+    let new = aligned_request(25, 8);
+    let left = slab.try_allocate(old).expect("first slot");
+    let right = slab.try_allocate(old).expect("next slot");
+    assert_eq!(right.addr().get(), left.addr().get() + 32);
+    let keep = [
+        ResizeRange {
+            source_offset: 1,
+            destination_offset: 1,
+            len: 2,
+        },
+        ResizeRange {
+            source_offset: 16,
+            destination_offset: 16,
+            len: 1,
+        },
+        ResizeRange {
+            source_offset: 17,
+            destination_offset: 25,
+            len: 0,
+        },
+    ];
+    // SAFETY: The neighbor borrow is disjoint from the old/new right slot.
+    // Only the original 17 bytes are reborrowed, but the returned pointer
+    // must also permit writes to the newly granted tail.
+    unsafe {
+        left.write(5);
+        let neighbor = left.as_ref();
+        right.write_bytes(6, 17);
+        let narrow = NonNull::from(&mut *right.cast::<[u8; 17]>().as_ptr()).cast();
+        let p = slab
+            .try_resize(narrow, old, new, &keep)
+            .expect("grow right slot");
+        assert_eq!(p, right);
+        p.add(17).write_bytes(7, 8);
+        assert_eq!((p.add(2).read(), p.add(16).read()), (6, 6));
+        assert_eq!(p.add(24).read(), 7);
+        #[cfg(feature = "inspect-ext")]
+        check_bytes(&slab, 2, 42);
+        slab.release(p, new);
+        #[cfg(feature = "inspect-ext")]
+        check_bytes(&slab, 1, 17);
+        assert_eq!(*neighbor, 5);
+        slab.release(left, old);
+    }
+    #[cfg(feature = "inspect-ext")]
+    check_bytes(&slab, 0, 0);
+    assert_eq!(slab.try_trim(1), Ok(TrimReport::new(128, 1)));
+}
+
+#[test]
+fn resize_reads_the_matching_leaf_without_touching_summary_or_queues() {
+    let mut slab = Slab::try_indexed_in(Heap, compact(8192), Inline::<1>::new())
+        .expect("one page with summaries");
+    let n = slab.slot_capacity_per_page();
+    assert!(n > 2 * usize::BITS as usize);
+    let old = request(17);
+    let new = request(25);
+    let mut slots: Vec<_> = (0..n)
+        .map(|_| slab.try_allocate(old).expect("fill"))
+        .collect();
+    let last = slots.pop().expect("last slot");
+    let first = slots.remove(0);
+    // SAFETY: Each entry has exclusive ownership. The last bit is in a
+    // different leaf from the freed first slot; no payload is initialized.
+    unsafe {
+        slab.release(first, old);
+        #[cfg(feature = "diagnostics")]
+        let before = slab.diagnostics();
+        let p = slab
+            .try_resize(last, old, new, &[])
+            .expect("last live slot");
+        assert_eq!(p, last);
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(slab.diagnostics(), before);
+        #[cfg(feature = "inspect-ext")]
+        check_bytes(&slab, n - 1, (n - 2) * 17 + 25);
+        let hole = slab
+            .try_allocate(old)
+            .expect("first hole is still available");
+        assert_eq!(hole, first);
+        assert_eq!(
+            slab.try_allocate(old),
+            Err(AllocError::metadata_exhausted())
+        );
+        slab.release(p, new);
+        for slot in slots.into_iter().chain([hole]) {
+            slab.release(slot, old);
+        }
+    }
+    assert_eq!(slab.try_trim(1), Ok(TrimReport::new(8192, 1)));
+}
+
+#[test]
+fn same_layout_swap_must_honor_failure_and_disjoint_replacement() {
+    let pages = Single::default();
+    let slot = request(17);
+    let swap = [
+        ResizeRange {
+            source_offset: 0,
+            destination_offset: 16,
+            len: 1,
+        },
+        ResizeRange {
+            source_offset: 16,
+            destination_offset: 0,
+            len: 1,
+        },
+    ];
+    let mut slab = Slab::try_new_in(&pages, compact(64)).expect("limited provider");
+    let p = slab.try_allocate(slot).expect("first page");
+    let backend = AllocError::backend(BackendDomain::POSIX_ERRNO, 12);
+    pages.failure.set(Some(backend));
+    // SAFETY: Initialize the two disjoint values before the swap attempt.
+    // Refusal leaves this owner and its byte positions unchanged.
+    unsafe {
+        p.write(1);
+        p.add(16).write(2);
+        assert_eq!(slab.try_resize(p, slot, slot, &swap), Err(backend));
+        assert_eq!(pages.calls.get(), 2);
+        assert_eq!((p.read(), p.add(16).read()), (1, 2));
+        #[cfg(feature = "inspect-ext")]
+        check_bytes(&slab, 1, 17);
+        slab.release(p, slot);
+    }
+    assert_eq!(slab.try_trim(1), Ok(TrimReport::new(64, 1)));
+    let slab = Slab::try_new_in(Heap, compact(128)).expect("page with spare slot");
+    let p = slab.try_allocate(slot).expect("first slot");
+    // SAFETY: Both bytes are live and mapped to the opposite offsets.
+    unsafe {
+        p.write(1);
+        p.add(16).write(2);
+        let q = slab
+            .try_resize(p, slot, slot, &swap)
+            .expect("swap via second slot");
+        assert_ne!(q, p);
+        assert_eq!((q.read(), q.add(16).read()), (2, 1));
+        slab.release(q, slot);
+    }
 }
 
 #[test]
@@ -379,8 +646,19 @@ fn borrowed_window_uses_position_not_lease_count_and_returns_long_tail() {
         assert_eq!(slab.metadata_usage().limit, 17);
         assert_eq!(slab.page_count(), 1);
         assert_eq!(slab.try_allocate(r), Err(AllocError::exhausted()));
-        // SAFETY: Sole slot in the last sparse position.
-        unsafe { slab.release(ptr, r) };
+        let new = aligned_request(80, 16);
+        // SAFETY: Sole slot in the last sparse position, no surviving values.
+        unsafe {
+            let p = slab.try_resize(ptr, r, new, &[]).expect("window slot");
+            assert_eq!(p, ptr);
+            p.add(79).write(13);
+            assert_eq!(
+                slab.try_resize(p, new, request(81), &[]),
+                Err(AllocError::unsupported_layout())
+            );
+            assert_eq!(p.add(79).read(), 13);
+            slab.release(p, new);
+        }
         assert_eq!(slab.try_trim(1), Ok(TrimReport::new(512, 1)));
     }
     let CloseOutcome::Released((source, m)) = slab.try_into_parts() else {

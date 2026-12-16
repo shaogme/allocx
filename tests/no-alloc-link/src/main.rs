@@ -29,7 +29,7 @@ use allocx::{
     classes::{SizeClass, SizeClasses},
     core::{
         AllocError, AllocRequest, Allocate, Domain, DomainMember, Endpoint, InspectCounter,
-        InspectNode, InspectOutput, Rebuild, Release, Trim, TryClone, TryPush, Vm,
+        InspectNode, InspectOutput, Rebuild, Release, Trim, TryClone, TryFromIterIn, TryPush, Vm,
     },
     cow::Cow,
     deque::{LinkedList, VecDeque},

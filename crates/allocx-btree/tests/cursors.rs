@@ -458,14 +458,51 @@ fn skipped_mutable_runs_never_reborrow_an_issued_slot() {
     }
     let mut range = map.try_range_mut(6..=153).expect("bounds");
     let mut borrowed = Vec::new();
-    for (back, skip, expected) in [
-        (false, 1, 7),
-        (true, 2, 151),
-        (false, 55, 63),
-        (true, 23, 127),
-        (true, 46, 80),
-        (false, 7, 71),
-        (false, 7, 79),
+    struct Step {
+        back: bool,
+        skip: usize,
+        expected: i32,
+    }
+    for Step {
+        back,
+        skip,
+        expected,
+    } in [
+        Step {
+            back: false,
+            skip: 1,
+            expected: 7,
+        },
+        Step {
+            back: true,
+            skip: 2,
+            expected: 151,
+        },
+        Step {
+            back: false,
+            skip: 55,
+            expected: 63,
+        },
+        Step {
+            back: true,
+            skip: 23,
+            expected: 127,
+        },
+        Step {
+            back: true,
+            skip: 46,
+            expected: 80,
+        },
+        Step {
+            back: false,
+            skip: 7,
+            expected: 71,
+        },
+        Step {
+            back: false,
+            skip: 7,
+            expected: 79,
+        },
     ] {
         let (k, v) = if back {
             range.nth_back(skip)
@@ -488,7 +525,9 @@ fn skipped_mutable_runs_never_reborrow_an_issued_slot() {
     assert_eq!(iter.len(), 87);
     assert!(iter.nth(usize::MAX).is_none());
     assert!(iter.next_back().is_none());
-    assert_eq!((left.0, middle.0, right.0), (8, 64, 152));
+    assert_eq!(left.0, 8);
+    assert_eq!(middle.0, 64);
+    assert_eq!(right.0, 152);
     left.0 += 1;
     right.0 += 1;
     middle.0 += 1;

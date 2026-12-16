@@ -5,20 +5,6 @@
 
 pub use allocx_core::{self as core, ViaClone};
 
-#[cfg(feature = "panic-api")]
-use allocx_core::TryClone;
-
-#[cfg(all(feature = "arena", feature = "vec"))]
-use ::core::marker::PhantomData;
-#[cfg(all(feature = "arena", feature = "vec"))]
-use allocx_arena::{Arena, Scope, ScopeOutcome, TailPolicy};
-#[cfg(all(feature = "arena", feature = "vec"))]
-use allocx_core::{AllocError, PushError, ReserveError};
-#[cfg(all(feature = "arena", feature = "vec"))]
-use allocx_source::ExtentSource;
-#[cfg(all(feature = "arena", feature = "vec"))]
-use allocx_vec::Vec;
-
 #[cfg(feature = "source")]
 pub use allocx_source as source;
 
@@ -96,6 +82,20 @@ pub use allocx_rc as rc;
 
 #[cfg(all(feature = "arc", target_has_atomic = "ptr"))]
 pub use allocx_arc as arc;
+
+#[cfg(feature = "panic-api")]
+use allocx_core::TryClone;
+
+#[cfg(all(feature = "arena", feature = "vec"))]
+use ::core::marker::PhantomData;
+#[cfg(all(feature = "arena", feature = "vec"))]
+use allocx_arena::{Arena, Scope, ScopeOutcome, TailPolicy};
+#[cfg(all(feature = "arena", feature = "vec"))]
+use allocx_core::{AllocError, PushError, ReserveError};
+#[cfg(all(feature = "arena", feature = "vec"))]
+use allocx_source::ExtentSource;
+#[cfg(all(feature = "arena", feature = "vec"))]
+use allocx_vec::Vec;
 
 /// Opts a single wrapped value into panic-on-failure cloning.
 ///

@@ -7,10 +7,7 @@ use loom::{
     sync::mpsc,
 };
 
-use super::{
-    Arc, AtomicUsize, LoomArc, Ordering, RefCountError, Weak, increment_for_downgrade, loom_model,
-    loom_thread,
-};
+use super::{Arc, AtomicUsize, LoomArc, Ordering, RefCountError, Weak, loom_model, loom_thread};
 
 #[derive(Clone, Copy, Debug)]
 struct Heap;
@@ -175,21 +172,6 @@ fn another_owner_drops_while_copying() {
         assert_eq!(drops.load(Ordering::Relaxed), 1);
         drop(a);
         assert_eq!(drops.load(Ordering::Relaxed), 2);
-    });
-}
-
-#[test]
-fn downgrade_can_reach_but_not_exceed_the_full_counter() {
-    loom_model(|| {
-        for limit in [2, usize::MAX] {
-            let weak = AtomicUsize::new(limit - 1);
-            assert_eq!(increment_for_downgrade(&weak, limit), Ok(()));
-            assert_eq!(
-                increment_for_downgrade(&weak, limit),
-                Err(RefCountError::WeakCountOverflow)
-            );
-            assert_eq!(weak.load(Ordering::Relaxed), limit);
-        }
     });
 }
 

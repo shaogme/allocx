@@ -6,6 +6,15 @@
 
 `基础` 表示无额外叶包特性，不代表所有目标均已验证。
 `M` 为 `HashMap<K,V,A,S,B,P>`，`T` 为 `HashSet<K,A,S,B,P>`。`A: Release`，`B: Backend<K>` 默认 Swiss，`P: BudgetPort<Rebuild>` 默认 Unmetered（下称 U）。`S` 无默认类型。
+
+**不兼容迁移（下一破坏性发布）**：Map 和 Set 各移除三个固有构造方法。
+旧的 `T::try_from_iter_in(input, a)` 需导入 `allocx_core::TryFromIterIn`；
+`T::try_from_iter_with_hasher_in(input, s, a)` 改为
+`let mut t = T::with_hasher_in(s, a); t.try_extend(&mut input)`；
+`T::try_from_iter_with_budget_in(input, s, a, p)` 同理先用 `T::with_budget_in(s, a, p)`。
+此处 `input` 为具名迭代器。两步写法在失败时不必装箱或搬回整张表；先重试
+`e.into_value()`，再继续余流，不能重新消费原前缀。
+
 `构` 指 `S: BuildHasher`，`写` 再需 `K: Hash + Eq`，`借` 为构加 `K: Borrow<Q>, Q: Hash + Eq + ?Sized`。`V` 约束只对 Map 生效。下列通用操作用于 Chained 时均沿用该后端的实验性限制。
 
 适用条款：[collection-common](../spec/collection-common.md)、[hash](../spec/hash.md)。`safety = n/a` 表示本表未据此签收安全证明，不能用测试通过替代。
@@ -24,10 +33,10 @@
 | hash.meter | `M/T::with_budget_in` | 构 | 空表绑定 S、A、P，尚无控制区费用。 | present | exported | unspecified | METER | HASH-REBUILD | SAFE-HASH |
 | hash.meter-cap | `M/T::try_with_capacity_and_budget_in` | 构 | 初始只占控制区；失败 `BuildError<S,(A,P)>`，不是 RebuildError。 | present | exported | unspecified | METER,RUN | HASH-REBUILD | SAFE-HASH |
 | hash.view | `M/T::allocator, hasher, len, is_empty, capacity, AllocatorAware` | 基础 | 无需散列键；返回借用或总项数保证，不是物理槽数。 | present | exported | unspecified | VIEW | HASH-CAPACITY | SAFE-HASH |
-| hash.build | `M/T::try_from_iter_with_hasher_in, MapTryFromIterError, SetTryFromIterError` | 写, U | 给定 builder，返回部分容器、失败项、余迭代器及原因。 | present | exported | unspecified | STREAM | COLL-STREAM | SAFE-HASH |
-| hash.build-default | `M/T::try_from_iter_in, TryFromIterIn` | 写, U, S: Default | 只默认一次 S，失败仍可恢复；不选安全种子。 | present | exported | unspecified | STREAM | HASH-IDENTITY | SAFE-HASH |
+| hash.build | `M/T::with_hasher_in + try_extend` | 写, U | 给定 builder，表和余流留给调用方，返还失败项及原因。 | present | exported | unspecified | STREAM,RECOVERY | COLL-STREAM | SAFE-HASH |
+| hash.build-default | `TryFromIterIn::try_from_iter_in, MapTryFromIterError, SetTryFromIterError` | 写, U, S: Default | 只默认一次 S，失败仍可恢复；不选安全种子。 | present | exported | unspecified | STREAM,RECOVERY | HASH-IDENTITY | SAFE-HASH |
 | hash.from | `TryFromIterIn::try_from_iter` | 写, U, A/S: Default | 默认 trait 方法，无需 panic-api。 | present | exported | unspecified | STREAM | COLL-ADAPTER | SAFE-HASH |
-| hash.build-meter | `M/T::try_from_iter_with_budget_in` | 写 | 显式 S、A、P；错误中的部分表仍持端口和已提交控制区费用。 | present | exported | unspecified | STREAM | COLL-STREAM,HASH-REBUILD | SAFE-HASH |
+| hash.build-meter | `M/T::with_budget_in + try_extend` | 写 | 显式 S、A、P；失败后调用方的表仍持端口和已提交控制区费用。 | present | exported | unspecified | STREAM,RECOVERY | COLL-STREAM,HASH-REBUILD | SAFE-HASH |
 | hash.extend | `M/T::try_extend, TryExtend` | 写 | 输入逐项提交，PushError 交回拒绝项，可能在追加时重建。 | present | exported | unspecified | STREAM,RUN | COLL-STREAM,HASH-OP | SAFE-HASH |
 | hash.clone-in | `M/T::try_clone_in, TryCloneIn` | 构, U, K: Clone + Hash, V/S: Clone | 另建于指定域，克隆后重算散列；ReserveError 不返目标句柄。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-HASH |
 | hash.clone | `M/T::try_clone, TryClone` | 构, U, K: Clone + Hash, V/S/A: Clone | 复制当前句柄，不要求共享原块。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-HASH |
@@ -79,10 +88,14 @@
 
 ## 证据
 
-源码行号按 `344263e`。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 56 项通过（含文档测试）。
+以下行号以各行 revision 为准。STREAM、REBUILD、INSPECT、SAMPLE、EVENT 按 `08a2057` 的新边界，
+其余历史源码坐标按 `344263e`。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 56 项通过（含文档测试）。
 `RUN` 只记录该测试集的运行结果，不代表每个泛型、功能组合、析构路径都实测。
 
 临时索引按目标最高物理槽号选宽：64 位下目标槽数不超过 65,536 时每活项 2 B，不超过 2³² 时 4 B，再大为一机器字；32 位在第二档直接用 `usize`。没有活项则不申请索引。
+
+新构造路径由 `RECOVERY` 覆盖，包括重复键替换已提交、末项因重建预算被拒、释放并发占用后只重试末项。
+这次迁移移除的是固有便利入口，不修改 COLL-STREAM 的迭代器位置、前缀或失败项归属。
 
 重建测试在 `0b31a08` 使用只读快照访问器；与旧字段语法不同。测试覆盖的是指定的预算拒绝、槽号宽度和所有权用例，不是对最坏探测时间、各后端速度或性能达标的裁定。
 
@@ -96,7 +109,7 @@
 | METER | `crates/allocx-hash/src/map.rs:182,193`；`crates/allocx-hash/src/set.rs:145,155` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | VIEW | `crates/allocx-hash/src/map.rs:212,233,238,576`；`crates/allocx-hash/src/set.rs:169,189,194,435` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | COPY | `crates/allocx-hash/src/map.rs:123,136,480,594`；`crates/allocx-hash/src/set.rs:92,104,323,453` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| STREAM | `crates/allocx-hash/src/map.rs:152,165,539,554,614,628`；`crates/allocx-hash/src/set.rs:119,132,353,365,473,487`；`crates/allocx-core/src/capabilities.rs:157` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| STREAM | `crates/allocx-hash/src/map.rs:102,167,524,586,602`；`crates/allocx-hash/src/set.rs:72,120,328,435,451` | source-only | 按接口行 | n/a | 08a2057b01cac56a1754bb89e25c2e113009d908 | unknown |
 | READ | `crates/allocx-hash/src/map.rs:335,346,354,362,370`；`crates/allocx-hash/src/set.rs:239,250,258,267` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | BATCH | `crates/allocx-hash/src/map.rs:414`；`crates/allocx-hash/src/storage.rs:579` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | REMOVE | `crates/allocx-hash/src/map.rs:426,436`；`crates/allocx-hash/src/set.rs:275,283` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
@@ -104,7 +117,7 @@
 | ENTRY | `crates/allocx-hash/src/map.rs:534`；`crates/allocx-hash/src/entry.rs:61,106,114,162,182,192,207,217` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | RESERVE | `crates/allocx-hash/src/map.rs:444,454,463,472`；`crates/allocx-hash/src/set.rs:291,299,307,315`；`crates/allocx-hash/src/storage.rs:36,132,637` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | BUDGET | `crates/allocx-hash/src/lib.rs:21`；`crates/allocx-hash/src/storage.rs:751,777,829` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| REBUILD | `crates/allocx-hash/src/storage.rs:168,460,751,808,945` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| REBUILD | `crates/allocx-hash/src/plan.rs:49,95,115`；`crates/allocx-hash/src/storage.rs:381,672,729` | source-only | 按接口行 | n/a | 08a2057b01cac56a1754bb89e25c2e113009d908 | unknown |
 | CLEAR | `crates/allocx-hash/src/storage.rs:216,836,840,915` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | ITER | `crates/allocx-hash/src/map.rs:243,248,639,650`；`crates/allocx-hash/src/set.rs:199,495,517`；`crates/allocx-hash/src/iter.rs:12,31,115,148` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | FILTER | `crates/allocx-hash/src/map.rs:269,281,672`；`crates/allocx-hash/src/set.rs:204,216,539` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
@@ -112,9 +125,10 @@
 | VALUE | `crates/allocx-hash/src/map.rs:691,699`；`crates/allocx-hash/src/set.rs:560,568` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | PAN | `crates/allocx-hash/src/map.rs:570,722,740,750`；`crates/allocx-hash/src/set.rs:429,590,600`；`crates/allocx-hash/src/entry.rs:123,133,148` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | DIAG | `crates/allocx-hash/src/lib.rs:103`；`crates/allocx-hash/src/backend.rs:43,168`；`crates/allocx-hash/src/map.rs:304,315`；`crates/allocx-hash/src/set.rs:222,232`；`crates/allocx-hash/src/storage.rs:880` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| INSPECT | `crates/allocx-hash/src/lib.rs:112`；`crates/allocx-hash/src/map.rs:760`；`crates/allocx-hash/src/set.rs:610`；`crates/allocx-hash/src/diag.rs:16`；`crates/allocx-hash/src/storage.rs:1009` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| SAMPLE | `crates/allocx-hash/src/map.rs:779`；`crates/allocx-hash/src/set.rs:627`；`crates/allocx-hash/src/diag.rs:65`；`crates/allocx-hash/src/storage.rs:989` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| EVENT | `crates/allocx-hash/src/storage.rs:104,777,829,1045,1052,1070` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| INSPECT | `crates/allocx-hash/src/lib.rs:147`；`crates/allocx-hash/src/map.rs:153,732`；`crates/allocx-hash/src/set.rs:572`；`crates/allocx-hash/src/metrics.rs:57`；`crates/allocx-hash/src/storage.rs:888` | source-only | 按接口行 | n/a | 08a2057b01cac56a1754bb89e25c2e113009d908 | unknown |
+| SAMPLE | `crates/allocx-hash/src/map.rs:747,758`；`crates/allocx-hash/src/set.rs:581`；`crates/allocx-hash/src/metrics.rs:107`；`crates/allocx-hash/src/storage.rs:869` | source-only | 按接口行 | n/a | 08a2057b01cac56a1754bb89e25c2e113009d908 | unknown |
+| EVENT | `crates/allocx-hash/src/storage.rs:94,702,753,936,938,954`；`crates/allocx-hash/src/metrics.rs:20` | source-only | 按接口行 | n/a | 08a2057b01cac56a1754bb89e25c2e113009d908 | unknown |
+| RECOVERY | `crates/allocx-hash/tests/rebuild_budget.rs`；`crates/allocx-hash/tests/ownership.rs`；`crates/allocx-hash/tests/semantics.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-hash --all-features` | 08a2057b01cac56a1754bb89e25c2e113009d908 | pass |
 | RUN | `crates/allocx-hash/tests/boundaries.rs`；`crates/allocx-hash/tests/ownership.rs`；`crates/allocx-hash/tests/rebuild_budget.rs`；`crates/allocx-hash/tests/rehash.rs`；`crates/allocx-hash/tests/semantics.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-hash --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 
 本页安全列如列出 `SAFE-HASH`，指[组件论证与缺口](../safety/hash.md#SAFE-HASH)，不是单项安全签收。

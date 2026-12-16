@@ -1,19 +1,15 @@
-use core::{
-    ffi::c_void,
-    marker::PhantomData,
-    mem::size_of,
-    ptr,
-    sync::atomic::{AtomicU8, AtomicU32, Ordering},
-};
+use core::{ffi::c_void, marker::PhantomData, mem::size_of, ptr, sync::atomic::AtomicU8};
 
-use crate::{TlsError, platform::Platform};
+use crate::{
+    TlsError,
+    platform::{NativeKey, Platform},
+};
 
 #[cfg(test)]
 use allocx_core::{BackendDomain, BackendError};
 
-const EMPTY: u8 = 0;
-const INITIALIZING: u8 = 1;
-const READY: u8 = 2;
+#[cfg(test)]
+use core::sync::atomic::Ordering;
 
 #[cfg(test)]
 const FAIL_CREATE: u8 = 1;
@@ -38,8 +34,7 @@ static EXITING: AtomicU8 = AtomicU8::new(0);
 /// native thread on pthread platforms and a fiber on Windows. Never use this
 /// primitive from a signal handler or terminate a binding operation asynchronously.
 pub struct StaticBindingKey<T> {
-    state: AtomicU8,
-    index: AtomicU32,
+    native: NativeKey,
     // Publishing and reading T through &self require invariance in T.
     marker: PhantomData<fn(T) -> T>,
     #[cfg(test)]
@@ -84,8 +79,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
     /// Creates an empty descriptor; this does not touch native TLS.
     pub const fn new() -> Self {
         Self {
-            state: AtomicU8::new(EMPTY),
-            index: AtomicU32::new(0),
+            native: NativeKey::new(),
             marker: PhantomData,
             #[cfg(test)]
             fault: AtomicU8::new(0),
@@ -97,7 +91,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
     /// without FLS storage) means no binding was observed. It does not prove
     /// another registration was safely detached.
     pub fn current(&'static self) -> Result<Option<&'static T>, TlsError> {
-        let Some(index) = self.published()? else {
+        let Some(index) = self.native.published()? else {
             return Ok(None);
         };
         let value = self.load(index)?;
@@ -120,7 +114,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
         if size_of::<T>() == 0 {
             return Err(TlsError::ZeroSizedBinding);
         }
-        let index = match self.published()? {
+        let index = match self.native.published()? {
             Some(index) => index,
             None => self.initialize()?,
         };
@@ -135,7 +129,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
     /// binding. Failure does not establish detachment; keep the object reserved.
     /// The caller must separately exclude outstanding uses on every other path.
     pub fn begin_detach(&'static self, value: &'static T) -> Result<(), TlsError> {
-        let index = self.published()?.ok_or(TlsError::NotInitialized)?;
+        let index = self.native.published()?.ok_or(TlsError::NotInitialized)?;
         let current = self.load(index)?;
         if Self::is_marker(current) {
             return Err(TlsError::Reentrant);
@@ -150,53 +144,25 @@ impl<T: StaticBinding> StaticBindingKey<T> {
     /// binding. A failure may leave this context unable to bind again, but
     /// does not restore the previously detached value.
     pub fn end_detach(&'static self) -> Result<(), TlsError> {
-        let index = self.published()?.ok_or(TlsError::NotInitialized)?;
+        let index = self.native.published()?.ok_or(TlsError::NotInitialized)?;
         if self.load(index)? != Self::marker(&DETACHING) {
             return Err(TlsError::NotInitialized);
         }
         self.store(index, ptr::null_mut())
     }
 
-    fn published(&self) -> Result<Option<u32>, TlsError> {
-        match self.state.load(Ordering::Acquire) {
-            EMPTY => Ok(None),
-            READY => Ok(Some(self.index.load(Ordering::Relaxed))),
-            _ => Err(TlsError::Reentrant),
-        }
-    }
-
     fn initialize(&'static self) -> Result<u32, TlsError> {
-        match self
-            .state
-            .compare_exchange(EMPTY, INITIALIZING, Ordering::AcqRel, Ordering::Acquire)
-        {
-            Ok(_) => {}
-            Err(READY) => return Ok(self.index.load(Ordering::Relaxed)),
-            Err(_) => return Err(TlsError::Reentrant),
-        }
-        #[cfg(test)]
-        let created = if self
-            .fault
-            .compare_exchange(FAIL_CREATE, 0, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-        {
-            Err(BackendError::new(BackendDomain::POSIX_ERRNO, 11))
-        } else {
+        self.native.initialize(|| {
+            #[cfg(test)]
+            if self
+                .fault
+                .compare_exchange(FAIL_CREATE, 0, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Err(BackendError::new(BackendDomain::POSIX_ERRNO, 11));
+            }
             Platform::create_key(Self::destroy)
-        };
-        #[cfg(not(test))]
-        let created = Platform::create_key(Self::destroy);
-        match created {
-            Ok(index) => {
-                self.index.store(index, Ordering::Relaxed);
-                self.state.store(READY, Ordering::Release);
-                Ok(index)
-            }
-            Err(error) => {
-                self.state.store(EMPTY, Ordering::Release);
-                Err(TlsError::KeyCreation(error))
-            }
-        }
+        })
     }
 
     fn marker(flag: &'static AtomicU8) -> *mut c_void {
@@ -262,7 +228,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
             return;
         };
         // POSIX already set the slot to null. Never overwrite another binding.
-        let Ok(Some(index)) = key.published() else {
+        let Ok(Some(index)) = key.native.published() else {
             return;
         };
         if !matches!(key.load(index), Ok(value) if value.is_null())
@@ -308,17 +274,20 @@ fn lookups_do_not_initialize_or_wait_and_key_creation_is_retryable() {
     assert!(matches!(KEY.current(), Ok(None)));
     assert_eq!(KEY.begin_detach(&OBJECT), Err(TlsError::NotInitialized));
     assert_eq!(KEY.end_detach(), Err(TlsError::NotInitialized));
-    assert_eq!(KEY.state.load(Ordering::Relaxed), EMPTY);
+    assert_eq!(KEY.native.published(), Ok(None));
 
-    KEY.state.store(INITIALIZING, Ordering::Relaxed);
-    assert!(matches!(KEY.current(), Err(TlsError::Reentrant)));
-    assert_eq!(KEY.bind(&OBJECT), Err(TlsError::Reentrant));
-    assert_eq!(KEY.state.load(Ordering::Relaxed), INITIALIZING);
-    KEY.state.store(EMPTY, Ordering::Relaxed);
+    let failed = KEY.native.initialize(|| {
+        assert!(matches!(KEY.current(), Err(TlsError::Reentrant)));
+        assert_eq!(KEY.bind(&OBJECT), Err(TlsError::Reentrant));
+        assert_eq!(KEY.native.published(), Err(TlsError::Reentrant));
+        Err(BackendError::new(BackendDomain::POSIX_ERRNO, 11))
+    });
+    assert!(matches!(failed, Err(TlsError::KeyCreation(_))));
+    assert_eq!(KEY.native.published(), Ok(None));
 
     KEY.fault.store(FAIL_CREATE, Ordering::Relaxed);
     assert!(matches!(KEY.bind(&OBJECT), Err(TlsError::KeyCreation(_))));
-    assert_eq!(KEY.state.load(Ordering::Relaxed), EMPTY);
+    assert_eq!(KEY.native.published(), Ok(None));
     assert_eq!(KEY.bind(&OBJECT), Ok(()));
     assert_eq!(KEY.begin_detach(&OBJECT), Ok(()));
     assert_eq!(KEY.end_detach(), Ok(()));

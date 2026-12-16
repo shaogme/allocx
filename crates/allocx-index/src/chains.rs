@@ -1,4 +1,4 @@
-//! Compact, slice-backed queue links for variable-capacity directories.
+//! Queue links for fixed and variable-capacity directories.
 
 const NONE: u32 = u32::MAX;
 
@@ -86,4 +86,96 @@ impl<const K: usize> Heads<K> {
         links.class[slot] = class as u8;
         self.head[class] = slot as u32;
     }
+}
+
+/// K disjoint doubly linked queues over N stable slot numbers. No links point
+/// into the possibly movable engine or into a client's data.
+pub struct Queues<const N: usize, const K: usize> {
+    head: [usize; K],
+    next: [usize; N],
+    prev: [usize; N],
+    class: [usize; N],
+}
+
+impl<const N: usize, const K: usize> Queues<N, K> {
+    /// Builds empty queues with all slots detached.
+    pub const fn empty() -> Self {
+        Self {
+            head: [N; K],
+            next: [N; N],
+            prev: [N; N],
+            class: [K; N],
+        }
+    }
+
+    /// Returns the most recently attached slot in one queue.
+    pub fn front(&self, class: usize) -> Option<usize> {
+        self.head.get(class).copied().filter(|&slot| slot < N)
+    }
+
+    /// Tests whether this slot is linked.
+    pub fn contains(&self, slot: usize) -> bool {
+        self.class.get(slot).is_some_and(|&k| k < K)
+    }
+
+    /// Detaches a slot, leaving all other links in order.
+    pub fn detach(&mut self, slot: usize) {
+        if !self.contains(slot) {
+            return;
+        }
+        let prev = self.prev[slot];
+        let next = self.next[slot];
+        if prev == N {
+            self.head[self.class[slot]] = next;
+        } else {
+            self.next[prev] = next;
+        }
+        if next != N {
+            self.prev[next] = prev;
+        }
+        self.class[slot] = K;
+    }
+
+    /// Moves a slot to the front, ignoring out-of-range indices.
+    pub fn push(&mut self, class: usize, slot: usize) {
+        if slot >= N || class >= K {
+            return;
+        }
+        self.detach(slot);
+        let old = self.head[class];
+        if old != N {
+            self.prev[old] = slot;
+        }
+        self.next[slot] = old;
+        self.prev[slot] = N;
+        self.class[slot] = class;
+        self.head[class] = slot;
+    }
+}
+
+#[test]
+fn fixed_and_borrowed_links_preserve_order_and_capacity() {
+    let mut fixed = Queues::<3, 2>::empty();
+    let mut links = Links {
+        next: &mut [0; 3],
+        prev: &mut [0; 3],
+        class: &mut [0; 3],
+    };
+    let mut borrowed = Heads::<2>::initialize(&mut links).expect("valid columns");
+    for (queue, slot) in [(0, 0), (0, 1), (0, 2), (1, 1), (1, 0), (3, 0), (1, 3)] {
+        fixed.push(queue, slot);
+        borrowed.push(&mut links, queue, slot);
+    }
+    assert_eq!(fixed.front(0), Some(2));
+    assert_eq!(fixed.front(1), Some(0));
+    for slot in [3, 2, 0, 1, 1] {
+        fixed.detach(slot);
+        borrowed.detach(&mut links, slot);
+        assert_eq!(fixed.front(0), borrowed.front(0));
+        assert_eq!(fixed.front(1), borrowed.front(1));
+        assert!(!fixed.contains(slot));
+        assert!(!borrowed.contains(&links, slot));
+    }
+    assert_eq!(fixed.front(1), None);
+    assert_eq!(Queues::<0, 0>::empty().front(0), None);
 }

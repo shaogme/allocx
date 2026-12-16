@@ -2,9 +2,10 @@
 //! A borrowed value becomes owned only when mutable access is requested.
 #![no_std]
 
+pub use allocx_core::BuildInError as CowBuildError;
+
 use core::{borrow::Borrow, convert::AsRef, ops::Deref};
 
-pub use allocx_core::BuildInError as CowBuildError;
 use allocx_core::{Release, TryFromBorrowedIn};
 use allocx_string::String;
 use allocx_vec::Vec;

@@ -1,26 +1,27 @@
 //! Data generation happens before any timed operations.
 
-#[cfg(not(feature = "diagnostics"))]
-use std::time::{Duration, Instant};
-
 use std::{
     cmp::Ordering,
     fmt::Debug,
     hint::black_box,
     io::{Error, Result},
     ops::RangeInclusive,
+    time::{Duration, Instant},
 };
 
-use allocx_bench::Datum;
+use crate::Datum;
 
 use super::{
     backend::Tree,
     cases::{Build, Case, Method, Op, Pattern},
 };
 
-pub(super) trait Word: Copy + Ord + Debug {
+/// Deterministic key or payload used to instantiate a tree-v1 family.
+pub trait Word: Copy + Ord + Debug {
+    /// Materialize a key or value from its logical identifier.
     fn word(id: u32) -> Self;
 
+    /// Recover the logical identifier, or zero for a set payload.
     fn id(self) -> u32;
 }
 
@@ -186,7 +187,6 @@ impl<K: Word, V: Word> Trace<K, V> {
         self.digest
     }
 
-    #[cfg(feature = "diagnostics")]
     pub(super) fn entries(&self) -> &[(K, V)] {
         &self.entries
     }
@@ -342,7 +342,6 @@ impl<K: Word, V: Word> Trace<K, V> {
         Ok(self.outcome(&tree, result))
     }
 
-    #[cfg(not(feature = "diagnostics"))]
     pub(super) fn runner<'a, T: Tree<K, V> + 'a>(
         &'a self,
     ) -> impl FnMut(usize) -> Result<(Datum, Duration)> + 'a {

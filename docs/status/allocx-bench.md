@@ -10,7 +10,7 @@ dev-dependencies 使用此工具；普通依赖仅可选的 Core。`list` 从清
 
 ## Rust 调用
 
-路径相对于 `allocx_bench::`。`config`、`harness` 私有，公共类型从包根导出。
+路径相对于 `allocx_bench::`。`config`、`harness`、`trees` 私有，公共类型从包根导出。
 `safety=n/a` 表示此表没有另立生产协议；工具自身的 FFI 与宿主分配前提见表下。
 错误若未另指，按 `std::io::Result` 报告。
 
@@ -32,6 +32,8 @@ dev-dependencies 使用此工具；普通依赖仅可选的 Core。`list` 从清
 | adapter.off | `HostSystem` | 默认 | 未打开适配，不因使用工具而自动选择 Core 分配器 | present | not-exported | unspecified | host,manifest | WS-BENCH | SAFE-BENCH |
 | adapter.alloc | `HostSystem: Allocate` | host-allocator | 显式 System，按非零请求申请未初始化存储；空指针转 exhausted，不安装全局分配器 | present | exported | unspecified | host,tests | WS-BENCH | SAFE-BENCH |
 | adapter.free | `HostSystem: Release` | host-allocator | 须有唯一活块及原始请求，交还同一域；使用默认 resize，不代表原生 realloc | present | exported | unspecified | host,tests | WS-BENCH | SAFE-BENCH |
+| adapter.trees | `TreeSuite::run、TreeProvider、TreeMode、Tree、TreeWord、TreeShape` | host-allocator | 叶入口选择执行轨道，静态适配两树的键值族；共用 std 对照与预期摘要 | present | exported | unspecified | trees,tree | WS-BENCH | SAFE-BENCH |
+| adapter.meter | `TreeMeter` | host-allocator | 提供计数及拒绝注入；仅由审计入口显式安装，不随依赖的 feature 自动安装 | present | exported | unspecified | trees,audit | WS-BENCH | SAFE-BENCH |
 
 宿主适配的义务仍以 [Core 包内契约](../../crates/allocx-core/src/invariants.md#C1) 为准。
 测试只对 64 B、64 B 对齐做一次成功申请和归还，没有注入 System OOM。Linux 亲和性
@@ -59,7 +61,9 @@ System 适配，要求单 worker、不嵌套、排除夹具及无关分配；归
 
 ## 证据
 
-`344263e` 为源码坐标。以下实跑针对候选基础树 `0b31a08`，Rust 1.100.1、Python 3.14.10；
+树协议迁至 [src/trees.rs](../../crates/allocx-bench/src/trees.rs) 后，`trees`、`tree`、`audit`、
+`align` 与 `asym` 的坐标和复核结果来自 `08a2057`，Rust 1.100.1。其余条目保留
+`344263e` 的源码坐标及 `0b31a08` 的历史实跑，Rust 1.100.1、Python 3.14.10；
 不把旧测量指纹移给正文变动后的树。`<new>` 指每次不同的外置新目录。树把 `T` 分别换成
 `btree`、`bplus`，`V` 分别换成 `timing`、`audit`；Hash 的 `V` 取 `swiss`、`simd`、`chained`。
 每个目录均另外运行离线 verify。这里的 native 指原生执行了相应命令，不等于实测速度。
@@ -77,23 +81,23 @@ System 适配，要求单 worker、不嵌套、排除夹具及无关分配；归
 | seal | `scripts/bench.py:647-731` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | policy | `scripts/bench.py:579-644` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | guest | `scripts/bench.py:951-1066` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| trees | `crates/allocx-bench/benches/trees.rs:33-113` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| trees | `crates/allocx-bench/src/trees.rs:30-179, crates/allocx-bench/src/trees/meter.rs:21-71` | source-only | 按 cfg | `n/a` | 08a2057b01cac56a1754bb89e25c2e113009d908 | unknown |
 | hashes | `crates/allocx-hash/benches/suite/runner.rs:7-80` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | deps | `scripts/check-dependencies.sh:37-54` | compile | H | `CARGO_NET_OFFLINE=true sh scripts/check-dependencies.sh` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | tests | `crates/allocx-bench/tests/protocol.rs:15-50` | native | H | `cargo test --offline --locked -p allocx -p allocx-bench --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | inventory | `scripts/bench.py:180-211` | native | H | `python3 scripts/bench.py list` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | fixture | `crates/allocx-bench/benches/protocol_fixture.rs:1` | native | H | `python3 scripts/bench.py self-test --out <new>` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | offline | `scripts/bench.py:647-716` | native | H | `python3 scripts/bench.py verify --input <run>` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
-| tree | `crates/allocx-bench/benches/trees.rs:33` | native | H | `python3 scripts/bench.py run -p allocx-T --bench T_ops --variant V --part all --size smoke --lanes verify --out <new>` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| tree | `crates/allocx-bench/src/trees.rs:62` | native | H | `python3 scripts/bench.py run -p allocx-T --bench T_ops --variant V --part all --size smoke --lanes verify --out <new>` | 08a2057b01cac56a1754bb89e25c2e113009d908 | pass |
 | hash | `crates/allocx-hash/benches/hash_ops.rs:35-79` | native | H | `python3 scripts/bench.py run -p allocx-hash --bench hash_ops --variant V --part core --size smoke --lanes verify --out <new>` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
-| audit | `crates/allocx-bench/benches/trees/audit.rs:43-73` | native | H | `python3 scripts/bench.py run -p allocx-btree --bench btree_ops --variant audit --part all --size smoke --out <new>` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
-| align | `scripts/bench.py:719-731` | native | H | `python3 scripts/bench.py align --left <btree-V-preflight> --right <bplus-V-preflight>` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
-| asym | `scripts/bench.py:719-731` | native | H | `python3 scripts/bench.py align --left <btree-audit-run> --right <bplus-audit-preflight>` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| audit | `crates/allocx-bench/src/trees/audit.rs:43-73` | native | H | `python3 scripts/bench.py run -p allocx-T --bench T_ops --variant audit --part all --size smoke --out <new>` | 08a2057b01cac56a1754bb89e25c2e113009d908 | pass |
+| align | `scripts/bench.py:719-731` | native | H | `python3 scripts/bench.py align --left <btree-V-preflight> --right <bplus-V-preflight>` | 08a2057b01cac56a1754bb89e25c2e113009d908 | pass |
+| asym | `scripts/bench.py:719-731` | native | H | `python3 scripts/bench.py align --left <btree-audit-run> --right <bplus-audit-preflight>` | 08a2057b01cac56a1754bb89e25c2e113009d908 | pass |
 
 - `tree`、`align`：每树计时计划 139 行、审计计划 60 行，按 variant 对齐；计时样本都是 0。
   `hash` 三个变体各 26 条检查，也没有计时样本。
-- `audit`、`asym`：经典树 smoke 实跑有 420 条指标、40 条预期拒绝；对侧 B+ 预检两者都是 0。
-  `align` 仍核对通过 60 行。这一反例只涉及计划，不是 B+ 审计通过，也不是性能结论。
+- `audit`、`asym`：两树 smoke 实跑各有 420 条指标、40 条预期拒绝；另用 B+ 预检时两者都是 0。
+  `align` 仍核对通过 60 行。这一不对称对照只核对计划，不能单靠 align 推断执行轨道或速度。
 - 未运行 full、独立硬件计数、其他平台原生、真实 NUMA 或正式性能验收。
 
 本页安全列如列出 `SAFE-BENCH`，指[组件论证与缺口](../safety/review.md#SAFE-BENCH)，不是单项安全签收。

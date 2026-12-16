@@ -1,15 +1,37 @@
 //! Repository-only benchmark for the classic B-tree. See the shared tree-v1 protocol.
 
-#[path = "../../allocx-bench/benches/trees.rs"]
-mod trees;
-
-#[cfg(feature = "diagnostics")]
-use allocx_btree::BTreeStructure as Shape;
+mod adapter;
 
 use std::io::Result;
 
-use allocx_btree::{BTreeMap as Map, BTreeSet as Set, InsertOutcome, SetInsertOutcome};
+use allocx_bench::{TreeMode, TreeProvider, TreeSuite, TreeWord};
+
+use adapter::{TestMap, TestSet};
+
+#[cfg(feature = "diagnostics")]
+use allocx_bench::TreeMeter;
+
+#[cfg(feature = "diagnostics")]
+#[global_allocator]
+static SYSTEM: TreeMeter = TreeMeter;
+
+struct Candidate;
+
+impl TreeProvider for Candidate {
+    type Map<K: TreeWord, V: TreeWord> = TestMap<K, V>;
+    type Set<K: TreeWord> = TestSet<K>;
+
+    const MODE: TreeMode = if cfg!(feature = "diagnostics") {
+        TreeMode::Audit
+    } else {
+        TreeMode::Timing
+    };
+}
 
 fn main() -> Result<()> {
-    trees::Suite::run(env!("CARGO_PKG_NAME"), "btree_ops")
+    TreeSuite::run::<Candidate>(
+        env!("CARGO_PKG_NAME"),
+        "btree_ops",
+        !cfg!(feature = "panic-api"),
+    )
 }

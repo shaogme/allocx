@@ -14,7 +14,7 @@
 <a id="SAFE-BPLUS"></a>
 ## B+ 树：只有叶保存 payload
 
-[叶的顺序目录与物理槽](../../crates/allocx-bplus/src/node.rs#L307-L405)要保持活项一一对应，内部边拥有子树；前后叶链接与分隔定位不再拥有一份值。不能沿叶链和子树分别析构同一批条目。[预留池](../../crates/allocx-bplus/src/node.rs#L917-L975)取节点前验证数量和种类；[插入](../../crates/allocx-bplus/src/ops/prepared_insertion.rs#L123)搬叶槽后修目录、相邻链接和父分隔，升上去的是定位信息。删除和合并先修子树首键依赖，确保不再持有指向待退叶的有效分隔，再退壳。空的半成品内部节点不能机械地按普通节点“长度加一”遍历子边。
+[叶的顺序目录与物理槽](../../crates/allocx-bplus/src/node.rs#L307-L405)要保持活项一一对应，内部边拥有子树；前后叶链接与分隔定位不再拥有一份值。不能沿叶链和子树分别析构同一批条目。[预留池](../../crates/allocx-bplus/src/node.rs#L917-L975)取节点前验证数量和种类；[插入](../../crates/allocx-bplus/src/prepared_insertion.rs#L123)搬叶槽后修目录、相邻链接和父分隔，升上去的是定位信息。删除和合并先修子树首键依赖，确保不再持有指向待退叶的有效分隔，再退壳。空的半成品内部节点不能机械地按普通节点“长度加一”遍历子边。
 
 ### 未闭合：BPLUS-RANGE
 
@@ -28,6 +28,6 @@
 | --- | --- | --- |
 | [B 树批建](../../crates/allocx-btree/src/build.rs#L97) / [B+ 批建](../../crates/allocx-bplus/src/build.rs#L100) | 先只读检查缺项、重复、倒序，然后预留整个形状才取走输入。拆分也须先算实际两侧数量并为各自端点预留。 | 错误只释放空壳。摘根后填充依赖已核对的真实数量，不能把此后的防御分支解释成一次可回滚的普通预留。逐项追加则逐次提交。 |
 | [B 树合并](../../crates/allocx-btree/src/merge.rs) / [B+ 合并](../../crates/allocx-bplus/src/merge.rs) | 目标域先完成比较决策、数量核对、冲突暂存与输出预留。此前失败不摘根；随后按决策移动，不再比较。 | 先发布目标及空源，再处置重复项。左键右值保留，剩余冲突项的析构 panic 不撤销提交。旧壳各归原域，不是链表的同域接链。 |
-| [B 树存储](../../crates/allocx-btree/src/ops/storage.rs#L109) / [B+ 存储](../../crates/allocx-bplus/src/storage.rs#L187) | 克隆按形状构造，键和值都完成才登记该项；中断只触及已建前缀、已接孩子和保留壳。clear 先摘根并清长度与高度。 | 值克隆展开时局部键也需清理。单次元素析构展开后不能重试该项；对 B+ 仍需查清所有可达节点壳的归还，不能把允许遗留 payload 解释为允许遗留壳。 |
+| [B 树存储](../../crates/allocx-btree/src/storage.rs#L109) / [B+ 存储](../../crates/allocx-bplus/src/storage.rs#L187) | 克隆按形状构造，键和值都完成才登记该项；中断只触及已建前缀、已接孩子和保留壳。clear 先摘根并清长度与高度。 | 值克隆展开时局部键也需清理。单次元素析构展开后不能重试该项；对 B+ 仍需查清所有可达节点壳的归还，不能把允许遗留 payload 解释为允许遗留壳。 |
 
 分别审查[经典树重建](../../crates/allocx-btree/tests/rebuild.rs)、[B+ 重建](../../crates/allocx-bplus/tests/rebuild.rs)及[叶插入移动](../../crates/allocx-bplus/tests/bplus/insert_moves.rs)。这些证据不覆盖用户回调的外部副作用、双重 panic 或上述未决跳步。

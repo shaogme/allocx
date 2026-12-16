@@ -6,10 +6,9 @@ use core::{
     ops::RangeBounds,
 };
 
-use allocx_core::BuildInError;
 use allocx_core::{
-    AllocatorAware, CollectError, CollectParts, NewIn, PushError, Release, ReserveError, TryClone,
-    TryCloneIn, TryExtend, TryFromIterIn,
+    AllocatorAware, BuildInError, CollectError, CollectParts, NewIn, PushError, Release,
+    ReserveError, TryClone, TryCloneIn, TryExtend, TryFromIterIn,
 };
 
 use crate::{
@@ -19,8 +18,9 @@ use crate::{
     iter::{Evacuation, IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
     merge::Merge,
     node::NodePtr,
-    ops::{TreeEditor, TreeStorage},
+    ops::TreeEditor,
     search::TreeSearch,
+    storage::TreeStorage,
 };
 
 #[cfg(feature = "diagnostics")]
@@ -1911,6 +1911,7 @@ mod tests {
         drop((first, last));
         assert_eq!(drops.get(), 36);
     }
+
     #[test]
     fn sorted_slots_meet_each_occupancy_boundary() {
         let sizes: &[usize] = if cfg!(miri) {
@@ -1952,6 +1953,7 @@ mod tests {
             validate(&map);
         }
     }
+
     #[test]
     fn rebuild_failures_keep_roots_and_both_allocation_domains() {
         let n = if cfg!(miri) { 17 } else { 133 };

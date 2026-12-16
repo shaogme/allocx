@@ -28,13 +28,13 @@
 | S16 | `BudgetedPages 窗口供给` | window + BoundedExtentSource + Page 端口 | 用报价上界准入，按实租全长与前缀结算。未计量窗口只需 ExtentSource。 | present | exported | unspecified | CHARGE,MODE,WIN | SLAB-WINDOW,SLAB-RETIRE | SAFE-SLAB |
 | S17 | `Engine: Allocate / Zeroed` | 默认 | 超规格 UnsupportedLayout，忙 WouldBlock；需增页且满表才 MetadataExhausted。两次回调后都要重查空槽。 | present | exported | unspecified | OPS,FULL | SLAB-SLOTS | SAFE-SLAB |
 | S18 | `Engine: Release::release` | 默认 | unsafe；先有合法归还，才由原页和槽偏移维护占用与页队列；不回调上游。 | present | exported | unspecified | OPS,FULL | C5,SLAB-SLOTS | SAFE-SLAB |
-| S19 | `Engine: Release::try_resize / InspectableRelease` | 默认 | unsafe 调整沿用默认分离复制；失败保留原块与内容。 | present | exported | unspecified | CORE,OPS,BASE | C8,SLAB-SLOTS | SAFE-SLAB |
+| S19 | `Engine: Release::try_resize / InspectableRelease` | 默认 | unsafe。当前实现在原槽内支持同偏移调整；换位走分离复制，失败保留旧指针、请求和内容。 | present | exported | unspecified | CORE,RESIZE,REUSE,PROVENANCE | C5,C8,C11,SLAB-SLOTS | SAFE-SLAB |
 | S20 | `Engine: Trim` | 默认 | 仅确认空页，按上游整个持有物计量，错误保留进度。 | present | exported | unspecified | CLOSE,FULL,JOINT | C9,SLAB-RETIRE | SAFE-SLAB |
 | S21 | `Engine::try_into_parts / Drop; CloseOutcome` | 默认 | Busy 原样保留不清退，Failed 交回引擎与 TrimError，Released 交回上游与策略。析构不代管活槽。 | present | exported | unspecified | CLOSE,BASE | SLAB-RETIRE | SAFE-SLAB |
 | S22 | `Engine::{metadata_usage,slot_capacity_per_page,page_count}; MetadataUsage; Inspect` | 默认 | 表的最小布局、实际预留、控制区、句柄、整份页面与活槽分别记录，不能重计内联表或页头。 | present | exported | unspecified | OBS,WIN | SLAB-DIRECTORY,SLAB-GEOMETRY | SAFE-SLAB |
 | S23 | `Work; Engine::work / diagnostics` | feature = "diagnostics" | work 只含释放定位探测和选槽读数；详情另计传播、初始化与整页收发。 | present | exported | unspecified | PAGE,OBS,FULL | SLAB-SLOTS | SAFE-SLAB |
 | S24 | `diag::{EMPTY_PAGES,OCCUPANCY,PREFIX,REQUESTED,TAIL,VACANT,WASTE}` | feature = "inspect-ext" | 目录扫描预扣 N。未采事件时内部碎片只给区间，空槽空间另计。 | present | exported | unspecified | OBS,DETAIL | SLAB-GEOMETRY | SAFE-SLAB |
-| S25 | `diag::REQUESTED / WASTE 精确读数` | inspect-ext + diagnostic-events | 需请求记账可用；不从页数反推已请求字节。 | present | exported | unspecified | OBS,FULL | SLAB-GEOMETRY | SAFE-SLAB |
+| S25 | `diag::REQUESTED / WASTE 精确读数` | inspect-ext + diagnostic-events | 同槽成功按精确请求先减旧再加新。记账失真后仍不可用；不从页数反推请求量。 | present | exported | unspecified | OBS,RESIZE,PROVENANCE | SLAB-GEOMETRY | SAFE-SLAB |
 | S26 | `Engine: Send` | 上游与策略均 Send | 可移动，不直接提供 Sync；外层同步是另一能力。 | present | exported | unspecified | CLOSE,DOC,FULL | C10,SLAB-DIRECTORY | SAFE-SLAB |
 | S27 | `Slab<A,const N> / 旧页头沿用` | 全部 | 改为存储策略类型；已有活槽不能直接重解释。 | removed | not-exported | n/a | ROOT | SLAB-DIRECTORY | n/a |
 | S28 | `InPlaceResize` | 全部 | 没有原地增缩保证。 | absent | not-exported | n/a | CORE,OPS | C8 | n/a |
@@ -56,12 +56,17 @@ offset + S × T ≤ P
 
 占用六桶为 0、(0,25%]、(25%,50%]、(50%,75%]、(75%,100%)、100%。有 l 个活槽时，无请求历史只能估计内部碎片在 `[l × (T − slot_size), l × (T − 1)]`；有精确请求量才可用 `l × T − 请求和`。页尾不含窗口租约在 P 之外的尾部。
 
+[单槽回归](../../crates/allocx/tests/same_class_resize.rs)中，页长 64 B、槽 25 B、对齐 8 B、步长 32 B。17→24→25 B 不取新页，26 B 仍不支持；步长尾部不是容量。若队列需要移动一段或两段，单槽不足时仍要拒绝，保留原来的顺序和头部。
+
 ## 证据
 
-源码定位以 `344263e` 为准。本轮在文档候选基线 `0b31a08` 使用 Rust 1.100.1；本包代码与 `344263e` 相同。清单未禁止发布，不代表已发布或通过独立归档验证。
+早期源码定位以 `344263e` 为准，`0b31a08` 为同版测试记录。改容证据单列 `347e5cb`：原生 Rust 1.100.1，严格来源 Miri 0.1.0（`995a63205e`）。行号和结论以各行版本为准。清单未禁止发布，不代表已发布或通过独立归档验证。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| RESIZE | crates/allocx-slab/src/lib.rs:351–381,587–612,771–810；crates/allocx-slab/src/bitmap.rs:168–188 | source-only | 同上表 | n/a | 347e5cbb3e720a1e4c4398148588564847fd264a | unknown |
+| REUSE | crates/allocx/tests/same_class_resize.rs | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test same_class_resize` | 347e5cbb3e720a1e4c4398148588564847fd264a | pass |
+| PROVENANCE | crates/allocx-slab/tests/directory.rs（多活槽、窗口洞、请求总账和窄指针） | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-slab --all-features --test directory` | 347e5cbb3e720a1e4c4398148588564847fd264a | pass |
 | ROOT | crates/allocx-slab/src/lib.rs:1–56,88–128,177–219 | source-only | 同上表 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | PAGE | crates/allocx-slab/src/bitmap.rs:16–158,176–358 | source-only | 同上表 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | PLAN | crates/allocx-slab/src/storage.rs:26–90,249–393 | source-only | 同上表 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
