@@ -20,8 +20,8 @@
 | B08 | `Buddy<S,M>::try_new_in` | S: ExtentSource；M: Metadata | 参数为来源、几何、策略。先表后首根；发布拒绝归还原租约并解绑。 | present | exported | unspecified | BIND,META | BUDDY-DIRECTORY | SAFE-BUDDY |
 | B09 | `BuddyInitError::{alloc_error,stage,budget,into_parts}; Budget, InitStage, StorageKind` | 默认 | 区分布局、根数、图、头、长度、对齐、表申请、取根和发布；保留后端域及可选差额，两输入均可取回。 | present | exported | unspecified | ST,BIND,META | BUDDY-DIRECTORY | SAFE-BUDDY |
 | B10 | `Buddy: Allocate / Zeroed` | 默认 | 超根 UnsupportedLayout；有效请求递归忙 WouldBlock；无可用块且根数达限 Exhausted，否则尝试增长并保留来源错误。 | present | exported | unspecified | GROW,OPS,META | BUDDY-ALLOCATE | SAFE-BUDDY |
-| B11 | `Buddy: Release::release` | 默认 | unsafe，按原请求恢复阶；成员位确认后摘链，只在同根内合并，不回调来源。 | present | exported | unspecified | FREE,OPS,JOINT | C5,BUDDY-COALESCE | SAFE-BUDDY |
-| B12 | `Buddy: Release::try_resize / InspectableRelease` | 默认 | 沿用分离复制的默认调整；unsafe 调整失败保留原块。 | present | exported | unspecified | FREE,CORE,META | C8,BUDDY-ALLOCATE | SAFE-BUDDY |
+| B11 | `Buddy: Release::release` | 默认 | unsafe，按当前精确请求恢复阶；成员位确认后摘链，只在同根内合并，不回调来源。 | present | exported | unspecified | FREE,OPS,JOINT | C5,BUDDY-COALESCE | SAFE-BUDDY |
+| B12 | `Buddy: Release::try_resize / InspectableRelease` | 默认 | unsafe。当前实现可在同阶活块上保留原偏移；跨阶或重排用分离复制。成功只认返回指针与新请求，失败保留原块。 | present | exported | unspecified | CORE,RESIZE,REUSE,PROVENANCE | C5,C8,C11,BUDDY-ALLOCATE | SAFE-BUDDY |
 | B13 | `Buddy: Trim` | 默认 | 无活块的完整根摘出后才归还。报告按原长度，错误保留已完成部分。 | present | exported | unspecified | EXIT,OPS,JOINT | C9,BUDDY-RETIRE | SAFE-BUDDY |
 | B14 | `Buddy::try_into_parts / Drop` | 默认 | Released 返回 (S,M)；有活块、清退错误或残根均可得到 Busy(self)。析构只尝试空根。 | present | exported | unspecified | EXIT,META | BUDDY-RETIRE | SAFE-BUDDY |
 | B15 | `Buddy::try_reclaim_free` | S: ReclaimFree | 向来源转发目标，保留来源的报告与错误，不自动退根。 | present | exported | unspecified | EXIT,JOINT | BUDDY-RETIRE | SAFE-BUDDY |
@@ -41,14 +41,19 @@
 
 `Inline4K` 与 `Inline64K` 分别是 `Inline<1,64,9>` 和 `Inline<1,1024,13>`。紧凑 q 位编码要求 `N × L ≤ 2^q − 1`。例如 H=16、m=4、N=16 共 65,536 个叶位，几何本身可以成立，`Index16` 却没有空哨兵可用。[几何及恢复测试](../../crates/allocx-buddy/tests/metadata.rs)分别覆盖这两类判断。
 
-核心路径成本受一次地址定位深度及 H−m 阶跨度约束，不含取根、表初始化、回调和按需统计。[引擎组合测试](../../crates/allocx/tests/engines.rs)另验同根合并与完整租约。
+选块、归还的成本受地址定位深度及 H−m 阶跨度约束，不含取根、表初始化、回调和按需统计。改容另外检查 k 段映射，最坏 O(k²)，同阶命中不走空闲链。[引擎组合测试](../../crates/allocx/tests/engines.rs)另验同根合并与完整租约。
+
+[精确预留回归](../../crates/allocx/tests/same_class_resize.rs)中，64 KiB 根只剩最后一块 4 KiB 时，24 B 元素的向量从 128 项预留到 129 项不再申请第二块。170→171 项超过这一阶，仍可能失败。多给的地址空间不代表可读写容量；常规增长策略和外层准入不变。
 
 ## 证据
 
-源码定位以 `344263e` 为准。本轮在文档候选基线 `0b31a08` 使用 Rust 1.100.1；本包代码与 `344263e` 相同。清单未禁止发布，不代表已发布或通过独立归档验证。
+早期源码定位以 `344263e` 为准，`0b31a08` 为同版测试记录。改容证据单列 `347e5cb`：原生 Rust 1.100.1，严格来源 Miri 0.1.0（`995a63205e`）。行号和结论以各行版本为准。清单未禁止发布，不代表已发布或通过独立归档验证。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| RESIZE | crates/allocx-buddy/src/lib.rs:252–270,438–466；crates/allocx-buddy/src/engine.rs:308–335 | source-only | 同上表 | n/a | 347e5cbb3e720a1e4c4398148588564847fd264a | unknown |
+| REUSE | crates/allocx/tests/same_class_resize.rs | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test same_class_resize` | 347e5cbb3e720a1e4c4398148588564847fd264a | pass |
+| PROVENANCE | crates/allocx-buddy/src/lib.rs（第二根、相邻借用和窄指针） | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-buddy --all-features --lib resize_` | 347e5cbb3e720a1e4c4398148588564847fd264a | pass |
 | GEO | crates/allocx-buddy/src/geometry.rs:14–225 | source-only | 同上表 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | EXPORT | crates/allocx-buddy/src/lib.rs:1–39 | source-only | 同上表 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | ST | crates/allocx-buddy/src/storage.rs:20–97,121–235,241–360,494–634 | source-only | 同上表 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

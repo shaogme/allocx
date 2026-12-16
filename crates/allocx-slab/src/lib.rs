@@ -66,7 +66,7 @@ use core::{
 
 use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    MemoryStatsParts, Release, Trim, TrimError, TrimReport,
+    MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport, validate_resize_ranges,
 };
 use allocx_index::Heads;
 
@@ -348,6 +348,38 @@ impl<I: Mode, T: Store<I>> State<I, T> {
         Ok(pointer)
     }
 
+    fn live_slot(
+        &mut self,
+        address: usize,
+        options: SlabOptions,
+        page: &PageLayout,
+    ) -> Option<NonNull<u8>> {
+        let size = options.slab_size;
+        let key = address >> size.trailing_zeros();
+        let tables = self.storage.tables();
+        let (index, _) = I::lookup(&self.control.index, &tables.radix, key);
+        let owner = tables.pages.get(index?)?.as_ref()?;
+        let base = I::base(owner);
+        let start = base.addr().get();
+        let offset = address.checked_sub(start)?;
+        let slot = page.slot(offset)?;
+        if self.control.live == 0
+            || start != address & !(size - 1)
+            || I::bytes(owner, size) < size
+            || offset.checked_add(options.slot_size)? > size
+        {
+            return None;
+        }
+        // SAFETY: Only a published owner with the checked page geometry
+        // reaches this point. Its metadata is stable under the state borrow.
+        if !unsafe { page.occupied(base, slot) } {
+            return None;
+        }
+        // SAFETY: Derive from this page (not the possibly narrower old
+        // pointer) inside the checked slot. C5 supplies the exact owner.
+        Some(unsafe { base.add(offset) })
+    }
+
     #[inline]
     fn release(&mut self, address: usize, size: usize, page: &PageLayout, _bytes: usize) {
         let c = &mut self.control;
@@ -557,6 +589,28 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
             && request.layout().align() <= self.options.slot_align
     }
 
+    fn same_slot(
+        &self,
+        address: usize,
+        old: AllocRequest,
+        new: AllocRequest,
+        ranges: &[ResizeRange],
+    ) -> Result<bool, AllocError> {
+        if !self.supports(old) {
+            return Err(AllocError::corrupt_state());
+        }
+        if !self.supports(new)
+            || !address.is_multiple_of(new.layout().align())
+            || ranges
+                .iter()
+                .any(|r| r.len != 0 && r.source_offset != r.destination_offset)
+        {
+            return Ok(false);
+        }
+        validate_resize_ranges(old, new, ranges)?;
+        Ok(true)
+    }
+
     fn acquire_page(&self, upstream: &mut A, bytes: usize) -> Result<NonNull<u8>, AllocError> {
         // Upstream code may release an existing slot via a shared alias.
         // Do not borrow the state, or a view into any column, across callbacks.
@@ -713,6 +767,47 @@ unsafe impl<A, I: Supply<A>, M: Factory<I>> Release for Engine<A, I, M> {
             );
         }
     }
+
+    unsafe fn try_resize(
+        &self,
+        pointer: NonNull<u8>,
+        old: AllocRequest,
+        new: AllocRequest,
+        ranges: &[ResizeRange],
+    ) -> Result<NonNull<u8>, AllocError> {
+        let address = pointer.addr().get();
+        if !self.same_slot(address, old, new, ranges)? {
+            // SAFETY: The exact unique owner and mapping pass unchanged to
+            // the helper, which validates before allocation and copying.
+            return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
+        }
+        // Match allocation's reentry gate without calling the provider.
+        let upstream = self
+            .upstream
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        if upstream.is_none() {
+            return Err(AllocError::corrupt_state());
+        }
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        let slot = state
+            .live_slot(address, self.options, &self.page)
+            .ok_or(AllocError::corrupt_state())?;
+        // No occupancy transition or data movement. Diagnostic loss stays
+        // sticky and never causes a validated owner transfer to fail.
+        #[cfg(feature = "diagnostic-events")]
+        {
+            let c = &mut state.control;
+            c.requests = c
+                .requests
+                .and_then(|n| n.checked_sub(old.layout().size()))
+                .and_then(|n| n.checked_add(new.layout().size()));
+        }
+        Ok(slot)
+    }
 }
 
 // SAFETY: Unlink only confirmed empty pages, preserving every live page
@@ -787,6 +882,77 @@ impl<A, I: Supply<A>, M: Factory<I>> Inspect for Engine<A, I, M> {
             state.export(output, node, &self.page, &self.options);
         }
     }
+}
+
+#[cfg(all(test, feature = "window"))]
+#[test]
+fn resize_checks_slot_evidence_before_commit_and_keeps_lost_diagnostics_unknown() {
+    use allocx_buffer::BufferSource;
+    use core::mem::MaybeUninit;
+
+    #[repr(align(128))]
+    struct Memory([MaybeUninit<u8>; 128]);
+    let mut memory = Memory([MaybeUninit::uninit(); 128]);
+    let base = memory.0.as_ptr().addr();
+    let options = SlabOptions {
+        slot_size: 25,
+        slot_align: 8,
+        slab_size: 128,
+    };
+    let mut slab = WindowSlab::try_in_window(
+        BufferSource::new(&mut memory.0),
+        base,
+        options,
+        Inline::<2>::new(),
+    )
+    .expect("page and hole");
+    let old = AllocRequest::try_new(Layout::new::<[u8; 17]>()).expect("old request");
+    let new = AllocRequest::try_new(Layout::new::<[u8; 24]>()).expect("new request");
+    let owner = slab.try_allocate(old).expect("first slot");
+    let a = owner.addr().get();
+    let layout = &slab.page;
+    let state = slab.state.get_mut();
+    assert_eq!(state.live_slot(a, options, layout), Some(owner));
+    for bad in [base, a + 1, a + layout.stride(), base + 127, a + 128] {
+        assert_eq!(state.live_slot(bad, options, layout), None);
+    }
+    let invalid = ResizeRange {
+        source_offset: 17,
+        destination_offset: 25,
+        len: 0,
+    };
+    assert_eq!(
+        slab.same_slot(a, old, new, &[invalid]),
+        Err(AllocError::corrupt_state())
+    );
+    let busy = slab.state.borrow_mut();
+    // SAFETY: This is the untouched owner. Failed reentry must not commit.
+    assert_eq!(
+        unsafe { slab.try_resize(owner, old, new, &[]) },
+        Err(AllocError::would_block())
+    );
+    #[cfg(feature = "diagnostic-events")]
+    assert_eq!(busy.control.requests, Some(17));
+    drop(busy);
+    #[cfg(feature = "diagnostic-events")]
+    {
+        slab.state.get_mut().control.requests = Some(16);
+    }
+    // SAFETY: Only the diagnostic sum is inconsistent; the block and its
+    // exact request are still valid and there are no initialized values.
+    unsafe {
+        let p = slab
+            .try_resize(owner, old, new, &[])
+            .expect("diagnostic underflow is not a resize failure");
+        #[cfg(feature = "diagnostic-events")]
+        assert_eq!(slab.state.get_mut().control.requests, None);
+        let q = slab
+            .try_resize(p, new, old, &[])
+            .expect("unavailable diagnostics stay unavailable");
+        slab.release(q, old);
+    }
+    #[cfg(feature = "diagnostic-events")]
+    assert_eq!(slab.state.get_mut().control.requests, None);
 }
 
 #[cfg(all(test, feature = "window"))]

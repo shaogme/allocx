@@ -404,10 +404,104 @@ fn failed_resize_preserves_the_owner_and_its_contents() {
     assert_eq!(b.live_blocks(), 0);
 }
 
+#[test]
+fn same_order_changes_alignment_but_reordering_requires_another_block() {
+    let mut data = Page::new();
+    let b = Buddy::try_new_in(data.source(), geometry(5, 4, 1), Inline::<1, 1, 2>::new())
+        .expect("one block");
+    let old = request(17, 1);
+    let grow = request(24, 8);
+    let shrink = request(17, 16);
+    let align = request(17, 32);
+    let p = b.try_allocate(old).expect("sole owner");
+    let byte = |from, to| ResizeRange {
+        source_offset: from,
+        destination_offset: to,
+        len: 1,
+    };
+    let keep = [byte(1, 1), byte(16, 16)];
+    // SAFETY: The two initialized bytes are disjoint and fit every layout.
+    // Each success replaces the owner, each refusal preserves it.
+    unsafe {
+        p.add(1).write(7);
+        p.add(16).write(8);
+        let q = b
+            .try_resize(
+                p,
+                old,
+                grow,
+                &[
+                    byte(1, 1),
+                    byte(16, 16),
+                    ResizeRange {
+                        source_offset: 17,
+                        destination_offset: 24,
+                        len: 0,
+                    },
+                ],
+            )
+            .expect("same-order growth");
+        assert_eq!(q, p);
+        let r = b
+            .try_resize(q, grow, shrink, &keep)
+            .expect("same-order shrink");
+        let s = b
+            .try_resize(r, shrink, align, &keep)
+            .expect("increased alignment");
+        assert_eq!(s, p);
+        assert_eq!(
+            b.try_resize(s, align, align, &[byte(1, 16), byte(16, 1)]),
+            Err(AllocError::exhausted())
+        );
+        assert_eq!(
+            b.try_resize(s, align, request(16, 1), &[byte(1, 1)]),
+            Err(AllocError::exhausted())
+        );
+        assert_eq!((s.add(1).read(), s.add(16).read()), (7, 8));
+        b.release(s, align);
+    }
+    assert_eq!(b.live_blocks(), 0);
+}
+
+#[test]
+fn same_layout_swap_and_lower_order_shrink_use_disjoint_replacements() {
+    let mut data = Page::new();
+    let b = Buddy::try_new_in(data.source(), geometry(6, 4, 1), Inline::<1, 1, 3>::new())
+        .expect("two blocks");
+    let r = request(17, 1);
+    let tiny = request(16, 1);
+    let p = b.try_allocate(r).expect("first block");
+    let byte = |from, to| ResizeRange {
+        source_offset: from,
+        destination_offset: to,
+        len: 1,
+    };
+    // SAFETY: Both initialized bytes are mapped exactly once in each operation.
+    unsafe {
+        p.write(7);
+        p.add(1).write(8);
+        let q = b
+            .try_resize(p, r, r, &[byte(0, 1), byte(1, 0)])
+            .expect("swap in another block");
+        assert_ne!(q, p);
+        let next = b
+            .try_resize(q, r, tiny, &[byte(0, 0), byte(1, 1)])
+            .expect("smaller order");
+        assert_ne!(next, q);
+        assert_eq!((next.read(), next.add(1).read()), (8, 7));
+        b.release(next, tiny);
+    }
+    let whole = request(64, 64);
+    let block = b.try_allocate(whole).expect("both classes coalesced");
+    // SAFETY: Unique owner of the entire root.
+    unsafe { b.release(block, whole) };
+}
+
 struct Hooks<T> {
     engine: RefCell<Weak<T>>,
     pending: Cell<Option<NonNull<u8>>>,
     nested: Cell<Option<AllocError>>,
+    resize: Cell<Option<AllocError>>,
     releases: Cell<usize>,
 }
 
@@ -429,8 +523,18 @@ unsafe impl ExtentSource for ReleasingSource<'_> {
         if let Some(p) = self.hooks.pending.take() {
             let b = self.hooks.engine.borrow().upgrade().expect("live engine");
             self.hooks.nested.set(b.try_allocate(r).err());
-            // SAFETY: The pending owner was transferred to this callback with the exact root request.
-            unsafe { b.release(p, r) };
+            // SAFETY: This callback owns the pending root with its original
+            // request. The busy attempt must leave that exact owner intact.
+            unsafe {
+                let smaller = request(200, 8);
+                match b.try_resize(p, r, smaller, &[]) {
+                    Ok(resized) => b.release(resized, smaller),
+                    Err(error) => {
+                        self.hooks.resize.set(Some(error));
+                        b.release(p, r);
+                    }
+                }
+            }
         }
         Ok(lease)
     }
@@ -455,6 +559,7 @@ fn acquisition_callback_releases_old_block_and_rejects_nested_allocation() {
         engine: RefCell::new(Weak::new()),
         pending: Cell::new(None),
         nested: Cell::new(None),
+        resize: Cell::new(None),
         releases: Cell::new(0),
     });
     let source = ReleasingSource {
@@ -471,6 +576,7 @@ fn acquisition_callback_releases_old_block_and_rejects_nested_allocation() {
     let recycled = b.try_allocate(r).expect("reuse");
     assert_eq!(first, recycled);
     assert_eq!(hooks.nested.get(), Some(AllocError::would_block()));
+    assert_eq!(hooks.resize.get(), Some(AllocError::would_block()));
     assert_eq!(b.root_count(), 1);
     assert_eq!(hooks.releases.get(), 1);
     // SAFETY: This is the newly reacquired root owner.
