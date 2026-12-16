@@ -1,5 +1,7 @@
 [package]
 name = "allocx-stats"
+autobenches = false
+exclude = ["/benches/**"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +16,7 @@ allocx-observe = { workspace = true, optional = true }
 allocx-quota = { workspace = true, optional = true, features = ["sharded"] }
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 loom = "0.7.3"
 allocx-testkit.workspace = true
 
@@ -24,5 +27,86 @@ atomic = ["dep:allocx-observe"]
 quota-lanes = ["atomic", "dep:allocx-quota"]
 
 [[bench]]
-name = "stats"
+name = "stats_ops"
+path = "benches/stats_ops.rs"
 harness = false
+required-features = ["atomic"]
+
+[[bench]]
+name = "stats_workers"
+path = "benches/stats_workers.rs"
+harness = false
+required-features = ["atomic"]
+
+[[bench]]
+name = "stats_inspect"
+path = "benches/stats_inspect.rs"
+harness = false
+required-features = ["atomic", "inspect-ext"]
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "stats_ops"
+variant = "local"
+features = ["atomic"]
+forbidden_features = ["inspect-ext", "diagnostic-events", "quota-lanes"]
+identity_capability = "atomic"
+parts = ["all"]
+lanes = ["timing", "tail", "metrics"]
+policy = "stats-v1"
+placement = "single"
+cases = ["stats.direct", "stats.cell", "stats.atomic.off", "stats.atomic.exact", "stats.clock"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"stats.direct" = ["timing", "tail", "metrics"]
+"stats.cell" = ["timing", "tail", "metrics"]
+"stats.atomic.off" = ["timing", "tail", "metrics"]
+"stats.atomic.exact" = ["timing", "tail", "metrics"]
+"stats.clock" = ["metrics"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "stats_workers"
+variant = "concurrent"
+features = ["atomic"]
+forbidden_features = ["inspect-ext", "diagnostic-events", "quota-lanes"]
+identity_capability = "atomic"
+parts = ["all"]
+lanes = ["timing", "metrics"]
+policy = "stats-v1"
+placement = "workers"
+cases = ["stats.striped.off", "stats.striped.exact", "stats.cross-lane.off"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"stats.striped.off" = ["timing", "metrics"]
+"stats.striped.exact" = ["timing", "metrics"]
+"stats.cross-lane.off" = ["timing", "metrics"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "stats_inspect"
+variant = "inspect"
+features = ["atomic", "inspect-ext"]
+identity_capability = "atomic.inspect-ext"
+parts = ["all"]
+lanes = ["timing", "metrics"]
+policy = "stats-v1"
+placement = "single"
+cases = [
+    "stats.inspect.direct", "stats.inspect.cell", "stats.inspect.short-nodes",
+    "stats.inspect.short-counters", "stats.inspect.short-both", "stats.inspect.atomic",
+    "stats.inspect.fast", "stats.inspect.selected", "stats.inspect.short-detail",
+    "stats.inspect.saturation",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"stats.inspect.direct" = ["timing", "metrics"]
+"stats.inspect.cell" = ["timing", "metrics"]
+"stats.inspect.short-nodes" = ["timing", "metrics"]
+"stats.inspect.short-counters" = ["timing", "metrics"]
+"stats.inspect.short-both" = ["timing", "metrics"]
+"stats.inspect.atomic" = ["timing", "metrics"]
+"stats.inspect.fast" = ["timing", "metrics"]
+"stats.inspect.selected" = ["timing", "metrics"]
+"stats.inspect.short-detail" = ["timing", "metrics"]
+"stats.inspect.saturation" = ["metrics"]

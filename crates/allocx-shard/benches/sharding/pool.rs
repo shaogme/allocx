@@ -3,7 +3,6 @@ use core::{
     array::from_fn,
     mem::{MaybeUninit, size_of_val},
     ptr::NonNull,
-    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline};
@@ -19,14 +18,13 @@ use allocx_sync::{AllocMutex, FairAllocMutex, Mutex, SpinLock};
 #[cfg(feature = "owner-table")]
 use allocx_shard::{Bucket, OwnerTable};
 
-const ROOT: usize = 65_536;
-const PAGE: usize = 4096;
+#[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
+use super::meter::{Ledger, Metered};
+
+pub(crate) const ROOT: usize = 65_536;
+pub(crate) const PAGE: usize = 4096;
 pub(crate) const BACKING: usize = 8 * ROOT;
 pub(crate) const BATCH: usize = 8;
-
-// Only one fixture runs at a time. Count whole extent leases at the
-// outermost source, not each block or Slab page.
-static LEASES: AtomicUsize = AtomicUsize::new(0);
 
 // Eight roots in every experiment. Subdivide the same backing instead of
 // comparing a one-root allocator against eight times as much storage.
@@ -45,7 +43,8 @@ unsafe impl<const R: usize> ExtentSource for Bank<'_, R> {
             .find(|b| !b.is_leased())
             .ok_or(SourceError::Exhausted)?
             .try_acquire(req)?;
-        LEASES.fetch_add(1, Ordering::Relaxed);
+        #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
+        Ledger::acquire();
         Ok(lease)
     }
 
@@ -53,7 +52,8 @@ unsafe impl<const R: usize> ExtentSource for Bank<'_, R> {
         let i = (extent.base().addr().get() - self.start) / ROOT;
         // SAFETY: Only the unique issuer can produce a base in range i.
         unsafe { self.buffers[i].release_extent(extent) };
-        LEASES.fetch_sub(1, Ordering::Relaxed);
+        #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
+        Ledger::release();
     }
 }
 
@@ -86,30 +86,38 @@ pub(crate) enum Path {
     Global,
     Serial,
     Windows,
-    Independent,
-    Shared,
     Fair,
     Spin,
     #[cfg(feature = "owner-table")]
     Directory,
-    #[cfg(feature = "owner-table")]
+    #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
     Collision,
+    #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
+    Tight,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Fixture {
-    pub(crate) engine: Engine,
-    pub(crate) shards: usize,
-    pub(crate) path: Path,
-    pub(crate) policy: ProbePolicy,
+    engine: Engine,
+    shards: usize,
+    path: Path,
+    policy: ProbePolicy,
 }
 
 pub(crate) struct Snapshot {
-    pub(crate) live: usize,
-    pub(crate) retained: usize,
+    live: usize,
+    retained: usize,
 }
 
 impl Snapshot {
+    pub(crate) fn live(&self) -> usize {
+        self.live
+    }
+
+    pub(crate) fn retained(&self) -> usize {
+        self.retained
+    }
+
     fn capture(allocator: &impl Inspect) -> Vec<Self> {
         let mut nodes = [None; 64];
         let mut counters = [None; 64];
@@ -156,34 +164,6 @@ const KEEP: [ResizeRange; 1] = [ResizeRange {
     destination_offset: 0,
     len: 1,
 }];
-
-// The extra upstream locks are out of line in *both* arms. Moving
-// only one arm's Buddy out of the Slab would also change the hot layout.
-#[repr(align(64))]
-struct Gate(Mutex<()>);
-
-struct Gated<'a, A> {
-    upstream: A,
-    gate: &'a Gate,
-}
-
-// SAFETY: The stable upstream is private. The extra page lock is always
-// taken after the shard lock, and never calls back into a shard.
-unsafe impl<A: Release> Allocate for Gated<'_, A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        let _guard = self.gate.0.lock();
-        self.upstream.try_allocate(request)
-    }
-}
-
-// SAFETY: This still forwards every page to its original partition.
-unsafe impl<A: Release> Release for Gated<'_, A> {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
-        let _guard = self.gate.0.lock();
-        // SAFETY: The private page source and request are unchanged.
-        unsafe { self.upstream.release(ptr, request) };
-    }
-}
 
 struct Global<A>(AllocMutex<A>);
 
@@ -274,11 +254,13 @@ impl<A: Trim + Inspect + Send, const N: usize> Driver for Serial<A, N> {
 struct Split<A, const N: usize>(ShardedAllocator<A, N>);
 
 #[cfg(feature = "owner-table")]
-struct Recorded<'a, A, const N: usize>(ShardedAllocator<A, N, FixedHome, OwnerTable<'a, 16>>);
+struct Recorded<'a, A, const N: usize, const K: usize>(
+    ShardedAllocator<A, N, FixedHome, OwnerTable<'a, K>>,
+);
 
 macro_rules! distributed {
-    ($mode:ty) => {
-        impl<A: Trim + Inspect + Sync, const N: usize> Driver for $mode {
+    ($mode:ty $(, $k:ident)?) => {
+        impl<A: Trim + Inspect + Sync, const N: usize $(, const $k: usize)?> Driver for $mode {
             fn grab(&self, home: usize, req: AllocRequest) -> Result<NonNull<u8>, AllocError> {
                 self.0.lane(home).expect("lane").try_allocate(req)
             }
@@ -328,7 +310,7 @@ macro_rules! distributed {
 distributed!(Split<A,N>);
 
 #[cfg(feature = "owner-table")]
-distributed!(Recorded<'_, A, N>);
+distributed!(Recorded<'_, A, N, K>, K);
 
 pub(crate) struct LayoutInfo {
     pub(crate) base: usize,
@@ -336,11 +318,20 @@ pub(crate) struct LayoutInfo {
 }
 
 impl Fixture {
-    pub(crate) fn leased_bytes() -> usize {
-        LEASES.load(Ordering::Relaxed) * ROOT
+    pub(crate) fn new(engine: Engine, shards: usize, path: Path, policy: ProbePolicy) -> Self {
+        Self {
+            engine,
+            shards,
+            path,
+            policy,
+        }
     }
 
-    pub(crate) fn run(self, mut measure: impl FnMut(&mut dyn Driver, LayoutInfo)) {
+    pub(crate) fn run<T>(self, mut task: impl FnMut(&mut dyn Driver, LayoutInfo) -> T) -> T {
+        let mut result = None;
+        let mut measure = |driver: &mut dyn Driver, info| result = Some(task(driver, info));
+        #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
+        Ledger::begin();
         let mut bytes = vec![MaybeUninit::<u8>::uninit(); BACKING + ROOT - 1];
         let offset = bytes.as_ptr().align_offset(ROOT);
         let buf = &mut bytes[offset..offset + BACKING];
@@ -350,16 +341,18 @@ impl Fixture {
             self.shards
         };
         match count {
-            1 => self.build::<1, 8, 128>(buf, &mut measure),
-            4 => self.build::<4, 2, 32>(buf, &mut measure),
-            8 => self.build::<8, 1, 16>(buf, &mut measure),
+            // One spare page descriptor lets Slab reach its real upstream limit.
+            // The tight control instead returns MetadataExhausted without retry.
+            1 => self.build::<1, 8, 129>(buf, &mut measure),
+            4 => self.build::<4, 2, 33>(buf, &mut measure),
+            #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
+            8 if self.path == Path::Tight => self.build::<8, 1, 16>(buf, &mut measure),
+            8 => self.build::<8, 1, 17>(buf, &mut measure),
             _ => panic!("unsupported geometry"),
         }
-        assert_eq!(
-            Self::leased_bytes(),
-            0,
-            "extent outstanding after fixture drop"
-        );
+        #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
+        assert_eq!(Ledger::leased_bytes(), 0, "extent outstanding after drop");
+        result.expect("fixture ran")
     }
 
     fn build<const N: usize, const R: usize, const P: usize>(
@@ -368,7 +361,7 @@ impl Fixture {
         measure: &mut dyn FnMut(&mut dyn Driver, LayoutInfo),
     ) {
         assert_eq!(N * R * ROOT, buf.len());
-        assert_eq!(P * PAGE, R * ROOT);
+        assert!(matches!(P - R * ROOT / PAGE, 0 | 1));
         let base = buf.as_ptr().addr();
         let mut parts = buf.chunks_exact_mut(R * ROOT);
         let buddies: [_; N] = from_fn(|_| {
@@ -400,28 +393,9 @@ impl Fixture {
                 slot_align: req.layout().align(),
                 slab_size: PAGE,
             };
-            if matches!(self.path, Path::Shared | Path::Independent) {
-                // Reserve identical gate storage. Shared uses just gate 0.
-                let gates: [_; N] = from_fn(|_| Gate(Mutex::new(())));
-                let mut engines = buddies.into_iter();
-                let slabs: [_; N] = from_fn(|i| {
-                    let index = if self.path == Path::Shared { 0 } else { i };
-                    let view = Gated {
-                        upstream: engines.next().expect("partition"),
-                        gate: &gates[index],
-                    };
-                    Slab::try_indexed_in(view, options, PageTable::<P>::new()).expect("gated slab")
-                });
-                self.dispatch(slabs, base, &mut |a, mut info| {
-                    info.metadata += size_of_val(&gates);
-                    measure(a, info);
-                });
-            } else {
-                let slabs = buddies.map(|b| {
-                    Slab::try_indexed_in(b, options, PageTable::<P>::new()).expect("slab")
-                });
-                self.dispatch(slabs, base, measure);
-            }
+            let slabs = buddies
+                .map(|b| Slab::try_indexed_in(b, options, PageTable::<P>::new()).expect("slab"));
+            self.dispatch(slabs, base, measure);
         }
     }
 
@@ -432,6 +406,15 @@ impl Fixture {
         measure: &mut dyn FnMut(&mut dyn Driver, LayoutInfo),
     ) {
         let width = BACKING / N;
+        #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
+        let shards = {
+            let mut iter = shards.into_iter().enumerate();
+            let endpoints: [_; N] = from_fn(|_| {
+                let (slot, inner) = iter.next().expect("slot");
+                Metered::new(inner, slot, base + slot * width, width)
+            });
+            endpoints
+        };
         let windows = from_fn(|i| Window::new(base + i * width, width));
         let home = FixedHome::new(0);
         let mut use_pool = |pool: &mut dyn Driver, extra: usize| {
@@ -466,16 +449,34 @@ impl Fixture {
                         .expect("serial");
                 use_pool(&mut Serial(Mutex::new(root)), 0);
             }
-            Path::Windows | Path::Independent | Path::Shared => locked!(AllocMutex),
+            Path::Windows => locked!(AllocMutex),
+            #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
+            Path::Tight => locked!(AllocMutex),
             Path::Spin => locked!(SpinLock),
             Path::Fair => locked!(FairAllocMutex),
             #[cfg(feature = "owner-table")]
-            Path::Directory | Path::Collision => {
-                let count = if self.path == Path::Directory { 64 } else { 1 };
-                let mut buckets: Vec<_> = (0..count).map(|_| Bucket::<16>::new()).collect();
+            Path::Directory => {
+                // 16 workers x 8 records x at most 3 resident packets (thread,
+                // inbound channel and blocked send). Even one bucket suffices.
+                let mut buckets: Vec<_> = (0..16).map(|_| Bucket::<384>::new()).collect();
                 let extra = size_of_val(buckets.as_slice());
-                // SAFETY: Each bank is exclusive, and this directory allocation
-                // is disjoint from all of them throughout the experiment.
+                // SAFETY: Exclusive banks, disjoint directory, fixed endpoints.
+                let root = unsafe {
+                    ShardedAllocator::try_table(
+                        shards.map(AllocMutex::new),
+                        &mut buckets,
+                        home,
+                        self.policy,
+                    )
+                }
+                .expect("directory");
+                use_pool(&mut Recorded(root), extra);
+            }
+            #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
+            Path::Collision => {
+                let mut buckets = [Bucket::<16>::new()];
+                let extra = size_of_val(&buckets);
+                // SAFETY: The same invariants hold for a single small bucket.
                 let root = unsafe {
                     ShardedAllocator::try_table(
                         shards.map(AllocMutex::new),

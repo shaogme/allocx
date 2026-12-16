@@ -1,6 +1,6 @@
 # VM：只有确认可用的完整租约才能交付
 
-范围：[RFC 0005 §11](../rfcs/RFC-0005-advanced.md)、[区间与回收实测](../benchmarks/vm-range.md)。下文的 R、C、L、Q 分别指 ReservedFree、CommittedFree、Leased、Quarantined。这里审查的是**分配器可以做什么**，不把页状态当成操作系统驻留证明。
+范围：[RFC 0005 §11](../rfcs/RFC-0005-advanced.md)、历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。下文的 R、C、L、Q 分别指 ReservedFree、CommittedFree、Leased、Quarantined。这里审查的是**分配器可以做什么**，不把页状态当成操作系统驻留证明。
 
 ## 所有权与失败边界
 
@@ -28,6 +28,6 @@
 
 ## 复核与不覆盖范围
 
-`pages` 中的穷举和长轨迹对照逐页模型；`recovery` 的模拟后端持有真实独立分配，模拟权限与失败，测试中不向系统制造非法释放。独立复核着重检查了外置表重借用、`VmBackend` 的安全约束、地址零、失去所有权后的观察结果与 Linux 掩码最高位。严格 provenance Miri 验证的是纯 Rust 路径，不验证 FFI；交叉编译不等价于原生测试。各门禁结果和实际覆盖平台见[实测](../benchmarks/vm-range.md)。
+`pages` 中的穷举和长轨迹对照逐页模型；`recovery` 的模拟后端持有真实独立分配，模拟权限与失败，测试中不向系统制造非法释放。独立复核着重检查了外置表重借用、`VmBackend` 的安全约束、地址零、失去所有权后的观察结果与 Linux 掩码最高位。严格 provenance Miri 验证的是纯 Rust 路径，不验证 FFI；交叉编译不等价于原生测试。各门禁结果和实际覆盖平台见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 不支持外部代码擅自替换映射、强制取消正在运行的后端调用、复用未知所有权地址或在普通租约内打洞。未证明一致性时宁可隔离或保留映射，不凭超时解除。预算层另行组合时，只有已确认未用或已确认释放的字节才能退账；Q、未知解除结果均不能按成功退款。

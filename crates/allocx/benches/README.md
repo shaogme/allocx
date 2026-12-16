@@ -1,0 +1,45 @@
+# integration_paths：一次 Vec 扩容，四个会拒绝它的预算边界
+
+本套件只回答跨包问题：逻辑额度够用时，实际移动还能在哪一层失败？
+沿门面公开 API 组合 `Vec<u64> → Quota → Overlap → Arena<Bump, 2> →
+BudgetedExtents → VmSource<Flat>`。后四个预算维度由同一份本地 `Book<3>`
+在端点、租约和 VM 三处独立记账。不是任一叶包的净开销，也不替代 Hash 的重建实验。
+
+按[统一协议](../../../docs/benchmarks/README.md)在 Linux x86_64 或 aarch64 上单线程运行。
+构建只启用 `arena,quota,source,vec,vm`。不需要诊断特性，账本本身就是待测路径。
+
+```sh
+out="$(mktemp -d)"
+python3 scripts/bench.py run -p allocx --bench integration_paths --variant layered \
+  --part resize --size smoke --out "$out/resize"
+python3 scripts/bench.py verify --input "$out/resize"
+```
+
+## 轨迹与判据
+
+每轮使用新映射。先按种子写满 N 个 u64（smoke 256，small 16,384，
+`--items` 为 1 到 524,288；没有 full 判据）。记旧请求 O = 8N 字节，设段长
+T = max(本机页长, next_power_of_two(2O))。预留 3T 地址，给两段 T 对齐的租约留足余量。
+第一次租约容纳旧块；调用一次 `try_reserve_exact(T/8 - N)`，需要完整的新段。
+逻辑配额只有 T 字节、1 块，按净增长记账。下游则先获取暂存许可，再申请新块，
+复制旧前缀并释放旧块。验证地址、实际容量、全部元素、每轴拒绝数、峰值及释放结算。
+
+| case_id | 限制变化 | 预期 |
+| --- | --- | --- |
+| `integration.resize.v1` | 暂存 T、重叠 O+T 且 2 块、租约与激活各 2T | 迁移成功；客户只持有 T，重叠持有峰值 O+T |
+| `integration.reject-transient.v1` | 仅暂存降至 T−1 | 不进入重叠预留 |
+| `integration.reject-overlap.v1` | 仅重叠降至 O+T−1 | 暂存已获准，尚未申请第二段 |
+| `integration.reject-retained.v1` | 仅租约降至 2T−1 | 重叠已预留，VM 未激活第二段 |
+| `integration.reject-committed.v1` | 仅激活降至 2T−1 | 租约已预留但未交付；逐层撤销 |
+
+只有成功案例计时，分母是一次 reserve。绝对耗时包含真实 VM 查段与激活、复制触页、
+归还旧请求和预算操作。映射准备、预填、读账本、校验及销毁均在计时窗外。
+没有等价的标准库参考。四条失败轨各仅尝试一次 reserve：`completed=0`、
+`returned=0`（没有传入待插入的元素），原指针、内容及活字节必须不变。
+
+空间轨单独重放五条轨迹，记录 prefill、resize、drop、trim、reclaim、close。
+`peak` 的 `*_charged` 包括已准入但未结算的持有，`*_held` 只计确认持有。
+这些轴不能求和。Vec 析构后逻辑请求归零，后续沿用该端点的最终余额；租约归还前
+主动回收必须返回 0。trim 归还整段但不降低激活量，reclaim 才能将其降至 0，
+最后关闭并销毁 VM，验证账本清空。`committed` 不是 RSS，`vm_metadata`
+只计传入的 PageState 切片，不含内核页表、夹具及账本本身。

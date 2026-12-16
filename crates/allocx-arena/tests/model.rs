@@ -348,7 +348,7 @@ impl Model {
                     .flatten()
                     .find(|d| d.def == def)
                     .expect("metric");
-                assert_eq!(got.value, Exact(val), "{}", def.name);
+                assert_eq!(got.value, Exact(val), "{}", def.name());
             }
             assert_eq!(out.diagnostic_report().expect("bound").scan_used, COUNT);
         }

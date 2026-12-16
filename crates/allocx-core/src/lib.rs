@@ -2,40 +2,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![doc = include_str!("../../../docs/safety/core-allocation-contracts.md")]
 
-#[cfg(feature = "inspect-ext")]
-pub mod diagnostics;
-
-#[cfg(feature = "diagnostic-events")]
-/// Exact monotonic event counter with a sticky overflow indicator.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EventCount {
-    /// Value clamped at the maximum representable count.
-    pub value: usize,
-    /// True only once the exact count has exceeded `usize::MAX`.
-    pub overflow: bool,
-}
-#[cfg(feature = "diagnostic-events")]
-impl EventCount {
-    /// A zero count with no arithmetic overflow.
-    pub const ZERO: Self = Self {
-        value: 0,
-        overflow: false,
-    };
-    /// Adds an increment, saturating the count and retaining any overflow.
-    pub fn add(&mut self, amount: usize) {
-        if let Some(sum) = self.value.checked_add(amount) {
-            self.value = sum;
-        } else {
-            self.value = usize::MAX;
-            self.overflow = true;
-        }
-    }
-}
-
 mod budget;
 mod capabilities;
 mod contracts;
 mod domain;
+mod inspect;
+#[cfg(feature = "inspect-ext")]
+mod metrics;
 mod ownership;
 mod recovery;
 
@@ -52,13 +25,16 @@ pub use capabilities::{
 
 pub use contracts::{
     AllocError, AllocErrorKind, AllocRequest, AllocRequestError, Allocate, BackendDomain,
-    BackendError, ErrorCause, ErrorFlags, InPlaceResize, Inspect, InspectCounter,
-    InspectCounterSpec, InspectNode, InspectNodeIndex, InspectOutput, InspectOutputError,
-    InspectReport, MemoryStats, MemoryStatsParts, Release, ReserveError, ResizeRange, Trim,
-    TrimError, TrimReport, Zeroed,
+    BackendError, ErrorCause, ErrorFlags, InPlaceResize, MemoryStats, MemoryStatsParts, Release,
+    ReserveError, ResizeRange, Trim, TrimError, TrimReport, Zeroed,
 };
 
 pub use domain::{Domain, DomainMember, DomainRef, SameDomain};
+
+pub use inspect::{
+    Inspect, InspectCounter, InspectCounterSpec, InspectNode, InspectNodeIndex, InspectOutput,
+    InspectOutputError, InspectReport,
+};
 
 pub use ownership::{BlockGuard, InitGuard, RawBuffer};
 
@@ -66,6 +42,96 @@ pub use recovery::{
     BuildError, BuildInError, BuildParts, CloneBuildError, CollectError, CollectParts, InsertError,
     InsertErrorKind, PushError, RecoverBuild, RefCountError,
 };
+
+/// Optional diagnostics sidecar. Coordinates are local to this capture;
+/// measurements are never ownership evidence or budget authority.
+///
+/// The same traversal populates all three buffers. Structural work must
+/// fit the remaining budget **before** touching a variable-size directory.
+/// A single unavailable reading replaces the family if scanning is denied.
+///
+/// ```
+/// use allocx_core::{Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
+///     diagnostic_metrics, diagnostics::{Cost, Coverage, DiagnosticRequest, Reading, Window}};
+/// diagnostic_metrics! { "example";
+///     HIST: "occupancy", Bucket, Pages, Bin, Current;
+/// }
+/// struct Pages;
+/// impl Inspect for Pages {
+///     fn inspect(&self, out: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
+///         let Some(node) = out.push_node("example::Pages", None, parent, MemoryStats::default()) else { return; };
+///         if let Some(w) = out.prepare(node, &HIST, 2, Cost::Scan(3)) {
+///             // Here the caller's directory has three pages: one empty and two full.
+///             w.counts(0, &[1, 2], Window::Node, Coverage::Whole);
+///         }
+///     }
+/// }
+/// let mut nodes = [None];
+/// let mut detail = [None; 2];
+/// let selection = [HIST];
+/// let mut out = InspectOutput::with_diagnostics(&mut nodes, &mut [], &mut detail,
+///     DiagnosticRequest::selected(&selection).with_scan_budget(3)).unwrap();
+/// assert_eq!(out.capture(&Pages).nodes_written(), 1);
+/// assert_eq!(out.diagnostics()[1].unwrap().value, Reading::Exact(2));
+/// assert_eq!(out.diagnostic_report().unwrap().scan_used, 3);
+/// ```
+#[cfg(feature = "inspect-ext")]
+pub mod diagnostics {
+    pub use crate::{
+        inspect::{Batch, Cost, DiagnosticError, DiagnosticRequest, FastOnly},
+        metrics::{
+            Axis, Coverage, Diagnostic, DiagnosticReport, Kind, MetricDef, MetricShape, Period,
+            Reading, Reason, Unit, Window,
+        },
+    };
+
+    #[cfg(target_has_atomic = "ptr")]
+    pub use crate::metrics::AtomicEvent;
+}
+
+#[cfg(feature = "diagnostic-events")]
+/// A monotonic event count or maximum, with a sticky overflow indicator.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EventCount {
+    value: usize,
+    overflow: bool,
+}
+
+#[cfg(feature = "diagnostic-events")]
+impl EventCount {
+    /// A zero count with no arithmetic overflow.
+    pub const ZERO: Self = Self {
+        value: 0,
+        overflow: false,
+    };
+
+    /// Adds an increment, saturating the count and retaining any overflow.
+    pub fn add(&mut self, amount: usize) {
+        if let Some(sum) = self.value.checked_add(amount) {
+            self.value = sum;
+        } else {
+            self.value = usize::MAX;
+            self.overflow = true;
+        }
+    }
+
+    /// Returns the count or maximum, clamped to the representable range.
+    pub const fn value(self) -> usize {
+        self.value
+    }
+
+    /// Distinguishes arithmetic overflow from exactly reaching the maximum.
+    pub const fn overflowed(self) -> bool {
+        self.overflow
+    }
+
+    /// Observes a candidate maximum. None means the candidate calculation
+    /// exceeded the representable range and must leave overflow set.
+    pub fn observe_peak(&mut self, value: Option<usize>) {
+        self.value = self.value.max(value.unwrap_or(usize::MAX));
+        self.overflow |= value.is_none();
+    }
+}
 
 /// Checks whether two handles borrow the same complete [`Domain`].
 ///
@@ -131,4 +197,28 @@ pub fn validate_resize_ranges(
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "diagnostic-events"))]
+mod events_tests {
+    use super::EventCount;
+
+    #[test]
+    fn arithmetic_and_peak_preserve_exact_max_and_sticky_overflow() {
+        let mut count = EventCount::ZERO;
+        count.add(usize::MAX);
+        assert_eq!(count.value(), usize::MAX);
+        assert!(!count.overflowed());
+        count.add(1);
+        assert!(count.overflowed());
+
+        let mut peak = EventCount::ZERO;
+        peak.observe_peak(Some(usize::MAX));
+        assert_eq!(peak.value(), usize::MAX);
+        assert!(!peak.overflowed());
+        peak.observe_peak(None);
+        peak.observe_peak(Some(1));
+        assert_eq!(peak.value(), usize::MAX);
+        assert!(peak.overflowed());
+    }
 }

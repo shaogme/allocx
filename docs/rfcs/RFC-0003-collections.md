@@ -422,7 +422,7 @@ Map 和 Set 提供无额外缓冲区的 `retain` 与惰性 `extract_if`。Set �
 
 Map `Iter`/`Range` 与 Set `SetIter`/`SetRange` 可克隆游标，且不要求 `K` 或 `V` 实现 `Clone`；`IterMut` 不可克隆。整树迭代器和范围迭代器的 `nth`/`nth_back` 按叶容量跳跃，并将另一端游标作为硬边界；范围跳跃越界后必须保持融合为空。整树迭代器的 `count` 使用剩余条目数，双端交错仍不得重复产出。
 
-当前实现使用连续 key 区和独立 payload 槽目录；SoA/AoS 与 fanout 的旧候选 cfg 均已删除。small 工作集 benchmark 仅作快速筛选，不构成性能验收；工作集模式和运行记录见 [B+ tree crate plan](../plans/bplus-tree-crate.md#5-b-性能运行记录)，统一入口见 [tree benchmark runner](../../scripts/bench-tree.py)。Fanout、separator 搜索和节点分配策略不能由局部候选结果推断跨平台优势。完整结构约束、插入/删除事务、统计口径和 1.05 gate 见 RFC 0000 §11.11 与 [B+ tree crate plan](../plans/bplus-tree-crate.md)。全部 workload 的逐项 `B+ / std` 95% 配对 bootstrap 上界都不高于 1.05，且安全、输入返还和空间成本验收通过之前，不允许把该 crate 接入现有 `btree` facade。
+当前实现使用连续 key 区和独立 payload 槽目录；SoA/AoS 与 fanout 的旧候选 cfg 均已删除。small 工作集 benchmark 仅作快速筛选，不构成性能验收；工作集模式和运行记录见 [B+ tree crate plan](../plans/bplus-tree-crate.md#5-b-性能运行记录)，统一入口见 [新基准规范](../benchmarks/README.md)。Fanout、separator 搜索和节点分配策略不能由局部候选结果推断跨平台优势。完整结构约束、插入/删除事务、统计口径和 1.05 gate 见 RFC 0000 §11.11 与 [B+ tree crate plan](../plans/bplus-tree-crate.md)。全部 workload 的逐项 `B+ / std` 95% 配对 bootstrap 上界都不高于 1.05，且安全、输入返还和空间成本验收通过之前，不允许把该 crate 接入现有 `btree` facade。
 
 ## 7. `String`
 
@@ -819,9 +819,9 @@ B-tree 固定深度路径与销毁栈须基于可证明的高度上界，检查�
 
 必须与同 allocator 条件下的标准集合分别比较算法成本与 allocator 成本。增长 workloads 分别报告 allocx Release 默认 helper、具备 resize override 的 allocator、std 同能力 allocate/copy/deallocate 和 std native realloc；只将同能力路径用于 1.05 门槛，并报告 range 数、搬移估算和容量序列。至少报告 `BTreeMap`/`BTreeSet` 查找/插入/删除和 node count、`String`/`VecDeque` 增长搬移字节、链表每元素元数据与分配次数、`BinaryHeap` 比较次数、`Rc`/`Arc` `clone`/`drop` 的单线程/多线程开销。报告运行目标，不把测量结果表述成 `ABI` 或跨平台保证。
 
-可重复的 benchmark harness 位于 [`crates/allocx/benches/collections.rs`](../../crates/allocx/benches/collections.rs)，当前单机样本、容量序列与测量限制记录在 [collections benchmark baseline](../benchmarks/collections-baseline.md)。当前保存的全规模日志由 `taskset -c 0 cargo bench -p allocx --bench collections --all-features` 生成，并启用了 B-tree diagnostics；其中 harness 的配对状态仅作诊断记录。正式 1.05 门槛计时不得启用 diagnostics，须使用同能力 allocator 路径。该报告是开发基线，不构成跨平台性能或与标准集合等价的承诺。
+通用入口和逐 crate 迁移状态见[基准规范](../benchmarks/README.md)。旧门面工作负载及结果已移除。正式 1.05 门槛计时不得启用诊断，必须使用同能力 allocator 路径；单机数据不承诺跨平台性能或与标准集合等价。
 
-B+ layout 的查找数据还须按 workload 报告硬件计数：命中 key 覆盖完整树范围，miss key 分布在树内间隙；Map 的 `contains_key`、`get` 和读取 value 内容分别计时。`cycles`、`instructions`、L1 data-cache load misses、LLC load misses 和 branch misses 不得跨整组 workload 汇总，计数窗口须排除建树成本。PMU 未提供的事件应明确标为 `unsupported`。B-tree 与 B+ 常规 Map/Set/API 和 key/value layout workload 由[统一 tree benchmark runner](../../scripts/bench-tree.py)通过同一入口运行；两者各使用 69 项 standard 和 70 项 layout workload，并分别与 std 比较。完整 full/all 运行逐项使用 paired 95% bootstrap 区间：上界 `≤ 1.05` 为 pass，下界 `> 1.05` 为 fail，其余为 unresolved；只有全部 139 项 pass 才通过性能 gate，aggregate 平均值不得掩盖单项结果。工作集规则和 B-tree 记录见 [B-tree crate 实施方案](../plans/btree-crate.md)，B+ 记录见 [B+ tree crate plan](../plans/bplus-tree-crate.md#5-b-性能运行记录)。small 结果的 gate 固定为 `not-applicable`，full 预检要求 std 与所选 allocx 树每类树的 live requested bytes 均达到目标 LLC 的 4 倍，正式计时关闭 diagnostics 并逐 workload 报告配对区间。
+B+ layout 的查找数据还须按 workload 报告硬件计数：命中 key 覆盖完整树范围，miss key 分布在树内间隙；Map 的 `contains_key`、`get` 和读取 value 内容分别计时。`cycles`、`instructions`、L1 data-cache load misses、LLC load misses 和 branch misses 不得跨整组 workload 汇总，计数窗口须排除建树成本。PMU 未提供的事件应明确标为 `unsupported`。B-tree 与 B+ 常规 Map/Set/API 和 key/value layout workload 由[新基准规范](../benchmarks/README.md)通过同一入口运行；两者各使用 69 项 standard 和 70 项 layout workload，并分别与 std 比较。完整 full/all 运行逐项使用 paired 95% bootstrap 区间：上界 `≤ 1.05` 为 pass，下界 `> 1.05` 为 fail，其余为 unresolved；只有全部 139 项 pass 才通过性能 gate，aggregate 平均值不得掩盖单项结果。工作集规则和 B-tree 记录见 [B-tree crate 实施方案](../plans/btree-crate.md)，B+ 记录见 [B+ tree crate plan](../plans/bplus-tree-crate.md#5-b-性能运行记录)。small 结果的 gate 固定为 `not-applicable`，full 预检要求 std 与所选 allocx 树每类树的 live requested bytes 均达到目标 LLC 的 4 倍，正式计时关闭 diagnostics 并逐 workload 报告配对区间。
 
 ## 16. 实施顺序与验收条件
 
@@ -867,7 +867,7 @@ B+ layout 的查找数据还须按 workload 报告硬件计数：命中 key 覆�
 | 无指针原子目标 | 使用 nightly `-Z build-std=core` 检查 `thumbv6m-none-eabi` 上的 `allocx-arc` 和 `allocx` facade `arc` feature，均通过。 |
 | Miri | `allocx-testkit` 全部 13 项通过；B-tree 全部 20 项通过，更新后的根分裂故障注入用例也单独通过；`Vec`、`Box`、`String`、`VecDeque`、`LinkedList`、`BinaryHeap`、`Cow`、`Rc` 和 `Arc` 用例通过。对预期 panic 测试使用 `-Zmiri-ignore-leaks`；Arc 的 Loom 测试在 Miri 下因 Loom 依赖调用不支持的 `getrlimit` 而跳过，该模型测试在普通 workspace 测试中通过。 |
 | Sanitizer | nightly x86_64 的全 workspace AddressSanitizer 测试通过，设置 `ASAN_OPTIONS=detect_leaks=0`；测试覆盖用户析构 panic，按本项目契约可能泄漏尚未处理的 payload，故未将 LeakSanitizer 的预期泄漏作为内存安全失败。当前 Rust nightly 不支持 `-Zsanitizer=undefined`，UBSan 无法在此工具链运行。 |
-| 文档与性能 | `RUSTDOCFLAGS='-D missing_docs' cargo doc --workspace --no-deps` 和 benchmark harness 检查通过；严格文档完整性检查已加入 CI。当前保留的 2026-12-04 用户运行包含 168 项配对 workload 和完整 profile，属于 diagnostics 插桩记录，不作为正式 1.05 门槛结论；样本和限制见 [collections benchmark baseline](../benchmarks/collections-baseline.md)。 |
+| 文档与性能 | `RUSTDOCFLAGS='-D missing_docs' cargo doc --workspace --no-deps` 和 benchmark harness 检查通过；严格文档完整性检查已加入 CI。当前保留的 2026-12-04 用户运行包含 168 项配对 workload 和完整 profile，属于 diagnostics 插桩记录，不作为正式 1.05 门槛结论；样本和限制见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。 |
 | Cargo Cop | `cargo cop --all-targets --all-features --workspace` 返回码为 0，0 errors、0 diagnostics；输出 `status partial`，因配置抑制 22 条分析器覆盖警告（opaque macro input 与 `cfg(miri)` 判定），不是规则诊断。 |
 | 2026-12-05 B+ API 扩展 | 新增 `contains_key`、Entry、fallible bulk build、标准集合 trait、过滤和 Set 代数 API；新增 API 测试、默认/全 feature workspace 测试、Clippy、fmt、no-default-features、missing-docs、依赖/compile-fail/no-alloc-link 检查和定向 Miri 均通过。`cargo cop --all-targets --all-features --workspace` 返回 0，0 errors、0 diagnostics；117 条覆盖警告由配置抑制。本轮未运行性能基准，完整 B+ 性能 gate 仍未完成且 crate 保持 opt-in。 |
 | 独立审查 | 复核确认 Core `RawBuffer` 与集合类型 bounds、`Arc` target gating、feature/transitive-dependency 矩阵及公共 rustdoc 一致；unsafe 审查未发现缺失或不可信的就地理由。唯一非阻塞观察是 auto-trait 测试未覆盖每种负向 bound 的 compile-fail 情形，源码限制与独立审查结论一致。 |

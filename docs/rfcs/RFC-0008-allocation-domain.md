@@ -2,7 +2,7 @@
 
 **决策（0.3.0）**：将完整的分配路径固定在一个 `Domain` 中。通过它借出的句柄可以证明同域。跨链表操作只转移已有节点的所有权，不搬动元素，不为节点增加标签，不注册全局 ID。先把可替换后端的通用锁与分配器锁拆开，再开放安全转接。
 
-本 RFC 扩展 [RFC 0001 §6–7](RFC-0001-core.md) 和 [RFC 0003 §9](RFC-0003-collections.md)，修订 [RFC 0005 §6](RFC-0005-advanced.md) 的锁转发范围。性能与复测见[验收记录](../benchmarks/domain-transfer.md)。
+本 RFC 扩展 [RFC 0001 §6–7](RFC-0001-core.md) 和 [RFC 0003 §9](RFC-0003-collections.md)，修订 [RFC 0005 §6](RFC-0005-advanced.md) 的锁转发范围。性能与复测见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 ## 1. 使用和迁移
 

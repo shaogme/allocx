@@ -1,4 +1,6 @@
 [package]
+autobenches = false
+exclude = ["/benches/**"]
 name = "allocx-shard"
 version.workspace = true
 edition.workspace = true
@@ -16,6 +18,7 @@ allocx-slab = { workspace = true, optional = true }
 allocx-sync = { workspace = true, optional = true, features = ["parking-mutex"] }
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench" }
 allocx-quota.workspace = true
 allocx-source.workspace = true
 allocx-testkit.workspace = true
@@ -28,8 +31,204 @@ owner-table = ["dep:allocx-sync"]
 
 [[bench]]
 name = "sharding"
+path = "benches/sharding.rs"
 harness = false
 required-features = ["pools"]
 
 [lib]
 bench = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "sharding"
+variant = "native"
+identity_capability = "windows"
+features = ["pools"]
+forbidden_features = ["bench-instrumentation", "inspect-ext", "diagnostic-events"]
+parts = ["all", "local"]
+lanes = ["timing"]
+policy = "fixed-bank-v1"
+placement = "workers"
+cases = [
+    "shard.buddy.global.uniform.v1",
+    "shard.buddy.global.hot.v1",
+    "shard.buddy.global.skew.v1",
+    "shard.buddy.global.rotate.v1",
+    "shard.buddy.global.half.v1",
+    "shard.buddy.global.ring.v1",
+    "shard.buddy.global.concentrated.v1",
+    "shard.buddy.serial.uniform.v1",
+    "shard.buddy.serial.hot.v1",
+    "shard.buddy.serial.skew.v1",
+    "shard.buddy.serial.rotate.v1",
+    "shard.buddy.serial.half.v1",
+    "shard.buddy.serial.ring.v1",
+    "shard.buddy.serial.concentrated.v1",
+    "shard.buddy.spin.uniform.v1",
+    "shard.buddy.fair.uniform.v1",
+    "shard.slab24.global.uniform.v1",
+    "shard.slab24.global.hot.v1",
+    "shard.slab24.global.skew.v1",
+    "shard.slab24.global.rotate.v1",
+    "shard.slab24.global.half.v1",
+    "shard.slab24.global.ring.v1",
+    "shard.slab24.global.concentrated.v1",
+    "shard.slab24.serial.uniform.v1",
+    "shard.slab24.serial.hot.v1",
+    "shard.slab24.serial.skew.v1",
+    "shard.slab24.serial.rotate.v1",
+    "shard.slab24.serial.half.v1",
+    "shard.slab24.serial.ring.v1",
+    "shard.slab24.serial.concentrated.v1",
+    "shard.slab24.spin.uniform.v1",
+    "shard.slab24.fair.uniform.v1",
+    "shard.buddy.serial.resize.v1",
+    "shard.slab16.global.uniform.v1",
+    "shard.slab64.global.uniform.v1",
+]
+
+[package.metadata.allocx-bench.runs.params]
+shards = { kind = "choice", values = ["1", "4", "8"] }
+
+[package.metadata.allocx-bench.runs.part_cases]
+local = [
+    "shard.buddy.global.uniform.v1",
+    "shard.buddy.global.hot.v1",
+    "shard.buddy.global.skew.v1",
+    "shard.buddy.global.rotate.v1",
+    "shard.buddy.serial.uniform.v1",
+    "shard.buddy.serial.hot.v1",
+    "shard.buddy.serial.skew.v1",
+    "shard.buddy.serial.rotate.v1",
+    "shard.buddy.spin.uniform.v1",
+    "shard.buddy.fair.uniform.v1",
+    "shard.slab24.global.uniform.v1",
+    "shard.slab24.global.hot.v1",
+    "shard.slab24.global.skew.v1",
+    "shard.slab24.global.rotate.v1",
+    "shard.slab24.serial.uniform.v1",
+    "shard.slab24.serial.hot.v1",
+    "shard.slab24.serial.skew.v1",
+    "shard.slab24.serial.rotate.v1",
+    "shard.slab24.spin.uniform.v1",
+    "shard.slab24.fair.uniform.v1",
+    "shard.buddy.serial.resize.v1",
+    "shard.slab16.global.uniform.v1",
+    "shard.slab64.global.uniform.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"shard.buddy.global.uniform.v1" = ["timing"]
+"shard.buddy.global.hot.v1" = ["timing"]
+"shard.buddy.global.skew.v1" = ["timing"]
+"shard.buddy.global.rotate.v1" = ["timing"]
+"shard.buddy.global.half.v1" = ["timing"]
+"shard.buddy.global.ring.v1" = ["timing"]
+"shard.buddy.global.concentrated.v1" = ["timing"]
+"shard.buddy.serial.uniform.v1" = ["timing"]
+"shard.buddy.serial.hot.v1" = ["timing"]
+"shard.buddy.serial.skew.v1" = ["timing"]
+"shard.buddy.serial.rotate.v1" = ["timing"]
+"shard.buddy.serial.half.v1" = ["timing"]
+"shard.buddy.serial.ring.v1" = ["timing"]
+"shard.buddy.serial.concentrated.v1" = ["timing"]
+"shard.buddy.spin.uniform.v1" = ["timing"]
+"shard.buddy.fair.uniform.v1" = ["timing"]
+"shard.slab24.global.uniform.v1" = ["timing"]
+"shard.slab24.global.hot.v1" = ["timing"]
+"shard.slab24.global.skew.v1" = ["timing"]
+"shard.slab24.global.rotate.v1" = ["timing"]
+"shard.slab24.global.half.v1" = ["timing"]
+"shard.slab24.global.ring.v1" = ["timing"]
+"shard.slab24.global.concentrated.v1" = ["timing"]
+"shard.slab24.serial.uniform.v1" = ["timing"]
+"shard.slab24.serial.hot.v1" = ["timing"]
+"shard.slab24.serial.skew.v1" = ["timing"]
+"shard.slab24.serial.rotate.v1" = ["timing"]
+"shard.slab24.serial.half.v1" = ["timing"]
+"shard.slab24.serial.ring.v1" = ["timing"]
+"shard.slab24.serial.concentrated.v1" = ["timing"]
+"shard.slab24.spin.uniform.v1" = ["timing"]
+"shard.slab24.fair.uniform.v1" = ["timing"]
+"shard.buddy.serial.resize.v1" = ["timing"]
+"shard.slab16.global.uniform.v1" = ["timing"]
+"shard.slab64.global.uniform.v1" = ["timing"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "sharding"
+variant = "owner-table"
+identity_capability = "owner-directory"
+features = ["pools", "owner-table"]
+forbidden_features = ["bench-instrumentation", "inspect-ext", "diagnostic-events"]
+parts = ["all", "local"]
+lanes = ["timing"]
+policy = "fixed-bank-v1"
+placement = "workers"
+cases = [
+    "shard.buddy.windows.uniform.v1",
+    "shard.buddy.windows.ring.v1",
+    "shard.slab24.windows.uniform.v1",
+    "shard.slab24.windows.ring.v1",
+]
+
+[package.metadata.allocx-bench.runs.params]
+shards = { kind = "choice", values = ["1", "4", "8"] }
+
+[package.metadata.allocx-bench.runs.part_cases]
+local = [
+    "shard.buddy.windows.uniform.v1",
+    "shard.slab24.windows.uniform.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"shard.buddy.windows.uniform.v1" = ["timing"]
+"shard.buddy.windows.ring.v1" = ["timing"]
+"shard.slab24.windows.uniform.v1" = ["timing"]
+"shard.slab24.windows.ring.v1" = ["timing"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "sharding"
+variant = "capacity"
+identity_capability = "counted-pools"
+features = ["pools", "owner-table", "inspect-ext"]
+forbidden_features = ["bench-instrumentation"]
+parts = ["all"]
+lanes = ["space", "failure"]
+policy = "fixed-bank-v1"
+placement = "single"
+cases = [
+    "shard.buddy.global.v1",
+    "shard.buddy.serial-hot.v1",
+    "shard.buddy.windows-even.v1",
+    "shard.buddy.windows-hot.v1",
+    "shard.buddy.probe2.v1",
+    "shard.buddy.probe8.v1",
+    "shard.buddy.collision.v1",
+    "shard.slab24.global.v1",
+    "shard.slab24.serial-hot.v1",
+    "shard.slab24.windows-even.v1",
+    "shard.slab24.windows-hot.v1",
+    "shard.slab24.probe2.v1",
+    "shard.slab24.probe8.v1",
+    "shard.slab24.collision.v1",
+    "shard.slab24.tight-directory.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"shard.buddy.global.v1" = ["space", "failure"]
+"shard.buddy.serial-hot.v1" = ["space", "failure"]
+"shard.buddy.windows-even.v1" = ["space", "failure"]
+"shard.buddy.windows-hot.v1" = ["space", "failure"]
+"shard.buddy.probe2.v1" = ["space", "failure"]
+"shard.buddy.probe8.v1" = ["space", "failure"]
+"shard.buddy.collision.v1" = ["space", "failure"]
+"shard.slab24.global.v1" = ["space", "failure"]
+"shard.slab24.serial-hot.v1" = ["space", "failure"]
+"shard.slab24.windows-even.v1" = ["space", "failure"]
+"shard.slab24.windows-hot.v1" = ["space", "failure"]
+"shard.slab24.probe2.v1" = ["space", "failure"]
+"shard.slab24.probe8.v1" = ["space", "failure"]
+"shard.slab24.collision.v1" = ["space", "failure"]
+"shard.slab24.tight-directory.v1" = ["space", "failure"]

@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
 
 [lints]
 workspace = true
@@ -12,6 +14,7 @@ workspace = true
 allocx-core.workspace = true
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-testkit.workspace = true
 allocx-buffer.workspace = true
 allocx-buddy.workspace = true
@@ -37,3 +40,670 @@ required-features = ["diagnostics", "tpht-chained"]
 [[example]]
 name = "rehash"
 required-features = ["diagnostics", "tpht-chained"]
+
+[[bench]]
+name = "hash_ops"
+path = "benches/hash_ops.rs"
+harness = false
+
+[[bench]]
+name = "hash_tail"
+path = "benches/hash_tail.rs"
+harness = false
+
+[[bench]]
+name = "hash_maintenance"
+path = "benches/hash_maintenance.rs"
+harness = false
+required-features = ["diagnostics", "tpht-chained"]
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_ops"
+variant = "swiss"
+features = []
+parts = ["core", "api", "layout"]
+lanes = ["timing"]
+policy = "matched-std"
+identity_capability = "swiss-scalar"
+placement = "single"
+forbidden_features = ["diagnostics", "diagnostic-events", "panic-api"]
+cases = [
+    "core.map.Hit.750", "core.set.Hit.750", "core.map.Miss.750", "core.set.Miss.750",
+    "core.map.Churn.750", "core.set.Churn.750", "core.map.Hit.875", "core.set.Hit.875",
+    "core.map.Miss.875", "core.set.Miss.875", "core.map.Churn.875", "core.set.Churn.875",
+    "core.map.Scan.875", "core.set.Scan.875", "core.map.Repeat.875", "core.set.Repeat.875",
+    "core.map.Reserve.875", "core.set.Reserve.875", "core.map.Grow.875", "core.set.Grow.875",
+    "core.map.Hit.950", "core.set.Hit.950", "core.map.Miss.950", "core.set.Miss.950",
+    "core.map.Churn.950", "core.set.Churn.950", "api.map.many.0.0", "api.map.disjoint.0.0",
+    "api.map.many.1.0", "api.map.disjoint.1.0", "api.map.many.1.50", "api.map.disjoint.1.50",
+    "api.map.many.1.100", "api.map.disjoint.1.100", "api.map.many.4.0", "api.map.disjoint.4.0",
+    "api.map.many.4.50", "api.map.disjoint.4.50", "api.map.many.4.100", "api.map.disjoint.4.100",
+    "api.map.many.8.0", "api.map.disjoint.8.0", "api.map.many.8.50", "api.map.disjoint.8.50",
+    "api.map.many.8.100", "api.map.disjoint.8.100", "api.map.many.16.0", "api.map.disjoint.16.0",
+    "api.map.many.16.50", "api.map.disjoint.16.50", "api.map.many.16.100", "api.map.disjoint.16.100",
+    "api.map.many.32.0", "api.map.disjoint.32.0", "api.map.many.32.50", "api.map.disjoint.32.50",
+    "api.map.many.32.100", "api.map.disjoint.32.100", "api.set.intersect.1.0", "api.set.union.1.0",
+    "api.set.diff.1.0", "api.set.sym.1.0", "api.set.subset.1.0", "api.set.disjoint.1.0",
+    "api.set.prefix.1.0", "api.set.intersect.1.50", "api.set.union.1.50", "api.set.diff.1.50",
+    "api.set.sym.1.50", "api.set.subset.1.50", "api.set.disjoint.1.50", "api.set.prefix.1.50",
+    "api.set.intersect.1.100", "api.set.union.1.100", "api.set.diff.1.100", "api.set.sym.1.100",
+    "api.set.subset.1.100", "api.set.disjoint.1.100", "api.set.prefix.1.100", "api.set.intersect.16.0",
+    "api.set.union.16.0", "api.set.diff.16.0", "api.set.sym.16.0", "api.set.subset.16.0",
+    "api.set.disjoint.16.0", "api.set.prefix.16.0", "api.set.intersect.16.50", "api.set.union.16.50",
+    "api.set.diff.16.50", "api.set.sym.16.50", "api.set.subset.16.50", "api.set.disjoint.16.50",
+    "api.set.prefix.16.50", "api.set.intersect.16.100", "api.set.union.16.100", "api.set.diff.16.100",
+    "api.set.sym.16.100", "api.set.subset.16.100", "api.set.disjoint.16.100", "api.set.prefix.16.100",
+    "api.map.get-mut", "api.map.remove-entry", "api.map.entry-hit", "api.map.entry-miss",
+    "api.map.iter-mut", "api.map.retain-1", "api.map.retain-10", "api.map.retain-90",
+    "api.map.clear-refill", "api.map.shrink", "api.set.take", "api.set.remove",
+    "api.set.contains", "api.set.extract-first", "api.set.consume-first", "api.set.clone",
+    "api.set.drop", "api.set.extend", "api.set.from-iter", "layout.map.u32.v4",
+    "layout.map.u32.v8", "layout.map.u32.v32", "layout.map.u32.v256", "layout.map.u64.v4",
+    "layout.map.u64.v8", "layout.map.u64.v32", "layout.map.u64.v256", "layout.set.u32",
+    "layout.set.u64", "layout.map.u64.align128", "layout.builder.mix24", "layout.builder.low8",
+    "layout.builder.tag", "layout.builder.constant", "layout.builder.random", "layout.pattern.hot",
+    "layout.pattern.mixed", "layout.pattern.hot-cold", "layout.map.k32.v8", "layout.map.expensive-eq",
+    "layout.map.borrowed-str",
+]
+
+[package.metadata.allocx-bench.runs.part_cases]
+core = [
+    "core.map.Hit.750", "core.set.Hit.750", "core.map.Miss.750", "core.set.Miss.750",
+    "core.map.Churn.750", "core.set.Churn.750", "core.map.Hit.875", "core.set.Hit.875",
+    "core.map.Miss.875", "core.set.Miss.875", "core.map.Churn.875", "core.set.Churn.875",
+    "core.map.Scan.875", "core.set.Scan.875", "core.map.Repeat.875", "core.set.Repeat.875",
+    "core.map.Reserve.875", "core.set.Reserve.875", "core.map.Grow.875", "core.set.Grow.875",
+    "core.map.Hit.950", "core.set.Hit.950", "core.map.Miss.950", "core.set.Miss.950",
+    "core.map.Churn.950", "core.set.Churn.950",
+]
+api = [
+    "api.map.many.0.0", "api.map.disjoint.0.0", "api.map.many.1.0", "api.map.disjoint.1.0",
+    "api.map.many.1.50", "api.map.disjoint.1.50", "api.map.many.1.100", "api.map.disjoint.1.100",
+    "api.map.many.4.0", "api.map.disjoint.4.0", "api.map.many.4.50", "api.map.disjoint.4.50",
+    "api.map.many.4.100", "api.map.disjoint.4.100", "api.map.many.8.0", "api.map.disjoint.8.0",
+    "api.map.many.8.50", "api.map.disjoint.8.50", "api.map.many.8.100", "api.map.disjoint.8.100",
+    "api.map.many.16.0", "api.map.disjoint.16.0", "api.map.many.16.50", "api.map.disjoint.16.50",
+    "api.map.many.16.100", "api.map.disjoint.16.100", "api.map.many.32.0", "api.map.disjoint.32.0",
+    "api.map.many.32.50", "api.map.disjoint.32.50", "api.map.many.32.100", "api.map.disjoint.32.100",
+    "api.set.intersect.1.0", "api.set.union.1.0", "api.set.diff.1.0", "api.set.sym.1.0",
+    "api.set.subset.1.0", "api.set.disjoint.1.0", "api.set.prefix.1.0", "api.set.intersect.1.50",
+    "api.set.union.1.50", "api.set.diff.1.50", "api.set.sym.1.50", "api.set.subset.1.50",
+    "api.set.disjoint.1.50", "api.set.prefix.1.50", "api.set.intersect.1.100", "api.set.union.1.100",
+    "api.set.diff.1.100", "api.set.sym.1.100", "api.set.subset.1.100", "api.set.disjoint.1.100",
+    "api.set.prefix.1.100", "api.set.intersect.16.0", "api.set.union.16.0", "api.set.diff.16.0",
+    "api.set.sym.16.0", "api.set.subset.16.0", "api.set.disjoint.16.0", "api.set.prefix.16.0",
+    "api.set.intersect.16.50", "api.set.union.16.50", "api.set.diff.16.50", "api.set.sym.16.50",
+    "api.set.subset.16.50", "api.set.disjoint.16.50", "api.set.prefix.16.50", "api.set.intersect.16.100",
+    "api.set.union.16.100", "api.set.diff.16.100", "api.set.sym.16.100", "api.set.subset.16.100",
+    "api.set.disjoint.16.100", "api.set.prefix.16.100", "api.map.get-mut", "api.map.remove-entry",
+    "api.map.entry-hit", "api.map.entry-miss", "api.map.iter-mut", "api.map.retain-1",
+    "api.map.retain-10", "api.map.retain-90", "api.map.clear-refill", "api.map.shrink",
+    "api.set.take", "api.set.remove", "api.set.contains", "api.set.extract-first",
+    "api.set.consume-first", "api.set.clone", "api.set.drop", "api.set.extend",
+    "api.set.from-iter",
+]
+layout = [
+    "layout.map.u32.v4", "layout.map.u32.v8", "layout.map.u32.v32", "layout.map.u32.v256",
+    "layout.map.u64.v4", "layout.map.u64.v8", "layout.map.u64.v32", "layout.map.u64.v256",
+    "layout.set.u32", "layout.set.u64", "layout.map.u64.align128", "layout.builder.mix24",
+    "layout.builder.low8", "layout.builder.tag", "layout.builder.constant", "layout.builder.random",
+    "layout.pattern.hot", "layout.pattern.mixed", "layout.pattern.hot-cold", "layout.map.k32.v8",
+    "layout.map.expensive-eq", "layout.map.borrowed-str",
+]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_ops"
+variant = "swiss-collect"
+features = ["panic-api"]
+parts = ["collect"]
+lanes = ["timing"]
+policy = "from-iterator"
+identity_capability = "swiss-scalar"
+placement = "single"
+forbidden_features = ["diagnostics", "diagnostic-events"]
+cases = [
+    "collect.map.0", "collect.set.0", "collect.map.1", "collect.set.1",
+    "collect.map.13", "collect.set.13", "collect.map.14", "collect.set.14",
+    "collect.map.15", "collect.set.15", "collect.map.123", "collect.set.123",
+    "collect.map.124", "collect.set.124", "collect.map.256", "collect.set.256",
+    "collect.map.work", "collect.set.work",
+]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_ops"
+variant = "swiss-audit"
+features = ["diagnostics"]
+parts = ["audit"]
+lanes = ["space", "structure", "metrics", "failure"]
+policy = "instrumented"
+identity_capability = "swiss-scalar"
+placement = "single"
+forbidden_features = ["panic-api", "diagnostic-events"]
+cases = [
+    "core.map.Hit.750", "core.set.Hit.750", "core.map.Miss.750", "core.set.Miss.750",
+    "core.map.Churn.750", "core.set.Churn.750", "core.map.Hit.875", "core.set.Hit.875",
+    "core.map.Miss.875", "core.set.Miss.875", "core.map.Churn.875", "core.set.Churn.875",
+    "core.map.Scan.875", "core.set.Scan.875", "core.map.Repeat.875", "core.set.Repeat.875",
+    "core.map.Reserve.875", "core.set.Reserve.875", "core.map.Grow.875", "core.set.Grow.875",
+    "core.map.Hit.950", "core.set.Hit.950", "core.map.Miss.950", "core.set.Miss.950",
+    "core.map.Churn.950", "core.set.Churn.950", "budget.map", "budget.set",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"core.map.Hit.750" = ["space", "structure"]
+"core.set.Hit.750" = ["space", "structure"]
+"core.map.Miss.750" = ["space"]
+"core.set.Miss.750" = ["space"]
+"core.map.Churn.750" = ["space"]
+"core.set.Churn.750" = ["space"]
+"core.map.Hit.875" = ["space", "structure"]
+"core.set.Hit.875" = ["space", "structure"]
+"core.map.Miss.875" = ["space"]
+"core.set.Miss.875" = ["space"]
+"core.map.Churn.875" = ["space"]
+"core.set.Churn.875" = ["space"]
+"core.map.Scan.875" = ["space"]
+"core.set.Scan.875" = ["space"]
+"core.map.Repeat.875" = ["space"]
+"core.set.Repeat.875" = ["space"]
+"core.map.Reserve.875" = ["space"]
+"core.set.Reserve.875" = ["space"]
+"core.map.Grow.875" = ["space"]
+"core.set.Grow.875" = ["space"]
+"core.map.Hit.950" = ["space", "structure"]
+"core.set.Hit.950" = ["space", "structure"]
+"core.map.Miss.950" = ["space"]
+"core.set.Miss.950" = ["space"]
+"core.map.Churn.950" = ["space"]
+"core.set.Churn.950" = ["space"]
+"budget.map" = ["metrics", "failure"]
+"budget.set" = ["metrics", "failure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_tail"
+variant = "swiss"
+features = []
+parts = ["tail"]
+lanes = ["tail"]
+policy = "one-operation"
+identity_capability = "swiss-scalar"
+placement = "single"
+forbidden_features = ["diagnostics", "diagnostic-events", "panic-api"]
+cases = [
+    "tail.std.map.clock.750", "tail.std.map.delete.750", "tail.std.map.insert.750", "tail.std.map.hit.750",
+    "tail.std.map.miss.750", "tail.std.map.clock.875", "tail.std.map.delete.875", "tail.std.map.insert.875",
+    "tail.std.map.hit.875", "tail.std.map.miss.875", "tail.std.map.grow.875", "tail.std.map.drop.875",
+    "tail.std.map.clock.950", "tail.std.map.delete.950", "tail.std.map.insert.950", "tail.std.map.hit.950",
+    "tail.std.map.miss.950", "tail.std.set.clock.750", "tail.std.set.delete.750", "tail.std.set.insert.750",
+    "tail.std.set.hit.750", "tail.std.set.miss.750", "tail.std.set.clock.875", "tail.std.set.delete.875",
+    "tail.std.set.insert.875", "tail.std.set.hit.875", "tail.std.set.miss.875", "tail.std.set.grow.875",
+    "tail.std.set.drop.875", "tail.std.set.clock.950", "tail.std.set.delete.950", "tail.std.set.insert.950",
+    "tail.std.set.hit.950", "tail.std.set.miss.950", "tail.allocx.map.clock.750", "tail.allocx.map.delete.750",
+    "tail.allocx.map.insert.750", "tail.allocx.map.hit.750", "tail.allocx.map.miss.750", "tail.allocx.map.clock.875",
+    "tail.allocx.map.delete.875", "tail.allocx.map.insert.875", "tail.allocx.map.hit.875", "tail.allocx.map.miss.875",
+    "tail.allocx.map.grow.875", "tail.allocx.map.drop.875", "tail.allocx.map.clock.950", "tail.allocx.map.delete.950",
+    "tail.allocx.map.insert.950", "tail.allocx.map.hit.950", "tail.allocx.map.miss.950", "tail.allocx.set.clock.750",
+    "tail.allocx.set.delete.750", "tail.allocx.set.insert.750", "tail.allocx.set.hit.750", "tail.allocx.set.miss.750",
+    "tail.allocx.set.clock.875", "tail.allocx.set.delete.875", "tail.allocx.set.insert.875", "tail.allocx.set.hit.875",
+    "tail.allocx.set.miss.875", "tail.allocx.set.grow.875", "tail.allocx.set.drop.875", "tail.allocx.set.clock.950",
+    "tail.allocx.set.delete.950", "tail.allocx.set.insert.950", "tail.allocx.set.hit.950", "tail.allocx.set.miss.950",
+]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_ops"
+variant = "simd"
+features = ["simd"]
+parts = ["core", "api", "layout"]
+lanes = ["timing"]
+policy = "matched-std"
+identity_capability = "swiss-sse2"
+placement = "single"
+forbidden_features = ["diagnostics", "diagnostic-events", "panic-api"]
+cases = [
+    "core.map.Hit.750", "core.set.Hit.750", "core.map.Miss.750", "core.set.Miss.750",
+    "core.map.Churn.750", "core.set.Churn.750", "core.map.Hit.875", "core.set.Hit.875",
+    "core.map.Miss.875", "core.set.Miss.875", "core.map.Churn.875", "core.set.Churn.875",
+    "core.map.Scan.875", "core.set.Scan.875", "core.map.Repeat.875", "core.set.Repeat.875",
+    "core.map.Reserve.875", "core.set.Reserve.875", "core.map.Grow.875", "core.set.Grow.875",
+    "core.map.Hit.950", "core.set.Hit.950", "core.map.Miss.950", "core.set.Miss.950",
+    "core.map.Churn.950", "core.set.Churn.950", "api.map.many.0.0", "api.map.disjoint.0.0",
+    "api.map.many.1.0", "api.map.disjoint.1.0", "api.map.many.1.50", "api.map.disjoint.1.50",
+    "api.map.many.1.100", "api.map.disjoint.1.100", "api.map.many.4.0", "api.map.disjoint.4.0",
+    "api.map.many.4.50", "api.map.disjoint.4.50", "api.map.many.4.100", "api.map.disjoint.4.100",
+    "api.map.many.8.0", "api.map.disjoint.8.0", "api.map.many.8.50", "api.map.disjoint.8.50",
+    "api.map.many.8.100", "api.map.disjoint.8.100", "api.map.many.16.0", "api.map.disjoint.16.0",
+    "api.map.many.16.50", "api.map.disjoint.16.50", "api.map.many.16.100", "api.map.disjoint.16.100",
+    "api.map.many.32.0", "api.map.disjoint.32.0", "api.map.many.32.50", "api.map.disjoint.32.50",
+    "api.map.many.32.100", "api.map.disjoint.32.100", "api.set.intersect.1.0", "api.set.union.1.0",
+    "api.set.diff.1.0", "api.set.sym.1.0", "api.set.subset.1.0", "api.set.disjoint.1.0",
+    "api.set.prefix.1.0", "api.set.intersect.1.50", "api.set.union.1.50", "api.set.diff.1.50",
+    "api.set.sym.1.50", "api.set.subset.1.50", "api.set.disjoint.1.50", "api.set.prefix.1.50",
+    "api.set.intersect.1.100", "api.set.union.1.100", "api.set.diff.1.100", "api.set.sym.1.100",
+    "api.set.subset.1.100", "api.set.disjoint.1.100", "api.set.prefix.1.100", "api.set.intersect.16.0",
+    "api.set.union.16.0", "api.set.diff.16.0", "api.set.sym.16.0", "api.set.subset.16.0",
+    "api.set.disjoint.16.0", "api.set.prefix.16.0", "api.set.intersect.16.50", "api.set.union.16.50",
+    "api.set.diff.16.50", "api.set.sym.16.50", "api.set.subset.16.50", "api.set.disjoint.16.50",
+    "api.set.prefix.16.50", "api.set.intersect.16.100", "api.set.union.16.100", "api.set.diff.16.100",
+    "api.set.sym.16.100", "api.set.subset.16.100", "api.set.disjoint.16.100", "api.set.prefix.16.100",
+    "api.map.get-mut", "api.map.remove-entry", "api.map.entry-hit", "api.map.entry-miss",
+    "api.map.iter-mut", "api.map.retain-1", "api.map.retain-10", "api.map.retain-90",
+    "api.map.clear-refill", "api.map.shrink", "api.set.take", "api.set.remove",
+    "api.set.contains", "api.set.extract-first", "api.set.consume-first", "api.set.clone",
+    "api.set.drop", "api.set.extend", "api.set.from-iter", "layout.map.u32.v4",
+    "layout.map.u32.v8", "layout.map.u32.v32", "layout.map.u32.v256", "layout.map.u64.v4",
+    "layout.map.u64.v8", "layout.map.u64.v32", "layout.map.u64.v256", "layout.set.u32",
+    "layout.set.u64", "layout.map.u64.align128", "layout.builder.mix24", "layout.builder.low8",
+    "layout.builder.tag", "layout.builder.constant", "layout.builder.random", "layout.pattern.hot",
+    "layout.pattern.mixed", "layout.pattern.hot-cold", "layout.map.k32.v8", "layout.map.expensive-eq",
+    "layout.map.borrowed-str",
+]
+
+[package.metadata.allocx-bench.runs.part_cases]
+core = [
+    "core.map.Hit.750", "core.set.Hit.750", "core.map.Miss.750", "core.set.Miss.750",
+    "core.map.Churn.750", "core.set.Churn.750", "core.map.Hit.875", "core.set.Hit.875",
+    "core.map.Miss.875", "core.set.Miss.875", "core.map.Churn.875", "core.set.Churn.875",
+    "core.map.Scan.875", "core.set.Scan.875", "core.map.Repeat.875", "core.set.Repeat.875",
+    "core.map.Reserve.875", "core.set.Reserve.875", "core.map.Grow.875", "core.set.Grow.875",
+    "core.map.Hit.950", "core.set.Hit.950", "core.map.Miss.950", "core.set.Miss.950",
+    "core.map.Churn.950", "core.set.Churn.950",
+]
+api = [
+    "api.map.many.0.0", "api.map.disjoint.0.0", "api.map.many.1.0", "api.map.disjoint.1.0",
+    "api.map.many.1.50", "api.map.disjoint.1.50", "api.map.many.1.100", "api.map.disjoint.1.100",
+    "api.map.many.4.0", "api.map.disjoint.4.0", "api.map.many.4.50", "api.map.disjoint.4.50",
+    "api.map.many.4.100", "api.map.disjoint.4.100", "api.map.many.8.0", "api.map.disjoint.8.0",
+    "api.map.many.8.50", "api.map.disjoint.8.50", "api.map.many.8.100", "api.map.disjoint.8.100",
+    "api.map.many.16.0", "api.map.disjoint.16.0", "api.map.many.16.50", "api.map.disjoint.16.50",
+    "api.map.many.16.100", "api.map.disjoint.16.100", "api.map.many.32.0", "api.map.disjoint.32.0",
+    "api.map.many.32.50", "api.map.disjoint.32.50", "api.map.many.32.100", "api.map.disjoint.32.100",
+    "api.set.intersect.1.0", "api.set.union.1.0", "api.set.diff.1.0", "api.set.sym.1.0",
+    "api.set.subset.1.0", "api.set.disjoint.1.0", "api.set.prefix.1.0", "api.set.intersect.1.50",
+    "api.set.union.1.50", "api.set.diff.1.50", "api.set.sym.1.50", "api.set.subset.1.50",
+    "api.set.disjoint.1.50", "api.set.prefix.1.50", "api.set.intersect.1.100", "api.set.union.1.100",
+    "api.set.diff.1.100", "api.set.sym.1.100", "api.set.subset.1.100", "api.set.disjoint.1.100",
+    "api.set.prefix.1.100", "api.set.intersect.16.0", "api.set.union.16.0", "api.set.diff.16.0",
+    "api.set.sym.16.0", "api.set.subset.16.0", "api.set.disjoint.16.0", "api.set.prefix.16.0",
+    "api.set.intersect.16.50", "api.set.union.16.50", "api.set.diff.16.50", "api.set.sym.16.50",
+    "api.set.subset.16.50", "api.set.disjoint.16.50", "api.set.prefix.16.50", "api.set.intersect.16.100",
+    "api.set.union.16.100", "api.set.diff.16.100", "api.set.sym.16.100", "api.set.subset.16.100",
+    "api.set.disjoint.16.100", "api.set.prefix.16.100", "api.map.get-mut", "api.map.remove-entry",
+    "api.map.entry-hit", "api.map.entry-miss", "api.map.iter-mut", "api.map.retain-1",
+    "api.map.retain-10", "api.map.retain-90", "api.map.clear-refill", "api.map.shrink",
+    "api.set.take", "api.set.remove", "api.set.contains", "api.set.extract-first",
+    "api.set.consume-first", "api.set.clone", "api.set.drop", "api.set.extend",
+    "api.set.from-iter",
+]
+layout = [
+    "layout.map.u32.v4", "layout.map.u32.v8", "layout.map.u32.v32", "layout.map.u32.v256",
+    "layout.map.u64.v4", "layout.map.u64.v8", "layout.map.u64.v32", "layout.map.u64.v256",
+    "layout.set.u32", "layout.set.u64", "layout.map.u64.align128", "layout.builder.mix24",
+    "layout.builder.low8", "layout.builder.tag", "layout.builder.constant", "layout.builder.random",
+    "layout.pattern.hot", "layout.pattern.mixed", "layout.pattern.hot-cold", "layout.map.k32.v8",
+    "layout.map.expensive-eq", "layout.map.borrowed-str",
+]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_ops"
+variant = "simd-collect"
+features = ["simd", "panic-api"]
+parts = ["collect"]
+lanes = ["timing"]
+policy = "from-iterator"
+identity_capability = "swiss-sse2"
+placement = "single"
+forbidden_features = ["diagnostics", "diagnostic-events"]
+cases = [
+    "collect.map.0", "collect.set.0", "collect.map.1", "collect.set.1",
+    "collect.map.13", "collect.set.13", "collect.map.14", "collect.set.14",
+    "collect.map.15", "collect.set.15", "collect.map.123", "collect.set.123",
+    "collect.map.124", "collect.set.124", "collect.map.256", "collect.set.256",
+    "collect.map.work", "collect.set.work",
+]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_ops"
+variant = "simd-audit"
+features = ["simd", "diagnostics"]
+parts = ["audit"]
+lanes = ["space", "structure", "metrics", "failure"]
+policy = "instrumented"
+identity_capability = "swiss-sse2"
+placement = "single"
+forbidden_features = ["panic-api", "diagnostic-events"]
+cases = [
+    "core.map.Hit.750", "core.set.Hit.750", "core.map.Miss.750", "core.set.Miss.750",
+    "core.map.Churn.750", "core.set.Churn.750", "core.map.Hit.875", "core.set.Hit.875",
+    "core.map.Miss.875", "core.set.Miss.875", "core.map.Churn.875", "core.set.Churn.875",
+    "core.map.Scan.875", "core.set.Scan.875", "core.map.Repeat.875", "core.set.Repeat.875",
+    "core.map.Reserve.875", "core.set.Reserve.875", "core.map.Grow.875", "core.set.Grow.875",
+    "core.map.Hit.950", "core.set.Hit.950", "core.map.Miss.950", "core.set.Miss.950",
+    "core.map.Churn.950", "core.set.Churn.950", "budget.map", "budget.set",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"core.map.Hit.750" = ["space", "structure"]
+"core.set.Hit.750" = ["space", "structure"]
+"core.map.Miss.750" = ["space"]
+"core.set.Miss.750" = ["space"]
+"core.map.Churn.750" = ["space"]
+"core.set.Churn.750" = ["space"]
+"core.map.Hit.875" = ["space", "structure"]
+"core.set.Hit.875" = ["space", "structure"]
+"core.map.Miss.875" = ["space"]
+"core.set.Miss.875" = ["space"]
+"core.map.Churn.875" = ["space"]
+"core.set.Churn.875" = ["space"]
+"core.map.Scan.875" = ["space"]
+"core.set.Scan.875" = ["space"]
+"core.map.Repeat.875" = ["space"]
+"core.set.Repeat.875" = ["space"]
+"core.map.Reserve.875" = ["space"]
+"core.set.Reserve.875" = ["space"]
+"core.map.Grow.875" = ["space"]
+"core.set.Grow.875" = ["space"]
+"core.map.Hit.950" = ["space", "structure"]
+"core.set.Hit.950" = ["space", "structure"]
+"core.map.Miss.950" = ["space"]
+"core.set.Miss.950" = ["space"]
+"core.map.Churn.950" = ["space"]
+"core.set.Churn.950" = ["space"]
+"budget.map" = ["metrics", "failure"]
+"budget.set" = ["metrics", "failure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_tail"
+variant = "simd"
+features = ["simd"]
+parts = ["tail"]
+lanes = ["tail"]
+policy = "one-operation"
+identity_capability = "swiss-sse2"
+placement = "single"
+forbidden_features = ["diagnostics", "diagnostic-events", "panic-api"]
+cases = [
+    "tail.std.map.clock.750", "tail.std.map.delete.750", "tail.std.map.insert.750", "tail.std.map.hit.750",
+    "tail.std.map.miss.750", "tail.std.map.clock.875", "tail.std.map.delete.875", "tail.std.map.insert.875",
+    "tail.std.map.hit.875", "tail.std.map.miss.875", "tail.std.map.grow.875", "tail.std.map.drop.875",
+    "tail.std.map.clock.950", "tail.std.map.delete.950", "tail.std.map.insert.950", "tail.std.map.hit.950",
+    "tail.std.map.miss.950", "tail.std.set.clock.750", "tail.std.set.delete.750", "tail.std.set.insert.750",
+    "tail.std.set.hit.750", "tail.std.set.miss.750", "tail.std.set.clock.875", "tail.std.set.delete.875",
+    "tail.std.set.insert.875", "tail.std.set.hit.875", "tail.std.set.miss.875", "tail.std.set.grow.875",
+    "tail.std.set.drop.875", "tail.std.set.clock.950", "tail.std.set.delete.950", "tail.std.set.insert.950",
+    "tail.std.set.hit.950", "tail.std.set.miss.950", "tail.allocx.map.clock.750", "tail.allocx.map.delete.750",
+    "tail.allocx.map.insert.750", "tail.allocx.map.hit.750", "tail.allocx.map.miss.750", "tail.allocx.map.clock.875",
+    "tail.allocx.map.delete.875", "tail.allocx.map.insert.875", "tail.allocx.map.hit.875", "tail.allocx.map.miss.875",
+    "tail.allocx.map.grow.875", "tail.allocx.map.drop.875", "tail.allocx.map.clock.950", "tail.allocx.map.delete.950",
+    "tail.allocx.map.insert.950", "tail.allocx.map.hit.950", "tail.allocx.map.miss.950", "tail.allocx.set.clock.750",
+    "tail.allocx.set.delete.750", "tail.allocx.set.insert.750", "tail.allocx.set.hit.750", "tail.allocx.set.miss.750",
+    "tail.allocx.set.clock.875", "tail.allocx.set.delete.875", "tail.allocx.set.insert.875", "tail.allocx.set.hit.875",
+    "tail.allocx.set.miss.875", "tail.allocx.set.grow.875", "tail.allocx.set.drop.875", "tail.allocx.set.clock.950",
+    "tail.allocx.set.delete.950", "tail.allocx.set.insert.950", "tail.allocx.set.hit.950", "tail.allocx.set.miss.950",
+]
+
+# Chained-FullKey requires lossless word keys. String and wide keys are not supported.
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_ops"
+variant = "chained"
+features = ["tpht-chained"]
+parts = ["core", "api", "layout"]
+lanes = ["timing"]
+policy = "matched-std"
+identity_capability = "chained-full-key"
+placement = "single"
+forbidden_features = ["diagnostics", "diagnostic-events", "panic-api"]
+cases = [
+    "core.map.Hit.750", "core.set.Hit.750", "core.map.Miss.750", "core.set.Miss.750",
+    "core.map.Churn.750", "core.set.Churn.750", "core.map.Hit.875", "core.set.Hit.875",
+    "core.map.Miss.875", "core.set.Miss.875", "core.map.Churn.875", "core.set.Churn.875",
+    "core.map.Scan.875", "core.set.Scan.875", "core.map.Repeat.875", "core.set.Repeat.875",
+    "core.map.Reserve.875", "core.set.Reserve.875", "core.map.Grow.875", "core.set.Grow.875",
+    "core.map.Hit.950", "core.set.Hit.950", "core.map.Miss.950", "core.set.Miss.950",
+    "core.map.Churn.950", "core.set.Churn.950", "api.map.many.0.0", "api.map.disjoint.0.0",
+    "api.map.many.1.0", "api.map.disjoint.1.0", "api.map.many.1.50", "api.map.disjoint.1.50",
+    "api.map.many.1.100", "api.map.disjoint.1.100", "api.map.many.4.0", "api.map.disjoint.4.0",
+    "api.map.many.4.50", "api.map.disjoint.4.50", "api.map.many.4.100", "api.map.disjoint.4.100",
+    "api.map.many.8.0", "api.map.disjoint.8.0", "api.map.many.8.50", "api.map.disjoint.8.50",
+    "api.map.many.8.100", "api.map.disjoint.8.100", "api.map.many.16.0", "api.map.disjoint.16.0",
+    "api.map.many.16.50", "api.map.disjoint.16.50", "api.map.many.16.100", "api.map.disjoint.16.100",
+    "api.map.many.32.0", "api.map.disjoint.32.0", "api.map.many.32.50", "api.map.disjoint.32.50",
+    "api.map.many.32.100", "api.map.disjoint.32.100", "api.set.intersect.1.0", "api.set.union.1.0",
+    "api.set.diff.1.0", "api.set.sym.1.0", "api.set.subset.1.0", "api.set.disjoint.1.0",
+    "api.set.prefix.1.0", "api.set.intersect.1.50", "api.set.union.1.50", "api.set.diff.1.50",
+    "api.set.sym.1.50", "api.set.subset.1.50", "api.set.disjoint.1.50", "api.set.prefix.1.50",
+    "api.set.intersect.1.100", "api.set.union.1.100", "api.set.diff.1.100", "api.set.sym.1.100",
+    "api.set.subset.1.100", "api.set.disjoint.1.100", "api.set.prefix.1.100", "api.set.intersect.16.0",
+    "api.set.union.16.0", "api.set.diff.16.0", "api.set.sym.16.0", "api.set.subset.16.0",
+    "api.set.disjoint.16.0", "api.set.prefix.16.0", "api.set.intersect.16.50", "api.set.union.16.50",
+    "api.set.diff.16.50", "api.set.sym.16.50", "api.set.subset.16.50", "api.set.disjoint.16.50",
+    "api.set.prefix.16.50", "api.set.intersect.16.100", "api.set.union.16.100", "api.set.diff.16.100",
+    "api.set.sym.16.100", "api.set.subset.16.100", "api.set.disjoint.16.100", "api.set.prefix.16.100",
+    "api.map.get-mut", "api.map.remove-entry", "api.map.entry-hit", "api.map.entry-miss",
+    "api.map.iter-mut", "api.map.retain-1", "api.map.retain-10", "api.map.retain-90",
+    "api.map.clear-refill", "api.map.shrink", "api.set.take", "api.set.remove",
+    "api.set.contains", "api.set.extract-first", "api.set.consume-first", "api.set.clone",
+    "api.set.drop", "api.set.extend", "api.set.from-iter", "layout.map.u32.v4",
+    "layout.map.u32.v8", "layout.map.u32.v32", "layout.map.u32.v256", "layout.map.u64.v4",
+    "layout.map.u64.v8", "layout.map.u64.v32", "layout.map.u64.v256", "layout.set.u32",
+    "layout.set.u64", "layout.map.u64.align128", "layout.builder.mix24", "layout.builder.low8",
+    "layout.builder.tag", "layout.builder.constant", "layout.builder.random", "layout.pattern.hot",
+    "layout.pattern.mixed", "layout.pattern.hot-cold",
+]
+
+[package.metadata.allocx-bench.runs.part_cases]
+core = [
+    "core.map.Hit.750", "core.set.Hit.750", "core.map.Miss.750", "core.set.Miss.750",
+    "core.map.Churn.750", "core.set.Churn.750", "core.map.Hit.875", "core.set.Hit.875",
+    "core.map.Miss.875", "core.set.Miss.875", "core.map.Churn.875", "core.set.Churn.875",
+    "core.map.Scan.875", "core.set.Scan.875", "core.map.Repeat.875", "core.set.Repeat.875",
+    "core.map.Reserve.875", "core.set.Reserve.875", "core.map.Grow.875", "core.set.Grow.875",
+    "core.map.Hit.950", "core.set.Hit.950", "core.map.Miss.950", "core.set.Miss.950",
+    "core.map.Churn.950", "core.set.Churn.950",
+]
+api = [
+    "api.map.many.0.0", "api.map.disjoint.0.0", "api.map.many.1.0", "api.map.disjoint.1.0",
+    "api.map.many.1.50", "api.map.disjoint.1.50", "api.map.many.1.100", "api.map.disjoint.1.100",
+    "api.map.many.4.0", "api.map.disjoint.4.0", "api.map.many.4.50", "api.map.disjoint.4.50",
+    "api.map.many.4.100", "api.map.disjoint.4.100", "api.map.many.8.0", "api.map.disjoint.8.0",
+    "api.map.many.8.50", "api.map.disjoint.8.50", "api.map.many.8.100", "api.map.disjoint.8.100",
+    "api.map.many.16.0", "api.map.disjoint.16.0", "api.map.many.16.50", "api.map.disjoint.16.50",
+    "api.map.many.16.100", "api.map.disjoint.16.100", "api.map.many.32.0", "api.map.disjoint.32.0",
+    "api.map.many.32.50", "api.map.disjoint.32.50", "api.map.many.32.100", "api.map.disjoint.32.100",
+    "api.set.intersect.1.0", "api.set.union.1.0", "api.set.diff.1.0", "api.set.sym.1.0",
+    "api.set.subset.1.0", "api.set.disjoint.1.0", "api.set.prefix.1.0", "api.set.intersect.1.50",
+    "api.set.union.1.50", "api.set.diff.1.50", "api.set.sym.1.50", "api.set.subset.1.50",
+    "api.set.disjoint.1.50", "api.set.prefix.1.50", "api.set.intersect.1.100", "api.set.union.1.100",
+    "api.set.diff.1.100", "api.set.sym.1.100", "api.set.subset.1.100", "api.set.disjoint.1.100",
+    "api.set.prefix.1.100", "api.set.intersect.16.0", "api.set.union.16.0", "api.set.diff.16.0",
+    "api.set.sym.16.0", "api.set.subset.16.0", "api.set.disjoint.16.0", "api.set.prefix.16.0",
+    "api.set.intersect.16.50", "api.set.union.16.50", "api.set.diff.16.50", "api.set.sym.16.50",
+    "api.set.subset.16.50", "api.set.disjoint.16.50", "api.set.prefix.16.50", "api.set.intersect.16.100",
+    "api.set.union.16.100", "api.set.diff.16.100", "api.set.sym.16.100", "api.set.subset.16.100",
+    "api.set.disjoint.16.100", "api.set.prefix.16.100", "api.map.get-mut", "api.map.remove-entry",
+    "api.map.entry-hit", "api.map.entry-miss", "api.map.iter-mut", "api.map.retain-1",
+    "api.map.retain-10", "api.map.retain-90", "api.map.clear-refill", "api.map.shrink",
+    "api.set.take", "api.set.remove", "api.set.contains", "api.set.extract-first",
+    "api.set.consume-first", "api.set.clone", "api.set.drop", "api.set.extend",
+    "api.set.from-iter",
+]
+layout = [
+    "layout.map.u32.v4", "layout.map.u32.v8", "layout.map.u32.v32", "layout.map.u32.v256",
+    "layout.map.u64.v4", "layout.map.u64.v8", "layout.map.u64.v32", "layout.map.u64.v256",
+    "layout.set.u32", "layout.set.u64", "layout.map.u64.align128", "layout.builder.mix24",
+    "layout.builder.low8", "layout.builder.tag", "layout.builder.constant", "layout.builder.random",
+    "layout.pattern.hot", "layout.pattern.mixed", "layout.pattern.hot-cold",
+]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_ops"
+variant = "chained-collect"
+features = ["tpht-chained", "panic-api"]
+parts = ["collect"]
+lanes = ["timing"]
+policy = "from-iterator"
+identity_capability = "chained-full-key"
+placement = "single"
+forbidden_features = ["diagnostics", "diagnostic-events"]
+cases = [
+    "collect.map.0", "collect.set.0", "collect.map.1", "collect.set.1",
+    "collect.map.13", "collect.set.13", "collect.map.14", "collect.set.14",
+    "collect.map.15", "collect.set.15", "collect.map.123", "collect.set.123",
+    "collect.map.124", "collect.set.124", "collect.map.256", "collect.set.256",
+    "collect.map.work", "collect.set.work",
+]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_ops"
+variant = "chained-audit"
+features = ["tpht-chained", "diagnostics"]
+parts = ["audit"]
+lanes = ["space", "structure", "metrics", "failure"]
+policy = "instrumented"
+identity_capability = "chained-full-key"
+placement = "single"
+forbidden_features = ["panic-api", "diagnostic-events"]
+cases = [
+    "core.map.Hit.750", "core.set.Hit.750", "core.map.Miss.750", "core.set.Miss.750",
+    "core.map.Churn.750", "core.set.Churn.750", "core.map.Hit.875", "core.set.Hit.875",
+    "core.map.Miss.875", "core.set.Miss.875", "core.map.Churn.875", "core.set.Churn.875",
+    "core.map.Scan.875", "core.set.Scan.875", "core.map.Repeat.875", "core.set.Repeat.875",
+    "core.map.Reserve.875", "core.set.Reserve.875", "core.map.Grow.875", "core.set.Grow.875",
+    "core.map.Hit.950", "core.set.Hit.950", "core.map.Miss.950", "core.set.Miss.950",
+    "core.map.Churn.950", "core.set.Churn.950", "budget.map", "budget.set",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"core.map.Hit.750" = ["space", "structure"]
+"core.set.Hit.750" = ["space", "structure"]
+"core.map.Miss.750" = ["space"]
+"core.set.Miss.750" = ["space"]
+"core.map.Churn.750" = ["space"]
+"core.set.Churn.750" = ["space"]
+"core.map.Hit.875" = ["space", "structure"]
+"core.set.Hit.875" = ["space", "structure"]
+"core.map.Miss.875" = ["space"]
+"core.set.Miss.875" = ["space"]
+"core.map.Churn.875" = ["space"]
+"core.set.Churn.875" = ["space"]
+"core.map.Scan.875" = ["space"]
+"core.set.Scan.875" = ["space"]
+"core.map.Repeat.875" = ["space"]
+"core.set.Repeat.875" = ["space"]
+"core.map.Reserve.875" = ["space"]
+"core.set.Reserve.875" = ["space"]
+"core.map.Grow.875" = ["space"]
+"core.set.Grow.875" = ["space"]
+"core.map.Hit.950" = ["space", "structure"]
+"core.set.Hit.950" = ["space", "structure"]
+"core.map.Miss.950" = ["space"]
+"core.set.Miss.950" = ["space"]
+"core.map.Churn.950" = ["space"]
+"core.set.Churn.950" = ["space"]
+"budget.map" = ["metrics", "failure"]
+"budget.set" = ["metrics", "failure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_tail"
+variant = "chained"
+features = ["tpht-chained"]
+parts = ["tail"]
+lanes = ["tail"]
+policy = "one-operation"
+identity_capability = "chained-full-key"
+placement = "single"
+forbidden_features = ["diagnostics", "diagnostic-events", "panic-api"]
+cases = [
+    "tail.std.map.clock.750", "tail.std.map.delete.750", "tail.std.map.insert.750", "tail.std.map.hit.750",
+    "tail.std.map.miss.750", "tail.std.map.clock.875", "tail.std.map.delete.875", "tail.std.map.insert.875",
+    "tail.std.map.hit.875", "tail.std.map.miss.875", "tail.std.map.grow.875", "tail.std.map.drop.875",
+    "tail.std.map.clock.950", "tail.std.map.delete.950", "tail.std.map.insert.950", "tail.std.map.hit.950",
+    "tail.std.map.miss.950", "tail.std.set.clock.750", "tail.std.set.delete.750", "tail.std.set.insert.750",
+    "tail.std.set.hit.750", "tail.std.set.miss.750", "tail.std.set.clock.875", "tail.std.set.delete.875",
+    "tail.std.set.insert.875", "tail.std.set.hit.875", "tail.std.set.miss.875", "tail.std.set.grow.875",
+    "tail.std.set.drop.875", "tail.std.set.clock.950", "tail.std.set.delete.950", "tail.std.set.insert.950",
+    "tail.std.set.hit.950", "tail.std.set.miss.950", "tail.allocx.map.clock.750", "tail.allocx.map.delete.750",
+    "tail.allocx.map.insert.750", "tail.allocx.map.hit.750", "tail.allocx.map.miss.750", "tail.allocx.map.clock.875",
+    "tail.allocx.map.delete.875", "tail.allocx.map.insert.875", "tail.allocx.map.hit.875", "tail.allocx.map.miss.875",
+    "tail.allocx.map.grow.875", "tail.allocx.map.drop.875", "tail.allocx.map.clock.950", "tail.allocx.map.delete.950",
+    "tail.allocx.map.insert.950", "tail.allocx.map.hit.950", "tail.allocx.map.miss.950", "tail.allocx.set.clock.750",
+    "tail.allocx.set.delete.750", "tail.allocx.set.insert.750", "tail.allocx.set.hit.750", "tail.allocx.set.miss.750",
+    "tail.allocx.set.clock.875", "tail.allocx.set.delete.875", "tail.allocx.set.insert.875", "tail.allocx.set.hit.875",
+    "tail.allocx.set.miss.875", "tail.allocx.set.grow.875", "tail.allocx.set.drop.875", "tail.allocx.set.clock.950",
+    "tail.allocx.set.delete.950", "tail.allocx.set.insert.950", "tail.allocx.set.hit.950", "tail.allocx.set.miss.950",
+]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hash_maintenance"
+variant = "historical"
+features = ["diagnostics", "tpht-chained"]
+parts = ["maintenance"]
+lanes = ["metrics"]
+policy = "rebuild-and-replay"
+identity_capability = "swiss-c975-c95"
+placement = "single"
+forbidden_features = ["panic-api", "diagnostic-events", "simd"]
+cases = [
+    "rehash.swiss-map.14", "rehash.swiss-map.28672", "rehash.swiss-map.57344", "rehash.swiss-set.14",
+    "rehash.swiss-set.28672", "rehash.swiss-set.57344", "rehash.chained-map.123", "rehash.chained-map.42595",
+    "rehash.chained-map.42719", "rehash.chained-set.123", "rehash.chained-set.42595", "rehash.chained-set.42719",
+    "rehash.swiss-jump.8", "rehash.swiss-shrink.8", "rehash.swiss-cleanup.40", "rehash.swiss-u32.28672",
+    "rehash.swiss-wide.3584", "rehash.swiss-aligned.3584", "rehash.swiss-expensive.28672", "replay.swiss.map.reserve.16384.750.uniform",
+    "replay.swiss.map.reserve.16384.750.hot", "replay.swiss.map.reserve.16384.875.uniform", "replay.swiss.map.reserve.16384.875.hot", "replay.swiss.map.reserve.16384.950.uniform",
+    "replay.swiss.map.reserve.16384.950.hot", "replay.swiss.map.reserve.65536.750.uniform", "replay.swiss.map.reserve.65536.750.hot", "replay.swiss.map.reserve.65536.875.uniform",
+    "replay.swiss.map.reserve.65536.875.hot", "replay.swiss.map.reserve.65536.950.uniform", "replay.swiss.map.reserve.65536.950.hot", "replay.swiss.map.equal.16384.750.uniform",
+    "replay.swiss.map.equal.16384.750.hot", "replay.swiss.map.equal.16384.875.uniform", "replay.swiss.map.equal.16384.875.hot", "replay.swiss.map.equal.16384.950.uniform",
+    "replay.swiss.map.equal.16384.950.hot", "replay.swiss.map.equal.65536.750.uniform", "replay.swiss.map.equal.65536.750.hot", "replay.swiss.map.equal.65536.875.uniform",
+    "replay.swiss.map.equal.65536.875.hot", "replay.swiss.map.equal.65536.950.uniform", "replay.swiss.map.equal.65536.950.hot", "replay.swiss.map.growth.16384.750.uniform",
+    "replay.swiss.map.growth.16384.875.uniform", "replay.swiss.map.growth.16384.950.uniform", "replay.swiss.map.growth.65536.750.uniform", "replay.swiss.map.growth.65536.875.uniform",
+    "replay.swiss.map.growth.65536.950.uniform", "replay.swiss.map.growth-equal.16384.750.uniform", "replay.swiss.map.growth-equal.16384.875.uniform", "replay.swiss.map.growth-equal.16384.950.uniform",
+    "replay.swiss.map.growth-equal.65536.750.uniform", "replay.swiss.map.growth-equal.65536.875.uniform", "replay.swiss.map.growth-equal.65536.950.uniform", "replay.swiss.set.reserve.16384.750.uniform",
+    "replay.swiss.set.reserve.16384.750.hot", "replay.swiss.set.reserve.16384.875.uniform", "replay.swiss.set.reserve.16384.875.hot", "replay.swiss.set.reserve.16384.950.uniform",
+    "replay.swiss.set.reserve.16384.950.hot", "replay.swiss.set.reserve.65536.750.uniform", "replay.swiss.set.reserve.65536.750.hot", "replay.swiss.set.reserve.65536.875.uniform",
+    "replay.swiss.set.reserve.65536.875.hot", "replay.swiss.set.reserve.65536.950.uniform", "replay.swiss.set.reserve.65536.950.hot", "replay.swiss.set.equal.16384.750.uniform",
+    "replay.swiss.set.equal.16384.750.hot", "replay.swiss.set.equal.16384.875.uniform", "replay.swiss.set.equal.16384.875.hot", "replay.swiss.set.equal.16384.950.uniform",
+    "replay.swiss.set.equal.16384.950.hot", "replay.swiss.set.equal.65536.750.uniform", "replay.swiss.set.equal.65536.750.hot", "replay.swiss.set.equal.65536.875.uniform",
+    "replay.swiss.set.equal.65536.875.hot", "replay.swiss.set.equal.65536.950.uniform", "replay.swiss.set.equal.65536.950.hot", "replay.swiss.set.growth.16384.750.uniform",
+    "replay.swiss.set.growth.16384.875.uniform", "replay.swiss.set.growth.16384.950.uniform", "replay.swiss.set.growth.65536.750.uniform", "replay.swiss.set.growth.65536.875.uniform",
+    "replay.swiss.set.growth.65536.950.uniform", "replay.swiss.set.growth-equal.16384.750.uniform", "replay.swiss.set.growth-equal.16384.875.uniform", "replay.swiss.set.growth-equal.16384.950.uniform",
+    "replay.swiss.set.growth-equal.65536.750.uniform", "replay.swiss.set.growth-equal.65536.875.uniform", "replay.swiss.set.growth-equal.65536.950.uniform", "replay.c975.map.reserve.16384.750.uniform",
+    "replay.c975.map.reserve.16384.750.hot", "replay.c975.map.reserve.16384.875.uniform", "replay.c975.map.reserve.16384.875.hot", "replay.c975.map.reserve.16384.950.uniform",
+    "replay.c975.map.reserve.16384.950.hot", "replay.c975.map.reserve.65536.750.uniform", "replay.c975.map.reserve.65536.750.hot", "replay.c975.map.reserve.65536.875.uniform",
+    "replay.c975.map.reserve.65536.875.hot", "replay.c975.map.reserve.65536.950.uniform", "replay.c975.map.reserve.65536.950.hot", "replay.c975.map.equal.16384.750.uniform",
+    "replay.c975.map.equal.16384.750.hot", "replay.c975.map.equal.16384.875.uniform", "replay.c975.map.equal.16384.875.hot", "replay.c975.map.equal.16384.950.uniform",
+    "replay.c975.map.equal.16384.950.hot", "replay.c975.map.equal.65536.750.uniform", "replay.c975.map.equal.65536.750.hot", "replay.c975.map.equal.65536.875.uniform",
+    "replay.c975.map.equal.65536.875.hot", "replay.c975.map.equal.65536.950.uniform", "replay.c975.map.equal.65536.950.hot", "replay.c975.map.growth.16384.750.uniform",
+    "replay.c975.map.growth.16384.875.uniform", "replay.c975.map.growth.16384.950.uniform", "replay.c975.map.growth.65536.750.uniform", "replay.c975.map.growth.65536.875.uniform",
+    "replay.c975.map.growth.65536.950.uniform", "replay.c975.map.growth-equal.16384.750.uniform", "replay.c975.map.growth-equal.16384.875.uniform", "replay.c975.map.growth-equal.16384.950.uniform",
+    "replay.c975.map.growth-equal.65536.750.uniform", "replay.c975.map.growth-equal.65536.875.uniform", "replay.c975.map.growth-equal.65536.950.uniform", "replay.c975.set.reserve.16384.750.uniform",
+    "replay.c975.set.reserve.16384.750.hot", "replay.c975.set.reserve.16384.875.uniform", "replay.c975.set.reserve.16384.875.hot", "replay.c975.set.reserve.16384.950.uniform",
+    "replay.c975.set.reserve.16384.950.hot", "replay.c975.set.reserve.65536.750.uniform", "replay.c975.set.reserve.65536.750.hot", "replay.c975.set.reserve.65536.875.uniform",
+    "replay.c975.set.reserve.65536.875.hot", "replay.c975.set.reserve.65536.950.uniform", "replay.c975.set.reserve.65536.950.hot", "replay.c975.set.equal.16384.750.uniform",
+    "replay.c975.set.equal.16384.750.hot", "replay.c975.set.equal.16384.875.uniform", "replay.c975.set.equal.16384.875.hot", "replay.c975.set.equal.16384.950.uniform",
+    "replay.c975.set.equal.16384.950.hot", "replay.c975.set.equal.65536.750.uniform", "replay.c975.set.equal.65536.750.hot", "replay.c975.set.equal.65536.875.uniform",
+    "replay.c975.set.equal.65536.875.hot", "replay.c975.set.equal.65536.950.uniform", "replay.c975.set.equal.65536.950.hot", "replay.c975.set.growth.16384.750.uniform",
+    "replay.c975.set.growth.16384.875.uniform", "replay.c975.set.growth.16384.950.uniform", "replay.c975.set.growth.65536.750.uniform", "replay.c975.set.growth.65536.875.uniform",
+    "replay.c975.set.growth.65536.950.uniform", "replay.c975.set.growth-equal.16384.750.uniform", "replay.c975.set.growth-equal.16384.875.uniform", "replay.c975.set.growth-equal.16384.950.uniform",
+    "replay.c975.set.growth-equal.65536.750.uniform", "replay.c975.set.growth-equal.65536.875.uniform", "replay.c975.set.growth-equal.65536.950.uniform", "replay.c95.map.reserve.16384.750.uniform",
+    "replay.c95.map.reserve.16384.750.hot", "replay.c95.map.reserve.16384.875.uniform", "replay.c95.map.reserve.16384.875.hot", "replay.c95.map.reserve.16384.950.uniform",
+    "replay.c95.map.reserve.16384.950.hot", "replay.c95.map.reserve.65536.750.uniform", "replay.c95.map.reserve.65536.750.hot", "replay.c95.map.reserve.65536.875.uniform",
+    "replay.c95.map.reserve.65536.875.hot", "replay.c95.map.reserve.65536.950.uniform", "replay.c95.map.reserve.65536.950.hot", "replay.c95.map.equal.16384.750.uniform",
+    "replay.c95.map.equal.16384.750.hot", "replay.c95.map.equal.16384.875.uniform", "replay.c95.map.equal.16384.875.hot", "replay.c95.map.equal.16384.950.uniform",
+    "replay.c95.map.equal.16384.950.hot", "replay.c95.map.equal.65536.750.uniform", "replay.c95.map.equal.65536.750.hot", "replay.c95.map.equal.65536.875.uniform",
+    "replay.c95.map.equal.65536.875.hot", "replay.c95.map.equal.65536.950.uniform", "replay.c95.map.equal.65536.950.hot", "replay.c95.map.growth.16384.750.uniform",
+    "replay.c95.map.growth.16384.875.uniform", "replay.c95.map.growth.16384.950.uniform", "replay.c95.map.growth.65536.750.uniform", "replay.c95.map.growth.65536.875.uniform",
+    "replay.c95.map.growth.65536.950.uniform", "replay.c95.map.growth-equal.16384.750.uniform", "replay.c95.map.growth-equal.16384.875.uniform", "replay.c95.map.growth-equal.16384.950.uniform",
+    "replay.c95.map.growth-equal.65536.750.uniform", "replay.c95.map.growth-equal.65536.875.uniform", "replay.c95.map.growth-equal.65536.950.uniform", "replay.c95.set.reserve.16384.750.uniform",
+    "replay.c95.set.reserve.16384.750.hot", "replay.c95.set.reserve.16384.875.uniform", "replay.c95.set.reserve.16384.875.hot", "replay.c95.set.reserve.16384.950.uniform",
+    "replay.c95.set.reserve.16384.950.hot", "replay.c95.set.reserve.65536.750.uniform", "replay.c95.set.reserve.65536.750.hot", "replay.c95.set.reserve.65536.875.uniform",
+    "replay.c95.set.reserve.65536.875.hot", "replay.c95.set.reserve.65536.950.uniform", "replay.c95.set.reserve.65536.950.hot", "replay.c95.set.equal.16384.750.uniform",
+    "replay.c95.set.equal.16384.750.hot", "replay.c95.set.equal.16384.875.uniform", "replay.c95.set.equal.16384.875.hot", "replay.c95.set.equal.16384.950.uniform",
+    "replay.c95.set.equal.16384.950.hot", "replay.c95.set.equal.65536.750.uniform", "replay.c95.set.equal.65536.750.hot", "replay.c95.set.equal.65536.875.uniform",
+    "replay.c95.set.equal.65536.875.hot", "replay.c95.set.equal.65536.950.uniform", "replay.c95.set.equal.65536.950.hot", "replay.c95.set.growth.16384.750.uniform",
+    "replay.c95.set.growth.16384.875.uniform", "replay.c95.set.growth.16384.950.uniform", "replay.c95.set.growth.65536.750.uniform", "replay.c95.set.growth.65536.875.uniform",
+    "replay.c95.set.growth.65536.950.uniform", "replay.c95.set.growth-equal.16384.750.uniform", "replay.c95.set.growth-equal.16384.875.uniform", "replay.c95.set.growth-equal.16384.950.uniform",
+    "replay.c95.set.growth-equal.65536.750.uniform", "replay.c95.set.growth-equal.65536.875.uniform", "replay.c95.set.growth-equal.65536.950.uniform",
+]

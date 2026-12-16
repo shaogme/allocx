@@ -20,7 +20,7 @@
           curl
           gcc
           gawk
-          git
+          python312
           gnumake
           numactl
           rustup
@@ -59,13 +59,12 @@
         rustc --version --verbose
         cargo --version
         cd /mnt/allocx-source
-        export ALLOCX_NUMA_REPORT=/mnt/numa-results/numa-report.txt
         export ALLOCX_NUMA_EXECUTION_ENV=qemu-virtual-numa
         export ALLOCX_NUMA_PERFORMANCE_SCOPE=guest-only-no-physical-locality-claim
         export ALLOCX_NUMA_QEMU_ACCELERATOR=$(cat /mnt/numa-results/qemu-accelerator)
         export ALLOCX_NIXPKGS_REVISION=$(cat /mnt/numa-results/nixpkgs-revision)
         export ALLOCX_NIXPKGS_NAR_HASH=$(cat /mnt/numa-results/nixpkgs-nar-hash)
-        scripts/measure-numa.sh
+        python3 scripts/bench.py _numa-measure --out /mnt/numa-results/observations
       '';
     };
 

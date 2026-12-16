@@ -1,5 +1,7 @@
 [package]
 name = "allocx-arena"
+autobenches = false
+exclude = ["/benches/**"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +16,7 @@ allocx-index.workspace = true
 allocx-source.workspace = true
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench" }
 allocx-buffer.workspace = true
 allocx-quota.workspace = true
 
@@ -21,3 +24,35 @@ allocx-quota.workspace = true
 inspect-ext = ["allocx-core/inspect-ext"]
 diagnostic-events = ["allocx-core/diagnostic-events"]
 default = []
+
+[[bench]]
+name = "arena_ops"
+path = "benches/arena_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "arena_ops"
+variant = "native"
+features = []
+forbidden_features = ["inspect-ext", "diagnostic-events"]
+parts = ["all"]
+lanes = ["timing", "space", "failure"]
+policy = "arena"
+placement = "single"
+cases = [
+    "arena.grow.resize.v1", "arena.grow.reclaim.v1",
+    "arena.interleave.resize.v1", "arena.interleave.reclaim.v1",
+    "arena.scope.rewind.v1", "arena.scope.blocked.v1", "arena.chunk.reuse-trim.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"arena.grow.resize.v1" = ["timing", "space"]
+"arena.grow.reclaim.v1" = ["timing", "space"]
+"arena.interleave.resize.v1" = ["timing", "space"]
+"arena.interleave.reclaim.v1" = ["timing", "space"]
+"arena.scope.rewind.v1" = ["timing", "space"]
+"arena.scope.blocked.v1" = ["space", "failure"]
+"arena.chunk.reuse-trim.v1" = ["timing", "space"]

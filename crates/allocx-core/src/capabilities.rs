@@ -1,11 +1,12 @@
+pub use self::{strong::TryDowngrade, weak::TryUpgrade};
+
 use core::{
     borrow::{Borrow, BorrowMut},
     convert::Infallible,
 };
 
 use crate::{
-    BuildError, BuildInError, InsertError, Inspect, PushError, RecoverBuild, RefCountError,
-    Release, ReserveError,
+    BuildError, BuildInError, InsertError, Inspect, PushError, RecoverBuild, Release, ReserveError,
 };
 
 /// A single dynamic interface for an allocator that also supports inspection.
@@ -169,20 +170,30 @@ pub trait TryNewIn<T, A: Release>: Sized {
     fn try_new_in(value: T, allocator: A) -> Result<Self, BuildError<T, A>>;
 }
 
-/// A strong owner capable of producing a weak owner of the same family.
-pub trait TryDowngrade: Sized {
-    /// The matching weak handle.
-    type Weak: TryUpgrade<Strong = Self>;
+mod strong {
+    use super::weak::TryUpgrade;
+    use crate::RefCountError;
 
-    /// Increments the weak count or returns overflow without acquiring a count.
-    fn try_downgrade(&self) -> Result<Self::Weak, RefCountError>;
+    /// A strong owner capable of producing a weak owner of the same family.
+    pub trait TryDowngrade: Sized {
+        /// The matching weak handle.
+        type Weak: TryUpgrade<Strong = Self>;
+
+        /// Increments the weak count or returns overflow without acquiring a count.
+        fn try_downgrade(&self) -> Result<Self::Weak, RefCountError>;
+    }
 }
 
-/// A weak owner capable of acquiring a live strong owner of the same family.
-pub trait TryUpgrade: Sized {
-    /// The matching strong handle.
-    type Strong: TryDowngrade<Weak = Self>;
+mod weak {
+    use super::strong::TryDowngrade;
+    use crate::RefCountError;
 
-    /// Returns `Ok(None)` after expiration, never for reference count overflow.
-    fn try_upgrade(&self) -> Result<Option<Self::Strong>, RefCountError>;
+    /// A weak owner capable of acquiring a live strong owner of the same family.
+    pub trait TryUpgrade: Sized {
+        /// The matching strong handle.
+        type Strong: TryDowngrade<Weak = Self>;
+
+        /// Returns `Ok(None)` after expiration, never for reference count overflow.
+        fn try_upgrade(&self) -> Result<Option<Self::Strong>, RefCountError>;
+    }
 }

@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
 
 [lints]
 workspace = true
@@ -12,6 +14,7 @@ workspace = true
 allocx-core.workspace = true
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-arena.workspace = true
 allocx-buffer.workspace = true
 allocx-testkit.workspace = true
@@ -19,3 +22,62 @@ allocx-testkit.workspace = true
 [features]
 default = []
 panic-api = []
+
+[[bench]]
+name = "deque_ops"
+path = "benches/deque_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "deque_ops"
+variant = "fallible"
+features = []
+parts = ["all", "ring", "list"]
+lanes = ["timing", "space", "failure"]
+policy = "sequences"
+placement = "single"
+cases = [
+    "ring.grow.back", "ring.grow.front", "ring.reserved.ends", "ring.iter.wrapped",
+    "ring.grow.wrap25", "ring.grow.wrap50", "ring.grow.wrap75",
+    "ring.contiguous.plain", "ring.contiguous.dense", "ring.contiguous.gap",
+    "ring.reject.growth",
+    "list.push", "list.ends", "list.iter", "list.clear", "list.append",
+    "list.arena.append", "list.arena.splice", "list.reject.extend", "list.reject.domain",
+]
+
+[package.metadata.allocx-bench.runs.part_cases]
+ring = [
+    "ring.grow.back", "ring.grow.front", "ring.reserved.ends", "ring.iter.wrapped",
+    "ring.grow.wrap25", "ring.grow.wrap50", "ring.grow.wrap75",
+    "ring.contiguous.plain", "ring.contiguous.dense", "ring.contiguous.gap",
+    "ring.reject.growth",
+]
+list = [
+    "list.push", "list.ends", "list.iter", "list.clear", "list.append",
+    "list.arena.append", "list.arena.splice", "list.reject.extend", "list.reject.domain",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"ring.grow.back" = ["timing", "space"]
+"ring.grow.front" = ["timing", "space"]
+"ring.reserved.ends" = ["timing", "space"]
+"ring.iter.wrapped" = ["timing", "space"]
+"ring.grow.wrap25" = ["timing", "space"]
+"ring.grow.wrap50" = ["timing", "space"]
+"ring.grow.wrap75" = ["timing", "space"]
+"ring.contiguous.plain" = ["timing", "space"]
+"ring.contiguous.dense" = ["timing", "space"]
+"ring.contiguous.gap" = ["timing", "space"]
+"ring.reject.growth" = ["failure"]
+"list.push" = ["timing", "space"]
+"list.ends" = ["timing", "space"]
+"list.iter" = ["timing", "space"]
+"list.clear" = ["timing", "space"]
+"list.append" = ["timing", "space"]
+"list.arena.append" = ["timing", "space"]
+"list.arena.splice" = ["timing", "space"]
+"list.reject.extend" = ["failure"]
+"list.reject.domain" = ["failure"]

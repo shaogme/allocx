@@ -1,4 +1,6 @@
 [package]
+autobenches = false
+exclude = ["/benches/**"]
 name = "allocx-slab"
 version.workspace = true
 edition.workspace = true
@@ -14,6 +16,7 @@ allocx-index.workspace = true
 allocx-source = { workspace = true, optional = true }
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-buffer.workspace = true
 allocx-quota.workspace = true
 allocx-buddy.workspace = true
@@ -26,3 +29,60 @@ diagnostic-events = ["allocx-core/diagnostic-events"]
 default = []
 window = ["dep:allocx-source"]
 diagnostics = []
+
+[[bench]]
+name = "slab_ops"
+path = "benches/slab_ops.rs"
+harness = false
+required-features = ["window"]
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "slab_ops"
+variant = "native"
+identity_capability = "window"
+features = ["window"]
+parts = ["all"]
+lanes = ["timing", "space", "failure"]
+policy = "matched-page-pools"
+placement = "single"
+cases = [
+    "slab.direct1.v1", "slab.direct2.v1", "slab.summary1.v1", "slab.summary2.v1", "slab.summary2-first.v1",
+    "slab.cross.v1", "slab.grow-trim.v1", "slab.retention.v1", "slab.refusal.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"slab.direct1.v1" = ["timing"]
+"slab.direct2.v1" = ["timing"]
+"slab.summary1.v1" = ["timing"]
+"slab.summary2.v1" = ["timing"]
+"slab.summary2-first.v1" = ["timing"]
+"slab.cross.v1" = ["timing"]
+"slab.grow-trim.v1" = ["timing"]
+"slab.retention.v1" = ["space"]
+"slab.refusal.v1" = ["failure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "slab_ops"
+variant = "diagnostics"
+identity_capability = "window-diagnostics"
+features = ["window", "diagnostics"]
+parts = ["all"]
+lanes = ["structure"]
+policy = "matched-page-pools"
+placement = "single"
+cases = [
+    "slab.direct1.v1", "slab.direct2.v1", "slab.summary1.v1", "slab.summary2.v1", "slab.summary2-first.v1",
+    "slab.cross.v1", "slab.grow-trim.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"slab.direct1.v1" = ["structure"]
+"slab.direct2.v1" = ["structure"]
+"slab.summary1.v1" = ["structure"]
+"slab.summary2.v1" = ["structure"]
+"slab.summary2-first.v1" = ["structure"]
+"slab.cross.v1" = ["structure"]
+"slab.grow-trim.v1" = ["structure"]

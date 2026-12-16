@@ -1,5 +1,7 @@
 # 独立 B+ 树 crate 实施方案
 
+> 本页中的旧测量、参数及结果只作为历史设计参考。原工具与原始基准文件已移除；现行入口及迁移状态见[基准规范](../benchmarks/README.md)。
+
 - **目标：** 维护独立的 `allocx-bplus` crate，提供 allocator-aware 的 `BPlusTreeMap` 与 `BPlusTreeSet`。
 - **当前状态：** crate、主要 API 和功能实现已落地；正式的大工作集性能验收尚未完成，因此 facade 的 `bplus` feature 默认关闭，经典 `allocx-btree` 仍是现有入口。
 - **规范来源：** API、失败保证、所有权和兼容要求以 [RFC 0003 §6.5](../rfcs/RFC-0003-collections.md) 为准。本文件只保留实现概览和后续验证约束。
@@ -209,7 +211,7 @@ Candidate source fingerprint `3584b306f08473473ca2d86fe49fe9577aa54f76789deb99ae
 | standard | `bplus/working-set/remove-random/34507` | 30 | 2051273.000 | 10420.500 | 2129884.500 | 10610.500 | 1.039714 | 1.037009–1.042997 | not-applicable | 1.042653 | 0.998867 (0.995751–1.002304) |
 | standard | `bplus/working-set/remove-sequential/34507` | 30 | 493888.000 | 7091.000 | 444434.500 | 6305.500 | 0.903756 | 0.893758–0.911515 | not-applicable | 0.837116 | 1.020337 (1.014036–1.033500) |
 
-复现：`python3 scripts/bench-tree.py --tree bplus --baseline-commit b396df9af0c0bf1266e7926c9901beeea604e303 --working-set small --part all --seed 0x4a6f792120261209`。
+历史运行使用已移除的脚本，当前仓库不提供跨版本复现。
 
 ## 6. 参考
 

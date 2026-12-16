@@ -66,10 +66,7 @@ fn compare<C: Links>(capacity: usize, order: u32, pins: Pins) {
     let p = vm.page_size();
     assert!(p <= root);
     let slack = root - p;
-    let policy = VmOptions {
-        purge: PurgePolicy::Watermarks { low: 0, high: 1 },
-        ..VmOptions::default()
-    };
+    let policy = VmOptions::default().with_purge(PurgePolicy::Watermarks { low: 0, high: 1 });
     let plan = if root == p {
         VmPlan::try_new(capacity, VmMode::Runs, policy)
     } else {

@@ -1,50 +1,18 @@
 # allocx HashMap / HashSet：以同轨比较为基准，分开测时间、空间与失败边界
 
+> 本页中的旧测量、参数及结果只作为历史设计参考。原工具与原始基准文件已移除；现行入口及迁移状态见[基准规范](../benchmarks/README.md)。
+
 本文把同名工作区方案落实为可重复执行的 hosted 基准。问题分成三个：同一批操作下各实现离 std 多远？改动相对同驱动的旧版本有没有收益？即使更快，常驻与重建峰值、失败前缀和最慢操作有没有代价？三者不能用一个均值替代。
 
 默认标量 Swiss、显式 SSE2 Swiss、实验性 Chained-FullKey **各是一张独立表**。驱动不改生产容器、不切换默认后端，不把小规模结果变成发布承诺。历史 [RFC 0007](../rfcs/RFC-0007-hash-collections.md) 的 replay、rehash 和预算实验保留，新增结果与其分轨。
 
-## 1. 一条入口，分离运行
+## 1. 运行边界
 
-从仓库根目录运行。需要 Linux、git、项目 Rust 工具链、Python 3.12+ 标准库、`taskset`，不依赖第三方 Python 包。`CPU` 换成当前 affinity 中的逻辑核；同机所有重载工作应约定同一个 `BENCH_LOCK`。以下目录必须全新，脚本不覆盖旧证据、不自动更新本文。
-
-```sh
-export BENCH_LOCK="${BENCH_LOCK:-/tmp/allocx-heavy.lock}"
-CPU=14
-out=$(mktemp -d)
-
-# 先验证驱动，且只预检和审计，不作吞吐推断
-python3 scripts/test-bench-hash.py
-python3 scripts/bench-hash.py --backend swiss --working-set small --part all \
-    --quick --verify-only --seed 1 --cpu "$CPU" --output-dir "$out/preflight"
-
-# 独立三个后端；先有完整 Core-26，扩展另计
-for backend in swiss swiss-simd chained; do
-    python3 scripts/bench-hash.py --backend "$backend" --working-set small --part core \
-        --batch-ms 10 --seed 1,2,3 --cpu "$CPU" --output-dir "$out/$backend" --no-update-doc
-done
-
-# 不重新计时，核对原始文件、轨迹、对照与重采样；需要相同版本的驱动
-python3 scripts/verify-hash-run.py "$out/swiss"
-
-# 跨版本：从指定提交导出到临时目录，只移植同一份驱动。第一轮也可以用 HEAD 双编。
-python3 scripts/bench-hash.py --backend swiss --working-set small --part core \
-    --baseline-commit HEAD --batch-ms 10 --seed 1,2,3 --cpu "$CPU" \
-    --plan "$out/swiss/plan.json" --output-dir "$out/paired"
-
-# 另机独立建计划；full 可能耗时很长，先 --verify-only 检查内存和能力
-python3 scripts/bench-hash.py --backend swiss --working-set full --part all \
-    --baseline-commit HEAD --seed 1,2,3 --cpu "$CPU" --output-dir "$out/full"
-```
-
-- `--backend swiss|swiss-simd|chained`。候选来自当前源码，基线由本地 `git archive` 构造，版本间的容器源码不互相覆盖。按 Cargo 实际编译 feature 和二进制自报身份双重校验；旧提交不支持相同入口则报错，不换成近似负载。
-- `--part core|api|layout|maintenance|all`。`--quick` 为一次流程检查，`--items` 指定自定义二次幂，均不能进入正式工作集筛选。`--verify-only` 不运行吞吐和长尾。`--no-update-doc` 为兼容标志，所有模式都只写新结果目录和编译缓存。
-- 预检在 `plan.json` 记录 ID、种子、规模、每轮单位数、轨迹签名、结果摘要、工具链、机器和源码/驱动/二进制指纹。`--plan` 校验重放条件与全部预检结果，允许被测生产源码与二进制改变。主机或编译条件变化另建计划。脚本拒绝缺行、重复、错 seed、错签名、操作数或前置条件不符、截断和无效时长。
-- `summary.json` 包含原始文件 SHA-256、运行条件、分格结果、各轨摘要。`report.md` 可直接阅读；`windows.jsonl` 记录锁、开始/结束 UTC、绑核和系统负载。`attempt-*.json` 留下每次尝试；`*.csv` 保留可分析的逐对样本与各轨明细。验收须见成功退出码和最终报告；失败目录仅供定位。
+旧运行器、Git 基线导出及结果格式已经移除。当前入口和现阶段可执行范围见[基准规范](../benchmarks/README.md)。下文记录旧 suite 的负载、比较边界和历史观察，供重新接入时核对，不能用新运行器复跑旧版本。
 
 ## 2. 同轨与比较口径
 
-本机计时目标为 `crates/allocx/benches/hash_collections.rs`。`hash`、`hash-simd`、`hash-tpht` 分开构建。纯吞吐目标没有 `hash-diagnostics`、`quota`、`panic-api`；空间和结构用诊断及配额构建，`collect` 使用单独的 `panic-api` 构建。`--all-features` 只是编译覆盖，不是计时配置。std 走系统全局堆，allocx 的 hosted `Heap` 在同一堆按原始非零 Layout 归还；生产 crate 不引入此堆。所有测试均为单线程。
+原计时目标为 `crates/allocx/benches/hash_collections.rs`。`hash`、`hash-simd`、`hash-tpht` 分开构建。纯吞吐目标没有 `hash-diagnostics`、`quota`、`panic-api`；空间和结构用诊断及配额构建，`collect` 使用单独的 `panic-api` 构建。`--all-features` 只是编译覆盖，不是计时配置。std 走系统全局堆，allocx 的 hosted `Heap` 在同一堆按原始非零 Layout 归还；生产 crate 不引入此堆。所有测试均为单线程。
 
 ### Core-26
 
@@ -90,7 +58,7 @@ API、布局和 collect 的工作集夹在 128 至 4,096 项，代数右侧可�
 
 - `*-failure.csv` 在独立模型域按三块重建实际请求先观测，再用精确限额、暂存 S、元数据 M、重叠 O 分别少 1 B、仅两块、上游拒绝新表或迁移索引重放。核对成功前缀、失败输入、已有内容、预算回滚、真实申请笔数和最终余额。逻辑端口可重叠，不能把 S+M+O 当峰值。std 无同等可恢复协议，不伪造对应结果。
 - `maintenance` 和 `all` 额外调用仓库原有 replay 的 reserve/equal/growth/growth-equal 四轨，沿用独立的 16,384/65,536、种子 1/2/3、Swiss/c975/c95；非 quick 轮换 20,000 轮，quick 为 256 轮。648 行含录入拒绝、已完成前缀与场景签名；历史后端并非本次 `--backend` 的另一个别名。另核验 rehash 的 19 组 × 3 种子，包含目的槽数跨 65,536 和实际迁移索引宽度，要求主块旧+新+索引=观测峰值。历史例程中的纳秒不进入纯计时表。
-- 本入口不替代 `scripts/hash-rehash/budget.py` 的本地/共享账本独立 A/B，仍可按 RFC 0007 复跑。非 Copy 析构、跨尾、墓碑、链尾移位、ZST、Hash/Eq panic 等失败与安全路径由 `sh scripts/check-hash.sh` 覆盖，不把 panic 作为吞吐样本。另跑 `check-dependencies.sh`、`check-compile-fail.sh`、`check-no-alloc-link.sh`；计数器仅存在于 hosted driver。OS 保留、PMU 和物理 RSS 未测。
+- 旧本地/共享账本独立 A/B 与正式吞吐分轨，原脚本已移除。非 Copy 析构、跨尾、墓碑、链尾移位、ZST、Hash/Eq panic 等失败与安全路径由 `sh scripts/check-hash.sh` 覆盖，不把 panic 作为吞吐样本。另跑 `check-dependencies.sh`、`check-compile-fail.sh`、`check-no-alloc-link.sh`；计数器仅存在于 hosted driver。OS 保留、PMU 和物理 RSS 未测。
 
 ## 4. 本机验收：只筛选下一步方向
 

@@ -1,0 +1,42 @@
+[package]
+name = "allocx-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+autobenches = false
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core = { workspace = true, optional = true }
+
+[features]
+default = []
+host-allocator = ["dep:allocx-core"]
+
+[[bench]]
+name = "protocol_fixture"
+path = "benches/protocol_fixture.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "protocol_fixture"
+variant = "synthetic"
+features = []
+parts = ["protocol"]
+lanes = ["timing", "metrics", "failure"]
+policy = "synthetic"
+placement = "single"
+synthetic = true
+cases = ["protocol.paired.v1", "protocol.absolute.v1", "protocol.resource.v1"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"protocol.paired.v1" = ["timing"]
+"protocol.absolute.v1" = ["timing"]
+"protocol.resource.v1" = ["metrics", "failure"]

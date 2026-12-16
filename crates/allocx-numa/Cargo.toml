@@ -1,4 +1,6 @@
 [package]
+autobenches = false
+exclude = ["/benches/**"]
 name = "allocx-numa"
 version.workspace = true
 edition.workspace = true
@@ -14,12 +16,61 @@ allocx-source.workspace = true
 allocx-vm.workspace = true
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench" }
 allocx-quota.workspace = true
-
-[[bench]]
-name = "placement"
-harness = false
 
 [features]
 inspect-ext = ["allocx-core/inspect-ext", "allocx-vm/inspect-ext"]
 default = []
+
+[[bench]]
+name = "numa_ops"
+path = "benches/numa_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "numa_ops"
+variant = "placement"
+identity_capability = "linux"
+features = []
+parts = ["native", "remote", "guest"]
+lanes = ["timing", "metrics"]
+policy = "fresh-reservation"
+placement = "single"
+cases = [
+    "numa.default.first-touch.v1", "numa.default.read.v1",
+    "numa.native.default.v1", "numa.native.local.v1", "numa.native.preferred.v1",
+    "numa.native.bind.v1", "numa.native.interleave.v1", "numa.native.preferred-edge.v1",
+    "numa.remote.first-touch.v1", "numa.remote.read.v1", "numa.remote.placement.v1",
+    "numa.guest.remote-read.v1",
+]
+
+[package.metadata.allocx-bench.runs.part_cases]
+native = [
+    "numa.default.first-touch.v1", "numa.default.read.v1",
+    "numa.native.default.v1", "numa.native.local.v1", "numa.native.preferred.v1",
+    "numa.native.bind.v1", "numa.native.interleave.v1", "numa.native.preferred-edge.v1",
+]
+remote = ["numa.remote.first-touch.v1", "numa.remote.read.v1", "numa.remote.placement.v1"]
+guest = ["numa.guest.remote-read.v1"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"numa.default.first-touch.v1" = ["timing"]
+"numa.default.read.v1" = ["timing"]
+"numa.native.default.v1" = ["metrics"]
+"numa.native.local.v1" = ["metrics"]
+"numa.native.preferred.v1" = ["metrics"]
+"numa.native.bind.v1" = ["metrics"]
+"numa.native.interleave.v1" = ["metrics"]
+"numa.native.preferred-edge.v1" = ["metrics"]
+"numa.remote.first-touch.v1" = ["timing"]
+"numa.remote.read.v1" = ["timing"]
+"numa.remote.placement.v1" = ["metrics"]
+"numa.guest.remote-read.v1" = ["metrics"]
+
+[package.metadata.allocx-bench.runs.params]
+target-node = { kind = "uint", min = 0, max = 4095 }
+reader-node = { kind = "uint", min = 0, max = 4095 }

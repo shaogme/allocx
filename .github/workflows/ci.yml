@@ -68,6 +68,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes ripgrep
       - run: sh scripts/check-dependencies.sh
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Verify benchmark protocol and offline reduction
+        run: |
+          python3 scripts/bench.py self-test --out "$RUNNER_TEMP/allocx-bench-protocol"
+          python3 scripts/bench.py verify --input "$RUNNER_TEMP/allocx-bench-protocol"
+      - name: Validate matching B-tree and B+ workload plans
+        run: |
+          for variant in timing audit; do
+            python3 scripts/bench.py run -p allocx-btree --bench btree_ops --variant "$variant" --part all --size smoke --lanes verify --out "$RUNNER_TEMP/btree-$variant"
+            python3 scripts/bench.py run -p allocx-bplus --bench bplus_ops --variant "$variant" --part all --size smoke --lanes verify --out "$RUNNER_TEMP/bplus-$variant"
+            python3 scripts/bench.py align --left "$RUNNER_TEMP/btree-$variant" --right "$RUNNER_TEMP/bplus-$variant"
+          done
+      - name: Run and verify Hash Core-26 smoke for all three backends
+        run: |
+          for variant in swiss simd chained; do
+            python3 scripts/bench.py run -p allocx-hash --bench hash_ops --variant "$variant" --part core --size smoke --out "$RUNNER_TEMP/hash-$variant"
+            python3 scripts/bench.py verify --input "$RUNNER_TEMP/hash-$variant"
+          done
       - run: scripts/test-platform.sh linux-host
       - run: sh scripts/check-compile-fail.sh
 
@@ -191,15 +211,16 @@ jobs:
       - name: Run NUMA placement benchmark in a two-node QEMU guest
         env:
           ALLOCX_NUMA_TOOLCHAIN: ${{ matrix.toolchain }}
-        run: nix develop .#numa-hardware --no-update-lock-file --no-write-lock-file -c scripts/run-numa-qemu.sh
+        run: nix develop "path:$PWD#numa-hardware" --no-update-lock-file --no-write-lock-file -c python3 scripts/bench.py numa-guest --out "$RUNNER_TEMP/allocx-numa"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: numa-qemu-${{ matrix.toolchain }}
           path: |
-            artifacts/numa-report.txt
-            artifacts/numa-qemu-guest.log
-            artifacts/numa-qemu-console.log
+            ${{ runner.temp }}/allocx-numa/numa-guest.csv
+            ${{ runner.temp }}/allocx-numa/reader-*-target-*/*.csv
+            ${{ runner.temp }}/allocx-numa/vm.log
+            ${{ runner.temp }}/allocx-numa/numa-qemu-console.log
           if-no-files-found: error
 
   miri:

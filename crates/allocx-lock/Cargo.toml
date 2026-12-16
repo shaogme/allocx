@@ -1,4 +1,6 @@
 [package]
+autobenches = false
+exclude = ["/benches/**"]
 name = "allocx-lock"
 version.workspace = true
 edition.workspace = true
@@ -15,7 +17,64 @@ bench-instrumentation = []
 
 [[bench]]
 name = "raw_mutex"
+path = "benches/raw_mutex.rs"
 harness = false
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench" }
 loom = "0.7.3"
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "raw_mutex"
+variant = "native"
+features = []
+forbidden_features = ["bench-instrumentation", "diagnostic-events"]
+parts = ["solo", "shared"]
+lanes = ["timing", "tail", "metrics"]
+policy = "raw-lock-v1"
+placement = "workers"
+cases = [
+    "raw.solo.v1", "fifo.solo.v1", "raw.try-free.v1", "fifo.try-free.v1",
+    "raw.shared-0.v1", "fifo.shared-0.v1", "raw.shared-32.v1", "fifo.shared-32.v1",
+    "raw.shared-256.v1", "fifo.shared-256.v1", "raw.try-held.v1", "fifo.try-held.v1",
+]
+
+[package.metadata.allocx-bench.runs.part_cases]
+solo = ["raw.solo.v1", "fifo.solo.v1", "raw.try-free.v1", "fifo.try-free.v1"]
+shared = [
+    "raw.shared-0.v1", "fifo.shared-0.v1", "raw.shared-32.v1", "fifo.shared-32.v1",
+    "raw.shared-256.v1", "fifo.shared-256.v1", "raw.try-held.v1", "fifo.try-held.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"raw.solo.v1" = ["timing", "tail", "metrics"]
+"fifo.solo.v1" = ["timing", "tail", "metrics"]
+"raw.try-free.v1" = ["timing", "tail", "metrics"]
+"fifo.try-free.v1" = ["timing", "tail", "metrics"]
+"raw.shared-0.v1" = ["timing", "tail", "metrics"]
+"fifo.shared-0.v1" = ["timing", "tail", "metrics"]
+"raw.shared-32.v1" = ["timing", "tail", "metrics"]
+"fifo.shared-32.v1" = ["timing", "tail", "metrics"]
+"raw.shared-256.v1" = ["timing", "tail", "metrics"]
+"fifo.shared-256.v1" = ["timing", "tail", "metrics"]
+"raw.try-held.v1" = ["timing", "tail", "metrics"]
+"fifo.try-held.v1" = ["timing", "tail", "metrics"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "raw_mutex"
+variant = "instrumented"
+identity_capability = "bench-instrumentation"
+features = ["bench-instrumentation"]
+forbidden_features = ["diagnostic-events"]
+parts = ["queue"]
+lanes = ["metrics"]
+policy = "ordered-enqueue-v1"
+placement = "workers"
+cases = ["raw.late.v1", "fifo.late.v1"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"raw.late.v1" = ["metrics"]
+"fifo.late.v1" = ["metrics"]

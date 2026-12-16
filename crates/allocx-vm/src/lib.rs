@@ -102,7 +102,17 @@ pub use crate::{pages::PageIndexStats, protocol::VmActivity};
 /// predict commit success. Activity counts backend batches, not lease
 /// releases; batch-size bins are 1, 2–16, 17–256 and 257+ pages.
 pub mod diag {
-    allocx_core::diagnostic_metrics! {"allocx-vm";
+    pub use crate::metric_defs::{
+        BOUNDS, COMMITS, DECOMMITS, FAILURES, ISOLATED, LONGEST, PEAK_FREE, PEAK_Q, REPAIRED,
+        REPAIRS, WIDTHS,
+    };
+}
+
+#[cfg(feature = "inspect-ext")]
+mod metric_defs {
+    use allocx_core::diagnostic_metrics;
+
+    diagnostic_metrics! {"allocx-vm";
         LONGEST:"longest_rentable_pages",Gauge,Pages,AlignmentBytes,Current;
         BOUNDS:"commit_bounds",Gauge,Bytes,Scalar,Current;
         COMMITS:"commit_calls",Counter,Calls,Scalar,SinceInit;

@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
 
 [lints]
 workspace = true
@@ -12,8 +14,69 @@ workspace = true
 allocx-core.workspace = true
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-testkit.workspace = true
 
 [features]
 default = []
 panic-api = []
+
+[[bench]]
+name = "rc_ops"
+path = "benches/rc_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "rc_ops"
+variant = "fallible"
+features = []
+forbidden_features = ["panic-api"]
+parts = ["all"]
+lanes = ["timing", "space", "failure"]
+policy = "rc-v1"
+placement = "single"
+cases = [
+    "rc.new", "rc.drop-last", "rc.clone-drop", "rc.downgrade-drop", "rc.weak-clone-drop",
+    "rc.upgrade-live", "rc.upgrade-expired", "rc.make-unique", "rc.make-shared", "rc.make-weak",
+    "rc.layout.u64", "rc.layout.aligned64", "rc.layout.zst", "rc.reject-new", "rc.reject-shared",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"rc.new" = ["timing"]
+"rc.drop-last" = ["timing"]
+"rc.clone-drop" = ["timing"]
+"rc.downgrade-drop" = ["timing"]
+"rc.weak-clone-drop" = ["timing"]
+"rc.upgrade-live" = ["timing"]
+"rc.upgrade-expired" = ["timing"]
+"rc.make-unique" = ["timing"]
+"rc.make-shared" = ["timing"]
+"rc.make-weak" = ["timing"]
+"rc.layout.u64" = ["space"]
+"rc.layout.aligned64" = ["space"]
+"rc.layout.zst" = ["space"]
+"rc.reject-new" = ["failure"]
+"rc.reject-shared" = ["failure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "rc_ops"
+variant = "panic-api"
+features = ["panic-api"]
+parts = ["all"]
+lanes = ["timing"]
+policy = "rc-v1"
+placement = "single"
+cases = [
+    "rc.clone-drop", "rc.downgrade-drop", "rc.weak-clone-drop",
+    "rc.upgrade-live", "rc.upgrade-expired",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"rc.clone-drop" = ["timing"]
+"rc.downgrade-drop" = ["timing"]
+"rc.weak-clone-drop" = ["timing"]
+"rc.upgrade-live" = ["timing"]
+"rc.upgrade-expired" = ["timing"]

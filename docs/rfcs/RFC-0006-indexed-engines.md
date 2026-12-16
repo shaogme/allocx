@@ -28,7 +28,7 @@ Arena 仍使用内联数组。BufferSource 同时只发一个租约，不能以�
 - **独立域**：`Allocated::new(n, r)` 指定显式 `R: Release`，通过 unsafe 的 `Slab::try_indexed_allocated_in` 或 `WindowSlab::try_window_allocated_in` 组合。调用方必须保证表区和完整数据租约在整个持有期不相交，所有权变动或析构不会破坏对方，元数据申请和释放不会回到当前 Slab 或同一非重入锁。两个不同类型、分配域或数值地址本身不能证明上述条件。构造时只申请一次，解绑向原端点按原指针和精确 request 释放一次；取回的令牌与新数据源组合时仍须重新证明。
 - **恢复**：失败时 `SlabInitError::stage()` 标明阶段，`budget()` 给出容量、长度或对齐差额所需的两个值，`alloc_error()` 保留后端命名空间，`into_parts()` 取回双方。构造不取数据页。trim 到零保留目录；消费式 `try_into_parts()` 返回 `CloseOutcome::Busy(engine)`（有活槽，不先 trim）、`Failed(engine, error)`（保留进度）或 `Released((upstream, policy))`，外部策略可再调用 `into_buffer()` 或 `into_allocator()`。Drop 仅返还确认空闲的页；即使仍有活页，独立表区也只解绑一次，不猜测用户 payload。
 
-设 W = usize::BITS，槽数 S。页内依次为一个 live 字、占用位图、零或多层可用摘要、对齐填充和槽。取满足「前缀对齐后偏移 + S×步长 ≤ P」的最大 S，按单调容量二分。底层 q₀ = ceil(S/W)；q₀ ≤ 2 时直接比较一到两个字，不加摘要，以免容量下降却不能减少最坏读取。否则 qᵢ₊₁ = ceil(qᵢ/W) 直到 qₕ = 1。底层 1 表示占用，末字无效位置 1；父位为 1 当且仅当对应子字还有可用槽，所有无效父位置 0。自根每次选最低可用位，最坏读 h+1 个字；更新仅在子字从满到可用或反向变化时传播，至多额外重读、回写 h 个摘要字。新页直接占用首槽，初始化成本另算。释放成本为目录定位加 O(1+h)，不是无条件单次写位。诊断中 `work()` 依次为释放定位探测、选槽读取，`diagnostics()` 另列传播、初始化和上下游计数。详见[容量、工作量与实测边界](../benchmarks/slab-summary.md)。
+设 W = usize::BITS，槽数 S。页内依次为一个 live 字、占用位图、零或多层可用摘要、对齐填充和槽。取满足「前缀对齐后偏移 + S×步长 ≤ P」的最大 S，按单调容量二分。底层 q₀ = ceil(S/W)；q₀ ≤ 2 时直接比较一到两个字，不加摘要，以免容量下降却不能减少最坏读取。否则 qᵢ₊₁ = ceil(qᵢ/W) 直到 qₕ = 1。底层 1 表示占用，末字无效位置 1；父位为 1 当且仅当对应子字还有可用槽，所有无效父位置 0。自根每次选最低可用位，最坏读 h+1 个字；更新仅在子字从满到可用或反向变化时传播，至多额外重读、回写 h 个摘要字。新页直接占用首槽，初始化成本另算。释放成本为目录定位加 O(1+h)，不是无条件单次写位。诊断中 `work()` 依次为释放定位探测、选槽读取，`diagnostics()` 另列传播、初始化和上下游计数。详见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 ## Buddy：迁移与预算
 
@@ -51,7 +51,7 @@ assert_eq!(a.metadata_usage().reserved_bytes, plan.layout.size());
 - **外部存储。** `plan.layout` 是要求的最小表区，`plan.offsets` 为相对偏移。Borrowed 的首地址必须直接对齐；若调用方需要裁切，应额外预留最多 align−1 B，自行用 `align_offset` 取对齐子切片。过短报 MetadataExhausted，错位报 UnsupportedLayout。Allocated 保留原分配器、返回指针和精确请求，即使首根失败也只归还一次；释放不使用上游的取整尺寸。上游须维持独占活区，配置者须保证元数据路由不回到正在构造的域或同一非重入锁。类型差异和地址比较都不证明独立。
 - **链接。** 三种策略最后一个类型参数缺省为 Native（两个指针）。实验选项 Index16、Index32 同时改变头及节点链接。对槽 i、偏移 o，编号为 `(i << (H-m)) | (o >> m)`，全 1 留空。总叶位必须满足 N×L ≤ 2^q−1，且最小块要满足两个实际链接的尺寸、对齐。即使首根能放下，整个预算不能编码也报 UnsupportedLayout，不自动升级。解码核对活动租约、阶对齐与成员位；从对应基址派生指针，不用整数伪造 provenance。不会为邻接节点重复查索引。
 - **错误与归还。** `BuddyInitError<S, M>` 的 `stage()` 区分元数据申请和数据租约失败，`alloc_error()` 保留后端命名空间；`budget()` 给出不匹配的数量、长度或对齐。`into_parts()` 取回两份输入。合法根数用尽且无适合的块才报 Exhausted。根发布失败先返还原租约，表区跟随其独立 owner 清理。Trim 到零保留表区。关闭用 `try_into_parts()`，成功得到 `SourceOutcome::Released((source, policy))`，再由 `into_buffer()` 或 `into_allocator()` 取回原物；有活块返回 `Busy(engine)`。Drop 只归还空根，不猜测 payload，也不因有活块漏还独立表区。改变根数、几何或编码需在无活块时关闭再重建。
-- **计量。** `metadata_usage()` 分列策略、最小计划、实际预留、控制区、完整 handle、外部表字节、当前根数与数据租约字节。总逻辑占用为 handle + external + retained，控制区与内联表不重复累加。不把上游取整、物理提交或 RSS 当作已知。`diagnostics` 另有合并成员测试与显式查找分支计数。实测见[布局、栈与延迟](../benchmarks/buddy-metadata.md)。
+- **计量。** `metadata_usage()` 分列策略、最小计划、实际预留、控制区、完整 handle、外部表字节、当前根数与数据租约字节。总逻辑占用为 handle + external + retained，控制区与内联表不重复累加。不把上游取整、物理提交或 RSS 当作已知。`diagnostics` 另有合并成员测试与显式查找分支计数。实测见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 ## 引擎的保留量 R 和元数据 M
 
@@ -148,7 +148,7 @@ let outcome = allocx::scratch::try_with_vec(&mut scratch, |v| {
 
 局部 owner 在库内，回调只能短借用带不变帧品牌的 `ScratchVec` 来预留、增删、清空或借用切片。没有 allocator、真实 Vec、裸块转交或提取迭代器。正常返回、业务错误与 unwind 都先销毁 owner，再由普通 guard 检查是否能回退。忘记操作视图只会忘掉借用；可带出 `pop` 得到的独立值，不能带出内部借用。不能承诺用户不会忘掉元素或析构必然全部完成。单次析构 panic 时 Vec 已先减长度，RawBuffer 仍释放 backing，不重试析构；双重 panic 和 abort 不保证继续清理。
 
-实测成本与复现命令见 [Arena 尾策略](../benchmarks/arena-tail.md)。
+实测成本与复现命令见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 ### Arena 回退与保留量
 
@@ -161,9 +161,9 @@ let outcome = allocx::scratch::try_with_vec(&mut scratch, |v| {
 3. Buddy 按上节用 `try_into_parts`。Arena 的 `try_into_source` 消费引擎；`SourceOutcome::Busy(engine)` 保留仍有活块的域，`Released(source)` 返回已归还所有租约的来源。VM 调用者随后可原地 try_close；仅确认仍持有时可重试，所有权未知时来源封锁。ExtentSource 的 release_extent 仍须无分配、不失败、不 unwind。
 
 4. 对 `S: PurgeStep`，Buddy/Arena 只在独占访问中转发 `try_purge_step`，不暴露任意可变的来源。NUMA 同样转发。引擎不自行提交、修复或触碰来源的隔离页。
-5. 分根按 `metadata_plan` 预留全部目录、位图及索引，VM 另计最多根长减一页的对齐余量。16 MiB 总容量、16 B 最小块，单根/16×1 MiB/256×64 KiB 在仅一根存活时分别可交还 0/15/15.9375 MiB；每根都被钉住时均为 0。大于根的对象独立取得完整租约，绝不拼接。三种链接编码的空闲节点都可能驻留在租约内，单靠空闲位图不能证明可打洞。见 [VM 复核](../benchmarks/vm-range.md)。
+5. 分根按 `metadata_plan` 预留全部目录、位图及索引，VM 另计最多根长减一页的对齐余量。16 MiB 总容量、16 B 最小块，单根/16×1 MiB/256×64 KiB 在仅一根存活时分别可交还 0/15/15.9375 MiB；每根都被钉住时均为 0。大于根的对象独立取得完整租约，绝不拼接。三种链接编码的空闲节点都可能驻留在租约内，单靠空闲位图不能证明可打洞。见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
-测试入口见 `crates/allocx/tests/vm_retention.rs`、`crates/allocx/tests/engines.rs`、三引擎和索引 crate 测试、`tests/compile-fail/arena-reset`。性能和验收数据见[基准记录](../benchmarks/indexed-engines.md)。
+测试入口见 `crates/allocx/tests/vm_retention.rs`、`crates/allocx/tests/engines.rs`、三引擎和索引 crate 测试、`tests/compile-fail/arena-reset`。性能和验收数据见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 ## 附录：有界引擎观察（`inspect-ext`）
 

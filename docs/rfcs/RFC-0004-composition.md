@@ -607,7 +607,7 @@ peak_held <= peak_charged <= limit
 `ShardedQuota` 的片内信用各自守恒。`Route` 或备用端点需要同一受控切面覆盖
 所有分支；不得把 QuotaExceeded、MetadataExhausted 或 CorruptState 当作
 Exhausted 绕过。`Overlap` 和共享账本是显式、实验性的严格限额路径，不作为
-默认分配快路径；见[分层预算实测与适用范围](../benchmarks/layered-budgets.md)。
+默认分配快路径；见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 ## 11. Sync
 
@@ -806,7 +806,7 @@ composition = ["buddy", "slab", "classes", "quota", "route"]
 - [x] 性能基线披露吞吐、p50/p99 latency、锁竞争调用延迟、最大 free-list/page 扫描长度、内部碎片、page retention、requested live bytes 和 backend reserved bytes。
 - [x] 独立 unsafe review 覆盖 header provenance、page intrusive metadata、free-list 与 Send/Sync impl。
 
-2026-12-02 验收记录：Rust 1.100.1 下 `cargo cop --all-targets --all-features --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、默认及 all-features workspace tests、no-default-features workspace check、`RUSTDOCFLAGS='-D missing_docs' cargo doc --workspace --no-deps`、`tests/no-alloc-link`、生产依赖检查、compile-fail 检查，以及无 8-bit atomics 的 `thumbv6m-none-eabi` 编译通过。Buddy、Slab、SizeClasses、Quota、Route 和 Sync 的 Miri tests 全部通过。组合测试覆盖经 Buddy → Slab/SizeClasses → Quota 的 Vec、B-tree 和 Box，并确认 over-aligned 与 ZST 路径的 live accounting 回到零。独立 unsafe review 检查了 fallback header 的 allocation provenance、边界和 owner reconstruction；slab page header/bitmap 与 payload 的区间隔离、page-list 指针来源及 unlink/trim/drop；buddy free-list node 的写入范围、order/alignment、XOR offset 到 root-derived pointer 的转换；以及 Buddy/Slab 的 `Send`、SpinLock 的 `Send`/`Sync` 与 acquire/release 互斥边界。未发现遗留 unsafe 缺陷。review 发现 `Quota::inner()` 会暴露绕过 quota 记账的分配入口，已移除。性能基线及可复现 harness 见 [composition benchmark baseline](../benchmarks/composition-baseline.md)。M4 平台阻塞 Mutex 的状态机和 target-specific 后端属于后续独立评审。
+2026-12-02 验收记录：Rust 1.100.1 下 `cargo cop --all-targets --all-features --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、默认及 all-features workspace tests、no-default-features workspace check、`RUSTDOCFLAGS='-D missing_docs' cargo doc --workspace --no-deps`、`tests/no-alloc-link`、生产依赖检查、compile-fail 检查，以及无 8-bit atomics 的 `thumbv6m-none-eabi` 编译通过。Buddy、Slab、SizeClasses、Quota、Route 和 Sync 的 Miri tests 全部通过。组合测试覆盖经 Buddy → Slab/SizeClasses → Quota 的 Vec、B-tree 和 Box，并确认 over-aligned 与 ZST 路径的 live accounting 回到零。独立 unsafe review 检查了 fallback header 的 allocation provenance、边界和 owner reconstruction；slab page header/bitmap 与 payload 的区间隔离、page-list 指针来源及 unlink/trim/drop；buddy free-list node 的写入范围、order/alignment、XOR offset 到 root-derived pointer 的转换；以及 Buddy/Slab 的 `Send`、SpinLock 的 `Send`/`Sync` 与 acquire/release 互斥边界。未发现遗留 unsafe 缺陷。review 发现 `Quota::inner()` 会暴露绕过 quota 记账的分配入口，已移除。性能基线及可复现 harness 见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。M4 平台阻塞 Mutex 的状态机和 target-specific 后端属于后续独立评审。
 
 ### 16.3 分片扩展的独立验收
 
@@ -814,7 +814,7 @@ composition = ["buddy", "slab", "classes", "quota", "route"]
 
 - 检查固定窗口首尾、空洞、交叠与溢出；在每个引擎构造位置注入失败，逆序销毁已建前缀。独立端点核对原片、请求、探测顺序和回滚；覆盖跨片 resize、零化、动态提示变化、panic、跨线程归还和立即重用。
 - 对单桶固定容量模型穷举短历史，验证取错请求、重复活地址、满桶、释放后重新登记；用受控交错单独检验旧释放尚未返回即在另一片复用。锁的系统级等待另作原生测试。
-- 独立测量整池一把锁、同样切分但外层一把锁、逐片锁和旁表的时间、容量与回收。不能用放宽总预算或更多失败换取吞吐；不默认开启分片，不以并发收益推定单线程也受益。见[实验说明](../benchmarks/sharded-allocator.md)。
+- 独立测量整池一把锁、同样切分但外层一把锁、逐片锁和旁表的时间、容量与回收。不能用放宽总预算或更多失败换取吞吐；不默认开启分片，不以并发收益推定单线程也受益。见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 ## 17. 取舍与延期
 

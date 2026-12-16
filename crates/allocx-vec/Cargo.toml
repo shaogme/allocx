@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
 
 [lints]
 workspace = true
@@ -13,6 +15,7 @@ allocx-core.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-arena.workspace = true
 allocx-buffer.workspace = true
 allocx-testkit.workspace = true
@@ -22,3 +25,100 @@ serde_test.workspace = true
 default = []
 panic-api = []
 serde = ["dep:serde"]
+
+[[bench]]
+name = "vec_ops"
+path = "benches/vec_ops.rs"
+harness = false
+
+[[bench]]
+name = "vec_native"
+path = "benches/vec_native.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "vec_ops"
+variant = "copy"
+features = []
+parts = ["all"]
+lanes = ["timing", "space", "failure"]
+placement = "single"
+policy = "vec-v1"
+cases = [
+    "vec.push.v1",
+    "vec.reserved.v1",
+    "vec.append.v1",
+    "vec.exact.v1",
+    "vec.three-halves.v1",
+    "vec.insert.head.4.v1",
+    "vec.insert.middle.4.v1",
+    "vec.insert.tail.4.v1",
+    "vec.insert.head.32.v1",
+    "vec.insert.middle.32.v1",
+    "vec.insert.tail.32.v1",
+    "vec.remove.head.4.v1",
+    "vec.remove.middle.4.v1",
+    "vec.remove.tail.4.v1",
+    "vec.remove.head.32.v1",
+    "vec.remove.middle.32.v1",
+    "vec.remove.tail.32.v1",
+    "vec.clone.v1",
+    "vec.drain.v1",
+    "vec.splice-grow.v1",
+    "vec.splice-shrink.v1",
+    "vec.reject-push.v1",
+    "vec.reject-splice.v1",
+    "vec.reject-exchange.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"vec.push.v1" = ["timing", "space"]
+"vec.reserved.v1" = ["timing", "space"]
+"vec.append.v1" = ["timing", "space"]
+"vec.exact.v1" = ["timing", "space"]
+"vec.three-halves.v1" = ["timing", "space"]
+"vec.insert.head.4.v1" = ["timing"]
+"vec.insert.middle.4.v1" = ["timing"]
+"vec.insert.tail.4.v1" = ["timing"]
+"vec.insert.head.32.v1" = ["timing"]
+"vec.insert.middle.32.v1" = ["timing"]
+"vec.insert.tail.32.v1" = ["timing"]
+"vec.remove.head.4.v1" = ["timing"]
+"vec.remove.middle.4.v1" = ["timing"]
+"vec.remove.tail.4.v1" = ["timing"]
+"vec.remove.head.32.v1" = ["timing"]
+"vec.remove.middle.32.v1" = ["timing"]
+"vec.remove.tail.32.v1" = ["timing"]
+"vec.clone.v1" = ["timing"]
+"vec.drain.v1" = ["timing"]
+"vec.splice-grow.v1" = ["timing"]
+"vec.splice-shrink.v1" = ["timing"]
+"vec.reject-push.v1" = ["failure"]
+"vec.reject-splice.v1" = ["failure"]
+"vec.reject-exchange.v1" = ["failure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "vec_native"
+variant = "realloc"
+features = []
+parts = ["all"]
+lanes = ["timing", "space"]
+placement = "single"
+policy = "vec-v1"
+cases = [
+    "vec.push.v1",
+    "vec.reserved.v1",
+    "vec.append.v1",
+    "vec.exact.v1",
+    "vec.three-halves.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"vec.push.v1" = ["timing", "space"]
+"vec.reserved.v1" = ["timing", "space"]
+"vec.append.v1" = ["timing", "space"]
+"vec.exact.v1" = ["timing", "space"]
+"vec.three-halves.v1" = ["timing", "space"]

@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
 
 [lints]
 workspace = true
@@ -14,7 +16,51 @@ allocx-string.workspace = true
 allocx-vec.workspace = true
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-testkit.workspace = true
 
 [features]
 default = []
+
+[[bench]]
+name = "cow_ops"
+path = "benches/cow_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "cow_ops"
+variant = "fallible"
+features = []
+parts = ["all"]
+lanes = ["timing", "space", "failure"]
+placement = "single"
+policy = "cow-v1"
+cases = [
+    "cow.str.read-borrowed", "cow.str.read-owned", "cow.str.promote",
+    "cow.str.write-first", "cow.str.write-owned", "cow.str.clone-owner",
+    "cow.str.reject-promote", "cow.str.reject-clone",
+    "cow.bytes.read-borrowed", "cow.bytes.read-owned", "cow.bytes.promote",
+    "cow.bytes.write-first", "cow.bytes.write-owned", "cow.bytes.clone-owner",
+    "cow.bytes.reject-promote", "cow.bytes.reject-clone",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"cow.str.read-borrowed" = ["timing", "space"]
+"cow.str.read-owned" = ["timing", "space"]
+"cow.str.promote" = ["timing", "space"]
+"cow.str.write-first" = ["timing", "space"]
+"cow.str.write-owned" = ["timing", "space"]
+"cow.str.clone-owner" = ["timing", "space"]
+"cow.str.reject-promote" = ["failure"]
+"cow.str.reject-clone" = ["failure"]
+"cow.bytes.read-borrowed" = ["timing", "space"]
+"cow.bytes.read-owned" = ["timing", "space"]
+"cow.bytes.promote" = ["timing", "space"]
+"cow.bytes.write-first" = ["timing", "space"]
+"cow.bytes.write-owned" = ["timing", "space"]
+"cow.bytes.clone-owner" = ["timing", "space"]
+"cow.bytes.reject-promote" = ["failure"]
+"cow.bytes.reject-clone" = ["failure"]
