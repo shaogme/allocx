@@ -171,6 +171,22 @@ impl PageLayout {
         (slot < self.slots && relative.is_multiple_of(self.stride)).then_some(slot)
     }
 
+    /// # Safety
+    /// The original, published page has this layout and its initialized
+    /// metadata cannot be mutated during these reads.
+    pub(crate) unsafe fn occupied(&self, base: NonNull<u8>, slot: usize) -> bool {
+        if slot >= self.slots {
+            return false;
+        }
+        let header = base.cast::<usize>();
+        // SAFETY: Slot bounds select one initialized leaf word following
+        // the page count. Neither access borrows a client's payload (C7).
+        unsafe {
+            (1..=self.slots).contains(&header.read())
+                && header.add(1 + slot / W).read() & (1 << (slot % W)) != 0
+        }
+    }
+
     // Initialize before publication; encode unavailable tail bits oppositely
     // in the two kinds of words so no valid path can end in a padding bit.
     fn initialize_zeroed(&self, map: &mut [usize]) {

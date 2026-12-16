@@ -557,12 +557,20 @@ fn recheck_lowest_hole_after_both_acquire_and_spare_return_callbacks() {
         .collect::<Vec<_>>();
     let last = live.pop().expect("last");
     let first = live.remove(0);
+    let pending = live[0];
     let weak = Rc::downgrade(&slab);
     on_return = move || {
         let slab = weak.upgrade().expect("live domain");
         assert_eq!(slab.try_allocate(r), Err(AllocError::would_block()));
-        // SAFETY: The spare page return consumes this one-shot first-slot owner.
-        unsafe { slab.release(first, r) };
+        // SAFETY: The middle slot is untouched and no values are live in it.
+        // Only this callback consumes the one-shot first-slot owner.
+        unsafe {
+            assert_eq!(
+                slab.try_resize(pending, r, r, &[]),
+                Err(AllocError::would_block())
+            );
+            slab.release(first, r);
+        }
     };
     let weak = Rc::downgrade(&slab);
     let next = &callback;
@@ -570,8 +578,15 @@ fn recheck_lowest_hole_after_both_acquire_and_spare_return_callbacks() {
     on_acquire = move || {
         let slab = weak.upgrade().expect("live domain");
         assert_eq!(slab.try_allocate(r), Err(AllocError::would_block()));
-        // SAFETY: Only this callback releases the last slot.
-        unsafe { slab.release(last, r) };
+        // SAFETY: The distinct pending owner remains live across both callbacks;
+        // only this callback releases the last slot.
+        unsafe {
+            assert_eq!(
+                slab.try_resize(pending, r, r, &[]),
+                Err(AllocError::would_block())
+            );
+            slab.release(last, r);
+        }
         next.set(Some(hook));
     };
     callback.set(Some(&on_acquire));

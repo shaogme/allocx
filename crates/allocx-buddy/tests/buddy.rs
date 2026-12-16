@@ -408,12 +408,17 @@ fn detail_scans_maps_once_and_accounts_levels() {
         Inline4K::new(),
     )
     .expect("buddy");
+    let small = request(9, 1);
+    let p = buddy.try_allocate(small).expect("leaf");
     let req = request(16, 16);
-    let p = buddy.try_allocate(req).expect("leaf");
+    // SAFETY: No live payload. Growing this leaf must not affect split,
+    // merge or free-list metrics.
+    let grown = unsafe { buddy.try_resize(p, small, req, &[]) }.expect("same order");
+    assert_eq!(grown, p);
     for released in [false, true] {
         if released {
-            // SAFETY: Single live block, original owner and request.
-            unsafe { buddy.release(p, req) }
+            // SAFETY: Single live block and its latest request.
+            unsafe { buddy.release(grown, req) }
         }
         let defs = [LARGEST_BLOCK, FREE_BLOCKS, FREE_BYTES, SPLITS, MERGES];
         let mut nodes = [None];

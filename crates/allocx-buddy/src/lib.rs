@@ -48,7 +48,7 @@ use core::{
 
 use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    MemoryStatsParts, Release, Trim, TrimError, TrimReport,
+    MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport, validate_resize_ranges,
 };
 use allocx_source::{ExtentSource, PurgeStep, ReclaimFree, SourceError, SourceOutcome};
 use engine::State;
@@ -249,6 +249,26 @@ impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
         Ok((usize::BITS - (size - 1).leading_zeros()).max(self.geometry.options().min_order))
     }
 
+    fn same_order(
+        &self,
+        address: usize,
+        old: AllocRequest,
+        new: AllocRequest,
+        ranges: &[ResizeRange],
+    ) -> Result<Option<u32>, AllocError> {
+        let order = self.order(old).map_err(|_| AllocError::corrupt_state())?;
+        if self.order(new) != Ok(order)
+            || !address.is_multiple_of(new.layout().align())
+            || ranges
+                .iter()
+                .any(|r| r.len != 0 && r.source_offset != r.destination_offset)
+        {
+            return Ok(None);
+        }
+        validate_resize_ranges(old, new, ranges)?;
+        Ok(Some(order))
+    }
+
     /// Actual reservation and minimum plan, without an upstream allocation.
     pub fn metadata_usage(&self) -> MetadataUsage {
         let state = self.state.borrow();
@@ -414,6 +434,36 @@ unsafe impl<S: ExtentSource, M: Metadata> Release for Buddy<S, M> {
                 .release(pointer.addr().get(), order);
         }
     }
+
+    unsafe fn try_resize(
+        &self,
+        pointer: NonNull<u8>,
+        old: AllocRequest,
+        new: AllocRequest,
+        ranges: &[ResizeRange],
+    ) -> Result<NonNull<u8>, AllocError> {
+        let address = pointer.addr().get();
+        let Some(order) = self.same_order(address, old, new, ranges)? else {
+            // SAFETY: No borrow or mutation yet. The helper validates the full
+            // mapping once and moves the exact owner, including on shrink.
+            return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
+        };
+        // Reject acquisition/return reentry just like allocation. No source
+        // callback is needed and all surviving bytes stay in place (C8).
+        let source = self
+            .source
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        if source.is_none() {
+            return Err(AllocError::corrupt_state());
+        }
+        self.state
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?
+            .view(self.geometry.options())
+            .live_block(address, order)
+            .ok_or(AllocError::corrupt_state())
+    }
 }
 
 // SAFETY: Only fully detached, empty roots are returned (C9).
@@ -491,7 +541,9 @@ mod tests {
     use core::{alloc::Layout, mem::MaybeUninit, ptr::NonNull};
 
     use allocx_buffer::BufferSource;
-    use allocx_core::{AllocError, AllocRequest, Allocate, Lease, Release, Trim, TrimReport};
+    use allocx_core::{
+        AllocError, AllocRequest, Allocate, Lease, Release, ResizeRange, Trim, TrimReport,
+    };
     use allocx_quota::{Book, BudgetLimits};
     use allocx_source::{BoundedExtentSource, BudgetedExtents, Extent, ExtentSource, SourceError};
 
@@ -637,6 +689,103 @@ mod tests {
         .expect("upstream");
         assert_eq!(model(Allocated::<_, Native>::new(&upstream)), reference);
         assert_eq!(upstream.live_blocks(), 0);
+    }
+
+    fn resize_model<M: Metadata>(input: M) {
+        let mut memory = Memory([MaybeUninit::uninit(); 768]);
+        let geometry = geometry(8, 3);
+        let mut buddy =
+            Buddy::try_new_in(Pool::new(&mut memory), geometry, input).expect("multi-root model");
+        let full = request(256);
+        let first = buddy.try_allocate(full).expect("first root");
+        let old = request(17);
+        let new = request(32);
+        let left = buddy.try_allocate(new).expect("left sibling");
+        let right = buddy.try_allocate(old).expect("right sibling");
+        assert_eq!(buddy.root_count(), 2);
+        assert_eq!(right.addr().get(), left.addr().get() + 32);
+        let range = ResizeRange {
+            source_offset: 0,
+            destination_offset: 0,
+            len: 17,
+        };
+        // SAFETY: Each pointer owns a distinct block. The reborrow is over
+        // exactly the original initialized bytes, ending before resize. Only
+        // the returned owner accesses the tail, and the left borrow remains live.
+        unsafe {
+            left.write(73);
+            let neighbor = left.as_ref();
+            right.write_bytes(89, 17);
+            let narrow = NonNull::from(&mut *right.cast::<[u8; 17]>().as_ptr()).cast();
+            let grown = buddy
+                .try_resize(narrow, old, new, &[range])
+                .expect("same order");
+            assert_eq!(grown, right);
+            grown.add(17).write_bytes(9, 15);
+            assert_eq!(grown.add(16).read(), 89);
+            assert_eq!(grown.add(31).read(), 9);
+            assert_eq!(*neighbor, 73);
+            buddy.state.get_mut().view(geometry.options()).audit(&[
+                (first, 256),
+                (left, 32),
+                (grown, 32),
+            ]);
+            buddy.release(grown, new);
+            buddy.release(left, new);
+            buddy.release(first, full);
+        }
+        assert_eq!(buddy.try_trim(usize::MAX), Ok(TrimReport::new(512, 2)));
+    }
+
+    #[test]
+    fn resize_in_second_root_uses_its_lease_under_every_policy() {
+        resize_model(Inline::<3, 4, 5>::new());
+        let mut mem = Memory([MaybeUninit::uninit(); 768]);
+        resize_model(Borrowed::<Index16>::new(&mut mem.0));
+        let upstream = Buddy::try_new_in(
+            BufferSource::new(&mut mem.0),
+            geometry(8, 1),
+            Inline::<1, 4, 5>::new(),
+        )
+        .expect("separate metadata domain");
+        resize_model(Allocated::<_, Index32>::new(&upstream));
+        assert_eq!(upstream.live_blocks(), 0);
+    }
+
+    #[test]
+    fn resize_filters_contradictory_metadata_and_bad_ranges_without_forging_owners() {
+        let mut memory = Memory([MaybeUninit::uninit(); 768]);
+        let g = geometry(8, 3);
+        let mut buddy = Buddy::try_new_in(Pool::new(&mut memory), g, Inline::<3, 4, 5>::new())
+            .expect("checked geometry");
+        let old = request(17);
+        let new = request(32);
+        let ptr = buddy.try_allocate(old).expect("first block");
+        let addr = ptr.addr().get();
+        let same = |offset, len| ResizeRange {
+            source_offset: offset,
+            destination_offset: offset,
+            len,
+        };
+        for ranges in [
+            &[same(18, 0)][..],
+            &[same(16, 2)],
+            &[same(usize::MAX, 1)],
+            &[same(1, 3), same(3, 2)],
+        ] {
+            assert_eq!(
+                buddy.same_order(addr, old, new, ranges),
+                Err(AllocError::corrupt_state())
+            );
+        }
+        assert_eq!(buddy.same_order(addr + 1, old, new, &[]), Ok(None));
+        let mut view = buddy.state.get_mut().view(g.options());
+        assert_eq!(view.live_block(addr, 5), Some(ptr));
+        assert_eq!(view.live_block(addr + 1, 5), None);
+        assert_eq!(view.live_block(addr + 32, 5), None);
+        assert_eq!(view.live_block(addr + 256, 5), None);
+        // SAFETY: Only numeric candidate checks have run; the original is still live.
+        unsafe { buddy.release(ptr, old) };
     }
 
     #[test]
