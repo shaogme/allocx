@@ -252,7 +252,7 @@ fn exercise(kind: &str, label: &'static str, limit: Limit, seed: u64) -> Trial {
         )
     };
     let snapshot = book.snapshot();
-    assert!(!snapshot.corrupt);
+    assert!(!snapshot.corrupt());
     assert_eq!(snapshot.transient().charged, 0);
     assert_eq!(snapshot.overlap().charged, 0);
     assert_eq!(snapshot.metadata().charged, 0);
