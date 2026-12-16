@@ -30,7 +30,8 @@ impl Masks {
             not(miri)
         ))
     ))]
-    fn scalar(bytes: &[u8], tag: u8) -> Self {
+    #[inline]
+    fn scalar(bytes: &[u8; WIDTH], tag: u8) -> Self {
         let mut matches = 0;
         let mut empty = 0;
         let mut deleted = 0;
@@ -52,8 +53,8 @@ impl Masks {
         target_feature = "sse2",
         not(miri)
     ))]
-    fn read(bytes: &[u8], tag: u8) -> Self {
-        assert_eq!(bytes.len(), WIDTH);
+    #[inline]
+    fn read(bytes: &[u8; WIDTH], tag: u8) -> Self {
         // SAFETY: Fixed, complete unaligned group, with SSE2 enabled for this target.
         unsafe {
             let data = _mm_loadu_si128(bytes.as_ptr().cast());
@@ -74,7 +75,8 @@ impl Masks {
         target_feature = "sse2",
         not(miri)
     )))]
-    fn read(bytes: &[u8], tag: u8) -> Self {
+    #[inline]
+    fn read(bytes: &[u8; WIDTH], tag: u8) -> Self {
         Self::scalar(bytes, tag)
     }
 }
@@ -100,24 +102,38 @@ impl Groups {
         (hash >> 57) as u8
     }
 
-    pub(crate) fn find(
+    // One bounded triangular walk for all three intents. The table geometry
+    // has a nonzero power-of-two number of complete groups.
+    #[inline]
+    fn walk(ctrl: &[u8], hash: u64) -> impl Iterator<Item = (usize, &[u8; WIDTH])> {
+        let (groups, rest) = ctrl.as_chunks::<WIDTH>();
+        assert!(rest.is_empty());
+        let count = groups.len();
+        let mask = count - 1;
+        let mut group = hash as usize & mask;
+        (0..count).map(move |step| {
+            let current = group;
+            group = (group + step + 1) & mask;
+            (current * WIDTH, &groups[current])
+        })
+    }
+
+    #[inline]
+    fn search(
         ctrl: &[u8],
         hash: u64,
         mut query: Query<'_, impl FnMut(usize) -> bool>,
-    ) -> Search {
-        let count = ctrl.len() / WIDTH;
-        let mask = count - 1;
-        let mut group = hash as usize & mask;
+        vacant: Option<&mut usize>,
+    ) -> Option<Hit> {
         let mut free = None;
-        for step in 1..=count {
+        for (start, bytes) in Self::walk(ctrl, hash) {
             query.group();
-            let start = group * WIDTH;
-            let bits = Masks::read(&ctrl[start..start + WIDTH], Self::tag(hash));
+            let bits = Masks::read(bytes, Self::tag(hash));
             let mut matches = bits.matches;
             while matches != 0 {
                 let slot = start + matches.trailing_zeros() as usize;
                 if query.eq(slot) {
-                    return Search::Occupied(Hit {
+                    return Some(Hit {
                         slot,
                         #[cfg(feature = "tpht-chained")]
                         edge: 0,
@@ -125,18 +141,52 @@ impl Groups {
                 }
                 matches &= matches - 1;
             }
-            if free.is_none() && bits.deleted != 0 {
+            if vacant.is_some() && free.is_none() && bits.deleted != 0 {
                 free = Some(start + bits.deleted.trailing_zeros() as usize);
             }
-            // An empty *group* ends the search only after all tag matches were checked.
+            // EMPTY terminates only after *all* matches in this group.
             if bits.empty != 0 {
-                return Search::Vacant(
-                    free.unwrap_or(start + bits.empty.trailing_zeros() as usize),
-                );
+                if let Some(out) = vacant {
+                    *out = free.unwrap_or(start + bits.empty.trailing_zeros() as usize);
+                }
+                return None;
             }
-            group = (group + step) & mask;
         }
-        // A corrupt table must not cause an unbounded probe or a write over live data.
+        panic!("Swiss occupancy invariant violated")
+    }
+
+    #[inline]
+    pub(crate) fn lookup(
+        ctrl: &[u8],
+        hash: u64,
+        query: Query<'_, impl FnMut(usize) -> bool>,
+    ) -> Option<Hit> {
+        Self::search(ctrl, hash, query, None)
+    }
+
+    #[inline]
+    pub(crate) fn find(
+        ctrl: &[u8],
+        hash: u64,
+        query: Query<'_, impl FnMut(usize) -> bool>,
+    ) -> Search {
+        let mut slot = 0;
+        match Self::search(ctrl, hash, query, Some(&mut slot)) {
+            Some(hit) => Search::Occupied(hit),
+            None => Search::Vacant(slot),
+        }
+    }
+
+    // Fresh, tombstone-free destination. No key comparisons or payload
+    // reads: during migration the marked slots are not yet initialized.
+    #[inline]
+    pub(crate) fn fresh_vacancy(ctrl: &[u8], hash: u64) -> usize {
+        for (start, bytes) in Self::walk(ctrl, hash) {
+            let empty = Masks::read(bytes, 0).empty;
+            if empty != 0 {
+                return start + empty.trailing_zeros() as usize;
+            }
+        }
         panic!("Swiss occupancy invariant violated")
     }
 

@@ -11,10 +11,9 @@ use allocx_core::{
 };
 
 use crate::{
-    backend::{Backend, Cursor, Swiss},
+    backend::{Backend, Cursor, RebuildError, Swiss},
     iter::{IntoIter, Keys},
     map::{HashMap, InsertOutcome},
-    storage::RebuildError,
 };
 
 #[cfg(feature = "inspect-ext")]

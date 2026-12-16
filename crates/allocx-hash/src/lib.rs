@@ -118,7 +118,7 @@ mod swiss;
 mod tpht;
 
 pub use self::{
-    backend::{Backend, Swiss},
+    backend::{Backend, DuplicateHit, RebuildError, Swiss},
     entry::{Entry, OccupiedEntry, TryEntryError, VacantEntry},
     iter::{IntoIter, Iter, IterMut, Keys, Values, ValuesMut},
     map::{ExtractIf, HashMap, InsertOutcome, MapInsertError, MapTryFromIterError},
@@ -126,7 +126,6 @@ pub use self::{
         HashSet, SetExtractIf, SetInsertError, SetInsertOutcome, SetIntoIter, SetIter,
         SetTryFromIterError,
     },
-    storage::{DuplicateHit, RebuildError},
 };
 
 #[cfg(feature = "diagnostics")]

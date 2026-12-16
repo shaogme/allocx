@@ -12,7 +12,7 @@ use allocx_core::{
 };
 
 use crate::{
-    backend::{Backend, Cursor, Geometry, Hit, Query, Search},
+    backend::{Backend, Cursor, DuplicateHit, Geometry, Hit, Query, Search},
     plan::{IndexPlan, Plan, Slot},
     swiss::Groups,
 };
@@ -33,27 +33,6 @@ use allocx_core::{InspectNodeIndex, InspectOutput};
 
 #[cfg(feature = "tpht-chained")]
 use crate::tpht::Chains;
-
-/// Two requests in a mutable batch resolved to the same live entry.
-/// Both fields are zero-based input positions, never storage indices.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DuplicateHit {
-    /// Position of the original request.
-    pub first: usize,
-    /// Earliest position repeating a hit.
-    pub second: usize,
-}
-
-/// A failed explicit capacity operation. Only the table's own rebuild
-/// admission exposes a precise budget axis; a refusal by the allocation
-/// endpoint remains an ordinary allocation error.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RebuildError {
-    /// Rebuild-port refusal before asking the allocator for any new block.
-    Budget(BudgetError),
-    /// Layout, capacity, migration or allocator error.
-    Reserve(ReserveError),
-}
 
 // All three pointers refer to disjoint regions of one exact allocation.
 // Empty tables have no block. Only the metadata is initialized wholesale.
@@ -116,22 +95,6 @@ unsafe impl<
     P: BudgetPort<Rebuild> + Sync,
 > Sync for Table<K, V, A, B, P>
 {
-}
-
-impl RebuildError {
-    /// Maps to the same error as the ordinary capacity operation.
-    pub const fn reserve_error(self) -> ReserveError {
-        match self {
-            Self::Budget(error) => ReserveError::Alloc(error.alloc_error()),
-            Self::Reserve(error) => error,
-        }
-    }
-}
-
-impl From<ReserveError> for RebuildError {
-    fn from(error: ReserveError) -> Self {
-        Self::Reserve(error)
-    }
 }
 
 impl<A: Release, P: BudgetPort<Rebuild>> Drop for ReleaseGuard<'_, A, P> {
@@ -197,10 +160,17 @@ impl<K, V> Raw<K, V> {
         raw
     }
 
+    #[inline]
     fn meta_len(&self) -> usize {
-        self.request.map_or(0, |r| {
-            r.layout().size() - (self.metadata.addr().get() - self.keys.addr().get())
-        })
+        #[cfg(feature = "tpht-chained")]
+        if self.geometry.heads() != 0 {
+            return self.request.map_or(0, |r| {
+                r.layout().size() - (self.metadata.addr().get() - self.keys.addr().get())
+            });
+        }
+        // Swiss has exactly one control byte per slot. Even when the
+        // request has alignment padding, that suffix is not searchable.
+        self.geometry.slots()
     }
 
     fn meta(&self) -> &[u8] {
@@ -252,26 +222,44 @@ impl<K, V> Raw<K, V> {
             .filter_map(|(slot, live)| live.then_some(slot))
     }
 
-    fn search(&self, hash: u64, eq: impl FnMut(usize) -> bool) -> Search {
-        self.query(hash, Query::new(eq, None))
-    }
-
-    fn query(&self, hash: u64, eq: Query<'_, impl FnMut(usize) -> bool>) -> Search {
+    #[inline]
+    fn lookup(&self, hash: u64, eq: Query<'_, impl FnMut(usize) -> bool>) -> Option<Hit> {
         if self.geometry.slots() == 0 {
-            return Search::Vacant(0);
+            return None;
         }
         #[cfg(feature = "tpht-chained")]
         if self.geometry.heads() != 0 {
-            return Chains::find(self.meta(), self.geometry, hash, self.debris != 0, eq);
+            return match Chains::find(self.meta(), self.geometry, hash, self.debris != 0, eq) {
+                Search::Occupied(hit) => Some(hit),
+                Search::Vacant(_) => None,
+            };
         }
-        Groups::find(&self.meta()[..self.geometry.slots()], hash, eq)
+        Groups::lookup(&self.meta()[..self.geometry.slots()], hash, eq)
+    }
+
+    #[inline]
+    fn search(&self, hash: u64, eq: impl FnMut(usize) -> bool) -> Search {
+        if self.geometry.slots() == 0 {
+            return Search::Vacant(0);
+        }
+        let query = Query::new(eq, None);
+        #[cfg(feature = "tpht-chained")]
+        if self.geometry.heads() != 0 {
+            return Chains::find(self.meta(), self.geometry, hash, self.debris != 0, query);
+        }
+        Groups::find(&self.meta()[..self.geometry.slots()], hash, query)
     }
 
     fn vacancy(&self, hash: u64) -> usize {
-        match self.search(hash, |_| false) {
-            Search::Vacant(token) => token,
-            Search::Occupied(_) => panic!("unconditional vacancy search matched"),
+        #[cfg(feature = "tpht-chained")]
+        if self.geometry.heads() != 0 {
+            return match self.search(hash, |_| false) {
+                Search::Vacant(token) => token,
+                Search::Occupied(_) => panic!("unconditional vacancy search matched"),
+            };
         }
+        debug_assert_eq!(self.debris, 0);
+        Groups::fresh_vacancy(&self.meta()[..self.geometry.slots()], hash)
     }
 
     fn reuses(&self, token: usize) -> bool {
@@ -519,6 +507,12 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         Ok(slots.map(|slot| slot.map(|i| unsafe { &mut *values.add(i) })))
     }
 
+    #[inline]
+    pub(crate) fn lookup(&self, hash: u64, mut eq: impl FnMut(&K) -> bool) -> Option<Hit> {
+        self.raw
+            .lookup(hash, Query::new(|slot| eq(self.raw.pair(slot).0), None))
+    }
+
     pub(crate) fn find(&self, hash: u64, mut eq: impl FnMut(&K) -> bool) -> Search {
         self.raw.search(hash, |slot| eq(self.raw.pair(slot).0))
     }
@@ -597,23 +591,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     }
 
     fn automatic(&self) -> Result<Plan, ReserveError> {
-        let need = self
-            .len()
-            .checked_add(1)
-            .ok_or(ReserveError::CapacityOverflow)?;
-        let slots = self.raw.geometry.slots();
-        let preferred = if B::SLACK != 0 {
-            self.capacity()
-                .checked_add(self.capacity().div_ceil(2))
-                .map(|v| v.max(need))
-        } else if need <= slots / 4 * 3 {
-            Some(slots / 8 * 7)
-        } else {
-            (slots / 8 * 7).checked_add(1)
-        };
-        preferred
-            .and_then(|n| Plan::new::<K, V, B>(n).ok())
-            .map_or_else(|| Plan::new::<K, V, B>(need), Ok)
+        Plan::growth::<K, V, B>(self.raw.geometry, self.len(), self.raw.debris)
     }
 
     fn fits(&self, token: usize) -> bool {
@@ -642,6 +620,14 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     {
         let slot_token = if self.fits(token) {
             token
+        } else if B::SLACK == 0 && self.raw.geometry.slots() == 0 {
+            // No old block, overlap or migration. The first Swiss request
+            // buys one empty group, so every hash starts at slot zero.
+            self.raw = match Self::allocate(1, &self.alloc, &self.budget) {
+                Ok(fresh) => fresh,
+                Err(error) => return Err((error, pair)),
+            };
+            0
         } else {
             if let Err(error) = self.automatic().and_then(|plan| {
                 self.rebuild(plan, builder, |e| ReserveError::Alloc(e.alloc_error()))
@@ -803,7 +789,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     pub(crate) fn probe(&self, hash: u64, mut eq: impl FnMut(&K) -> bool) -> Probe {
         let mut work = Probe::default();
         let query = Query::new(|i| eq(self.raw.pair(i).0), Some(&mut work));
-        self.raw.query(hash, query);
+        self.raw.lookup(hash, query);
         work
     }
 
@@ -877,10 +863,10 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             |i| eq(self.raw.pair(i).0),
             samples.due().then_some(&mut work),
         );
-        let pair = match self.raw.query(hash, query) {
-            Search::Occupied(hit) => Some(self.raw.pair(hit.slot)),
-            Search::Vacant(_) => None,
-        };
+        let pair = self
+            .raw
+            .lookup(hash, query)
+            .map(|hit| self.raw.pair(hit.slot));
         samples.finish(pair.is_some(), work, B::SLACK != 0);
         pair
     }

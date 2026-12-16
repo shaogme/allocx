@@ -175,3 +175,42 @@ fn verify_every_tiny_link_and_owner_before_and_after_repairs() {
     assert_eq!(spills, 0);
     assert!(slots.iter().all(Option::is_none));
 }
+
+#[test]
+fn swiss_probes_pass_tombstones_and_check_the_whole_final_group() {
+    let mut bytes = [0xff; 48];
+    // Exercise all alignments; probing starts at the second group, wraps
+    // past a tombstone and finds a matching tag *after* an earlier EMPTY.
+    for offset in 0..16 {
+        let ctrl = &mut bytes[offset..offset + 32];
+        Groups::reset(ctrl);
+        let mut deleted = 0;
+        for i in 16..32 {
+            Groups::place(ctrl, i, 1, &mut deleted);
+        }
+        assert_eq!(Groups::fresh_vacancy(ctrl, 1), 0);
+        Groups::place(ctrl, 15, 1, &mut deleted);
+        Groups::erase(ctrl, 22, &mut deleted);
+        let mut seen = Vec::new();
+        let hit = Groups::lookup(
+            ctrl,
+            1,
+            Query::new(
+                |slot| {
+                    seen.push(slot);
+                    slot == 15
+                },
+                None,
+            ),
+        )
+        .expect("last slot");
+        assert_eq!(hit.slot, 15);
+        assert_eq!(seen, (16..22).chain(23..32).chain([15]).collect::<Vec<_>>());
+        let absent = Groups::lookup(ctrl, 1, Query::new(|_| false, None));
+        assert!(absent.is_none());
+        assert!(matches!(
+            Groups::find(ctrl, 1, Query::new(|_| false, None)),
+            Search::Vacant(22)
+        ));
+    }
+}

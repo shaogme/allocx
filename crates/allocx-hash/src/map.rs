@@ -12,10 +12,10 @@ use allocx_core::{
 };
 
 use crate::{
-    backend::{Backend, Cursor, Hit, Search, Swiss},
+    backend::{Backend, Cursor, DuplicateHit, Hit, RebuildError, Search, Swiss},
     entry::{Entry, TryEntryError},
     iter::{IntoIter, Iter, IterMut, Keys, Values, ValuesMut},
-    storage::{DuplicateHit, RebuildError, Table},
+    storage::Table,
 };
 
 #[cfg(feature = "inspect-ext")]
@@ -310,10 +310,7 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>>
         K: Borrow<Q>,
     {
         let hash = self.builder.hash_one(key);
-        match self.table.find(hash, |k| k.borrow() == key) {
-            Search::Occupied(hit) => Some(hit),
-            Search::Vacant(_) => None,
-        }
+        self.table.lookup(hash, |k| k.borrow() == key)
     }
 
     /// Borrows the matching value by an equivalent borrowed key.
