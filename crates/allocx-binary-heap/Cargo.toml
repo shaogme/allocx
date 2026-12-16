@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
 
 [lints]
 workspace = true
@@ -13,9 +15,92 @@ allocx-core.workspace = true
 allocx-vec.workspace = true
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-arena.workspace = true
 allocx-buffer.workspace = true
 
 [features]
 default = []
 panic-api = []
+
+[[bench]]
+name = "heap_ops"
+path = "benches/heap_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "heap_ops"
+variant = "fallible"
+features = []
+forbidden_features = ["panic-api"]
+parts = ["all"]
+lanes = ["timing", "structure", "space", "failure"]
+placement = "single"
+policy = "heap-v1"
+cases = [
+    "heap.push.ascending.v1",
+    "heap.push-grow.ascending.v1",
+    "heap.floyd.ascending.v1",
+    "heap.pop.ascending.v1",
+    "heap.peek.ascending.v1",
+    "heap.batch-small.ascending.v1",
+    "heap.batch-equal.ascending.v1",
+    "heap.batch-large.ascending.v1",
+    "heap.batch-reserved.ascending.v1",
+    "heap.push.descending.v1",
+    "heap.push-grow.descending.v1",
+    "heap.floyd.descending.v1",
+    "heap.pop.descending.v1",
+    "heap.peek.descending.v1",
+    "heap.batch-small.descending.v1",
+    "heap.batch-equal.descending.v1",
+    "heap.batch-large.descending.v1",
+    "heap.batch-reserved.descending.v1",
+    "heap.push.shuffled.v1",
+    "heap.push-grow.shuffled.v1",
+    "heap.floyd.shuffled.v1",
+    "heap.pop.shuffled.v1",
+    "heap.peek.shuffled.v1",
+    "heap.batch-small.shuffled.v1",
+    "heap.batch-equal.shuffled.v1",
+    "heap.batch-large.shuffled.v1",
+    "heap.batch-reserved.shuffled.v1",
+    "heap.reject-extend.v1",
+    "heap.reject-batch-scratch.v1",
+    "heap.reject-batch-grow.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"heap.push.ascending.v1" = ["timing", "structure", "space"]
+"heap.push-grow.ascending.v1" = ["timing", "structure", "space"]
+"heap.floyd.ascending.v1" = ["timing", "structure", "space"]
+"heap.pop.ascending.v1" = ["timing", "structure", "space"]
+"heap.peek.ascending.v1" = ["timing", "structure", "space"]
+"heap.batch-small.ascending.v1" = ["timing", "structure", "space"]
+"heap.batch-equal.ascending.v1" = ["timing", "structure", "space"]
+"heap.batch-large.ascending.v1" = ["timing", "structure", "space"]
+"heap.batch-reserved.ascending.v1" = ["timing", "structure", "space"]
+"heap.push.descending.v1" = ["timing", "structure", "space"]
+"heap.push-grow.descending.v1" = ["timing", "structure", "space"]
+"heap.floyd.descending.v1" = ["timing", "structure", "space"]
+"heap.pop.descending.v1" = ["timing", "structure", "space"]
+"heap.peek.descending.v1" = ["timing", "structure", "space"]
+"heap.batch-small.descending.v1" = ["timing", "structure", "space"]
+"heap.batch-equal.descending.v1" = ["timing", "structure", "space"]
+"heap.batch-large.descending.v1" = ["timing", "structure", "space"]
+"heap.batch-reserved.descending.v1" = ["timing", "structure", "space"]
+"heap.push.shuffled.v1" = ["timing", "structure", "space"]
+"heap.push-grow.shuffled.v1" = ["timing", "structure", "space"]
+"heap.floyd.shuffled.v1" = ["timing", "structure", "space"]
+"heap.pop.shuffled.v1" = ["timing", "structure", "space"]
+"heap.peek.shuffled.v1" = ["timing", "structure", "space"]
+"heap.batch-small.shuffled.v1" = ["timing", "structure", "space"]
+"heap.batch-equal.shuffled.v1" = ["timing", "structure", "space"]
+"heap.batch-large.shuffled.v1" = ["timing", "structure", "space"]
+"heap.batch-reserved.shuffled.v1" = ["timing", "structure", "space"]
+"heap.reject-extend.v1" = ["failure"]
+"heap.reject-batch-scratch.v1" = ["failure"]
+"heap.reject-batch-grow.v1" = ["failure"]

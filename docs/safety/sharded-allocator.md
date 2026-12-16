@@ -36,4 +36,4 @@ MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test -p allocx-shard --al
 sh scripts/check-no-alloc-link.sh
 ```
 
-Miri 缩短部分状态序列，不运行需争用系统停驻锁的多生产者样例；原生 debug 和 release 均运行这项测试。性能筛选和容量代价另见[对照实验](../benchmarks/sharded-allocator.md)。
+Miri 缩短部分状态序列，不运行需争用系统停驻锁的多生产者样例；原生 debug 和 release 均运行这项测试。性能筛选和容量代价另见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。

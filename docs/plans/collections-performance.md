@@ -1,5 +1,7 @@
 # 集合性能重构计划
 
+> 本页中的旧测量、参数及结果只作为历史设计参考。原工具与原始基准文件已移除；现行入口及迁移状态见[基准规范](../benchmarks/README.md)。
+
 - 状态：阶段 0 harness、完整规模诊断样本与覆盖验收通过；阶段 1 进行中（候选范围已开放，节点路径改造已实现，候选与性能门槛验收待完成）
 - 范围：RFC 0003 中已实现的拥有型集合、`Cow`、共享指针与 `Weak`
 - 依据：RFC 0000、RFC 0001、RFC 0003、RFC 0004 的 allocator 组合约束，以及 2026-12-04 全规模诊断基线
@@ -17,7 +19,7 @@
 
 当前唯一保留的日志包含 168 项 workload 和 5,070 组配对样本：BTreeMap/BTreeSet 62 项、BinaryHeap 12 项、VecDeque 18 项、Rc/Arc 14 项、Vec/String/LinkedList 54 项、Box/Cow 8 项。样本覆盖 small/cache/large 数据集、B-tree 宽 key/value 与昂贵 `Ord`、Heap reserved/growing/pop、Deque 两端及三个环绕位置、Rc/Arc 不同 Clone API 路径，以及 Box/Cow 创建和读写。
 
-这次采集来自 `--all-features`，日志标记 `benchmark_diagnostics=enabled`。其中 harness 报告的 70 个 `pass`、97 个 `fail` 和 1 个 `unresolved` 是插桩运行标签，不是未插桩的 1.05 性能门槛结论；硬件分支/缓存计数不可用。profile 中的 moved bytes 是估算值，不是硬件 copy counter。完整数据和逐项限制见[新基准报告](../benchmarks/collections-baseline.md)。
+这次采集来自 `--all-features`，日志标记 `benchmark_diagnostics=enabled`。其中 harness 报告的 70 个 `pass`、97 个 `fail` 和 1 个 `unresolved` 是插桩运行标签，不是未插桩的 1.05 性能门槛结论；硬件分支/缓存计数不可用。profile 中的 moved bytes 是估算值，不是硬件 copy counter。完整数据和逐项限制见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 | 集合 | 已采集覆盖 | 源码线索 |
 | --- | --- | --- |
@@ -44,9 +46,9 @@
 
 Wrapped VecDeque 的 resize-override 对照必须按实际路径标注 helper fallback。Core `Release::try_resize` 是完整操作而非能力探测：真实资源错误不得通过捕获后重试来伪装成功；override 只有能保留完整 ranges 的 allocator 才算该操作的 override。
 
-基准可通过 `--suites` 显式选择一个或多个 suite。例如 `--suites vec,bplus` 只运行 Vec 与 B+；可传入 `string,deque,linked-list,binary-heap,rc,arc,btree,bplus,box,cow,profile` 的任意组合，`--suites all` 运行全部。正式树性能测试使用 [统一 tree runner](../../scripts/bench-tree.py) 的 `--tree btree|bplus`，两种树分别只和 std 比较，不进行彼此配对。两种实现使用相同的 `--working-set small|full`、`--part standard|layout|all`、冻结工作集计划与 139 项 workload；`--samples`、`--items` 与 `--seed` 固定采样规模、数据集和随机序列。B+ 验收记录见 [B+ crate 计划](bplus-tree-crate.md#5-b-性能运行记录)，B-tree 记录见 [B-tree crate 实施方案](btree-crate.md#5-b-tree-性能运行记录)。
+原套件支持集合分组选取；两种树各自与 std 比较，不进行彼此配对。标准与布局 139 项共享冻结工作集规则。现行入口和迁移状态见[基准规范](../benchmarks/README.md)。
 
-正式计时使用 `--features benchmark-collections`。B-tree 分裂、借位和合并计数由 `benchmark-diagnostics` 编译期开启，会在 allocx 结构变更处执行 atomic 更新；因此计时与结构 profile 必须分开运行。全 suite 计时不启用该 feature，结构计数用 `--features benchmark-collections,benchmark-diagnostics -- --suites profile` 单独采集。`--all-features` 用于验证，不用于性能门槛计时。
+正式计时不启用诊断；可影响性能的结构计数单独运行。`--all-features` 用于编译验证，不用于性能门槛计时。
 
 ### 阶段 0 实施与验收记录
 
@@ -61,7 +63,7 @@ Wrapped VecDeque 的 resize-override 对照必须按实际路径标注 helper fa
 
 验收命令：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、`cargo test --workspace`、`cargo test --workspace --all-features` 和 `cargo cop --all-targets --all-features --workspace` 均通过；Cargo Cop 为 0 errors、0 warnings、0 diagnostics。
 
-用户提供的全规模日志已替换旧样本和旧汇总，覆盖验收通过；本轮没有重新运行 benchmark。因为该命令启用了 `benchmark-diagnostics`，它不提供未插桩的 1.05 门槛结果。阶段 0 的 harness、诊断与覆盖验收完成；正式性能比较须使用 `benchmark-collections` 且不启用 diagnostics，再依据结果进入阶段 1 算法候选判断。
+用户提供的全规模日志已替换旧样本和旧汇总，覆盖验收通过；本轮没有重新运行 benchmark。因为该命令启用了 `benchmark-diagnostics`，它不提供未插桩的 1.05 门槛结果。阶段 0 的 harness、诊断与覆盖验收完成；正式性能比较须关闭 diagnostics，再依据结果进入阶段 1 算法候选判断。
 
 ### 阶段 1：B-tree 数据结构与节点路径
 
@@ -142,10 +144,10 @@ RFC 0003 §6 当前禁止 B+ tree，RFC 0000 §11 固定经典 B-tree 与 `t=8`�
 ## 5. 参考
 
 - [RFC 0003: Collections](../rfcs/RFC-0003-collections.md)，尤其 §4、§6、§8、§9、§10、§12–§16。
-- [Collections benchmark baseline](../benchmarks/collections-baseline.md) 及[原始记录](../benchmarks/collections-baseline.log)。
+- 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)） 及历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 - [RFC 0000: allocx](../rfcs/RFC-0000-allocx.md) §11：B-tree 节点布局与算法。
 - [RFC 0001: Core](../rfcs/RFC-0001-core.md) 与 [Core allocation contracts](../safety/core-allocation-contracts.md)：精确 request、RawBuffer range resize 和失败原子性。
 - [RFC 0002: Bootstrap](../rfcs/RFC-0002-bootstrap.md) §9：Vec 的表示、增长与失败原子性。
 - [RFC 0004: Composition](../rfcs/RFC-0004-composition.md) §7–§8：Slab 与 size classes allocator 组合。
 - 实现入口：`crates/allocx-btree/src/{node,search,ops,map}.rs`、`crates/allocx-binary-heap/src/lib.rs`、`crates/allocx-deque/src/vec_deque.rs`、`crates/allocx-{rc,arc}/src/lib.rs`、`crates/allocx-vec/src/lib.rs`、`crates/allocx-string/src/lib.rs`、`crates/allocx-{box,cow}/src/lib.rs`。
-- 基准入口：`crates/allocx/benches/collections/{trees,sequences,heap_refs,profile}.rs` 与 `common.rs`。
+- 基准入口及迁移状态见[规范](../benchmarks/README.md)。

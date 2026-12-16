@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/allocx-bench",
     "crates/allocx-core",
     "crates/allocx-index",
     "crates/allocx-testkit",

@@ -1,4 +1,6 @@
 [package]
+autobenches = false
+exclude = ["/benches/**"]
 name = "allocx-quota"
 version.workspace = true
 edition.workspace = true
@@ -13,6 +15,7 @@ allocx-core.workspace = true
 allocx-observe = { workspace = true, optional = true }
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 loom = "0.7.3"
 allocx-cache.workspace = true
 allocx-sync.workspace = true
@@ -23,3 +26,34 @@ inspect-ext = ["allocx-core/inspect-ext"]
 default = []
 shared-book = []
 sharded = ["dep:allocx-observe"]
+
+[[bench]]
+name = "quota_ops"
+path = "benches/quota_ops.rs"
+harness = false
+required-features = ["sharded", "shared-book"]
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "quota_ops"
+variant = "native"
+features = ["shared-book", "sharded"]
+identity_capability = "shared-sharded"
+parts = ["all"]
+lanes = ["timing", "metrics", "failure"]
+policy = "fixed-hard-budget"
+placement = "workers"
+cases = [
+    "quota.global.v1", "quota.resize.v1", "quota.credit.v1",
+    "quota.sweep.v1", "quota.rebuild.v1", "quota.boundary.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"quota.global.v1" = ["timing"]
+"quota.resize.v1" = ["timing"]
+"quota.credit.v1" = ["timing", "metrics"]
+"quota.sweep.v1" = ["timing", "metrics"]
+"quota.rebuild.v1" = ["timing", "metrics"]
+"quota.boundary.v1" = ["metrics", "failure"]

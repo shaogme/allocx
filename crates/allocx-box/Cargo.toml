@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
 
 [lints]
 workspace = true
@@ -12,7 +14,50 @@ workspace = true
 allocx-core.workspace = true
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-testkit.workspace = true
 
 [features]
 default = []
+
+[[bench]]
+name = "box_ops"
+path = "benches/box_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "box_ops"
+variant = "fallible"
+features = []
+parts = ["all"]
+lanes = ["timing", "space", "failure"]
+policy = "box-v1"
+placement = "single"
+cases = [
+    "box.new.u64", "box.into-inner.u64", "box.drop.u64", "box.construct-drop.u64", "box.live.u64",
+    "box.new.aligned64", "box.into-inner.aligned64", "box.drop.aligned64",
+    "box.construct-drop.aligned64", "box.live.aligned64",
+    "box.new.zst", "box.into-inner.zst", "box.drop.zst", "box.construct-drop.zst", "box.live.zst",
+    "box.reject-new",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"box.new.u64" = ["timing"]
+"box.into-inner.u64" = ["timing"]
+"box.drop.u64" = ["timing"]
+"box.construct-drop.u64" = ["timing"]
+"box.live.u64" = ["space"]
+"box.new.aligned64" = ["timing"]
+"box.into-inner.aligned64" = ["timing"]
+"box.drop.aligned64" = ["timing"]
+"box.construct-drop.aligned64" = ["timing"]
+"box.live.aligned64" = ["space"]
+"box.new.zst" = ["timing"]
+"box.into-inner.zst" = ["timing"]
+"box.drop.zst" = ["timing"]
+"box.construct-drop.zst" = ["timing"]
+"box.live.zst" = ["space"]
+"box.reject-new" = ["failure"]

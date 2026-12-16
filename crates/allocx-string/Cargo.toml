@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
 
 [lints]
 workspace = true
@@ -14,6 +16,7 @@ allocx-vec.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-arena.workspace = true
 allocx-buffer.workspace = true
 allocx-testkit.workspace = true
@@ -23,3 +26,69 @@ serde_test.workspace = true
 default = []
 panic-api = []
 serde = ["dep:serde"]
+
+[[bench]]
+name = "string_ops"
+path = "benches/string_ops.rs"
+harness = false
+
+[[bench]]
+name = "string_native"
+path = "benches/string_native.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "string_ops"
+variant = "copy"
+features = []
+forbidden_features = ["panic-api", "serde", "inspect-ext", "diagnostic-events"]
+parts = ["all"]
+lanes = ["timing", "space", "failure"]
+placement = "single"
+policy = "string-v1"
+cases = [
+    "string.ascii.push.v1", "string.utf8.push.v1", "string.utf8.reserve.v1",
+    "string.utf8.append.v1", "string.utf8.format.v1",
+    "string.utf8.insert.v1", "string.utf8.remove.v1", "string.utf8.clone.v1",
+    "string.reject.boundary.v1", "string.reject.bounds.v1", "string.reject.invalid-utf8.v1",
+    "string.reject.formatter.v1", "string.reject.storage.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"string.ascii.push.v1" = ["timing", "space"]
+"string.utf8.push.v1" = ["timing", "space"]
+"string.utf8.reserve.v1" = ["timing", "space"]
+"string.utf8.append.v1" = ["timing", "space"]
+"string.utf8.format.v1" = ["timing", "space"]
+"string.utf8.insert.v1" = ["timing"]
+"string.utf8.remove.v1" = ["timing"]
+"string.utf8.clone.v1" = ["timing"]
+"string.reject.boundary.v1" = ["failure"]
+"string.reject.bounds.v1" = ["failure"]
+"string.reject.invalid-utf8.v1" = ["failure"]
+"string.reject.formatter.v1" = ["failure"]
+"string.reject.storage.v1" = ["failure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "string_native"
+variant = "realloc"
+features = []
+forbidden_features = ["panic-api", "serde", "inspect-ext", "diagnostic-events"]
+parts = ["all"]
+lanes = ["timing", "space"]
+placement = "single"
+policy = "string-v1"
+cases = [
+    "string.ascii.push.v1", "string.utf8.push.v1", "string.utf8.reserve.v1",
+    "string.utf8.append.v1", "string.utf8.format.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"string.ascii.push.v1" = ["timing", "space"]
+"string.utf8.push.v1" = ["timing", "space"]
+"string.utf8.reserve.v1" = ["timing", "space"]
+"string.utf8.append.v1" = ["timing", "space"]
+"string.utf8.format.v1" = ["timing", "space"]

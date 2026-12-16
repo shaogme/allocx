@@ -1,4 +1,6 @@
 [package]
+autobenches = false
+exclude = ["/benches/**"]
 name = "allocx"
 version.workspace = true
 edition.workspace = true
@@ -40,6 +42,7 @@ allocx-rc = { workspace = true, optional = true }
 allocx-arc = { workspace = true, optional = true }
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench" }
 allocx-testkit.workspace = true
 
 [features]
@@ -93,36 +96,36 @@ rc = ["dep:allocx-rc"]
 arc = ["dep:allocx-arc"]
 bootstrap = ["buffer", "arena", "vec"]
 panic-api = ["allocx-vec?/panic-api", "allocx-string?/panic-api", "allocx-deque?/panic-api", "allocx-binary-heap?/panic-api", "allocx-btree?/panic-api", "allocx-bplus?/panic-api", "allocx-hash?/panic-api", "allocx-rc?/panic-api", "allocx-arc?/panic-api"]
-benchmark-collections = ["btree", "bplus", "string", "deque", "binary-heap", "rc", "arc", "box", "cow", "vec", "classes", "slab", "panic-api"]
-benchmark-diagnostics = ["btree", "bplus", "allocx-btree/diagnostics", "allocx-bplus/diagnostics"]
 serde = ["allocx-vec?/serde", "allocx-string?/serde"]
 
 [[bench]]
-name = "collections"
+name = "integration_paths"
+path = "benches/integration_paths.rs"
 harness = false
-required-features = ["benchmark-collections"]
+required-features = ["arena", "quota", "vec", "vm"]
 
-[[bench]]
-name = "composition"
-harness = false
-required-features = ["composition", "buffer", "sync", "stats"]
+[package.metadata.allocx-bench]
+schema = 1
 
-[[bench]]
-name = "accounting"
-harness = false
-required-features = ["quota-stats-lanes", "blocking-mutex"]
+[[package.metadata.allocx-bench.runs]]
+target = "integration_paths"
+variant = "layered"
+features = ["arena", "quota", "source", "vec", "vm"]
+forbidden_features = ["diagnostics", "diagnostic-events", "inspect-ext", "panic-api"]
+identity_capability = "linux-vm"
+parts = ["resize"]
+lanes = ["timing", "space", "failure"]
+policy = "two-chunk-resize"
+placement = "single"
+cases = [
+    "integration.resize.v1",
+    "integration.reject-transient.v1", "integration.reject-overlap.v1",
+    "integration.reject-retained.v1", "integration.reject-committed.v1",
+]
 
-[[bench]]
-name = "layered_budgets"
-harness = false
-required-features = ["shared-book", "sharded-quota", "buffer", "vm", "thread-cache"]
-
-[[bench]]
-name = "budget_contention"
-harness = false
-required-features = ["shared-book"]
-
-[[bench]]
-name = "hash_collections"
-harness = false
-required-features = ["hash"]
+[package.metadata.allocx-bench.runs.case_lanes]
+"integration.resize.v1" = ["timing", "space"]
+"integration.reject-transient.v1" = ["space", "failure"]
+"integration.reject-overlap.v1" = ["space", "failure"]
+"integration.reject-retained.v1" = ["space", "failure"]
+"integration.reject-committed.v1" = ["space", "failure"]

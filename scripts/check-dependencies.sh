@@ -37,6 +37,20 @@ fi
 metadata=$(cargo metadata --no-deps --format-version 1)
 printf '%s\n' "$metadata" | python3 -c 'import json, sys; packages=json.load(sys.stdin)["packages"]; testkit=next((p for p in packages if p["name"] == "allocx-testkit"), None); sys.exit(0 if testkit is not None and testkit["publish"] == [] else 1)'
 
+printf '%s\n' "$metadata" | python3 -c '
+import json
+import sys
+
+packages = json.load(sys.stdin)["packages"]
+helper = next((package for package in packages if package["name"] == "allocx-bench"), None)
+if helper is None or helper["publish"] != []:
+    sys.exit("allocx-bench must remain unpublished")
+for package in packages:
+    for dependency in package["dependencies"]:
+        if dependency["name"] == "allocx-bench" and dependency["kind"] != "dev":
+            sys.exit("allocx-bench is not a development-only dependency of " + package["name"])
+'
+
 for feature in shared-book sharded-quota atomic-stats quota-stats-lanes; do
     cargo check -p allocx --no-default-features --features "$feature"
 done

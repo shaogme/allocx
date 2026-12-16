@@ -1,12 +1,21 @@
 #![cfg(feature = "inspect-ext")]
-use Reading::*;
-use Window::Node;
-use allocx_core::{Inspect, InspectNodeIndex, InspectOutput, MemoryStats, diagnostics::*};
-allocx_core::diagnostic_metrics! {"test";
+use allocx_core::{
+    Inspect, InspectNodeIndex, InspectOutput, MemoryStats, diagnostic_metrics,
+    diagnostics::{
+        Axis, Cost, Coverage, DiagnosticError, DiagnosticRequest, Kind, MetricDef, MetricShape,
+        Period,
+        Reading::{Bounds, Estimate, Exact, Saturated, Unavailable},
+        Reason, Unit,
+        Window::{self, Node},
+    },
+};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+diagnostic_metrics! {"test";
     BINS:"bins",Bucket,Events,Bin,Current;
     SIZES:"sizes",Gauge,Bytes,Scalar,Current;
 }
 struct Source;
+
 impl Inspect for Source {
     fn inspect(&self, out: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         let Some(n) = out.push_node("test::Source", None, parent, MemoryStats::default()) else {
@@ -31,6 +40,7 @@ impl Inspect for Source {
         );
     }
 }
+
 #[test]
 fn capacities_dyn_dispatch_and_multi_root_budget_are_independent() {
     let defs = [BINS, SIZES];
@@ -79,6 +89,7 @@ fn capacities_dyn_dispatch_and_multi_root_budget_are_independent() {
         }
     }
 }
+
 #[test]
 fn malformed_selection_bad_parent_and_uncommitted_batch_never_publish() {
     let mut nodes = [None; 2];
@@ -147,6 +158,7 @@ fn malformed_selection_bad_parent_and_uncommitted_batch_never_publish() {
         Err(DiagnosticError::BufferNotEmpty)
     ));
 }
+
 #[test]
 fn lock_scope_nested_denial_and_unwind_restores_the_budget() {
     let mut nodes = [None; 2];
@@ -159,7 +171,7 @@ fn lock_scope_nested_denial_and_unwind_restores_the_budget() {
         DiagnosticRequest::selected(&defs).with_scan_budget(4),
     )
     .expect("empty");
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let res = catch_unwind(AssertUnwindSafe(|| {
         o.fast_only().fast_only().capture(&Source);
         panic!("unlock");
     }));
@@ -172,9 +184,12 @@ fn lock_scope_nested_denial_and_unwind_restores_the_budget() {
     assert_eq!(o.diagnostic_report().expect("report").scan_used, 4);
     assert_eq!(o.diagnostics().len(), 3);
 }
+
 #[cfg(target_has_atomic = "ptr")]
 #[test]
 fn exact_max_and_sticky_overflow_are_different() {
+    use allocx_core::diagnostics::AtomicEvent;
+
     let a = AtomicEvent::empty();
     a.add(usize::MAX - 1);
     a.add(1);
@@ -183,7 +198,9 @@ fn exact_max_and_sticky_overflow_are_different() {
     assert_eq!(a.read(), Saturated);
     #[cfg(feature = "diagnostic-events")]
     {
-        let mut c = allocx_core::EventCount::ZERO;
+        use allocx_core::{EventCount, diagnostics::Reading};
+
+        let mut c = EventCount::ZERO;
         c.add(usize::MAX);
         assert_eq!(Reading::from(c), Exact(usize::MAX));
         c.add(2);
@@ -227,4 +244,100 @@ fn dense_counts_guard_the_absolute_index_and_whole_sample() {
     assert_eq!(o.diagnostics()[1].expect("last").index, Some(usize::MAX));
     assert!(!o.wants_any(&[&BINS]));
     assert!(o.diagnostic_report().expect("report").truncated);
+}
+
+#[test]
+fn static_metric_identity_and_selection_limits() {
+    assert_eq!(BINS.name(), "test::bins");
+    assert_eq!(BINS.revision(), 1);
+    assert_eq!(BINS.kind(), Kind::Bucket);
+    assert_eq!(BINS.unit(), Unit::Events);
+    assert_eq!(BINS.axis(), Axis::Bin);
+    assert_eq!(BINS.period(), Period::Current);
+
+    const SHAPE: MetricShape =
+        MetricShape::new(Kind::Gauge, Unit::Bytes, Axis::Scalar, Period::Current);
+    const NAME96: &str = concat!(
+        "test::",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789"
+    );
+    const NAME97: &str = concat!(
+        "test::",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "0123456789",
+        "x"
+    );
+    assert_eq!((NAME96.len(), NAME97.len()), (96, 97));
+    let accepts = |defs: &[MetricDef], alignments: &[usize]| {
+        InspectOutput::with_diagnostics(
+            &mut [],
+            &mut [],
+            &mut [],
+            DiagnosticRequest::selected(defs).with_alignments(alignments),
+        )
+        .err()
+    };
+    assert_eq!(
+        accepts(
+            &[MetricDef::new(NAME96, 1, SHAPE)],
+            &[1, 2, 4, 8, 16, 32, 64, 128]
+        ),
+        None
+    );
+    assert_eq!(
+        accepts(&[], &[1, 2, 4, 8, 16, 32, 64, 128, 256]),
+        Some(DiagnosticError::TooMany)
+    );
+    assert_eq!(accepts(&[], &[1, 1]), Some(DiagnosticError::Duplicate));
+    assert_eq!(accepts(&[], &[3]), Some(DiagnosticError::InvalidSelector));
+    assert_eq!(
+        accepts(&[MetricDef::new(NAME97, 1, SHAPE)], &[]),
+        Some(DiagnosticError::InvalidSelector)
+    );
+    assert_eq!(
+        accepts(&[MetricDef::new("test::unversioned", 0, SHAPE)], &[]),
+        Some(DiagnosticError::InvalidSelector)
+    );
+    assert_eq!(
+        accepts(&[BINS, MetricDef::new("test::bins", 1, SHAPE)], &[]),
+        Some(DiagnosticError::Duplicate)
+    );
+}
+
+#[test]
+fn forgetting_fast_only_does_not_permit_structural_scanning() {
+    use core::mem::forget;
+
+    let mut nodes = [None];
+    let mut detail = [None; 4];
+    let defs = [BINS];
+    let mut out = InspectOutput::with_diagnostics(
+        &mut nodes,
+        &mut [],
+        &mut detail,
+        DiagnosticRequest::selected(&defs).with_scan_budget(4),
+    )
+    .expect("output");
+    forget(out.fast_only());
+    out.capture(&Source);
+    assert_eq!(out.diagnostic_report().expect("report").scan_used, 0);
+    assert_eq!(
+        out.diagnostics()[0].expect("denied").value,
+        Unavailable(Reason::ScanDenied)
+    );
 }

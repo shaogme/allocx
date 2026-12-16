@@ -1,4 +1,6 @@
 [package]
+autobenches = false
+exclude = ["/benches/**"]
 name = "allocx-sync"
 version.workspace = true
 edition.workspace = true
@@ -15,9 +17,91 @@ allocx-core.workspace = true
 allocx-lock = { workspace = true, optional = true }
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-testkit.workspace = true
 
 [features]
 inspect-ext = ["allocx-core/inspect-ext", "allocx-lock?/diagnostic-events"]
 default = []
 parking-mutex = ["dep:allocx-lock"]
+
+[[bench]]
+name = "sync_ops"
+path = "benches/sync_ops.rs"
+harness = false
+required-features = ["parking-mutex"]
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "sync_ops"
+variant = "native"
+identity_capability = "wrappers"
+features = ["parking-mutex"]
+forbidden_features = ["bench-instrumentation", "inspect-ext", "diagnostic-events"]
+parts = ["all"]
+lanes = ["timing"]
+policy = "wrapper-absolute"
+placement = "workers"
+cases = [
+    "sync.mutex.short.v1", "sync.mutex.long.v1",
+    "sync.mutex.try-free.v1", "sync.mutex.try-held.v1",
+    "sync.fair.short.v1", "sync.fair.long.v1",
+    "sync.fair.try-free.v1", "sync.fair.try-held.v1",
+    "sync.alloc.pair.v1", "sync.alloc.grow.v1",
+    "sync.fair-alloc.pair.v1", "sync.fair-alloc.grow.v1",
+    "sync.spin.pair.v1", "sync.spin.grow.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"sync.mutex.short.v1" = ["timing"]
+"sync.mutex.long.v1" = ["timing"]
+"sync.mutex.try-free.v1" = ["timing"]
+"sync.mutex.try-held.v1" = ["timing"]
+"sync.fair.short.v1" = ["timing"]
+"sync.fair.long.v1" = ["timing"]
+"sync.fair.try-free.v1" = ["timing"]
+"sync.fair.try-held.v1" = ["timing"]
+"sync.alloc.pair.v1" = ["timing"]
+"sync.alloc.grow.v1" = ["timing"]
+"sync.fair-alloc.pair.v1" = ["timing"]
+"sync.fair-alloc.grow.v1" = ["timing"]
+"sync.spin.pair.v1" = ["timing"]
+"sync.spin.grow.v1" = ["timing"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "sync_ops"
+variant = "profiled"
+identity_capability = "profiled-wrappers"
+features = ["parking-mutex", "inspect-ext"]
+forbidden_features = ["bench-instrumentation"]
+parts = ["all"]
+lanes = ["metrics"]
+policy = "wrapper-absolute"
+placement = "workers"
+cases = [
+    "sync.mutex.short.v1", "sync.mutex.long.v1",
+    "sync.mutex.try-free.v1", "sync.mutex.try-held.v1",
+    "sync.fair.short.v1", "sync.fair.long.v1",
+    "sync.fair.try-free.v1", "sync.fair.try-held.v1",
+    "sync.alloc.pair.v1", "sync.alloc.grow.v1",
+    "sync.fair-alloc.pair.v1", "sync.fair-alloc.grow.v1",
+    "sync.spin.pair.v1", "sync.spin.grow.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"sync.mutex.short.v1" = ["metrics"]
+"sync.mutex.long.v1" = ["metrics"]
+"sync.mutex.try-free.v1" = ["metrics"]
+"sync.mutex.try-held.v1" = ["metrics"]
+"sync.fair.short.v1" = ["metrics"]
+"sync.fair.long.v1" = ["metrics"]
+"sync.fair.try-free.v1" = ["metrics"]
+"sync.fair.try-held.v1" = ["metrics"]
+"sync.alloc.pair.v1" = ["metrics"]
+"sync.alloc.grow.v1" = ["metrics"]
+"sync.fair-alloc.pair.v1" = ["metrics"]
+"sync.fair-alloc.grow.v1" = ["metrics"]
+"sync.spin.pair.v1" = ["metrics"]
+"sync.spin.grow.v1" = ["metrics"]

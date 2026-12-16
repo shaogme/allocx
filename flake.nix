@@ -53,7 +53,7 @@
           packages = [
             pkgs.coreutils
             pkgs.gawk
-            pkgs.git
+            pkgs.python312
             pkgs.jq
             pkgs.util-linux
           ];

@@ -1,6 +1,8 @@
 # 经典 B-tree crate 实施方案
 
-- **状态：** `allocx-btree`、Map/Set API 和统一 benchmark runner 已实现；已补充[同构造、叶段游标与更新实测](../benchmarks/btree-leaf-runs.md)，正式 full/all 性能验收尚未完成。
+> 本页中的旧测量、参数及结果只作为历史设计参考。原工具与原始基准文件已移除；现行入口及迁移状态见[基准规范](../benchmarks/README.md)。
+
+- **状态：** `allocx-btree`、Map/Set API 和统一 benchmark runner 已实现；已补充历史基准（记录已移除；见[现行规范](../benchmarks/README.md)），正式 full/all 性能验收尚未完成。
 - **目标：** 维护独立的 allocator-aware 经典 B-tree crate，提供 `BTreeMap` 与 `BTreeSet`，并以 RFC 契约和逐 workload 验收结果约束后续实现。
 - **规范来源：** [RFC 0000 §11、§16.3–§16.4](../rfcs/RFC-0000-allocx.md)、[RFC 0003 §6、§15.2–§15.3](../rfcs/RFC-0003-collections.md)。本计划记录当前实现结构、验证要求和未决事项；规范冲突以 RFC 为准。
 
@@ -39,14 +41,14 @@
 
 ### 基准实施
 
-统一入口为 [`scripts/bench-tree.py`](../../scripts/bench-tree.py)，通过 `--tree btree|bplus` 选择实现；每次运行只把所选 allocx 树与标准库配对。计时 workload 关闭 diagnostics，profile 和硬件计数单独运行。正式树 workload 共 139 项：69 项 standard、70 项 layout，包含 Map/Set 基础操作、共享 API、宽 key/value、昂贵 `Ord`、命中/未命中与多种 key/value layout。
+当前入口见[基准规范](../benchmarks/README.md)，树负载尚待重新接入。测量只把所选 allocx 树与标准库配对。计时 workload 关闭 diagnostics，profile 和硬件计数单独运行。正式树 workload 共 139 项：69 项 standard、70 项 layout，包含 Map/Set 基础操作、共享 API、宽 key/value、昂贵 `Ord`、命中/未命中与多种 key/value layout。
 
 ### 源码对应关系
 
 - [`lib.rs`](../../crates/allocx-btree/src/lib.rs) 定义 crate 边界和公开导出；[`map.rs`](../../crates/allocx-btree/src/map.rs)、[`set.rs`](../../crates/allocx-btree/src/set.rs) 实现集合 API。
 - [`node.rs`](../../crates/allocx-btree/src/node.rs) 管理节点布局、allocator request、初始化状态和 tagged pointer；[`search.rs`](../../crates/allocx-btree/src/search.rs) 实现二分搜索与固定容量搜索路径。
 - [`ops.rs`](../../crates/allocx-btree/src/ops.rs) 实现插入、分裂、删除、借位、合并和 root 收缩；[`ops/storage.rs`](../../crates/allocx-btree/src/ops/storage.rs) 管理 clone 与树析构 guard。
-- [`iter.rs`](../../crates/allocx-btree/src/iter.rs) 实现固定深度双端迭代和范围游标；benchmark workload 分发在 [`collections.rs`](../../crates/allocx/benches/collections.rs) 与其 `collections/` 子模块中。
+- [`iter.rs`](../../crates/allocx-btree/src/iter.rs) 实现固定深度双端迭代和范围游标；原 benchmark workload 将按[规范](../benchmarks/README.md)重新接入。
 
 ## 2. 验证要求
 
@@ -65,7 +67,7 @@
 ### Unsafe、依赖与性能
 
 - 对 raw-pointer、初始化状态、固定深度栈和 unwind 路径执行 Miri 与独立 unsafe review；检查单独 package 构建、无堆链接和生产依赖闭包，确认不引入 `alloc`、`std` 或全局 allocator。
-- 运行 `scripts/bench-tree.py --tree btree --working-set full --part all`，baseline 与 candidate 共用冻结 item plan；每个 family 的标准树与 allocx 树 requested bytes 均须达到目标 LLC 的 `4×`。small、partial、自定义 item 数或 diagnostics-enabled 运行不产生正式 gate。
+- 正式 full/all 运行共用冻结 item plan，每个 family 的标准树与 allocx 树 requested bytes 均须达到目标 LLC 的 `4×`。small、partial、自定义 item 数或 diagnostics-enabled 运行不产生正式 gate。
 - 正式计时关闭 diagnostics。139 项分别报告 `allocx / std` 配对 95% bootstrap 区间；上界 `≤ 1.05` 为 pass，下界 `> 1.05` 为 fail，其余为 unresolved。只有 full/all 中 139 项全部 pass 才通过性能 gate；内存请求量与 profile 同时记录，aggregate 平均值不能覆盖单项结果。
 - B-tree 结构 profile 和 PMU 计数须独立于正式计时运行。PMU 不支持的事件标为 `unsupported`；占用率估算与节点遍历得到的精确占用率应分开命名。
 
@@ -245,7 +247,7 @@ Candidate source fingerprint `3584b306f08473473ca2d86fe49fe9577aa54f76789deb99ae
 | standard | `btree/working-set/remove-random/33911` | 30 | 2010182.500 | 10929.000 | 2536502.000 | 13591.500 | 1.258953 | 1.255884–1.263785 | not-applicable | 1.264009 | 0.999761 (0.997579–1.003115) |
 | standard | `btree/working-set/remove-sequential/33911` | 30 | 489746.000 | 7180.500 | 638484.000 | 11221.000 | 1.309002 | 1.304213–1.322241 | not-applicable | 1.308456 | 0.983745 (0.961680–1.008187) |
 
-复现：`python3 scripts/bench-tree.py --tree btree --baseline-commit b396df9af0c0bf1266e7926c9901beeea604e303 --working-set small --part all --seed 0x4a6f792120261209`。
+历史运行使用已移除的脚本，当前仓库不提供跨版本复现。
 
 ## 6. 验收条件
 
@@ -263,5 +265,4 @@ Candidate source fingerprint `3584b306f08473473ca2d86fe49fe9577aa54f76789deb99ae
 - [RFC 0003：Collections，§6 BTreeMap/Set、§15.2–§15.3](../rfcs/RFC-0003-collections.md)
 - [集合性能重构计划](collections-performance.md)
 - [B+ tree crate 实施方案](bplus-tree-crate.md)
-- [当前集合诊断基线](../benchmarks/collections-baseline.md)
-- [统一 tree benchmark harness](../../crates/allocx/benches/collections.rs)
+- [新基准规范](../benchmarks/README.md)

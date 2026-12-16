@@ -553,7 +553,7 @@ pub trait Inspect {
 
 **可选第三轨（`inspect-ext`）。** `InspectOutput::new` 和 `InspectReport` 不改义；通过 `InspectOutput::with_diagnostics(nodes, counters, detail, request)` 附加一块初始全 `None` 的 `[Option<Diagnostic>]`。三个写位置独立，节点必须先存在，父索引仍是同次输出的局部坐标。丢失节点时停止该子树，不能先写诊断再回补节点。连续 `capture` 共用同一个节点空间和剩余预算；`diagnostics()` 只暴露已发布前缀，`diagnostic_report()` 单独报告写入量、截断、已发布饱和位、扫描收费与拒绝数。
 
-- `MetricDef` 用 `crate::field`、revision、kind、unit、axis、period 定义静态协议；改语义必须换名或升 revision。`DiagnosticRequest::cheap()` 不授权结构扫描。`selected` 最多 32 个不同描述符（每名至多 96 字节），`with_alignments` 最多 8 个不重复的二次幂字节值且只供显式选择使用。空选择不同于 cheap。描述符不使用地址作身份。
+- `MetricDef::new(name, revision, MetricShape::new(kind, unit, axis, period))` 可作静态初始化，原六参数和可写字段改为具名只读访问器；下游 `diagnostic_metrics!` 调用语法不变。`MetricDef` 用 `crate::field`、revision、kind、unit、axis、period 定义静态协议；改语义必须换名或升 revision。`DiagnosticRequest::cheap()` 不授权结构扫描。`selected` 最多 32 个不同描述符（每名至多 96 字节），`with_alignments` 最多 8 个不重复的二次幂字节值且只供显式选择使用。空选择不同于 cheap。描述符不使用地址作身份。
 - `Reading` 区分 `Exact`、`Bounds`、`LowerBound`、带方法的 `Estimate`、`Saturated` 和附原因的 `Unavailable`。到达 MAX 不等于溢出，已知溢出读作饱和值 MAX；仅知旧粘性位且不能归因时只给下界。`Coverage::Sample` 另记取样数、可选人群数和方法。`Window::Node` 表示受本节点保护的状态，`Independent` 是各自读，`Batch` 是显式调用形成的一批观测。缺记录不等于 0；缺分母、混合窗口、截断或饱和时不报告精确比例。
 - `prepare` 验证选择、节点和容量，在扫描前预扣逻辑工作量。`Cost::Unbounded` 或余额不足写一条 `ScanDenied`，不发布部分结果。`Batch::write`、`counts` 对整个向量校验长度、维度、严格递增索引和覆盖后一次性发布。错误、遗忘或放弃预约只会留下截断和可能已花掉的预算；不依赖析构收尾。直方图按完整向量提交，缓存 class 按整类预检；若别的家族装得下仍可继续。
 - 内置锁用 `inspect_protected` 传递嵌套的 fast-only 约束；持锁不能用更大的预算恢复扫描权限。第三方同步包装器也必须使用此入口或等效约束。预算不含旧接口的锁等待、固定字段、第三方实现及显式采样，不是时间上限。导出不能重跑 Hash/Eq、读取客户块、调用系统查询、重试业务操作或触发额外回收。

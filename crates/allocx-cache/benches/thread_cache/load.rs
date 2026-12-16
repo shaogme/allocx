@@ -1,494 +1,321 @@
-//! Stable workloads. The same module can be copied into the historical checkout.
+//! A logical item is a uniquely owned request, a one-byte write and read,
+//! and one release. A seed changes both the byte and the class sequence.
 
-use core::{
-    alloc::{GlobalAlloc, Layout},
-    array::from_fn,
-    hint::black_box,
-    ptr::NonNull,
-    sync::atomic::{AtomicUsize, Ordering},
-};
 use std::{
-    alloc::System,
-    env,
-    sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel},
-    thread,
-    time::{Duration, Instant},
+    alloc::Layout,
+    hint::black_box,
+    io::{Error, Result},
+    sync::mpsc::{Receiver, SyncSender},
 };
 
-use allocx_cache::ThreadCacheClass;
-use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    Release,
-};
+use allocx_bench::Datum;
+use allocx_cache::ContextError;
+use allocx_core::{AllocRequest, BlockGuard};
 
-const PACKET: usize = 16;
-const BURST: usize = 64;
-const WARM: usize = 4096;
+use crate::fixture::{Cache, Contract, Policy, SLOTS};
 
-pub(super) struct Upstream {
-    audit: bool,
-    allocations: AtomicUsize,
-    releases: AtomicUsize,
-    live: AtomicUsize,
-    peak: AtomicUsize,
-}
+pub(super) const BURST: usize = 12;
 
-static COUNTING: Upstream = Upstream::new(true);
-static PLAIN: Upstream = Upstream::new(false);
-
-#[derive(Default)]
-pub(super) struct Snapshot {
-    pub retained: usize,
-    pub charged: Option<usize>,
-    pub credits: usize,
-    pub attempts: usize,
-    pub pressure_cycles: usize,
-    pub prefetched: usize,
-    pub bypassed: usize,
-    pub rejected: usize,
-}
-
-pub(super) struct Hooks<A: 'static> {
-    pub target: &'static A,
-    pub capacity: usize,
-    pub enter: fn(&'static A) -> bool,
-    pub leave: fn(&'static A),
-    pub finish: fn(&'static A),
-    pub snapshot: fn(&'static A) -> Snapshot,
-}
-
-#[derive(PartialEq)]
-enum Trace {
-    Local,
-    Mixed,
-    Burst,
-    Pipe,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Case {
+    Hit,
+    Cold,
+    Bypass,
+    Late,
+    Credit,
+    Refill,
+    Foreign,
+    RegistryFull,
     Idle,
+    Exit,
+    Handoff,
 }
 
-pub(super) struct Trial {
-    variant: String,
-    trace: Trace,
+impl Case {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Hit => "cache.hit",
+            Self::Cold => "cache.cold",
+            Self::Bypass => "cache.bypass",
+            Self::Late => "cache.late",
+            Self::Credit => "cache.credit",
+            Self::Refill => "cache.refill",
+            Self::Foreign => "cache.foreign",
+            Self::RegistryFull => "cache.registry-full",
+            Self::Idle => "cache.idle",
+            Self::Exit => "cache.exit",
+            Self::Handoff => "cache.handoff",
+        }
+    }
+
+    pub(super) fn policy(self) -> Policy {
+        match self {
+            Self::Credit => Policy::Credits,
+            Self::Refill => Policy::Refill,
+            _ => Policy::Single,
+        }
+    }
+
+    pub(super) fn lifecycle(self) -> bool {
+        matches!(self, Self::Idle | Self::Exit | Self::Handoff)
+    }
+
+    pub(super) fn setup(self) -> &'static str {
+        match self {
+            Self::Hit => "registered, one prefilled block per class, hits only",
+            Self::Cold => "each pair registers a fresh context, misses and retires; key primed",
+            Self::Bypass => "unregistered TLS bypass, normalized upstream requests",
+            Self::Late => "retire with live block, register a new generation, return, retire",
+            Self::Credit => "flush before each <=12-pair burst; 8 credits vs single ticket",
+            Self::Refill => "flush before each <=12-pair burst; refill7 vs no refill, both credit8",
+            Self::Foreign => {
+                "registered ring, includes capacity-one channel, peer directly returns upstream"
+            }
+            Self::RegistryFull => "one registered owner, other contexts observe Full and bypass",
+            Self::Idle => "idle owners, manual epoch, poll <=2 blocks per step, retire",
+            Self::Exit => {
+                "normal native thread exit with a live binding, join then check TLS cleanup"
+            }
+            Self::Handoff => "explicit detach, reaper finishes <=2 blocks per claim",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Trace {
+    case: Case,
+    seed: u64,
+    per_owner: usize,
     workers: usize,
-    rounds: usize,
-    pairs: usize,
-    latency: bool,
-    audit: bool,
 }
 
-struct Block {
-    ptr: NonNull<u8>,
-    request: AllocRequest,
-}
-
-// SAFETY: The producer moves the sole owner through a synchronized channel to a
-// consumer using the very same Sync endpoint. No payload references are created.
-unsafe impl Send for Block {}
-
-enum Role {
-    Local,
-    Producer(Vec<SyncSender<[Block; PACKET]>>),
-    Consumer(Receiver<[Block; PACKET]>),
-}
-
-struct Samples {
-    measure: bool,
-    alloc: Vec<u128>,
-    release: Vec<u128>,
-}
-
-struct Span {
-    start: Instant,
-    end: Instant,
-    samples: Samples,
-}
-
-impl Upstream {
-    const fn new(audit: bool) -> Self {
-        Self {
-            audit,
-            allocations: AtomicUsize::new(0),
-            releases: AtomicUsize::new(0),
-            live: AtomicUsize::new(0),
-            peak: AtomicUsize::new(0),
-        }
-    }
-}
-
-// SAFETY: System receives the exact non-zero request. Census counters don't
-// control allocation, and are disabled in both throughput and latency runs.
-unsafe impl Allocate for Upstream {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        // SAFETY: AllocRequest excludes zero-sized layouts.
-        let raw = unsafe { System.alloc(*request.layout()) };
-        let ptr = NonNull::new(raw).ok_or_else(AllocError::exhausted)?;
-        if self.audit {
-            let bytes = request.layout().size();
-            self.allocations.fetch_add(1, Ordering::Relaxed);
-            let old = self.live.fetch_add(bytes, Ordering::Relaxed);
-            self.peak.fetch_max(old + bytes, Ordering::Relaxed);
-        }
-        Ok(ptr)
-    }
-}
-
-// SAFETY: Successful allocations all came from System, with the associated layout.
-unsafe impl Release for Upstream {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        // SAFETY: Callers return a live, unique block using its original request.
-        unsafe { System.dealloc(pointer.as_ptr(), *request.layout()) };
-        if self.audit {
-            self.releases.fetch_add(1, Ordering::Relaxed);
-            self.live
-                .fetch_sub(request.layout().size(), Ordering::Relaxed);
-        }
-    }
-}
-
-impl Inspect for Upstream {
-    fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
-        let _ = output.push_node("bench::System", None, parent, MemoryStats::default());
-    }
-}
-
-impl Samples {
-    fn new(capacity: usize) -> Self {
-        Self {
-            measure: capacity != 0,
-            alloc: Vec::with_capacity(capacity),
-            release: Vec::with_capacity(capacity),
-        }
-    }
-
-    fn take(&mut self, allocator: &impl Release, request: AllocRequest) -> Block {
-        let start = self.measure.then(Instant::now);
-        let ptr = black_box(
-            allocator
-                .try_allocate(black_box(request))
-                .expect("live request"),
-        );
-        if let Some(start) = start {
-            self.alloc.push(start.elapsed().as_nanos());
-        }
-        Block { ptr, request }
-    }
-
-    fn give(&mut self, allocator: &impl Release, block: Block) {
-        let start = self.measure.then(Instant::now);
-        // SAFETY: Each Block is moved exactly once and all workers use the same endpoint.
-        unsafe { allocator.release(block.ptr, block.request) };
-        if let Some(start) = start {
-            self.release.push(start.elapsed().as_nanos());
-        }
-    }
-
-    fn print(&mut self) {
-        for (name, values) in [("alloc", &mut self.alloc), ("release", &mut self.release)] {
-            if !values.is_empty() {
-                values.sort_unstable();
-                let q = |n| values[(values.len() - 1) * n / 100];
-                print!(" {name}_p50_ns={} {name}_p99_ns={}", q(50usize), q(99usize));
-            }
-        }
-    }
-}
-
-impl Trial {
-    pub fn read() -> Self {
-        let mut trial = Self {
-            variant: "budget".into(),
-            trace: Trace::Local,
-            pairs: 131072,
-            workers: 1,
-            rounds: 1,
-            latency: false,
-            audit: false,
-        };
-        for arg in env::args().skip(1).filter(|s| s != "--bench") {
-            let (name, value) = arg.split_once('=').expect("--key=value");
-            match name {
-                "--variant" => trial.variant = value.into(),
-                "--trace" => {
-                    trial.trace = match value {
-                        "local" => Trace::Local,
-                        "mixed" => Trace::Mixed,
-                        "burst" => Trace::Burst,
-                        "pipe" => Trace::Pipe,
-                        "idle" => Trace::Idle,
-                        _ => panic!("expected local, mixed, burst, pipe or idle"),
-                    }
-                }
-                "--rounds" => trial.rounds = value.parse().expect("round count"),
-                "--workers" => trial.workers = value.parse().expect("worker count"),
-                "--pairs" => trial.pairs = value.parse().expect("pair count"),
-                "--mode" => {
-                    assert!(matches!(value, "time" | "latency" | "audit"));
-                    trial.latency = value == "latency";
-                    trial.audit = value == "audit";
-                }
-                _ => panic!("unknown benchmark option: {name}"),
-            }
-        }
-        assert!((1..=64).contains(&trial.workers));
-        assert!(trial.rounds > 0 && (!trial.idle() || trial.rounds == 1));
-        let unit = if trial.trace == Trace::Burst {
-            BURST
+impl Trace {
+    pub(super) fn new(case: Case, seed: u64, items: usize, workers: usize) -> Self {
+        let per_owner = if case.lifecycle() {
+            items.min(SLOTS)
         } else {
-            PACKET
+            items
         };
-        assert!(trial.pairs > 0 && trial.pairs.is_multiple_of(trial.workers * unit));
-        trial
+        Self {
+            case,
+            seed,
+            per_owner,
+            workers,
+        }
     }
 
-    pub fn variant(&self) -> &str {
-        &self.variant
+    pub(super) fn case(self) -> Case {
+        self.case
     }
 
-    pub fn idle(&self) -> bool {
-        self.trace == Trace::Idle
+    pub(super) fn per_owner(self) -> usize {
+        self.per_owner
     }
 
-    pub fn classes(&self) -> [ThreadCacheClass; 2] {
-        [64, 256].map(|size| {
-            ThreadCacheClass::try_new(Layout::from_size_align(size, 16).expect("class layout"))
-                .expect("cache class")
-        })
+    pub(super) fn workers(self) -> usize {
+        self.workers
     }
 
-    pub fn upstream(&self) -> &'static Upstream {
-        if self.audit { &COUNTING } else { &PLAIN }
+    pub(super) fn total(self) -> usize {
+        self.per_owner * self.workers
     }
 
-    pub fn system(&self) {
-        self.run(Hooks {
-            target: self.upstream(),
-            capacity: usize::MAX,
-            enter: |_| true,
-            leave: |_| {},
-            finish: |_| {},
-            snapshot: |_| Snapshot::default(),
+    pub(super) fn datum(self, sum: u64) -> Datum {
+        Datum {
+            digest: sum,
+            units_per_iter: self.total() as u64,
+        }
+    }
+
+    // No cache, channel, grouping, nor retirement logic in this oracle.
+    pub(super) fn oracle(self) -> (u64, Datum) {
+        let mut hash = self.seed ^ self.workers as u64;
+        for byte in self.case.name().bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        }
+        let mut sum = 0;
+        for worker in 0..self.workers {
+            for i in 0..self.per_owner {
+                let byte = self.byte(worker, i);
+                let size = if self.class(worker, i) == 0 { 48 } else { 192 };
+                hash = (hash ^ (size << 8) ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+                sum += u64::from(byte);
+            }
+        }
+        (hash, self.datum(sum))
+    }
+
+    fn byte(self, worker: usize, i: usize) -> u8 {
+        (self.seed.rotate_left((i & 63) as u32) as u8).wrapping_add((worker * 37 + i * 11) as u8)
+    }
+
+    fn class(self, worker: usize, i: usize) -> usize {
+        (self.seed as usize ^ worker ^ i) & 1
+    }
+}
+
+// Restrict Send to byte-only blocks from this particular Sync endpoint. No
+// references survive a send. Even if the receiver disconnects, the armed guard
+// owns the exact request and its original cache until the last drop.
+pub(super) struct Packet<const A: bool>(BlockGuard<'static, Cache<A>>);
+
+// SAFETY: The sole armed guard transfers ownership, not the TLS context.
+unsafe impl<const A: bool> Send for Packet<A> {}
+
+impl<const A: bool> Packet<A> {
+    fn new(cache: &'static Cache<A>, req: AllocRequest, byte: u8) -> Result<Self> {
+        let block = BlockGuard::try_new(cache, black_box(req)).map_err(Error::other)?;
+        // SAFETY: Fresh exclusive, nonzero payload; only its first byte is touched.
+        unsafe { black_box(block.pointer()).as_ptr().write(byte) };
+        Ok(Self(block))
+    }
+
+    fn consume(self) -> u64 {
+        // SAFETY: new initialized this byte. Transfer (when used) synchronizes
+        // producer and consumer; the guard remains armed through this read.
+        u64::from(unsafe { black_box(self.0.pointer()).as_ptr().read() })
+    }
+}
+
+pub(super) struct Worker<const A: bool> {
+    trace: Trace,
+    index: usize,
+    cache: &'static Cache<A>,
+    requests: [AllocRequest; 2],
+    next: SyncSender<Packet<A>>,
+    inbox: Receiver<Packet<A>>,
+}
+
+impl<const A: bool> Worker<A> {
+    pub(super) fn new(
+        trace: Trace,
+        index: usize,
+        cache: &'static Cache<A>,
+        next: SyncSender<Packet<A>>,
+        inbox: Receiver<Packet<A>>,
+    ) -> Self {
+        let requests = [48, 192].map(|bytes| {
+            AllocRequest::try_new(Layout::from_size_align(bytes, 16).expect("request layout"))
+                .expect("nonempty request")
         });
-    }
-
-    fn roles(&self) -> Vec<Role> {
-        if self.trace != Trace::Pipe {
-            return (0..self.workers).map(|_| Role::Local).collect();
-        }
-        let mut roles = Vec::new();
-        let mut senders = Vec::new();
-        for _ in 0..self.workers {
-            let (tx, rx) = sync_channel(4);
-            senders.push(tx);
-            roles.push(Role::Consumer(rx));
-        }
-        roles.insert(0, Role::Producer(senders));
-        roles
-    }
-
-    fn work(&self, target: &impl Release, role: Role, samples: &mut Samples) {
-        let [small, large] = [48, 240].map(|size| {
-            AllocRequest::try_new(Layout::from_size_align(size, 16).expect("request layout"))
-                .expect("request")
-        });
-        match role {
-            Role::Local if self.trace == Trace::Burst => {
-                for _ in 0..self.pairs / self.workers / BURST {
-                    let blocks: [Block; BURST] =
-                        from_fn(|i| samples.take(target, if i % 4 == 0 { large } else { small }));
-                    for block in blocks {
-                        samples.give(target, block);
-                    }
-                }
-            }
-            Role::Local => {
-                for i in 0..self.pairs / self.workers {
-                    let request = if self.trace == Trace::Mixed && i % 8 == 0 {
-                        large
-                    } else {
-                        small
-                    };
-                    let block = samples.take(target, request);
-                    samples.give(target, block);
-                }
-            }
-            Role::Producer(senders) => {
-                for sender in senders.iter().cycle().take(self.pairs / PACKET) {
-                    let packet = from_fn(|_| samples.take(target, small));
-                    sender.send(packet).expect("receiver alive");
-                }
-            }
-            Role::Consumer(rx) => {
-                for packet in rx {
-                    for block in packet {
-                        samples.give(target, block);
-                    }
-                }
-            }
+        Self {
+            trace,
+            index,
+            cache,
+            requests,
+            next,
+            inbox,
         }
     }
 
-    pub fn run<A: Release + Sync>(&self, api: Hooks<A>) {
-        assert!(!self.idle());
-        for round in 0..self.rounds {
-            print!("round={round} ");
-            self.sample(&api);
-        }
+    fn register(&self) -> Result<usize> {
+        let reg = self
+            .cache
+            .try_register_current_thread()
+            .map_err(Error::other)?;
+        Contract::require(reg.created && reg.tag != 0, "registration was not fresh")?;
+        Ok(reg.tag)
     }
 
-    fn sample<A: Release + Sync>(&self, api: &Hooks<A>) {
-        let meter = self.upstream();
-        if self.audit {
-            meter.allocations.store(0, Ordering::Relaxed);
-            meter.releases.store(0, Ordering::Relaxed);
-            meter.peak.store(0, Ordering::Relaxed);
-        }
-        let launch = Instant::now();
-        let mut joined = 0;
-        let mut samples = Samples::new(0);
-        thread::scope(|scope| {
-            let mut controls = Vec::new();
-            let mut results = Vec::new();
-            let mut handles = Vec::new();
-            for role in self.roles() {
-                let (ready_tx, ready_rx) = channel();
-                let (go, phase) = channel();
-                let (tx, rx) = channel();
-                let hooks = api;
-                handles.push(scope.spawn(move || {
-                    let target = hooks.target;
-                    let entered = (hooks.enter)(target);
-                    let small =
-                        AllocRequest::try_new(Layout::from_size_align(48, 16).expect("layout"))
-                            .expect("request");
-                    let mut warm = Samples::new(0);
-                    for _ in 0..WARM {
-                        let block = warm.take(target, small);
-                        warm.give(target, block);
-                    }
-                    let ops = if matches!(role, Role::Producer(_)) {
-                        self.pairs
-                    } else {
-                        self.pairs / self.workers
-                    };
-                    let mut local = Samples::new(if self.latency { ops } else { 0 });
-                    ready_tx.send(entered).expect("ready signal");
-                    phase.recv().expect("start");
-                    let start = Instant::now();
-                    self.work(target, role, &mut local);
-                    let end = Instant::now();
-                    tx.send(Span {
-                        start,
-                        end,
-                        samples: local,
-                    })
-                    .expect("result signal");
-                    phase.recv().expect("snapshot complete");
-                    if entered {
-                        (hooks.leave)(target);
-                    }
-                }));
-                joined += usize::from(ready_rx.recv().expect("worker ready"));
-                controls.push(go);
-                results.push(rx);
-            }
-            let setup = launch.elapsed();
-            assert_eq!(joined, controls.len().min(api.capacity));
-            let before = (api.snapshot)(api.target);
-            let initial = meter.allocations.load(Ordering::Relaxed);
-            for control in &controls {
-                control.send(()).expect("start worker");
-            }
-            // Monitoring samples are collected only in the untimed audit process.
-            let mut retained_peak = before.retained;
-            let mut charged_peak = before.charged;
-            let mut spans = Vec::new();
-            for rx in results {
-                if self.audit {
-                    loop {
-                        match rx.recv_timeout(Duration::from_micros(20)) {
-                            Ok(result) => {
-                                spans.push(result);
-                                break;
-                            }
-                            Err(RecvTimeoutError::Timeout) => {
-                                let now = (api.snapshot)(api.target);
-                                retained_peak = retained_peak.max(now.retained);
-                                charged_peak = charged_peak.max(now.charged);
-                            }
-                            Err(RecvTimeoutError::Disconnected) => panic!("worker disconnected"),
-                        }
-                    }
-                } else {
-                    spans.push(rx.recv().expect("finished"));
-                }
-            }
-            let start = spans
-                .iter()
-                .map(|span| span.start)
-                .min()
-                .expect("start time");
-            let end = spans.iter().map(|span| span.end).max().expect("end time");
-            let after = (api.snapshot)(api.target);
-            if let Some(charged) = after.charged {
-                assert_eq!(charged, after.retained + after.credits);
-            }
-            let calls = meter.allocations.load(Ordering::Relaxed) - initial;
-            let shutdown = Instant::now();
-            for control in controls {
-                control.send(()).expect("stop worker");
-            }
-            // Await native thread completion, including OS TLS teardown; a scope
-            // alone only guarantees the main body of each thread has returned.
-            for handle in handles {
-                handle.join().expect("worker joined");
-            }
-            (api.finish)(api.target);
-            let shutdown = shutdown.elapsed();
-            print!(
-                "variant={} pairs={} entered={} setup_ns={} teardown_ns={} elapsed_ns={} retained={} charged={:?} credit={} reserve_attempts={}",
-                self.variant,
-                self.pairs,
-                joined,
-                setup.as_nanos(),
-                shutdown.as_nanos(),
-                (end - start).as_nanos(),
-                after.retained,
-                after.charged,
-                after.credits,
-                after.attempts - before.attempts
-            );
-            if self.audit {
-                print!(
-                    " pressure_cycles={} prefetched={} bypassed={} rejected={}",
-                    after.pressure_cycles - before.pressure_cycles,
-                    after.prefetched - before.prefetched,
-                    after.bypassed - before.bypassed,
-                    after.rejected - before.rejected
-                );
-                print!(
-                    " upstream_calls={calls} upstream_start_calls={initial} peak_request_bytes={} peak_retained_sample={} peak_charged_sample={:?}",
-                    meter.peak.load(Ordering::Relaxed),
-                    retained_peak.max(after.retained),
-                    charged_peak.max(after.charged)
-                );
-            }
-            for span in spans {
-                samples.alloc.extend(span.samples.alloc);
-                samples.release.extend(span.samples.release);
-            }
-        });
-        samples.print();
-        println!();
-        let clean = (api.snapshot)(api.target);
-        assert_eq!(clean.retained, 0);
-        assert_eq!(clean.charged.unwrap_or_default(), 0);
-        assert_eq!(clean.credits, 0);
-        if self.audit {
-            assert_eq!(meter.live.load(Ordering::Relaxed), 0);
-            assert_eq!(
-                meter.allocations.load(Ordering::Relaxed),
-                meter.releases.load(Ordering::Relaxed)
+    pub(super) fn retire(&self) -> Result<()> {
+        if self.trace.case == Case::RegistryFull && self.index != 0 {
+            return Contract::require(
+                self.cache.retire_current_thread() == Err(ContextError::AlreadyDetached),
+                "failed registration left a binding",
             );
         }
+        let report = self.cache.retire_current_thread().map_err(Error::other)?;
+        Contract::require(report.complete, "incomplete retirement")
+    }
+
+    pub(super) fn prepare(&self) -> Result<()> {
+        if self.trace.case == Case::RegistryFull && self.index != 0 {
+            return Contract::require(
+                self.cache.try_register_current_thread() == Err(ContextError::Full),
+                "single-owner registry did not reject another registration",
+            );
+        }
+        if !matches!(self.trace.case, Case::Cold | Case::Bypass | Case::Late) {
+            self.register()?;
+            if self.trace.case == Case::Hit {
+                for i in 0..2 {
+                    let n = self
+                        .cache
+                        .prefill_current_thread(i, 1)
+                        .map_err(Error::other)?;
+                    Contract::require(n == 1, "hit prefill failed")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn take(&self, i: usize) -> Result<Packet<A>> {
+        let req = self.requests[self.trace.class(self.index, i)];
+        Packet::new(self.cache, req, self.trace.byte(self.index, i))
+    }
+
+    fn burst(&self, start: usize, end: usize) -> Result<u64> {
+        let mut slots = [const { None }; SLOTS];
+        let blocks = &mut slots[..end - start];
+        for (i, block) in blocks.iter_mut().enumerate() {
+            *block = Some(self.take(start + i)?);
+        }
+        Ok(blocks
+            .iter_mut()
+            .filter_map(Option::take)
+            .map(Packet::consume)
+            .sum())
+    }
+
+    pub(super) fn run(&self) -> Result<u64> {
+        let mut sum = 0;
+        let n = self.trace.per_owner;
+        match self.trace.case {
+            Case::Credit | Case::Refill => {
+                for i in (0..n).step_by(BURST) {
+                    self.cache
+                        .try_flush_current_thread()
+                        .map_err(Error::other)?;
+                    sum += self.burst(i, (i + BURST).min(n))?;
+                }
+            }
+            Case::Idle | Case::Exit | Case::Handoff => return self.burst(0, n),
+            Case::Foreign => {
+                for i in 0..n {
+                    self.next
+                        .send(self.take(i)?)
+                        .map_err(|_| Error::other("peer left"))?;
+                    let packet = self.inbox.recv().map_err(Error::other)?;
+                    let byte = packet.consume();
+                    if A {
+                        let previous = (self.index + self.trace.workers - 1) % self.trace.workers;
+                        Contract::require(
+                            byte == u64::from(self.trace.byte(previous, i)),
+                            "wrong ring payload",
+                        )?;
+                    }
+                    sum += byte;
+                }
+            }
+            Case::Cold | Case::Late => {
+                for i in 0..n {
+                    let tag = self.register()?;
+                    let block = self.take(i)?;
+                    if self.trace.case == Case::Late {
+                        self.retire()?;
+                        Contract::require(tag != self.register()?, "registration tag reused")?;
+                    }
+                    sum += block.consume();
+                    self.retire()?;
+                }
+            }
+            Case::Hit | Case::Bypass | Case::RegistryFull => {
+                for i in 0..n {
+                    sum += self.take(i)?.consume();
+                }
+            }
+        }
+        Ok(sum)
     }
 }

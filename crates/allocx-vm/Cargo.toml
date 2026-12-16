@@ -1,4 +1,6 @@
 [package]
+autobenches = false
+exclude = ["/benches/**"]
 name = "allocx-vm"
 version.workspace = true
 edition.workspace = true
@@ -18,8 +20,94 @@ allocx-core.workspace = true
 allocx-source.workspace = true
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench" }
 allocx-quota.workspace = true
 
 [[bench]]
 name = "vm_reclaim"
+path = "benches/vm_reclaim.rs"
 harness = false
+
+[[bench]]
+name = "vm_recovery"
+path = "benches/vm_recovery.rs"
+required-features = ["diagnostics"]
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "vm_reclaim"
+variant = "native"
+features = []
+forbidden_features = ["diagnostics", "inspect-ext"]
+parts = ["all"]
+lanes = ["timing", "space"]
+policy = "manual-page-reclaim"
+placement = "single"
+cases = [
+    "vm.bitmap.fit.v1", "vm.bitmap.aligned.v1", "vm.bitmap.reject.v1",
+    "vm.runs.fit.v1", "vm.runs.aligned.v1", "vm.runs.reject.v1",
+    "vm.columns.aligned.v1",
+    "vm.reserve.v1", "vm.commit.v1", "vm.first-touch.v1", "vm.release.v1",
+    "vm.decommit.v1", "vm.reactivate.v1", "vm.retouch.v1", "vm.close.v1",
+    "vm.retention.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"vm.bitmap.fit.v1" = ["timing"]
+"vm.bitmap.aligned.v1" = ["timing"]
+"vm.bitmap.reject.v1" = ["timing"]
+"vm.runs.fit.v1" = ["timing"]
+"vm.runs.aligned.v1" = ["timing"]
+"vm.runs.reject.v1" = ["timing"]
+"vm.columns.aligned.v1" = ["timing"]
+"vm.reserve.v1" = ["timing"]
+"vm.commit.v1" = ["timing"]
+"vm.first-touch.v1" = ["timing"]
+"vm.release.v1" = ["timing"]
+"vm.decommit.v1" = ["timing"]
+"vm.reactivate.v1" = ["timing"]
+"vm.retouch.v1" = ["timing"]
+"vm.close.v1" = ["timing"]
+"vm.retention.v1" = ["space"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "vm_reclaim"
+variant = "diagnostics"
+identity_capability = "diagnostics"
+features = ["diagnostics"]
+parts = ["all"]
+lanes = ["structure"]
+policy = "manual-page-reclaim"
+placement = "single"
+cases = [
+    "vm.bitmap.fit.v1", "vm.bitmap.aligned.v1", "vm.bitmap.reject.v1",
+    "vm.runs.fit.v1", "vm.runs.aligned.v1", "vm.runs.reject.v1",
+    "vm.columns.aligned.v1", "vm.activity.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"vm.bitmap.fit.v1" = ["structure"]
+"vm.bitmap.aligned.v1" = ["structure"]
+"vm.bitmap.reject.v1" = ["structure"]
+"vm.runs.fit.v1" = ["structure"]
+"vm.runs.aligned.v1" = ["structure"]
+"vm.runs.reject.v1" = ["structure"]
+"vm.columns.aligned.v1" = ["structure"]
+"vm.activity.v1" = ["structure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "vm_recovery"
+variant = "mlock"
+identity_capability = "linux-mlock"
+features = ["diagnostics"]
+parts = ["all"]
+lanes = ["failure", "structure"]
+policy = "locked-page-repair"
+placement = "single"
+cases = ["vm.isolation.v1"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"vm.isolation.v1" = ["failure", "structure"]

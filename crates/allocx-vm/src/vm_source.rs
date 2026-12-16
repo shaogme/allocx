@@ -1,16 +1,26 @@
-use core::{mem::MaybeUninit, ops::Range, ptr::NonNull};
+mod maintenance;
+#[cfg(feature = "inspect-ext")]
+mod observation;
+
+use core::{
+    mem::{MaybeUninit, size_of_val},
+    ops::Range,
+    ptr::NonNull,
+};
 
 use crate::{
     backend::{BatchResult, NativeBackend, VmBackend},
     pages::{PageLayoutError, PageState, PageStates, Pages, VmMetadata, VmMode},
     protocol::{
         ActivationError, BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport,
-        PurgeLimits, PurgePolicy, ReclaimError, ReclaimReport, StepStop, VM_BACKEND_DOMAIN,
-        VmError, VmOperation, VmOptions, VmPlacement, VmPlacementError, VmPlacementKind,
+        PurgeLimits, PurgePolicy, ReclaimError, ReclaimReport, VM_BACKEND_DOMAIN, VmError,
+        VmOperation, VmOptions, VmPlacement, VmPlacementError, VmPlacementKind,
         VmPlacementQueryError, VmPlan,
     },
     reservation::{MappingState, Reservation, VmInitError},
 };
+use maintenance::{Maintenance, Mode};
+
 use allocx_core::{
     AllocRequest, BudgetCharge, BudgetHold, BudgetPort, Inspect, InspectNodeIndex, InspectOutput,
     MemoryStats, MemoryStatsParts, Unmetered, Vm,
@@ -18,6 +28,9 @@ use allocx_core::{
 use allocx_source::{
     BoundedExtentSource, Extent, ExtentSource, PurgeStep, ReclaimFree, SourceError,
 };
+
+#[cfg(feature = "inspect-ext")]
+use observation::Observation;
 
 #[cfg(feature = "diagnostics")]
 use crate::{
@@ -161,10 +174,7 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
         backend: &'m dyn VmBackend,
         budget: P,
     ) -> Result<Self, VmInitError<'m, P>> {
-        let options = VmOptions {
-            max_batch_pages: 1,
-            ..VmOptions::default()
-        };
+        let options = VmOptions::default().with_max_batch_pages(1);
         Self::open_budgeted(
             VmPlan::plan(backend, bytes, VmMode::Flat, options, &[]),
             VmMetadata::Flat(metadata),
@@ -214,8 +224,8 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
             return Err(VmInitError::new(metadata, error, mapping));
         }
         let table_bytes = match &metadata {
-            VmMetadata::Flat(input) => core::mem::size_of_val(&**input),
-            VmMetadata::Indexed(input) => core::mem::size_of_val(&**input),
+            VmMetadata::Flat(input) => size_of_val(&**input),
+            VmMetadata::Indexed(input) => size_of_val(&**input),
         };
         let base = match mapping.reserve(page_size, table_bytes) {
             Ok(ptr) => ptr,
@@ -300,14 +310,12 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
     /// the lower bound even in the absence of individual uncertain pages.
     pub fn commit_bounds(&self) -> CommitBounds {
         let known = (self.counts.free + self.counts.leased) * self.page_size;
-        CommitBounds {
-            lower: if self.mapping_state() == MappingState::OwnershipLost {
-                0
-            } else {
-                known
-            },
-            upper: known + self.counts.uncertain * self.page_size,
-        }
+        let lower = if self.mapping_state() == MappingState::OwnershipLost {
+            0
+        } else {
+            known
+        };
+        CommitBounds::new(lower, known + self.counts.uncertain * self.page_size)
     }
 
     /// Exact activation in bytes, unavailable while any transition is uncertain.
@@ -381,7 +389,7 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
         #[cfg(feature = "diagnostics")]
         self.activity
             .observe(self.counts.free, self.counts.uncertain);
-        if let PurgePolicy::Watermarks { low, high } = self.options.purge {
+        if let PurgePolicy::Watermarks { low, high } = self.options.purge() {
             if self.counts.free >= high {
                 self.due = true
             } else if self.counts.free <= low {
@@ -407,7 +415,7 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
             Ok(()) => VmFinish::Closed(self.pages.into_metadata()),
             Err(VmError::OwnershipLost) => VmFinish::Lost {
                 reserved_upper: self.reserved_bytes(),
-                committed_upper: self.commit_bounds().upper,
+                committed_upper: self.commit_bounds().committed_upper_bytes(),
                 metadata: self.pages.into_metadata(),
             },
             Err(error) => VmFinish::Retry {
@@ -549,7 +557,7 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
                 .pages
                 .run_end(cursor..target.end, PageState::ReservedFree);
             while cursor < end {
-                let stop = cursor + self.options.max_batch_pages.min(end - cursor);
+                let stop = cursor + self.options.max_batch_pages().min(end - cursor);
                 let result = Self::backend_batch(
                     &self.mapping,
                     unit,
@@ -591,107 +599,13 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
         Ok(())
     }
 
-    // A repair can never mint a new reservation or authorize an operation on L.
-    fn transition(
-        &mut self,
-        span: Range<usize>,
-        completed: usize,
-        repair: bool,
-    ) -> Result<(), usize> {
-        let operation = if repair {
-            VmOperation::Repair
-        } else {
-            VmOperation::Decommit
-        };
-        let outcome = self.batch(operation, span.clone());
-        let (prefix, unknown) = match outcome {
-            Ok(()) => (span.len(), 0),
-            Err(parts) => parts,
-        };
-        let cut = span.start + prefix;
-        if prefix != 0 {
-            if repair {
-                self.pages.set(span.start..cut, PageState::CommittedFree);
-                self.counts.uncertain -= prefix;
-                self.counts.free += prefix;
-            } else {
-                self.pages.set(span.start..cut, PageState::ReservedFree);
-                self.counts.free -= prefix;
-            }
-        }
-        if !repair && unknown != 0 {
-            self.pages.set(cut..cut + unknown, PageState::Quarantined);
-            self.counts.free -= unknown;
-            self.counts.uncertain += unknown;
-        }
-        if repair {
-            self.mapping.repaired(prefix * self.page_size);
-        } else {
-            self.mapping
-                .discarded(prefix * self.page_size, unknown * self.page_size);
-        }
-        self.update_due();
-        if outcome.is_err() {
-            self.record_failure(operation, span, completed + prefix, unknown);
-            return Err(prefix);
-        }
-        Ok(())
-    }
-
     /// Decommits up to the rounded target from lowest addresses, independently
     /// of watermarks. An error includes only confirmed progress.
     pub fn try_decommit_free(
         &mut self,
         target_bytes: usize,
     ) -> Result<ReclaimReport, ReclaimError> {
-        let mut done = 0;
-        let mut calls = 0;
-        let mut next = 0;
-        let target = target_bytes.div_ceil(self.page_size).min(self.counts.free);
-        if self.mapping_state() == MappingState::OwnershipLost {
-            return Err(ReclaimError::new(
-                ReclaimReport::lost(self.commit_bounds()),
-                VmError::OwnershipLost,
-            ));
-        }
-        if !self.mapping.live() {
-            return Err(ReclaimError::new(
-                ReclaimReport::new(0, self.commit_bounds(), 0),
-                VmError::Unavailable,
-            ));
-        }
-        while done < target {
-            let Some(start) = self.pages.next(next, PageState::CommittedFree) else {
-                break;
-            };
-            let limit = (target - done)
-                .min(self.options.max_batch_pages)
-                .min(self.pages.len() - start);
-            next = self
-                .pages
-                .run_end(start..start + limit, PageState::CommittedFree);
-            calls += 1;
-            if let Err(prefix) = self.transition(start..next, done, false) {
-                let report = ReclaimReport::new(
-                    (done + prefix) * self.page_size,
-                    self.commit_bounds(),
-                    calls,
-                );
-                return Err(
-                    ReclaimError::new(report, VmError::Backend(VmOperation::Decommit))
-                        .with_quarantine(
-                            self.last_failure
-                                .map_or(0, |r| r.uncertain_pages * self.page_size),
-                        ),
-                );
-            }
-            done += next - start;
-        }
-        Ok(ReclaimReport::new(
-            done * self.page_size,
-            self.commit_bounds(),
-            calls,
-        ))
+        Maintenance::new(self).decommit_free(target_bytes)
     }
 
     /// Performs one bounded, circular purge from the saved cursor. Never invoked by release.
@@ -699,7 +613,8 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
         &mut self,
         limits: PurgeLimits,
     ) -> Result<MaintenanceReport, MaintenanceError> {
-        self.step(0..self.pages.len(), limits, false)
+        let end = self.pages.len();
+        Maintenance::new(self).step(0..end, limits, Mode::Purge)
     }
 
     /// Re-establishes writability for isolated pages in a half-open page range.
@@ -709,7 +624,7 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
         range: Range<usize>,
         limits: PurgeLimits,
     ) -> Result<MaintenanceReport, MaintenanceError> {
-        self.step(range, limits, true)
+        Maintenance::new(self).step(range, limits, Mode::Repair)
     }
 
     /// Reactivates isolated pages, up to the rounded byte target, without charging them twice.
@@ -729,129 +644,6 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
             self.page_size,
         )
     }
-
-    fn step(
-        &mut self,
-        range: Range<usize>,
-        limits: PurgeLimits,
-        repair: bool,
-    ) -> Result<MaintenanceReport, MaintenanceError> {
-        let mut report = MaintenanceReport {
-            stop: StepStop::NoEligible,
-            checked_units: 0,
-            calls: 0,
-            completed_pages: 0,
-            next_page: if repair { range.start } else { self.cursor },
-            committed_free_pages: self.committed_free_pages(),
-            quarantined_pages: self.quarantined_pages(),
-        };
-        if !self.mapping.live() || range.end > self.pages.len() || range.start > range.end {
-            report.stop = StepStop::Unavailable;
-            return Err(MaintenanceError {
-                error: if self.mapping.live() {
-                    VmError::InvalidOptions
-                } else {
-                    VmError::Unavailable
-                },
-                completed: report,
-            });
-        }
-        let mut target = limits.max_pages;
-        if !repair && let PurgePolicy::Watermarks { low, .. } = self.options.purge {
-            if !self.due {
-                report.stop = StepStop::NotDue;
-                return Ok(report);
-            }
-            target = target.min(self.counts.free - low);
-        }
-        let wanted = if repair {
-            PageState::Quarantined
-        } else {
-            PageState::CommittedFree
-        };
-        let mut left = range.len();
-        while left != 0 {
-            if report.completed_pages == target
-                || report.calls == limits.max_calls
-                || report.checked_units == limits.max_checks
-            {
-                report.stop = StepStop::BudgetExhausted;
-                break;
-            }
-            if (repair && self.counts.uncertain == 0) || (!repair && self.counts.free == 0) {
-                break;
-            }
-            let mut pos = report.next_page;
-            let end = pos + left.min(range.end - pos);
-            let first = pos;
-            let unit_end = |page: usize| {
-                if self.indexed {
-                    end.min((page | 63) + 1)
-                } else {
-                    page + 1
-                }
-            };
-            let mut start = None;
-            while pos < end && report.checked_units < limits.max_checks {
-                let stop = unit_end(pos);
-                report.checked_units += 1;
-                if let Some(found) = self.pages.next_in(pos..stop, wanted) {
-                    start = Some(found);
-                    break;
-                }
-                pos = stop;
-            }
-            if let Some(found) = start {
-                let limit = found
-                    + (target - report.completed_pages)
-                        .min(self.options.max_batch_pages)
-                        .min(end - found);
-                pos = found;
-                loop {
-                    // The first leaf was charged when looking for a candidate.
-                    let stop = unit_end(pos).min(limit);
-                    pos = self.pages.run_end(pos..stop, wanted);
-                    if pos != stop || pos == limit || report.checked_units == limits.max_checks {
-                        break;
-                    }
-                    report.checked_units += 1;
-                }
-            }
-            left -= pos - first;
-            report.next_page = if !repair && pos == range.end { 0 } else { pos };
-            if !repair {
-                self.cursor = report.next_page
-            }
-            let Some(start) = start else { continue };
-            report.calls += 1;
-            let result = self.transition(start..pos, report.completed_pages, repair);
-            report.committed_free_pages = self.counts.free;
-            report.quarantined_pages = self.counts.uncertain;
-            if let Err(prefix) = result {
-                report.completed_pages += prefix;
-                report.stop = StepStop::BackendFailure;
-                return Err(MaintenanceError {
-                    error: VmError::Backend(if repair {
-                        VmOperation::Repair
-                    } else {
-                        VmOperation::Decommit
-                    }),
-                    completed: report,
-                });
-            }
-            report.completed_pages += pos - start;
-        }
-        if report.completed_pages == target && target > 0 {
-            report.stop = if !repair
-                && matches!(self.options.purge,PurgePolicy::Watermarks{low,..} if low==self.counts.free)
-            {
-                StepStop::BelowLow
-            } else {
-                StepStop::TargetMet
-            };
-        }
-        Ok(report)
-    }
 }
 
 fn repair_bytes(
@@ -860,7 +652,7 @@ fn repair_bytes(
 ) -> Result<usize, ActivationError> {
     result
         .map(|r| r.completed_pages * unit)
-        .map_err(|e| ActivationError::backend(e.completed.completed_pages * unit, 0))
+        .map_err(|e| ActivationError::backend(e.completed().completed_pages * unit, 0))
 }
 
 impl<P: BudgetPort<Vm>> VmSource<'_, P> {
@@ -1039,7 +831,7 @@ impl<P: BudgetPort<Vm>> Inspect for VmSource<'_, P> {
         let bounds = self.commit_bounds();
         #[cfg(feature = "inspect-ext")]
         if output.diagnostic_report().is_some() {
-            self.export(output, node);
+            Observation::new(self).export(output, node);
         }
         for (name, value) in [
             ("allocx-vm::page_size", self.page_size),
@@ -1057,8 +849,8 @@ impl<P: BudgetPort<Vm>> Inspect for VmSource<'_, P> {
             ),
             ("allocx-vm::leased_pages", self.counts.leased),
             ("allocx-vm::quarantined_pages", self.quarantined_pages()),
-            ("allocx-vm::commit_lower", bounds.lower),
-            ("allocx-vm::commit_upper", bounds.upper),
+            ("allocx-vm::commit_lower", bounds.known_active_bytes()),
+            ("allocx-vm::commit_upper", bounds.committed_upper_bytes()),
             ("allocx-vm::active_leases", self.active_leases()),
             ("allocx-vm::purge_due", usize::from(self.purge_due())),
             ("allocx-vm::ownership_lost", usize::from(!known)),
@@ -1207,114 +999,5 @@ mod native {
                 .unwrap_or_else(|_| panic!("test layout must be valid")),
         )
         .unwrap_or_else(|_| panic!("test request must be valid"))
-    }
-}
-
-#[cfg(feature = "inspect-ext")]
-impl<P: BudgetPort<Vm>> VmSource<'_, P> {
-    fn export(&self, out: &mut InspectOutput<'_>, node: InspectNodeIndex) {
-        use crate::diag::*;
-        use allocx_core::diagnostics::{Cost, Reading::*, Reason, Window::Node};
-        let bounds = self.commit_bounds();
-        out.record(
-            node,
-            &BOUNDS,
-            Bounds {
-                low: bounds.lower,
-                high: bounds.upper,
-            },
-            Node,
-        );
-        if out.requested(&LONGEST, false) {
-            if !self.mapping.live() {
-                out.record(node, &LONGEST, Unavailable(Reason::InvalidState), Node);
-            } else {
-                let default = [self.page_size];
-                let alignments = if out.alignments().is_empty() {
-                    &default[..]
-                } else {
-                    out.alignments()
-                };
-                let mut rows = [(None, Exact(0)); 8];
-                let mut missing = 0usize;
-                for (i, &alignment) in alignments.iter().enumerate() {
-                    let step = (alignment / self.page_size).max(1);
-                    let value = self.pages.indexed_longest(step).map_or_else(
-                        || {
-                            missing += 1;
-                            Unavailable(Reason::ScanDenied)
-                        },
-                        Exact,
-                    );
-                    rows[i] = (Some(alignment), value);
-                }
-                let cost = if missing == 0 {
-                    Cost::Cheap
-                } else {
-                    missing
-                        .checked_mul(self.pages.len())
-                        .map_or(Cost::Unbounded, Cost::Scan)
-                };
-                let rows = &mut rows[..alignments.len()];
-                if let Some(batch) = out.prepare(node, &LONGEST, rows.len(), cost) {
-                    rows.sort_unstable_by_key(|r| r.0);
-                    for (alignment, value) in rows.iter_mut() {
-                        if matches!(value, Unavailable(_)) {
-                            *value = Exact(
-                                self.pages
-                                    .longest_run((alignment.unwrap_or(1) / self.page_size).max(1)),
-                            );
-                        }
-                    }
-                    batch.write(rows, Node, allocx_core::diagnostics::Coverage::Whole);
-                }
-            }
-        }
-        let fields = [
-            &COMMITS, &DECOMMITS, &REPAIRS, &FAILURES, &ISOLATED, &REPAIRED, &PEAK_FREE, &PEAK_Q,
-        ];
-        #[cfg(feature = "diagnostics")]
-        {
-            let a = self.activity();
-            let vals = [
-                a.commits,
-                a.decommits,
-                a.repairs,
-                a.failures,
-                a.isolated,
-                a.repaired,
-                a.peak_free,
-                a.peak_quarantined,
-            ];
-            for (i, (def, v)) in fields.into_iter().zip(vals).enumerate() {
-                out.record(
-                    node,
-                    def,
-                    if i < 6 && self.activity.exceeded(i) {
-                        Saturated
-                    } else {
-                        Exact(v)
-                    },
-                    Node,
-                );
-            }
-            if let Some(batch) = out.prepare(node, &WIDTHS, 4, Cost::Cheap) {
-                let rows: [_; 4] = core::array::from_fn(|i| {
-                    (
-                        Some(i),
-                        if self.activity.exceeded(6 + i) {
-                            Saturated
-                        } else {
-                            Exact(a.widths[i])
-                        },
-                    )
-                });
-                batch.write(&rows, Node, allocx_core::diagnostics::Coverage::Whole);
-            }
-        }
-        #[cfg(not(feature = "diagnostics"))]
-        for def in fields.into_iter().chain([&WIDTHS]) {
-            out.record(node, def, Unavailable(Reason::Disabled), Node);
-        }
     }
 }

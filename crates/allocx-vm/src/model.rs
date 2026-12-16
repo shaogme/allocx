@@ -1,167 +1,17 @@
-//! In-process mapping simulator: real aligned provenance, no OS calls.
+//! VM and budget integration with a provenance-preserving mapping simulator.
 
-use core::{
-    alloc::Layout,
-    cell::UnsafeCell,
-    mem::size_of_val,
-    ptr::NonNull,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+mod simulated;
 
-use crate::{
-    PageState, VmError, VmMetadata, VmOperation, VmPlacement, VmPlacementError, VmPlacementKind,
-    VmPlacementQueryError, VmSource,
-    backend::{BatchResult, ReleaseResult, ReserveFailure, VmBackend},
-};
+use core::{alloc::Layout, mem::size_of_val};
+
+use crate::{PageState, VmError, VmMetadata, VmOperation, VmPlacement, VmPlacementError, VmSource};
+use simulated::{LEN, PAGE, Simulated};
+
 use allocx_core::{AllocRequest, BudgetAxis, BudgetError, Inspect, InspectOutput, Lease, Vm};
 use allocx_quota::{Book, BudgetLimits};
 use allocx_source::{
     BoundedExtentSource, BudgetedExtents, ExtentSource, ReclaimFree, SourceError, SourceOutcome,
 };
-
-const PAGE: usize = 4096;
-const LEN: usize = 8 * PAGE;
-const REGION_ALIGN: usize = 2 * PAGE;
-// A static with 8 KiB alignment exceeds the MSVC PE section alignment.
-// Align a subrange instead, leaving one extra byte for the fault injector.
-const STORAGE_LEN: usize = LEN + REGION_ALIGN;
-
-struct Injection {
-    calls: AtomicUsize,
-    failure: AtomicUsize,
-    prefix: AtomicUsize,
-    uncertain: AtomicBool,
-}
-
-struct Simulated {
-    bytes: UnsafeCell<[u8; STORAGE_LEN]>,
-    claimed: AtomicBool,
-    misaligned: AtomicBool,
-    reserve: Injection,
-    commit: Injection,
-    discard: Injection,
-    release: Injection,
-}
-
-const _: () = assert!(core::mem::align_of::<Simulated>() <= PAGE);
-
-impl Injection {
-    const fn new() -> Self {
-        Self {
-            calls: AtomicUsize::new(0),
-            failure: AtomicUsize::new(usize::MAX),
-            prefix: AtomicUsize::new(0),
-            uncertain: AtomicBool::new(false),
-        }
-    }
-
-    fn count(&self) -> usize {
-        self.calls.load(Ordering::Relaxed)
-    }
-
-    fn fail_after(&self, successful: usize, uncertain: bool) {
-        self.failure
-            .store(self.count() + successful, Ordering::Relaxed);
-        self.uncertain.store(uncertain, Ordering::Relaxed);
-    }
-
-    fn fail_with_prefix(&self, prefix: usize) {
-        self.fail_after(0, true);
-        self.prefix.store(prefix, Ordering::Relaxed);
-    }
-
-    fn run(&self) -> BatchResult {
-        let index = self.calls.fetch_add(1, Ordering::Relaxed);
-        if index == self.failure.load(Ordering::Relaxed) {
-            return BatchResult::Failed {
-                confirmed: self.prefix.swap(0, Ordering::Relaxed),
-                uncertain: usize::from(self.uncertain.load(Ordering::Relaxed)),
-            };
-        }
-        BatchResult::Complete
-    }
-}
-
-impl Simulated {
-    const fn new() -> Self {
-        Self {
-            bytes: UnsafeCell::new([0; STORAGE_LEN]),
-            claimed: AtomicBool::new(false),
-            misaligned: AtomicBool::new(false),
-            reserve: Injection::new(),
-            commit: Injection::new(),
-            discard: Injection::new(),
-            release: Injection::new(),
-        }
-    }
-}
-
-// SAFETY: Only one mapping owner can claim the region at a time. Neither the
-// backend nor the test harness accesses the bytes while a mapping is live.
-unsafe impl Sync for Simulated {}
-
-// SAFETY: Storage has static lifetime, page alignment and the capacity checked
-// below. The source passes a whole, unleased mapping on every release.
-unsafe impl VmBackend for Simulated {
-    fn page_size(&self) -> Option<usize> {
-        Some(PAGE)
-    }
-
-    fn reserve(&self, length: usize) -> Result<NonNull<u8>, ReserveFailure> {
-        if let BatchResult::Failed { uncertain, .. } = self.reserve.run() {
-            return if uncertain != 0 {
-                Err(ReserveFailure::OwnershipLost)
-            } else {
-                Err(ReserveFailure::Denied)
-            };
-        }
-        if length > LEN || self.claimed.swap(true, Ordering::AcqRel) {
-            return Err(ReserveFailure::Denied);
-        }
-        let storage = self.bytes.get().cast::<u8>();
-        let phase = storage.align_offset(REGION_ALIGN);
-        debug_assert!(phase < REGION_ALIGN);
-        let offset = phase + usize::from(self.misaligned.load(Ordering::Relaxed));
-        // SAFETY: Offset is at most REGION_ALIGN, leaving LEN bytes in storage.
-        let base = unsafe { storage.add(offset) };
-        Ok(NonNull::new(base).expect("static mapping"))
-    }
-
-    unsafe fn commit(&self, _: NonNull<u8>, _: usize, _: usize) -> BatchResult {
-        self.commit.run()
-    }
-
-    unsafe fn decommit(&self, _: NonNull<u8>, _: usize, _: usize) -> BatchResult {
-        self.discard.run()
-    }
-
-    unsafe fn release(&self, _: NonNull<u8>, _: usize) -> ReleaseResult {
-        if let BatchResult::Failed { uncertain, .. } = self.release.run() {
-            return ReleaseResult::Failed {
-                still_owned: uncertain == 0,
-            };
-        }
-        self.claimed.store(false, Ordering::Release);
-        ReleaseResult::Released
-    }
-
-    fn supports_placement(&self, _: VmPlacementKind) -> bool {
-        true
-    }
-
-    fn configure_placement(
-        &self,
-        _: NonNull<u8>,
-        _: usize,
-        _: VmPlacement<'_>,
-    ) -> Result<(), VmPlacementError> {
-        Err(VmPlacementError::Backend)
-    }
-
-    fn query_placement(&self, _: NonNull<u8>, _: usize) -> Result<usize, VmPlacementQueryError> {
-        Err(VmPlacementQueryError::Unsupported)
-    }
-}
 
 fn request(size: usize) -> AllocRequest {
     AllocRequest::try_new(Layout::from_size_align(size, 1).expect("layout")).expect("request")
@@ -212,8 +62,8 @@ fn preflight_charges_full_borrowed_table_and_rounded_reservation_before_mapping(
         .expect("invalid size");
         assert_eq!(error.error(), VmError::InvalidReservationSize);
     }
-    assert_eq!(OS.reserve.count(), 0);
-    OS.reserve.fail_after(0, false);
+    assert_eq!(OS.reserve_fault().count(), 0);
+    OS.reserve_fault().fail_after(0, false);
     let failure =
         VmSource::try_new_with_backend(LEN, &mut states, &OS, book.bind::<Vm>().expect("port"))
             .err()
@@ -240,16 +90,16 @@ fn failed_construction_cleanup_keeps_only_unreturned_mapping_debt() {
     static HELD: Simulated = Simulated::new();
     static UNKNOWN: Simulated = Simulated::new();
     static LOST: Simulated = Simulated::new();
-    HELD.release.fail_after(0, false);
-    UNKNOWN.release.fail_after(0, true);
-    LOST.reserve.fail_after(0, true);
+    HELD.release_fault().fail_after(0, false);
+    UNKNOWN.release_fault().fail_after(0, true);
+    LOST.reserve_fault().fail_after(0, true);
     for (os, expected) in [
         (&CLEAN, (0, 0)),
         (&HELD, (LEN, 0)),
         (&UNKNOWN, (0, LEN)),
         (&LOST, (0, LEN)),
     ] {
-        os.misaligned.store(true, Ordering::Relaxed);
+        os.misalign_reservations();
         let book = Book::<1>::new(limits());
         let mut states = [PageState::Leased; 8];
         let failure =
@@ -298,8 +148,8 @@ fn partial_activation_and_discard_charge_only_confirmed_progress() {
         roots.try_acquire(request(3 * PAGE + 1)).err(),
         Some(SourceError::QuotaExceeded)
     );
-    assert_eq!(OS.commit.count(), 0);
-    OS.commit.fail_after(1, false);
+    assert_eq!(OS.commit_fault().count(), 0);
+    OS.commit_fault().fail_after(1, false);
     assert!(matches!(
         roots.try_acquire(over_aligned),
         Err(SourceError::Backend { code: 2, .. })
@@ -312,7 +162,7 @@ fn partial_activation_and_discard_charge_only_confirmed_progress() {
     assert_eq!(progress.retained.charged, 0);
     let extent = roots.try_acquire(over_aligned).expect("retry");
     assert_eq!(extent.base().as_ptr().addr() % (2 * PAGE), 0);
-    assert_eq!(OS.commit.count(), 4);
+    assert_eq!(OS.commit_fault().count(), 4);
     assert_eq!(book.snapshot().committed.held, 3 * PAGE);
     assert_eq!(book.snapshot().retained.held, 3 * PAGE);
     assert_eq!(
@@ -326,7 +176,7 @@ fn partial_activation_and_discard_charge_only_confirmed_progress() {
     unsafe { roots.release_extent(extent) };
     assert_eq!(book.snapshot().retained.held, 0);
     assert_eq!(book.snapshot().committed.held, 3 * PAGE);
-    OS.discard.fail_after(1, false);
+    OS.discard_fault().fail_after(1, false);
     let failure = roots
         .try_reclaim_free(usize::MAX)
         .expect_err("partial discard");
@@ -354,7 +204,7 @@ fn uncertain_pages_require_positive_reactivation_or_whole_mapping_release() {
     let mut source =
         VmSource::try_new_with_backend(LEN, &mut states, &OS, book.bind::<Vm>().expect("port"))
             .expect("reserve");
-    OS.commit.fail_after(1, true);
+    OS.commit_fault().fail_after(1, true);
     let error = source
         .try_acquire_detailed(request(3 * PAGE))
         .err()
@@ -396,7 +246,11 @@ fn uncertain_pages_require_positive_reactivation_or_whole_mapping_release() {
     #[cfg(feature = "inspect-ext")]
     for budget in [7, 8] {
         use crate::diag::{BOUNDS, COMMITS, LONGEST};
-        use allocx_core::diagnostics::{DiagnosticRequest, Reading::*, Reason};
+        use allocx_core::diagnostics::{
+            DiagnosticRequest,
+            Reading::{Bounds, Exact, Unavailable},
+            Reason,
+        };
         let defs = [LONGEST, BOUNDS, COMMITS];
         let mut nodes = [None];
         let mut records = [None; 3];
@@ -408,7 +262,7 @@ fn uncertain_pages_require_positive_reactivation_or_whole_mapping_release() {
         )
         .expect("output");
         out.capture(&source);
-        assert_eq!(OS.commit.count(), 2);
+        assert_eq!(OS.commit_fault().count(), 2);
         let get = |def| {
             out.diagnostics()
                 .iter()
@@ -448,11 +302,11 @@ fn uncertain_pages_require_positive_reactivation_or_whole_mapping_release() {
     assert!(matches!(refusal.budget(), Some(BudgetError::Limit {
         axis: BudgetAxis::Committed, available: PAGE, requested, ..
     }) if requested == 2 * PAGE));
-    assert_eq!(OS.commit.count(), 2);
+    assert_eq!(OS.commit_fault().count(), 2);
     let extent = source
         .try_acquire(request(PAGE))
         .expect("reuse confirmed page");
-    assert_eq!(OS.commit.count(), 2);
+    assert_eq!(OS.commit_fault().count(), 2);
     assert_eq!(
         source
             .try_decommit_free(usize::MAX)
@@ -460,8 +314,8 @@ fn uncertain_pages_require_positive_reactivation_or_whole_mapping_release() {
             .bytes_decommitted(),
         0
     );
-    assert_eq!(OS.discard.count(), 0);
-    OS.commit.fail_after(0, false);
+    assert_eq!(OS.discard_fault().count(), 0);
+    OS.commit_fault().fail_after(0, false);
     assert!(source.try_reactivate_quarantined(1).is_err());
     assert_eq!(book.snapshot().committed.uncertain, PAGE);
     assert_eq!(source.try_reactivate_quarantined(1), Ok(PAGE));
@@ -470,7 +324,7 @@ fn uncertain_pages_require_positive_reactivation_or_whole_mapping_release() {
     assert_eq!(book.snapshot().committed.uncertain, 0);
     // SAFETY: The first page remains leased and unaliased.
     unsafe { source.release_extent(extent) };
-    OS.discard.fail_after(1, true);
+    OS.discard_fault().fail_after(1, true);
     let partial = source
         .try_decommit_free(2 * PAGE)
         .expect_err("ambiguous discard");
@@ -498,13 +352,13 @@ fn placement_reset_requires_a_new_v_ticket_and_never_reuses_a_stale_address() {
         Err(VmPlacementError::Backend)
     );
     assert!(source.try_acquire(request(1)).is_err());
-    OS.release.fail_after(0, false);
+    OS.release_fault().fail_after(0, false);
     assert_eq!(
         source.try_reset_placement(),
         Err(VmPlacementError::Reset(VmOperation::Release))
     );
     assert_eq!(book.snapshot().reservation.held, LEN);
-    assert_eq!(OS.reserve.count(), 1);
+    assert_eq!(OS.reserve_fault().count(), 1);
     assert_eq!(source.confirmed_reserved_bytes(), Some(LEN));
     book.stop_admission();
     assert_eq!(
@@ -515,10 +369,10 @@ fn placement_reset_requires_a_new_v_ticket_and_never_reuses_a_stale_address() {
     assert_eq!(book.snapshot().reservation.charged, 0);
     assert_eq!(book.snapshot().metadata.held, 8);
     assert!(source.try_acquire(request(1)).is_err());
-    assert_eq!(OS.reserve.count(), 1);
+    assert_eq!(OS.reserve_fault().count(), 1);
     source.try_close().expect("already unmapped");
     drop(source);
-    assert_eq!(OS.release.count(), 2);
+    assert_eq!(OS.release_fault().count(), 2);
     assert!(book.is_drained());
 }
 
@@ -526,7 +380,7 @@ fn placement_reset_requires_a_new_v_ticket_and_never_reuses_a_stale_address() {
 fn placement_replacement_preserves_only_the_bound_table_across_mappings() {
     static SUCCESS: Simulated = Simulated::new();
     static FAILURE: Simulated = Simulated::new();
-    FAILURE.reserve.fail_after(1, false);
+    FAILURE.reserve_fault().fail_after(1, false);
     for (os, success) in [(&SUCCESS, true), (&FAILURE, false)] {
         let book = Book::<1>::new(limits().with_metadata(8));
         let mut states = [PageState::ReservedFree; 8];
@@ -549,8 +403,8 @@ fn placement_replacement_preserves_only_the_bound_table_across_mappings() {
                 SourceError::Backend { code: 1, .. }
             ));
         }
-        assert_eq!(os.reserve.count(), 2);
-        assert_eq!(os.release.count(), 1);
+        assert_eq!(os.reserve_fault().count(), 2);
+        assert_eq!(os.release_fault().count(), 1);
         assert_eq!(book.snapshot().metadata.held, 8);
         assert_eq!(
             book.snapshot().reservation.held,
@@ -578,9 +432,9 @@ fn uncertain_close_detaches_address_once_and_cannot_double_quarantine() {
     let mut source =
         VmSource::try_new_with_backend(LEN, &mut states, &OS, book.bind::<Vm>().expect("port"))
             .expect("reserve");
-    OS.commit.fail_after(1, true);
+    OS.commit_fault().fail_after(1, true);
     assert!(source.try_acquire(request(2 * PAGE)).is_err());
-    OS.release.fail_after(0, true);
+    OS.release_fault().fail_after(0, true);
     assert_eq!(source.try_close(), Err(VmError::OwnershipLost));
     assert_eq!(source.confirmed_reserved_bytes(), None);
     assert_eq!(source.commit_bounds().quarantined_bytes(), 2 * PAGE);
@@ -594,7 +448,7 @@ fn uncertain_close_detaches_address_once_and_cannot_double_quarantine() {
         .expect_err("unavailable mapping");
     assert_eq!(stopped.completed().bytes_decommitted(), 0);
     assert!(source.try_close().is_err());
-    assert_eq!(OS.release.count(), 1);
+    assert_eq!(OS.release_fault().count(), 1);
     drop(source);
     assert_eq!(book.snapshot().metadata.charged, 0);
     assert_eq!(book.snapshot().reservation.charged, LEN);
@@ -614,7 +468,7 @@ fn live_drop_unbinds_table_without_cancelling_v_or_c() {
     let error = source.try_close().expect_err("live block");
     assert_eq!(error, VmError::ActiveLeases(1));
     drop(source);
-    assert_eq!(OS.release.count(), 0);
+    assert_eq!(OS.release_fault().count(), 0);
     assert_eq!(book.snapshot().reservation.held, LEN);
     assert_eq!(book.snapshot().committed.held, PAGE);
     assert_eq!(book.snapshot().metadata.held, 0);
@@ -639,8 +493,8 @@ fn failed_replacement_cleanup_cannot_claim_the_reservation_was_freed() {
             .try_configure_placement(VmPlacement::Preferred(0))
             .is_err()
     );
-    OS.misaligned.store(true, Ordering::Relaxed);
-    OS.release.fail_after(1, true);
+    OS.misalign_reservations();
+    OS.release_fault().fail_after(1, true);
     assert_eq!(
         source.try_reset_placement(),
         Err(VmPlacementError::Reset(VmOperation::Release))
@@ -650,7 +504,7 @@ fn failed_replacement_cleanup_cannot_claim_the_reservation_was_freed() {
     assert_eq!(book.snapshot().reservation.uncertain, LEN);
     assert!(source.try_acquire(request(1)).is_err());
     assert!(source.try_close().is_err());
-    assert_eq!(OS.release.count(), 2);
+    assert_eq!(OS.release_fault().count(), 2);
     drop(source);
     assert_eq!(book.snapshot().metadata.held, 0);
     assert!(!book.snapshot().corrupt);
@@ -707,7 +561,7 @@ fn every_failed_page_preserves_its_confirmed_prefix_and_unvisited_suffix() {
                 .expect("reserve");
                 let isolated = usize::from(uncertain);
                 let expected = if activation {
-                    OS.commit.fail_after(position, uncertain);
+                    OS.commit_fault().fail_after(position, uncertain);
                     let error = source
                         .try_acquire_detailed(request(LEN))
                         .err()
@@ -719,7 +573,7 @@ fn every_failed_page_preserves_its_confirmed_prefix_and_unvisited_suffix() {
                     let lease = source.try_acquire(request(LEN)).expect("fill");
                     // SAFETY: Entire lease is still live and unused.
                     unsafe { source.release_extent(lease) };
-                    OS.discard.fail_after(position, uncertain);
+                    OS.discard_fault().fail_after(position, uncertain);
                     let error = source.try_decommit_free(LEN).expect_err("fault");
                     assert_eq!(error.completed().bytes_decommitted(), position * PAGE);
                     assert_eq!(error.quarantined_bytes(), isolated * PAGE);
@@ -751,7 +605,7 @@ fn every_failed_page_preserves_its_confirmed_prefix_and_unvisited_suffix() {
 
 #[test]
 fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
-    use crate::{PurgeLimits, VmMode, VmOptions, VmPlan};
+    use crate::{PurgeLimits, VmFinish, VmMode, VmOptions, VmPlan};
     use core::mem::MaybeUninit;
     static OS: Simulated = Simulated::new();
     #[repr(align(8))]
@@ -761,10 +615,7 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
         &OS,
         LEN,
         VmMode::Runs,
-        VmOptions {
-            max_batch_pages: 4,
-            ..VmOptions::default()
-        },
+        VmOptions::default().with_max_batch_pages(4),
         &[2 * PAGE],
     )
     .expect("plan");
@@ -777,7 +628,7 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
         VmSource::open_budgeted(Ok(plan), VmMetadata::Indexed(&mut storage.0), &OS, port)
             .expect("source");
     assert_eq!(book.snapshot().metadata.held, 1024);
-    OS.commit.fail_with_prefix(1);
+    OS.commit_fault().fail_with_prefix(1);
     let error = source
         .try_acquire_detailed(request(4 * PAGE))
         .err()
@@ -795,7 +646,7 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
     );
     assert_eq!(source.leased_pages(), 0);
     assert_eq!(source.page_states().get(2), Some(PageState::ReservedFree));
-    let before = OS.commit.count();
+    let before = OS.commit_fault().count();
     #[cfg(feature = "inspect-ext")]
     {
         use crate::diag::LONGEST;
@@ -821,14 +672,14 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
         let higher = result[1].expect("2 pages");
         assert_eq!(higher.index, Some(2 * PAGE));
         assert!(matches!(higher.value, Exact(5 | 6)));
-        assert_eq!(OS.commit.count(), before);
+        assert_eq!(OS.commit_fault().count(), before);
     }
     let error = source
         .try_acquire_detailed(request(5 * PAGE))
         .err()
         .expect("budget denial");
     assert_eq!(error.error(), SourceError::QuotaExceeded);
-    assert_eq!(OS.commit.count(), before);
+    assert_eq!(OS.commit_fault().count(), before);
     let report = source
         .try_repair(
             1..2,
@@ -846,7 +697,7 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
         .expect("no duplicate charge");
     // SAFETY: A single complete lease, no derived pointers.
     unsafe { source.release_extent(lease) };
-    OS.discard.fail_with_prefix(1);
+    OS.discard_fault().fail_with_prefix(1);
     let error = source
         .try_decommit_free(4 * PAGE)
         .expect_err("partial discard");
@@ -867,7 +718,7 @@ fn indexed_batches_share_exact_budget_and_isolate_only_unconfirmed_pages() {
     assert_eq!(source.page_states().get(1), Some(PageState::Quarantined));
     assert!(matches!(
         source.try_into_metadata(),
-        crate::VmFinish::Closed(VmMetadata::Indexed(_))
+        VmFinish::Closed(VmMetadata::Indexed(_))
     ));
     book.stop_admission();
     assert!(book.is_drained());

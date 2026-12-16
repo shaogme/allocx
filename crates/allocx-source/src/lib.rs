@@ -5,6 +5,8 @@
 
 mod bounded;
 
+pub use bounded::{BoundedExtentSource, BudgetedExtents, ExtentOffer};
+
 use core::{
     error::Error,
     fmt::{self, Display, Formatter},
@@ -12,7 +14,6 @@ use core::{
 };
 
 use allocx_core::{AllocError, AllocRequest, BackendDomain, BudgetError};
-pub use bounded::{BoundedExtentSource, BudgetedExtents, ExtentOffer};
 
 /// A fixed-size reason that an extent source could not provide a range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -168,6 +169,7 @@ pub unsafe trait ReclaimFree: ExtentSource {
     type Report;
     /// Failure including any completed work.
     type Error;
+
     /// Reclaims at most the requested target rounded to the backend granularity.
     fn try_reclaim_free(&mut self, target: usize) -> Result<Self::Report, Self::Error>;
 }
@@ -184,6 +186,7 @@ pub unsafe trait PurgeStep: ExtentSource {
     type Report;
     /// Reports any progress completed before failure.
     type Error;
+
     /// Applies an explicit maintenance step without first trimming the engine.
     fn try_purge_step(&mut self, limits: Self::Limits) -> Result<Self::Report, Self::Error>;
 }

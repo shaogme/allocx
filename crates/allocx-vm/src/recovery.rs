@@ -2,22 +2,10 @@
 //! The script models uncertainty, not physical permission changes.
 extern crate std;
 
-use core::{
-    alloc::Layout,
-    mem::MaybeUninit,
-    ops::Range,
-    ptr::NonNull,
-    sync::atomic::{
-        AtomicBool, AtomicUsize,
-        Ordering::{Acquire, Relaxed, Release},
-    },
-};
-use std::{
-    alloc::{alloc, dealloc},
-    sync::Mutex,
-    vec,
-    vec::Vec,
-};
+mod scripted;
+
+use core::{alloc::Layout, mem::MaybeUninit, ops::Range};
+use std::{vec, vec::Vec};
 
 use allocx_core::{AllocRequest, Inspect, InspectOutput};
 use allocx_source::{Extent, ExtentSource, SourceError};
@@ -26,10 +14,11 @@ use crate::{
     BatchFailure, CommitBounds, MappingState, PageLayoutError, PageState,
     PageState::{CommittedFree as C, Leased as L, Quarantined as Q, ReservedFree as R},
     PurgeLimits, PurgePolicy, StepStop, VmError, VmFinish, VmMetadata, VmMode, VmOperation,
-    VmOptions, VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError, VmPlan,
-    VmSource,
-    backend::{BatchResult, ReleaseResult, ReserveFailure, VmBackend},
+    VmOptions, VmPlacement, VmPlacementError, VmPlan, VmSource,
+    backend::{ReserveFailure, VmBackend},
 };
+
+use scripted::Mock;
 
 const P: usize = 4096;
 const ALL: PurgeLimits = PurgeLimits {
@@ -41,164 +30,6 @@ const MODES: [VmMode; 3] = [VmMode::Flat, VmMode::Bitmap, VmMode::Runs];
 
 #[repr(align(8))]
 struct Storage([MaybeUninit<u8>; 8192]);
-
-#[derive(Default)]
-struct Script {
-    calls: Vec<(bool, Range<usize>)>,
-    fail: Option<(usize, BatchResult)>,
-}
-
-struct Mock {
-    size: usize,
-    script: Mutex<Script>,
-    reserves: AtomicUsize,
-    releases: AtomicUsize,
-    address: AtomicUsize,
-    offset: AtomicUsize,
-    misalign: AtomicBool,
-    lose: AtomicBool,
-    retain: AtomicBool,
-    deny: AtomicBool,
-}
-
-impl Mock {
-    fn new(size: usize) -> Self {
-        Self {
-            size,
-            script: Mutex::default(),
-            reserves: AtomicUsize::default(),
-            releases: AtomicUsize::default(),
-            address: AtomicUsize::default(),
-            offset: AtomicUsize::default(),
-            misalign: AtomicBool::default(),
-            lose: AtomicBool::default(),
-            retain: AtomicBool::default(),
-            deny: AtomicBool::default(),
-        }
-    }
-
-    fn geometry(&self, len: usize) -> Layout {
-        Layout::from_size_align(len + 8 * self.size, 8 * self.size).expect("geometry")
-    }
-
-    fn transition(
-        &self,
-        ptr: NonNull<u8>,
-        length: usize,
-        pages: usize,
-        commit: bool,
-    ) -> BatchResult {
-        let offset = ptr.addr().get() - self.address.load(Relaxed);
-        assert_eq!(offset % self.size, 0);
-        assert!(pages != 0);
-        assert_eq!(length, self.size * pages);
-        let first = offset / self.size;
-        let mut s = self.script.lock().expect("script");
-        let i = s.calls.len();
-        s.calls.push((commit, first..first + pages));
-        if let Some((n, result)) = s.fail
-            && i == n
-        {
-            return result;
-        }
-        BatchResult::Complete
-    }
-
-    fn calls(&self) -> Vec<(bool, Range<usize>)> {
-        self.script.lock().expect("script").calls.clone()
-    }
-
-    fn fail(&self, call: usize, confirmed: usize, uncertain: usize) {
-        let mut s = self.script.lock().expect("script");
-        s.fail = Some((
-            s.calls.len() + call,
-            BatchResult::Failed {
-                confirmed,
-                uncertain,
-            },
-        ));
-    }
-}
-
-// SAFETY: A single test owner has a fresh allocation with exactly matching
-// deallocation. Scripted uncertainty never makes an invalid pointer available.
-unsafe impl VmBackend for Mock {
-    fn page_size(&self) -> Option<usize> {
-        Some(self.size)
-    }
-
-    fn reserve(&self, len: usize) -> Result<NonNull<u8>, ReserveFailure> {
-        let n = self.reserves.fetch_add(1, Relaxed);
-        if self.deny.swap(false, Relaxed) {
-            return Err(ReserveFailure::Denied);
-        }
-        if self
-            .address
-            .compare_exchange(0, usize::MAX, Acquire, Relaxed)
-            .is_err()
-        {
-            return Err(ReserveFailure::Denied);
-        }
-        let offset =
-            n.wrapping_add(1) % 8 * self.size + usize::from(self.misalign.swap(false, Relaxed));
-        // SAFETY: The planned nonempty range has at least this much phase padding.
-        let Some(raw) = NonNull::new(unsafe { alloc(self.geometry(len)) }) else {
-            self.address.store(0, Release);
-            return Err(ReserveFailure::Denied);
-        };
-        self.offset.store(offset, Relaxed);
-        // SAFETY: Offset is strictly smaller than the allocated prefix allowance.
-        let ptr = unsafe { raw.add(offset) };
-        self.address.store(ptr.addr().get(), Release);
-        Ok(ptr)
-    }
-
-    unsafe fn commit(&self, ptr: NonNull<u8>, length: usize, pages: usize) -> BatchResult {
-        self.transition(ptr, length, pages, true)
-    }
-
-    unsafe fn decommit(&self, ptr: NonNull<u8>, length: usize, pages: usize) -> BatchResult {
-        self.transition(ptr, length, pages, false)
-    }
-
-    unsafe fn release(&self, ptr: NonNull<u8>, length: usize) -> ReleaseResult {
-        self.releases.fetch_add(1, Relaxed);
-        if self.retain.swap(false, Relaxed) {
-            return ReleaseResult::Failed { still_owned: true };
-        }
-        assert_eq!(self.address.load(Acquire), ptr.addr().get());
-        // SAFETY: Same origin, offset and layout as the matching reserve.
-        unsafe {
-            dealloc(
-                ptr.as_ptr().sub(self.offset.load(Relaxed)),
-                self.geometry(length),
-            )
-        };
-        self.address.store(0, Release);
-        if self.lose.swap(false, Relaxed) {
-            ReleaseResult::Failed { still_owned: false }
-        } else {
-            ReleaseResult::Released
-        }
-    }
-
-    fn supports_placement(&self, _: VmPlacementKind) -> bool {
-        true
-    }
-
-    fn configure_placement(
-        &self,
-        _: NonNull<u8>,
-        _: usize,
-        _: VmPlacement<'_>,
-    ) -> Result<(), VmPlacementError> {
-        Err(VmPlacementError::Backend)
-    }
-
-    fn query_placement(&self, _: NonNull<u8>, _: usize) -> Result<usize, VmPlacementQueryError> {
-        Err(VmPlacementQueryError::Unavailable)
-    }
-}
 
 fn request(size: usize, align: usize) -> AllocRequest {
     AllocRequest::try_new(Layout::from_size_align(size, align).expect("layout")).expect("request")
@@ -213,10 +44,10 @@ fn fixture(
 ) {
     let mut flat = vec![L; n + 2];
     let mut buf = Storage([MaybeUninit::new(13); 8192]);
-    let columns = [f.size * 4, f.size * 8];
+    let columns = [f.page_bytes() * 4, f.page_bytes() * 8];
     let plan = VmPlan::plan(
         f,
-        f.size * n,
+        f.page_bytes() * n,
         mode,
         options,
         if mode == VmMode::Runs { &columns } else { &[] },
@@ -256,7 +87,7 @@ fn check(source: &VmSource<'_>, states: &[PageState]) {
     assert_eq!(source.quarantined_pages(), count(Q));
     let lower = (count(L) + count(C)) * source.page_size();
     let upper = lower + count(Q) * source.page_size();
-    assert_eq!(source.commit_bounds(), CommitBounds { lower, upper });
+    assert_eq!(source.commit_bounds(), CommitBounds::new(lower, upper));
     assert_eq!(source.committed_bytes(), (lower == upper).then_some(lower));
 }
 
@@ -268,10 +99,7 @@ fn partial_activation_quarantine_repair_and_exact_prefix_accounting() {
             &f,
             mode,
             8,
-            VmOptions {
-                max_batch_pages: 3,
-                ..VmOptions::default()
-            },
+            VmOptions::default().with_max_batch_pages(3),
             |s| {
                 f.fail(1, 1, 2);
                 assert!(matches!(
@@ -287,10 +115,7 @@ fn partial_activation_quarantine_repair_and_exact_prefix_accounting() {
                         attempted_pages: 3,
                         completed_pages: 4,
                         uncertain_pages: 2,
-                        bounds: CommitBounds {
-                            lower: 4 * P,
-                            upper: 6 * P
-                        }
+                        bounds: CommitBounds::new(4 * P, 6 * P)
                     })
                 );
                 let mut empty = InspectOutput::new(&mut [], &mut []).expect("empty");
@@ -331,7 +156,7 @@ fn partial_activation_quarantine_repair_and_exact_prefix_accounting() {
                 check(s, &[L, L, L, R, Q, Q, R, R]);
                 f.fail(0, 1, 1);
                 let fail = s.try_repair(1..7, ALL).expect_err("repair failure");
-                assert_eq!(fail.completed.completed_pages, 1);
+                assert_eq!(fail.completed().completed_pages, 1);
                 check(s, &[L, L, L, R, C, Q, R, R]);
                 assert!(s.try_repair(2..9, ALL).is_err());
                 assert_eq!(
@@ -380,10 +205,7 @@ fn each_failed_batch_is_retained_or_isolated_without_publishing_a_lease() {
                         &f,
                         mode,
                         n,
-                        VmOptions {
-                            max_batch_pages: b,
-                            ..VmOptions::default()
-                        },
+                        VmOptions::default().with_max_batch_pages(b),
                         |s| {
                             let mut states = vec![R; n];
                             f.fail(which, 0, unknown);
@@ -427,10 +249,7 @@ fn committed_islands_and_adjacent_leases_do_not_merge_backend_calls() {
             &f,
             mode,
             7,
-            VmOptions {
-                max_batch_pages: 2,
-                ..VmOptions::default()
-            },
+            VmOptions::default().with_max_batch_pages(2),
             |s| {
                 let a = s.try_acquire(request(2 * P, 1)).expect("a");
                 let b = s.try_acquire(request(P, 1)).expect("b");
@@ -462,10 +281,9 @@ fn committed_islands_and_adjacent_leases_do_not_merge_backend_calls() {
 
 #[test]
 fn watermarks_bounded_scan_wraparound_and_failure_cursor() {
-    let options = VmOptions {
-        max_batch_pages: 3,
-        purge: PurgePolicy::Watermarks { low: 1, high: 4 },
-    };
+    let options = VmOptions::default()
+        .with_max_batch_pages(3)
+        .with_purge(PurgePolicy::Watermarks { low: 1, high: 4 });
     for mode in MODES {
         let f = Mock::new(P);
         fixture(&f, mode, 67, options, |s| {
@@ -501,7 +319,7 @@ fn watermarks_bounded_scan_wraparound_and_failure_cursor() {
             assert_eq!(r.completed_pages, 1);
             assert!(s.purge_due());
             f.fail(0, 0, 0);
-            let r = s.try_purge_step(ALL).expect_err("failure").completed;
+            let r = s.try_purge_step(ALL).expect_err("failure").completed();
             assert_eq!(r.next_page, 66);
             assert_eq!(r.stop, StepStop::BackendFailure);
             let r = s
@@ -542,28 +360,28 @@ fn placement_rebuild_releases_once_and_rebases_alignment_phase() {
             s.try_configure_placement(VmPlacement::Default),
             Err(VmPlacementError::Backend)
         );
-        f.retain.store(true, Relaxed);
+        f.retain_next_release();
         assert!(s.try_reset_placement().is_err());
         assert_eq!(s.mapping_state(), MappingState::Poisoned);
-        f.deny.store(true, Relaxed);
+        f.deny_next_reserve();
         assert!(s.try_reset_placement().is_err());
         assert_eq!(s.mapping_state(), MappingState::VacantAfterReset);
         assert_eq!(s.reserved_bytes(), 0);
         assert!(s.try_acquire(request(P, 1)).is_err());
         assert!(s.try_configure_placement(VmPlacement::Default).is_err());
         s.try_reset_placement().expect("reset empty reservation");
-        assert_eq!(f.releases.load(Relaxed), 2);
+        assert_eq!(f.release_count(), 2);
         let a = s
             .try_acquire(request(64 * P, 4 * P))
             .expect("new alignment phase");
-        assert_eq!(a.base().addr().get() - f.address.load(Relaxed), P);
+        assert_eq!(a.base().addr().get() - f.address(), P);
         assert_eq!(s.try_close(), Err(VmError::ActiveLeases(1)));
         release(s, a);
-        f.retain.store(true, Relaxed);
+        f.retain_next_release();
         assert_eq!(s.try_close(), Err(VmError::Backend(VmOperation::Release)));
         assert_eq!(s.committed_bytes(), Some(64 * P));
     });
-    assert_eq!(f.releases.load(Relaxed), 4);
+    assert_eq!(f.release_count(), 4);
 }
 
 #[test]
@@ -571,8 +389,8 @@ fn invalid_reservations_and_uncertain_closes_never_retry_stale_addresses() {
     let f = Mock::new(P);
     let mut states = [L; 8];
     let plan = VmPlan::plan(&f, P, VmMode::Flat, VmOptions::default(), &[]);
-    f.misalign.store(true, Relaxed);
-    f.retain.store(true, Relaxed);
+    f.misalign_next_reserve();
+    f.retain_next_release();
     let Err(mut failed) = VmSource::open(plan, VmMetadata::Flat(&mut states), &f) else {
         panic!("misaligned")
     };
@@ -580,8 +398,8 @@ fn invalid_reservations_and_uncertain_closes_never_retry_stale_addresses() {
     failed.try_cleanup().expect("known retained");
     drop(failed);
     assert_eq!(states, [L; 8]);
-    assert_eq!(f.releases.load(Relaxed), 2);
-    f.lose.store(true, Relaxed);
+    assert_eq!(f.release_count(), 2);
+    f.lose_next_release();
     let mut s = VmSource::open(plan, VmMetadata::Flat(&mut states), &f).expect("open");
     assert_eq!(f.reserve(P), Err(ReserveFailure::Denied));
     let e = s.try_acquire(request(P, P)).expect("lease");
@@ -595,7 +413,7 @@ fn invalid_reservations_and_uncertain_closes_never_retry_stale_addresses() {
     release(&mut source, e);
     assert_eq!(source.try_close(), Err(VmError::OwnershipLost));
     assert_eq!(source.committed_bytes(), None);
-    assert_eq!(source.commit_bounds(), CommitBounds { lower: 0, upper: P });
+    assert_eq!(source.commit_bounds(), CommitBounds::new(0, P));
     assert!(matches!(
         source.try_acquire(request(1, 1)),
         Err(SourceError::Backend { code: 4, .. })
@@ -615,9 +433,9 @@ fn invalid_reservations_and_uncertain_closes_never_retry_stale_addresses() {
     assert_eq!(table.len(), 8);
     assert_eq!(reserved_upper, P);
     assert_eq!(committed_upper, P);
-    assert_eq!(f.releases.load(Relaxed), 3);
+    assert_eq!(f.release_count(), 3);
     let mut inactive = VmSource::open(plan, VmMetadata::Flat(table), &f).expect("second mapping");
-    f.lose.store(true, Relaxed);
+    f.lose_next_release();
     assert_eq!(inactive.try_close(), Err(VmError::OwnershipLost));
     let err = inactive.try_decommit_free(1).expect_err("unknown");
     assert_eq!(err.error(), VmError::OwnershipLost);
@@ -640,10 +458,7 @@ fn validated_plans_precede_reservation_and_metadata_mutation() {
                 &f,
                 P,
                 VmMode::Flat,
-                VmOptions {
-                    purge,
-                    ..VmOptions::default()
-                },
+                VmOptions::default().with_purge(purge),
                 &[]
             )
             .is_err()
@@ -654,10 +469,7 @@ fn validated_plans_precede_reservation_and_metadata_mutation() {
             &f,
             P,
             VmMode::Bitmap,
-            VmOptions {
-                max_batch_pages: 0,
-                ..VmOptions::default()
-            },
+            VmOptions::default().with_max_batch_pages(0),
             &[]
         )
         .is_err()
@@ -683,8 +495,8 @@ fn validated_plans_precede_reservation_and_metadata_mutation() {
     }
     let other = Mock::new(16384);
     assert!(VmSource::open(Ok(plan), VmMetadata::Indexed(&mut buf.0), &other).is_err());
-    assert_eq!(other.reserves.load(Relaxed), 0);
-    assert_eq!(f.reserves.load(Relaxed), 0);
+    assert_eq!(other.reserve_count(), 0);
+    assert_eq!(f.reserve_count(), 0);
     // SAFETY: All bytes were initialized by the caller before validation.
     assert!(buf.0.iter().all(|v| unsafe { v.assume_init() } == 71));
 }
@@ -699,10 +511,7 @@ fn contiguous_batch_control_and_hot_reuse() {
                 &f,
                 mode,
                 4096,
-                VmOptions {
-                    max_batch_pages: b,
-                    ..VmOptions::default()
-                },
+                VmOptions::default().with_max_batch_pages(b),
                 |s| {
                     let req = request(4096 * P, 1);
                     let a = s.try_acquire(req).expect("activate");
@@ -743,15 +552,12 @@ fn random_leases_faults_reclaim_and_repair_match_linear_model() {
                 &f,
                 mode,
                 N,
-                VmOptions {
-                    max_batch_pages: 7,
-                    ..VmOptions::default()
-                },
+                VmOptions::default().with_max_batch_pages(7),
                 |s| {
                     let mut states = [R; N];
                     let mut owners: Vec<(Range<usize>, Extent)> = Vec::new();
                     let mut x = 0x5df0369u64;
-                    let base = f.address.load(Relaxed);
+                    let base = f.address();
                     for _ in 0..if cfg!(miri) { 24 } else { 2048 } {
                         x = x
                             .wrapping_mul(6364136223846793005)

@@ -54,6 +54,57 @@ impl VmPlacement<'_> {
     }
 }
 
+/// The VM operation that failed, without exposing platform-specific error numbers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum VmOperation {
+    /// Reserving virtual address space.
+    Reserve,
+    /// Making reserved pages accessible.
+    Commit,
+    /// Decommitting or discarding free pages.
+    Decommit,
+    /// Releasing an address reservation.
+    Release,
+    /// Installing a page placement policy.
+    SetPlacement,
+    /// Restoring an uncertain page to a known writable state.
+    Repair,
+}
+
+impl Display for VmOperation {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reserve => formatter.write_str("reservation"),
+            Self::Commit => formatter.write_str("commit"),
+            Self::Decommit => formatter.write_str("decommit"),
+            Self::Release => formatter.write_str("release"),
+            Self::SetPlacement => formatter.write_str("placement policy installation"),
+            Self::Repair => formatter.write_str("repair"),
+        }
+    }
+}
+
+impl VmOperation {
+    /// Returns this operation's stable code when represented by SourceError::Backend.
+    pub const fn source_error_code(self) -> i32 {
+        match self {
+            Self::Reserve => 1,
+            Self::Commit => 2,
+            Self::Decommit => 3,
+            Self::Release => 4,
+            Self::SetPlacement => 5,
+            Self::Repair => 6,
+        }
+    }
+}
+
+/// The custom backend error domain used by VM source operation codes.
+pub const VM_BACKEND_DOMAIN: BackendDomain = match BackendDomain::custom(128) {
+    Some(domain) => domain,
+    None => BackendDomain::UNKNOWN,
+};
+
 /// Why a VM placement request could not be installed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -135,57 +186,6 @@ impl Display for VmPlacementQueryError {
 }
 
 impl Error for VmPlacementQueryError {}
-
-/// The VM operation that failed, without exposing platform-specific error numbers.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum VmOperation {
-    /// Reserving virtual address space.
-    Reserve,
-    /// Making reserved pages accessible.
-    Commit,
-    /// Decommitting or discarding free pages.
-    Decommit,
-    /// Releasing an address reservation.
-    Release,
-    /// Installing a page placement policy.
-    SetPlacement,
-    /// Restoring an uncertain page to a known writable state.
-    Repair,
-}
-
-impl Display for VmOperation {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Reserve => formatter.write_str("reservation"),
-            Self::Commit => formatter.write_str("commit"),
-            Self::Decommit => formatter.write_str("decommit"),
-            Self::Release => formatter.write_str("release"),
-            Self::SetPlacement => formatter.write_str("placement policy installation"),
-            Self::Repair => formatter.write_str("repair"),
-        }
-    }
-}
-
-impl VmOperation {
-    /// Returns this operation's stable code when represented by SourceError::Backend.
-    pub const fn source_error_code(self) -> i32 {
-        match self {
-            Self::Reserve => 1,
-            Self::Commit => 2,
-            Self::Decommit => 3,
-            Self::Release => 4,
-            Self::SetPlacement => 5,
-            Self::Repair => 6,
-        }
-    }
-}
-
-/// The custom backend error domain used by VM source operation codes.
-pub const VM_BACKEND_DOMAIN: BackendDomain = match BackendDomain::custom(128) {
-    Some(domain) => domain,
-    None => BackendDomain::UNKNOWN,
-};
 
 /// A fixed-size reason a virtual memory operation could not complete.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -323,12 +323,17 @@ impl Error for ActivationError {}
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
 pub struct CommitBounds {
     /// Confirmed writable pages (including all leases).
-    pub lower: usize,
+    lower: usize,
     /// Also counts uncertain pages until recovery or confirmed release.
-    pub upper: usize,
+    upper: usize,
 }
 
 impl CommitBounds {
+    pub(super) const fn new(lower: usize, upper: usize) -> Self {
+        debug_assert!(lower <= upper);
+        Self { lower, upper }
+    }
+
     /// Confirmed activation; excludes uncertain pages and mappings.
     pub const fn known_active_bytes(self) -> usize {
         self.lower
@@ -488,9 +493,33 @@ pub enum PurgePolicy {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VmOptions {
     /// Maximum span in pages of a single backend transition. Must be nonzero.
-    pub max_batch_pages: usize,
+    max_batch_pages: usize,
     /// Retention policy for explicitly scheduled steps.
-    pub purge: PurgePolicy,
+    purge: PurgePolicy,
+}
+
+impl VmOptions {
+    /// Sets the upper span of one backend call. A plan rejects zero.
+    pub const fn with_max_batch_pages(mut self, pages: usize) -> Self {
+        self.max_batch_pages = pages;
+        self
+    }
+
+    /// Sets the explicit maintenance policy. The plan checks its watermarks.
+    pub const fn with_purge(mut self, policy: PurgePolicy) -> Self {
+        self.purge = policy;
+        self
+    }
+
+    /// Configured maximum span in pages of a single backend transition.
+    pub const fn max_batch_pages(self) -> usize {
+        self.max_batch_pages
+    }
+
+    /// Configured policy for explicitly scheduled maintenance.
+    pub const fn purge(self) -> PurgePolicy {
+        self.purge
+    }
 }
 
 impl Default for VmOptions {
@@ -648,9 +677,25 @@ pub struct MaintenanceReport {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MaintenanceError {
     /// The failure, independent of platform error numbers.
-    pub error: VmError,
+    error: VmError,
     /// Progress up to the stopping point.
-    pub completed: MaintenanceReport,
+    completed: MaintenanceReport,
+}
+
+impl MaintenanceError {
+    pub(super) const fn new(error: VmError, completed: MaintenanceReport) -> Self {
+        Self { error, completed }
+    }
+
+    /// The failure, independent of platform error numbers.
+    pub const fn error(self) -> VmError {
+        self.error
+    }
+
+    /// Returns the progress up to the stopping point.
+    pub const fn completed(self) -> MaintenanceReport {
+        self.completed
+    }
 }
 
 impl Display for MaintenanceError {
@@ -702,6 +747,7 @@ impl Activity {
     pub(super) fn exceeded(&self, bit: usize) -> bool {
         self.1 & (1u16 << bit) != 0
     }
+
     fn add(counter: &mut usize, n: usize, saturated: &mut bool, mask: &mut u16, bit: usize) {
         if counter.checked_add(n).is_none() {
             *saturated = true;

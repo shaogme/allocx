@@ -640,7 +640,7 @@ pub unsafe trait ExtentSource {
 
 以更小的独立根限制稀疏存活造成的滞留时，超根尺寸或对齐的请求经另一已知域取得独立完整租约；不将相邻但独立的租约拼成单一对象。普通大对齐并不保证使用显式大页。
 
-NUMA v1 仅定义显式 placement policy（local-at-fault、preferred node、bind、interleave）及 strict/best-effort 反馈；当前 Linux x86_64/aarch64 通过 `mbind` 支持五种 policy，Android 与 Windows 仅报告 Default 支持。Linux x86_64 的真实硬件 placement 与 first-touch 测量见 [NUMA baseline](../benchmarks/numa-baseline.md)；该单节点结果不包含远端访问。物理回收属于 source/engine，不由 Vec/B-tree 指令式管理。可选 DMA、物理连续、锁页能力采用不同类型而非普通字节分配成功的隐式含义。
+NUMA v1 仅定义显式 placement policy（local-at-fault、preferred node、bind、interleave）及 strict/best-effort 反馈；当前 Linux x86_64/aarch64 通过 `mbind` 支持五种 policy，Android 与 Windows 仅报告 Default 支持。Linux x86_64 的真实硬件 placement 与 first-touch 测量见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）；该单节点结果不包含远端访问。物理回收属于 source/engine，不由 Vec/B-tree 指令式管理。可选 DMA、物理连续、锁页能力采用不同类型而非普通字节分配成功的隐式含义。
 
 ## 9. Error and panic policy
 
@@ -1327,7 +1327,7 @@ separates net customer requests from overlapping allocations, staging, retained
 storage, metadata, logical VM activations and address reservations. These views
 overlap: never sum them to infer footprint. See
 [RFC 0004 §10.6](RFC-0004-composition.md#106-分层预算与覆盖边界) for the coverage table
-and [validation](../benchmarks/layered-budgets.md) for the measured costs.
+and the [benchmark protocol](../benchmarks/README.md) for future measurements; the historical measurement files were removed.
 
 Core defines the port protocol, not the accounting policy. Consumers need no
 dependency on `allocx-quota`; using a concrete book is an explicit composition
@@ -1426,7 +1426,7 @@ cargo +nightly miri test -p allocx-btree
 | Range iteration | 元素吞吐、游标栈成本、cache misses |
 | Buddy/slab | 内部/外部碎片、extent 使用率、峰值保留内存 |
 | Quota/fallback/sync | 组合开销、峰值预算、竞争延迟、失败恢复 |
-| RawMutex parking | LIFO `RawMutex` 与 FIFO `FifoRawMutex` 的空闲 lock/unlock、`try_lock`、不同线程数和临界区长度下的吞吐、线程 CPU 时间、p50/p99/p99.9/max 获取延迟、wait/wake 调用数和实际 waiter 队列深度；FIFO handoff 按队首、队尾和 late arrival 分开记录。数据见 [raw-mutex-baseline.md](../benchmarks/raw-mutex-baseline.md) |
+| RawMutex parking | LIFO `RawMutex` 与 FIFO `FifoRawMutex` 的空闲 lock/unlock、`try_lock`、不同线程数和临界区长度下的吞吐、线程 CPU 时间、p50/p99/p99.9/max 获取延迟、wait/wake 调用数和实际 waiter 队列深度；FIFO handoff 按队首、队尾和 late arrival 分开记录。数据见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)） |
 | ThreadCache | TLS lookup、hit/miss、本地与跨 context 直还、上游调用、p50/p99、闲置与批量维护、实存与收费差值 |
 | Embedded | code size、stack high-water mark、静态 metadata、无全局堆链接 |
 | NUMA | 实际 placement、remote memory access、跨节点吞吐（平台支持时） |
@@ -1454,7 +1454,7 @@ cargo +nightly miri test -p allocx-btree
 5. **Top-down B-tree split：**常规插入简单，但遇到后续节点 OOM 时可能已修改树形；选 bottom-up 精确预留。替代可先预留最坏路径但空间浪费较大。
 6. **B+ tree：**叶链便于范围扫描，但分隔键所有权与内部/叶布局需要另一套算法；v1 采用经典 B-tree，后续独立实现 B+ tree。
 7. **Vec 切片互操作：**`Deref` 让 Vec 能参与切片 API，也使索引语法按 slice 语义可用。应用自行决定是否启用 `indexing_slicing` Clippy lint；Vec 不单独实现 `Index`/`IndexMut`，其可变 slice 仍不能改变长度或容量。
-8. **锁与线程本地 cache：**M3 的 `SpinLock` 不依赖 OS park/wake，但竞争时持续占用 CPU；M4 增加 opt-in 非自旋 `Mutex`，把 LIFO `RawMutex`、FIFO `FifoRawMutex` 与共享平台 park/wake 后端放在 `allocx-lock`，把 guard 与 allocator trait 转发放在 `allocx-sync`。默认 `RawMutex` 保留单字 tagged-pointer waiter 链表和 barging；`FifoRawMutex` 以 `LOCKED` / `QUEUE_GATE` 状态字和 FIFO head/tail 实现直接 handoff。这避免让高层 allocator wrapper 重做平台阻塞机制，也让低层平台 crate 不接触 allocator/payload；代价是 pointer-width 原子门槛、FIFO 类型的额外队列指针、队列 gate 自旋和 waiter 栈生命周期约束。只有 FIFO 类型承诺成功入队者按序获锁且不允许 barging；其性能与 LIFO 的竞争吞吐、CPU 时间和尾延迟见 [RawMutex 基线](../benchmarks/raw-mutex-baseline.md)，不假设公平一定提升吞吐。该设计借鉴 `usync` 的用户态 waiter 队列，但不复刻其布局或 `std::thread::park/unpark`；具体差异见 [RFC 0005 §5.2](RFC-0005-advanced.md)。`ThreadCache` 选择同代本地复用与异代直还，不再要求跨线程入队。预算限制保留量，不承诺回收时限；托管模式只允许接手已明确交出的登记。
+8. **锁与线程本地 cache：**M3 的 `SpinLock` 不依赖 OS park/wake，但竞争时持续占用 CPU；M4 增加 opt-in 非自旋 `Mutex`，把 LIFO `RawMutex`、FIFO `FifoRawMutex` 与共享平台 park/wake 后端放在 `allocx-lock`，把 guard 与 allocator trait 转发放在 `allocx-sync`。默认 `RawMutex` 保留单字 tagged-pointer waiter 链表和 barging；`FifoRawMutex` 以 `LOCKED` / `QUEUE_GATE` 状态字和 FIFO head/tail 实现直接 handoff。这避免让高层 allocator wrapper 重做平台阻塞机制，也让低层平台 crate 不接触 allocator/payload；代价是 pointer-width 原子门槛、FIFO 类型的额外队列指针、队列 gate 自旋和 waiter 栈生命周期约束。只有 FIFO 类型承诺成功入队者按序获锁且不允许 barging；其性能与 LIFO 的竞争吞吐、CPU 时间和尾延迟见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)），不假设公平一定提升吞吐。该设计借鉴 `usync` 的用户态 waiter 队列，但不复刻其布局或 `std::thread::park/unpark`；具体差异见 [RFC 0005 §5.2](RFC-0005-advanced.md)。`ThreadCache` 选择同代本地复用与异代直还，不再要求跨线程入队。预算限制保留量，不承诺回收时限；托管模式只允许接手已明确交出的登记。
 
 ## 18. Implementation roadmap
 
@@ -1517,7 +1517,7 @@ RFC 可以进入实施阶段，当且仅当核心契约与独立 B-tree 设计�
 
 门面只开启 `inspect-ext` 时只有 Core，不引入平台、散列表、TLS 或锁。已选择的组件通过弱转发提供自己的 `diag` 描述符；`allocx-shard` 继续弱转发固定池下的引擎。`diagnostic-events` 另行启用 Buddy / Slab / Arena / Hash 的局部事件，`vm-diagnostics` 开启已有 VM 活动统计。计量型锁与每类缓存事件需要显式选择类型。Cargo 统一特性可能改变局部事件型在同一个依赖图内的所有实例；这些高频计量选项仍是实验功能，不属于默认路径。
 
-本扩展不改变 C1–C11、`MemoryStats` 字段、三类失败口径或预算准入，不能据此判断内存所有权。只开启 Core 特性而未开启叶组件时，叶可继续只输出基础统计。规范见 [RFC 0001 的 Inspect 章节](RFC-0001-core.md)，成本与适用范围见 [诊断实验](../benchmarks/inspect-diagnostics.md)。
+本扩展不改变 C1–C11、`MemoryStats` 字段、三类失败口径或预算准入，不能据此判断内存所有权。只开启 Core 特性而未开启叶组件时，叶可继续只输出基础统计。规范见 [RFC 0001 的 Inspect 章节](RFC-0001-core.md)，成本与适用范围见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 ## 21. References
 

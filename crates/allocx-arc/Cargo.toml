@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
 
 [lints]
 workspace = true
@@ -12,9 +14,108 @@ workspace = true
 allocx-core.workspace = true
 
 [target.'cfg(target_has_atomic = "ptr")'.dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-testkit.workspace = true
 loom = "0.7.3"
 
 [features]
 default = []
 panic-api = []
+
+[[bench]]
+name = "arc_ops"
+harness = false
+
+[[bench]]
+name = "arc_audit"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "arc_ops"
+variant = "fallible"
+features = []
+forbidden_features = ["panic-api"]
+parts = ["single", "workers"]
+lanes = ["timing"]
+policy = "arc-v1"
+identity_capability = "ptr-atomic"
+placement = "workers"
+cases = [
+    "arc.new", "arc.drop-last", "arc.drop-last-weak", "arc.mut.unique", "arc.mut.shared", "arc.mut.weak",
+    "arc.strong-clone", "arc.downgrade", "arc.weak-clone", "arc.upgrade.live", "arc.upgrade.expired",
+    "arc.shared.strong", "arc.private.strong", "arc.shared.upgrade", "arc.private.upgrade",
+]
+
+[package.metadata.allocx-bench.runs.part_cases]
+single = [
+    "arc.new", "arc.drop-last", "arc.drop-last-weak", "arc.mut.unique", "arc.mut.shared", "arc.mut.weak",
+    "arc.strong-clone", "arc.downgrade", "arc.weak-clone", "arc.upgrade.live", "arc.upgrade.expired",
+]
+workers = ["arc.shared.strong", "arc.private.strong", "arc.shared.upgrade", "arc.private.upgrade"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"arc.new" = ["timing"]
+"arc.drop-last" = ["timing"]
+"arc.drop-last-weak" = ["timing"]
+"arc.mut.unique" = ["timing"]
+"arc.mut.shared" = ["timing"]
+"arc.mut.weak" = ["timing"]
+"arc.strong-clone" = ["timing"]
+"arc.downgrade" = ["timing"]
+"arc.weak-clone" = ["timing"]
+"arc.upgrade.live" = ["timing"]
+"arc.upgrade.expired" = ["timing"]
+"arc.shared.strong" = ["timing"]
+"arc.private.strong" = ["timing"]
+"arc.shared.upgrade" = ["timing"]
+"arc.private.upgrade" = ["timing"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "arc_ops"
+variant = "panic-api"
+features = ["panic-api"]
+parts = ["single", "workers"]
+lanes = ["timing"]
+policy = "arc-v1"
+identity_capability = "ptr-atomic"
+placement = "workers"
+cases = [
+    "arc.strong-clone", "arc.downgrade", "arc.weak-clone", "arc.upgrade.live", "arc.upgrade.expired",
+    "arc.shared.strong", "arc.private.strong", "arc.shared.upgrade", "arc.private.upgrade",
+]
+
+[package.metadata.allocx-bench.runs.part_cases]
+single = ["arc.strong-clone", "arc.downgrade", "arc.weak-clone", "arc.upgrade.live", "arc.upgrade.expired"]
+workers = ["arc.shared.strong", "arc.private.strong", "arc.shared.upgrade", "arc.private.upgrade"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"arc.strong-clone" = ["timing"]
+"arc.downgrade" = ["timing"]
+"arc.weak-clone" = ["timing"]
+"arc.upgrade.live" = ["timing"]
+"arc.upgrade.expired" = ["timing"]
+"arc.shared.strong" = ["timing"]
+"arc.private.strong" = ["timing"]
+"arc.shared.upgrade" = ["timing"]
+"arc.private.upgrade" = ["timing"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "arc_audit"
+variant = "fallible"
+features = []
+forbidden_features = ["panic-api"]
+parts = ["all"]
+lanes = ["space", "failure"]
+policy = "arc-audit-v1"
+identity_capability = "ptr-atomic"
+placement = "single"
+cases = ["arc.lifetime", "arc.reject-new", "arc.reject-separation", "arc.reject-payload"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"arc.lifetime" = ["space"]
+"arc.reject-new" = ["failure"]
+"arc.reject-separation" = ["failure"]
+"arc.reject-payload" = ["failure"]

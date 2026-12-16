@@ -1,102 +1,26 @@
-use core::{
-    array::from_fn, hint::black_box, mem::size_of_val, ptr::NonNull, sync::atomic::AtomicPtr,
-};
+//! Pinned whole-trajectory timings. No per-operation clocks or counters.
+
+use core::{array::from_fn, hint::black_box, ptr::NonNull, sync::atomic::AtomicPtr};
 use std::{
+    io::{Error, Result},
     sync::{
-        Barrier,
+        Barrier, OnceLock,
         mpsc::{Receiver, SyncSender, sync_channel},
     },
-    thread,
-    time::Instant,
+    thread::{Builder, scope},
+    time::{Duration, Instant},
 };
 
-use super::pool::{BATCH, Driver, Engine};
+use super::pool::{BACKING, BATCH, Driver, Engine, Fixture, Path};
+use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload, pin_current_worker};
+use allocx_core::AllocRequest;
+use allocx_shard::ProbePolicy;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Pattern {
-    Uniform,
-    Hot,
-    Skew,
-    Rotate,
-    Half,
-    Ring,
-    Concentrated,
-    Resize,
-    Cold,
-    Growth,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Trace {
-    pub(crate) engine: Engine,
-    pub(crate) shards: usize,
-    pub(crate) workers: usize,
-    pub(crate) pattern: Pattern,
-    pub(crate) cycles: usize,
-    pub(crate) pin: bool,
-}
-
-// Move whole, uniquely owned slots between two workers of the same fixture.
-// AtomicPtr transports the original provenance without a blanket Send wrapper.
-struct Packet {
-    sent: Instant,
-    blocks: [AtomicPtr<u8>; BATCH],
-}
+type Packet = [AtomicPtr<u8>; BATCH];
 
 struct Link {
     destination: SyncSender<Packet>,
     source: Receiver<Packet>,
-}
-
-struct Samples {
-    started: Instant,
-    stopped: Instant,
-    allocation: Vec<u64>,
-    release: Vec<u64>,
-    resize: Vec<u64>,
-    packet: Vec<u64>,
-    remote: Vec<u64>,
-}
-
-impl Samples {
-    fn empty(cycles: usize) -> Self {
-        let now = Instant::now();
-        Self {
-            started: now,
-            stopped: now,
-            allocation: Vec::with_capacity(cycles),
-            release: Vec::with_capacity(cycles),
-            resize: Vec::with_capacity(cycles),
-            packet: Vec::with_capacity(cycles),
-            remote: Vec::with_capacity(cycles),
-        }
-    }
-
-    fn append(&mut self, next: &mut Self) {
-        self.started = self.started.min(next.started);
-        self.stopped = self.stopped.max(next.stopped);
-        self.allocation.append(&mut next.allocation);
-        self.release.append(&mut next.release);
-        self.resize.append(&mut next.resize);
-        self.packet.append(&mut next.packet);
-        self.remote.append(&mut next.remote);
-    }
-
-    fn elapsed_ns(&self) -> u64 {
-        self.stopped.duration_since(self.started).as_nanos() as u64
-    }
-
-    fn print_percentiles(values: &mut [u64]) {
-        if values.is_empty() {
-            print!(",,,");
-        } else {
-            values.sort_unstable();
-            for pct in [50, 95, 99] {
-                let index = (pct * values.len()).div_ceil(100) - 1;
-                print!(",{}", values[index]);
-            }
-        }
-    }
 }
 
 impl Link {
@@ -114,211 +38,436 @@ impl Link {
             .collect()
     }
 
-    fn trade(&self, blocks: &mut [AtomicPtr<u8>; BATCH], count: usize) -> Instant {
+    // Transfer the unique handles, not integer addresses. AtomicPtr is a
+    // provenance-preserving Send carrier; only the receiving worker releases.
+    fn trade(&self, blocks: &mut Packet, count: usize) -> Result<()> {
         let mut packet = from_fn(|_| AtomicPtr::default());
         packet[..count].swap_with_slice(&mut blocks[..count]);
         self.destination
-            .send(Packet {
-                sent: Instant::now(),
-                blocks: packet,
-            })
-            .expect("live destination");
-        let mut incoming = self.source.recv().expect("live source");
-        blocks[..count].swap_with_slice(&mut incoming.blocks[..count]);
-        incoming.sent
+            .send(packet)
+            .map_err(|_| Error::other("lost destination"))?;
+        let mut incoming = self
+            .source
+            .recv()
+            .map_err(|_| Error::other("lost source"))?;
+        blocks[..count].swap_with_slice(&mut incoming[..count]);
+        Ok(())
     }
 }
 
-impl Trace {
-    #[cfg(target_os = "linux")]
-    fn pin_worker(id: usize) -> bool {
-        unsafe extern "C" {
-            fn sched_setaffinity(pid: i32, size: usize, mask: *const u8) -> i32;
-        }
-        // Pin the current thread only. Native-endian words match cpu_set_t.
-        let width = usize::BITS as usize;
-        let mut mask = [0usize; 128 / size_of::<usize>()];
-        mask[id / width] = 1 << (id % width);
-        // SAFETY: The initialized mask covers the entire supplied byte count.
-        unsafe { sched_setaffinity(0, size_of_val(&mask), mask.as_ptr().cast()) == 0 }
-    }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Pattern {
+    Uniform,
+    Hot,
+    Skew,
+    Rotate,
+    Half,
+    Ring,
+    Concentrated,
+    Resize,
+}
 
-    #[cfg(not(target_os = "linux"))]
-    fn pin_worker(_: usize) -> bool {
-        false
-    }
-
-    fn home(self, id: usize, cycle: usize) -> usize {
-        match self.pattern {
-            Pattern::Hot | Pattern::Concentrated => 0,
-            Pattern::Skew if !(cycle + id).is_multiple_of(10) => 0,
-            Pattern::Skew => 1 + ((cycle / 10 + id) % (self.shards - 1)),
-            Pattern::Rotate => (cycle / 64) % self.shards,
-            _ => id % self.shards,
-        }
-    }
-
+impl Pattern {
     fn remote(self) -> usize {
-        match self.pattern {
-            Pattern::Ring | Pattern::Concentrated => BATCH,
-            Pattern::Half => BATCH / 2,
+        match self {
+            Self::Ring | Self::Concentrated => BATCH,
+            Self::Half => BATCH / 2,
             _ => 0,
         }
     }
+}
 
-    // Bring each used bank to the simultaneous local live target. Thread
-    // creation, measurement buffers and warmup are all outside the timer.
-    fn warm(self, pool: &dyn Driver) {
-        let mut live = Vec::new();
-        for id in 0..self.workers {
-            for request in self.engine.requests() {
-                let p = pool.grab(self.home(id, 0), request).expect("warmup");
-                live.push((p, request));
+#[derive(Clone, Copy)]
+pub(crate) struct Trace<'a> {
+    cpus: &'a [usize],
+    seed: u64,
+    cycles: usize,
+    shards: usize,
+    engine: Engine,
+    pattern: Pattern,
+}
+
+struct Worker<'a> {
+    trace: Trace<'a>,
+    driver: &'a dyn Driver,
+    base: usize,
+    slots: usize,
+    id: usize,
+    link: Link,
+    ready: &'a OnceLock<Option<Barrier>>,
+}
+
+struct Span {
+    start: Instant,
+    end: Instant,
+    sum: u64,
+}
+
+impl Trace<'_> {
+    fn home(self, id: usize, cycle: usize) -> usize {
+        let offset = (self.seed as usize) % self.shards;
+        let index = match self.pattern {
+            Pattern::Hot | Pattern::Concentrated => 0,
+            Pattern::Skew if self.shards == 1 || !(cycle + id).is_multiple_of(10) => 0,
+            Pattern::Skew => 1 + ((cycle / 10 + id) % (self.shards - 1)),
+            Pattern::Rotate => cycle / 8,
+            _ => id,
+        };
+        (offset + index) % self.shards
+    }
+
+    fn tag(self, id: usize, pos: usize) -> u8 {
+        (1 + (self.seed % 255 + (id * BATCH + pos) as u64) % 255) as u8
+    }
+
+    fn expected(self) -> Datum {
+        // Every producer's payload must be consumed once, independent of
+        // thread order, including transfers to the next worker.
+        let mut sum = 0;
+        for id in 0..self.cpus.len() {
+            for pos in 0..BATCH {
+                sum += u64::from(self.tag(id, pos));
             }
         }
-        for (p, request) in live {
-            // SAFETY: This consumes every successful warmup grab exactly once.
-            unsafe { pool.give(p, request) };
+        Datum {
+            units_per_iter: (self.cycles
+                * self.cpus.len()
+                * if self.pattern == Pattern::Resize {
+                    1
+                } else {
+                    BATCH
+                }) as u64,
+            digest: sum * self.cycles as u64,
         }
     }
 
-    fn worker(self, id: usize, pool: Option<&dyn Driver>, link: Link, start: &Barrier) -> Samples {
-        let bound = !self.pin || Self::pin_worker(id);
-        let mut stats = Samples::empty(self.cycles);
-        let requests = self.engine.requests();
-        let count = self.remote();
-        start.wait();
-        assert!(bound, "could not pin worker {id}");
-        stats.started = Instant::now();
-        for cycle in 0..self.cycles {
-            let home = self.home(id, cycle);
-            let sample = (cycle + id) % BATCH;
-            let mut blocks = from_fn(|i| {
-                let now = (sample == i).then(Instant::now);
-                let p = match pool {
-                    Some(a) => a.grab(home, requests[i]).expect("unexpected refusal"),
-                    None => black_box(NonNull::dangling()),
-                };
-                if let Some(t) = now {
-                    stats.allocation.push(t.elapsed().as_nanos() as u64);
-                }
-                AtomicPtr::new(p.as_ptr())
-            });
-
-            if self.pattern == Pattern::Resize {
-                let driver = pool.expect("resize requires allocator");
-                let first = NonNull::new(*blocks[0].get_mut()).expect("pointer");
-                // SAFETY: First is our exclusive 16 B block. Grow maps just
-                // the initialized byte; later release uses its NEW request.
-                unsafe { first.as_ptr().write(117) };
-                let t = Instant::now();
-                // SAFETY: Same root and unique, exact old and new requests.
-                let p = unsafe { driver.grow(home, first, requests[0], requests[6]) };
-                stats.resize.push(t.elapsed().as_nanos() as u64);
-                // SAFETY: Successful grow preserved the mapped prefix.
-                assert_eq!(unsafe { p.as_ptr().read() }, 117);
-                *blocks[0].get_mut() = p.as_ptr();
+    fn fingerprint(self) -> u64 {
+        let mut hash = self.seed ^ (self.pattern as u64).rotate_left(20) ^ self.shards as u64;
+        for req in self.engine.requests() {
+            hash = hash.rotate_left(9) ^ (req.layout().size() * 256 + req.layout().align()) as u64;
+        }
+        for id in 0..self.cpus.len() {
+            for cycle in 0..self.cycles {
+                hash =
+                    hash.wrapping_mul(1099511628211) ^ ((id * 256 + self.home(id, cycle)) as u64);
             }
+        }
+        hash
+    }
 
-            let sent = (count != 0).then(|| link.trade(&mut blocks, count));
-            for (i, slot) in blocks.into_iter().enumerate() {
-                let p = NonNull::new(slot.into_inner()).expect("live pointer");
-                let request = if self.pattern == Pattern::Resize && i == 0 {
-                    requests[6]
-                } else {
-                    requests[i]
-                };
-                let now = (sample == i).then(Instant::now);
-                if let Some(a) = pool {
-                    // SAFETY: The array is consumed. Any traded slot was
-                    // moved from the same root and request position.
-                    unsafe { a.give(p, request) };
-                } else {
-                    black_box(p);
+    fn warm(self, pool: &dyn Driver) {
+        // Prime all eligible banks, including those used only by skew.
+        let mut live = Vec::new();
+        for lane in 0..self.shards {
+            for req in self.engine.requests() {
+                live.push((pool.grab(lane, req).expect("warm"), req));
+            }
+        }
+        for (ptr, req) in live {
+            // SAFETY: One untouched successful grab of exactly req.
+            unsafe { pool.give(ptr, req) };
+        }
+    }
+}
+
+impl Worker<'_> {
+    fn verify_owner(&self, p: NonNull<u8>, request: AllocRequest, worker: usize, cycle: usize) {
+        let address = p.addr().get();
+        let slot = if self.slots == 1 {
+            0
+        } else {
+            self.trace.home(worker, cycle)
+        };
+        let width = BACKING / self.slots;
+        let first = self.base + slot * width;
+        assert!((first..=first + width - request.layout().size()).contains(&address));
+        assert!(address.is_multiple_of(request.layout().align()));
+    }
+
+    fn run<const VERIFY: bool>(self, repeats: usize) -> Result<Span> {
+        let trace = self.trace;
+        let id = self.id;
+        let status = pin_current_worker(trace.cpus[id]);
+        let previous = (id + trace.cpus.len() - 1) % trace.cpus.len();
+        let requests = trace.engine.requests();
+        let sent = trace.pattern.remote();
+        let resize = trace.pattern == Pattern::Resize;
+        let tags: [u8; BATCH] = from_fn(|i| trace.tag(id, i));
+        self.ready
+            .wait()
+            .as_ref()
+            .ok_or_else(|| Error::other("cancelled start"))?
+            .wait();
+        status?;
+        let mut sum = 0;
+        let start = Instant::now();
+        for _ in 0..repeats {
+            for cycle in 0..trace.cycles {
+                let home = trace.home(id, cycle);
+                let mut packet: Packet = from_fn(|i| {
+                    let ptr = self
+                        .driver
+                        .grab(home, requests[i])
+                        .expect("unexpected rejection");
+                    if VERIFY {
+                        self.verify_owner(ptr, requests[i], id, cycle);
+                    }
+                    // SAFETY: Each successful nonempty grab is exclusively ours.
+                    unsafe { ptr.as_ptr().write(tags[i]) };
+                    AtomicPtr::new(ptr.as_ptr())
+                });
+                if resize {
+                    let p = NonNull::new(*packet[0].get_mut()).expect("live");
+                    // SAFETY: One initialized byte, this same pool, unique
+                    // original request. Resize deliberately targets a new lane.
+                    let next = (home + 1) % trace.shards;
+                    let grown = unsafe { self.driver.grow(next, p, requests[0], requests[6]) };
+                    *packet[0].get_mut() = grown.as_ptr();
                 }
-                if let Some(t) = now {
-                    let ns = t.elapsed().as_nanos() as u64;
-                    stats.release.push(ns);
-                    if i < count {
-                        stats.remote.push(ns);
+                if sent != 0 {
+                    self.link.trade(&mut packet, sent)?;
+                }
+                for (i, slot) in black_box(packet).into_iter().enumerate() {
+                    let ptr = NonNull::new(slot.into_inner()).expect("live");
+                    let grown = resize && i == 0;
+                    let request = if grown { requests[6] } else { requests[i] };
+                    // SAFETY: Moved slot, exact same request position; the
+                    // first byte was written before send or copied by resize.
+                    let byte = unsafe { ptr.as_ptr().read() };
+                    if VERIFY {
+                        let producer = if i < sent { previous } else { id };
+                        if byte != trace.tag(producer, i) {
+                            return Err(Error::other("worker payload mismatch"));
+                        }
+                        self.verify_owner(ptr, request, producer + usize::from(grown), cycle);
+                    }
+                    sum += u64::from(byte);
+                    // SAFETY: The original driver consumes the sole handle
+                    // with its exact current request, never a guessed shard.
+                    unsafe { self.driver.give(ptr, request) };
+                }
+            }
+        }
+        Ok(Span {
+            start,
+            end: Instant::now(),
+            sum,
+        })
+    }
+}
+
+impl Trace<'_> {
+    fn run<const VERIFY: bool>(self, path: Path, repeats: usize) -> Result<(Datum, Duration)> {
+        let slots = if path == Path::Global { 1 } else { self.shards };
+        let fixture = Fixture::new(self.engine, self.shards, path, ProbePolicy::OnlyHome);
+        fixture.run(|driver, info| {
+            self.warm(driver);
+            if info.metadata == 0 {
+                return Err(Error::other("missing fixture metadata"));
+            }
+            let driver_ref: &dyn Driver = driver;
+            let gate = OnceLock::new();
+            let spans = scope(|scope| {
+                let mut tasks = Vec::new();
+                for (id, link) in Link::ring(self.cpus.len()).into_iter().enumerate() {
+                    let worker = Worker {
+                        trace: self,
+                        id,
+                        link,
+                        ready: &gate,
+                        driver: driver_ref,
+                        slots,
+                        base: info.base,
+                    };
+                    match Builder::new().spawn_scoped(scope, move || worker.run::<VERIFY>(repeats))
+                    {
+                        Ok(handle) => tasks.push(handle),
+                        Err(e) => {
+                            let _ = gate.set(None);
+                            return Err(e);
+                        }
                     }
                 }
-                if i + 1 == count {
-                    stats
-                        .packet
-                        .push(sent.expect("transfer").elapsed().as_nanos() as u64);
-                }
+                let _ = gate.set(Some(Barrier::new(tasks.len())));
+                tasks
+                    .into_iter()
+                    .map(|t| t.join().map_err(|_| Error::other("worker panicked"))?)
+                    .collect::<Result<Vec<_>>>()
+            })?;
+            let snapshots = driver.snapshot();
+            if snapshots.len() != slots || snapshots.iter().any(|s| s.live() != 0) {
+                return Err(Error::other("incomplete release or inspection"));
             }
-        }
-        stats.stopped = Instant::now();
-        stats
+            let held: usize = snapshots.iter().map(|s| s.retained()).sum();
+            if !(1..=BACKING).contains(&held)
+                || driver.trim() != held
+                || driver.snapshot().iter().any(|s| s.retained() != 0)
+            {
+                return Err(Error::other("bad retention or trim"));
+            }
+            let sum: u64 = spans.iter().map(|s| s.sum).sum();
+            let first = spans.iter().map(|s| s.start).min().expect("workers");
+            let last = spans.iter().map(|s| s.end).max().expect("workers");
+            if sum != self.expected().digest * repeats as u64 {
+                return Err(Error::other("payload checksum mismatch"));
+            }
+            Ok((
+                Datum {
+                    units_per_iter: self.expected().units_per_iter,
+                    digest: sum / repeats as u64,
+                },
+                last.duration_since(first),
+            ))
+        })
     }
 
-    pub(crate) fn run(self, pool: Option<&dyn Driver>) {
-        let mut held = Vec::new();
-        let request = self.engine.requests()[0];
-        if self.pattern == Pattern::Growth {
-            // Fill exactly the first 4 KiB page of each 24/16 shard.
-            assert_eq!(self.engine, Engine::Slab24);
-            let a = pool.expect("growth allocator");
-            for i in 0..self.shards {
-                for _ in 0..127 {
-                    held.push(a.grab(i, request).expect("prime"));
+    fn pair(
+        self,
+        config: &BenchConfig,
+        out: &mut Output,
+        reference: Path,
+        candidate: Path,
+    ) -> Result<()> {
+        let suffix = if matches!(candidate, Path::Spin | Path::Fair) {
+            candidate
+        } else {
+            reference
+        };
+        let id = format!("shard.{:?}.{suffix:?}.{:?}.v1", self.engine, self.pattern)
+            .to_ascii_lowercase();
+        let comparator = match reference {
+            Path::Global => "one-pool-mutex",
+            Path::Serial => "split-pools-one-mutex",
+            Path::Windows => "mutex-per-window",
+            _ => return Err(Error::other("unsupported reference path")),
+        };
+        let setup = format!(
+            "{} pinned workers x {} batches of 8; {} shards, 524288 B total, {candidate:?} vs {reference:?}; {} handed to successor per batch; first start to last finish, contiguous repeats after priming; spawn, trim and checks excluded",
+            self.cpus.len(),
+            self.cycles,
+            self.shards,
+            self.pattern.remote()
+        );
+        let work = Workload {
+            id: &id,
+            lane: Stage::Timing,
+            seed: self.seed,
+            items: self.cycles as u64,
+            comparison: Comparison::Paired(comparator),
+            setup: &setup,
+            unit: match self.pattern {
+                Pattern::Resize => "eight-pairs-plus-one-grow",
+                Pattern::Half => "pair-with-50pct-handoff",
+                Pattern::Ring | Pattern::Concentrated => "pair-with-handoff",
+                _ => "allocate-touch-release",
+            },
+            allocator: match self.engine {
+                Engine::Buddy => "Buddy 16..256 B",
+                Engine::Slab16 => "Slab 16/16",
+                Engine::Slab24 => "Slab 24/16",
+                Engine::Slab64 => "Slab 64/64",
+            },
+            expected: self.expected(),
+            trace_digest: self.fingerprint(),
+        };
+        match config.inputs().stage {
+            Stage::Plan => out.plan(config, &work),
+            Stage::Verify => {
+                let a = self.run::<true>(reference, 1)?.0;
+                let b = self.run::<true>(candidate, 1)?.0;
+                if a.digest != b.digest || a.units_per_iter != b.units_per_iter {
+                    return Err(Error::other("reference and candidate disagree"));
+                }
+                out.check(&work, b)
+            }
+            Stage::Timing => out.execute_timed(
+                config,
+                &work,
+                |n| self.run::<false>(reference, n),
+                |n| self.run::<false>(candidate, n),
+            ),
+            _ => Err(Error::other("unsupported timing stage")),
+        }
+    }
+
+    pub(crate) fn survey(config: &BenchConfig, out: &mut Output, seed: u64) -> Result<()> {
+        let inputs = config.inputs();
+        let shards = match inputs.params.get("shards").map(String::as_str) {
+            Some("1") => 1,
+            Some("4") => 4,
+            Some("8") | None => 8,
+            _ => return Err(Error::other("use 1, 4 or 8 shards")),
+        };
+        if inputs.params.keys().any(|name| name != "shards")
+            || !matches!(inputs.part.as_str(), "all" | "local")
+            || !(1..=16).contains(&inputs.threads)
+            || (inputs.part == "all" && (inputs.threads < 2 || shards == 1))
+        {
+            return Err(Error::other(
+                "use 1..16 workers; all requires >=2 CPUs and >=4 shards, otherwise choose local",
+            ));
+        }
+        let cycles = match (inputs.size.as_str(), inputs.items) {
+            ("smoke", None) => 32,
+            ("small", None) => 512,
+            ("custom", Some(n @ 1..=65536)) => n,
+            _ => {
+                return Err(Error::other(
+                    "expected smoke, small or 1..65536 batches per worker",
+                ));
+            }
+        };
+        let initial = Trace {
+            cpus: &inputs.cpus,
+            seed,
+            cycles,
+            shards,
+            engine: Engine::Buddy,
+            pattern: Pattern::Uniform,
+        };
+        for engine in [Engine::Buddy, Engine::Slab24] {
+            let trace = Trace { engine, ..initial };
+            let patterns = [
+                Pattern::Uniform,
+                Pattern::Hot,
+                Pattern::Skew,
+                Pattern::Rotate,
+                Pattern::Half,
+                Pattern::Ring,
+                Pattern::Concentrated,
+            ];
+            for pattern in patterns {
+                if inputs.part == "local" && pattern.remote() != 0 {
+                    continue;
+                }
+                let run = Trace { pattern, ..trace };
+                #[cfg(feature = "owner-table")]
+                if matches!(pattern, Pattern::Uniform | Pattern::Ring) {
+                    run.pair(config, out, Path::Windows, Path::Directory)?;
+                    continue;
+                }
+                if !cfg!(feature = "owner-table") {
+                    for reference in [Path::Global, Path::Serial] {
+                        run.pair(config, out, reference, Path::Windows)?;
+                    }
                 }
             }
-            assert!(
-                a.snapshot()
-                    .iter()
-                    .all(|s| s.live == 127 && s.retained == 4096)
-            );
-        } else if self.pattern != Pattern::Cold
-            && let Some(driver) = pool
-        {
-            self.warm(driver);
-        }
-        let barrier = Barrier::new(self.workers);
-        let mut times = thread::scope(|scope| {
-            let mut tasks = Vec::new();
-            for (id, link) in Link::ring(self.workers).into_iter().enumerate() {
-                let start = &barrier;
-                tasks.push(scope.spawn(move || self.worker(id, pool, link, start)));
+            if !cfg!(feature = "owner-table") {
+                for candidate in [Path::Spin, Path::Fair] {
+                    trace.pair(config, out, Path::Windows, candidate)?;
+                }
             }
-            tasks
-                .into_iter()
-                .map(|t| t.join().expect("worker"))
-                .collect::<Vec<_>>()
-        });
-        let slow = times
-            .iter()
-            .map(Samples::elapsed_ns)
-            .max()
-            .expect("workers");
-        let mut stats = times.pop().expect("positive worker count");
-        for t in &mut times {
-            stats.append(t);
         }
-        print!(
-            ",{},{},{},{}",
-            self.cycles,
-            self.workers * self.cycles * BATCH,
-            stats.elapsed_ns(),
-            slow
-        );
-        Samples::print_percentiles(&mut stats.allocation);
-        Samples::print_percentiles(&mut stats.release);
-        Samples::print_percentiles(&mut stats.resize);
-        Samples::print_percentiles(&mut stats.remote);
-        Samples::print_percentiles(&mut stats.packet);
-        println!();
-        if let Some(driver) = pool {
-            if self.pattern == Pattern::Growth {
-                assert!(driver.snapshot().iter().all(|s| s.retained == 8192));
+        if !cfg!(feature = "owner-table") {
+            Trace {
+                pattern: Pattern::Resize,
+                ..initial
             }
-            for p in held {
-                // SAFETY: Timed workers never owned the priming allocations.
-                unsafe { driver.give(p, request) };
+            .pair(config, out, Path::Serial, Path::Windows)?;
+            for engine in [Engine::Slab16, Engine::Slab64] {
+                Trace { engine, ..initial }.pair(config, out, Path::Global, Path::Windows)?;
             }
-            assert!(driver.snapshot().iter().all(|s| s.live == 0));
         }
+        Ok(())
     }
 }

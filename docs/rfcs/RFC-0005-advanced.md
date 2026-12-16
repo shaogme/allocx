@@ -20,7 +20,7 @@
 | `Stats` | 已实现；单实例 `Cell` 计数及 `Inspect`，ThreadCache 固定原子计数和饱和状态也已实现 | 继续沿用 Core 记账边界；可测量的缓存与 Inspect 指标已覆盖，未测字段使用 `None` |
 | `RawMutex` / `FifoRawMutex` / `Mutex` / `FairMutex` | `allocx-lock` 的 LIFO/FIFO 原始锁与 `allocx-sync` 的 `Mutex`、`FairMutex`、guard 和 `parking-mutex` feature 已实现 | 原始锁与高层锁已实现；TLS 等其他 M4 能力仍为 Draft |
 | `LocalKey` / `StaticBindingKey` / `ThreadCache` | 显式上游 key 与静态绑定并存；固定注册、预算、显式退休与限量托管已实现 | 同代复用，其他归还直达同域上游；平台退出按后端分别验证 |
-| VM / NUMA | `allocx-vm` 提供调用方页状态表、reserve/commit/decommit、extent lease、部分进展与 Inspect；`allocx-numa` 提供 placement policy、strict/best-effort outcome、Inspect 退化计数和显式页节点 query | NUMA policy backend 已冻结：Linux x86_64/aarch64 支持五种策略；Android 和 Windows 仅支持 Default。Linux x86_64 单节点硬件测量及双节点 QEMU remote-read 验证记录于 [`numa-baseline.md`](../benchmarks/numa-baseline.md)；原生多节点硬件性能测量及 VM/NUMA 独立 unsafe review 仍待完成 |
+| VM / NUMA | `allocx-vm` 提供调用方页状态表、reserve/commit/decommit、extent lease、部分进展与 Inspect；`allocx-numa` 提供 placement policy、strict/best-effort outcome、Inspect 退化计数和显式页节点 query | NUMA policy backend 已冻结：Linux x86_64/aarch64 支持五种策略；Android 和 Windows 仅支持 Default。Linux x86_64 单节点硬件测量及双节点 QEMU remote-read 验证记录于 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）；原生多节点硬件性能测量及 VM/NUMA 独立 unsafe review 仍待完成 |
 
 RFC 0004 中 M3 `SpinLock` 的验收状态不表示 M4 已全部验收。新版线程缓存已在 Linux x86_64 做原生集成；AArch64 Linux、Android 与 Windows 的编译和模拟不代替相应平台原生退出与 fiber 迁移验证。以往锁、VM 与 NUMA 的平台结果见各自基线。双节点 QEMU remote-read 已记录，不代表物理 NUMA 性能；原生多节点硬件测量及 VM/NUMA 独立 unsafe review 仍待完成，因此本 RFC 保持 Draft。
 
@@ -432,7 +432,7 @@ M4 不修改 Core `Inspect` schema，也不增加统一全局事件总线。应�
 
 `try_snapshot` 区分 Busy、Disabled 和不可信账本 Corrupt。独占 `snapshot_mut` 重置探针而不清账，不能治愈已损坏的余额。`Inspect` 采样失败时动态字段为 `None` 并报告 `snapshot_available=0`；扩展缓冲满仍遍历可输出的子节点。节点之间没有同时刻保证，inner.inspect 也未承诺无阻塞。持续写入下共享快照可能一直不可用。
 
-两种新包装仅在具备指针 CAS 的 Linux x86 / x86_64 / aarch64、Android aarch64 和 Windows x86_64 导出；构造可在静态存储中常量求值。它们不替换旧类型，不隐式启用外部堆、OS 锁或 TLS。参见[安全审查](../safety/accounting-review.md)和[实测边界](../benchmarks/sharded-accounting.md)。
+两种新包装仅在具备指针 CAS 的 Linux x86 / x86_64 / aarch64、Android aarch64 和 Windows x86_64 导出；构造可在静态存储中常量求值。它们不替换旧类型，不隐式启用外部堆、OS 锁或 TLS。参见[安全审查](../safety/accounting-review.md)和历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）。
 
 ## 11. `allocx-vm`：虚拟地址、commit 与回收
 
@@ -458,7 +458,7 @@ M4 不修改 Core `Inspect` schema，也不增加统一全局事件总线。应�
 | L Leased | 否，唯一整租约 | 否 | P |
 | Q Quarantined | 否，仅显式修复 | 否 | 0..P |
 
-`VmSource::try_new` 保留 Flat 入口；`try_with_options` 选择批长和水位。大区先 `VmPlan::try_new`，或 `try_aligned` 配 0–2 个严格大于 P、互异的二幂**字节**对齐，再 `try_indexed_in` 借用已对齐的 `[MaybeUninit<u8>]`。只使用 `metadata_layout()` 确定的前缀；`page_layout().offsets()` 描述列偏移。初始化复核系统页长、页数、长度、表容量和对齐，在成功预留、校验基址后才原地写表。失败返回未改动的 `VmMetadata`，不会偷偷调整基址或换档。`page_states()` 改为按值读取的逻辑视图，提供 `len/get/iter/copy_to`，仅 Flat 有 `as_slice()`。构造错误中的无效映射清理记录不属于页表。
+`VmSource::try_new` 保留 Flat 入口；`try_with_options` 选择批长和水位。`VmOptions::default().with_max_batch_pages(n).with_purge(policy)` 代替原 struct literal；无效选项仍由计划验证。`CommitBounds` 通过 `known_active_bytes()`、`committed_upper_bytes()` 公开数值；`MaintenanceError` 通过 `error()`、`completed()` 返回错误与已确认进度。大区先 `VmPlan::try_new`，或 `try_aligned` 配 0–2 个严格大于 P、互异的二幂**字节**对齐，再 `try_indexed_in` 借用已对齐的 `[MaybeUninit<u8>]`。只使用 `metadata_layout()` 确定的前缀；`page_layout().offsets()` 描述列偏移。初始化复核系统页长、页数、长度、表容量和对齐，在成功预留、校验基址后才原地写表。失败返回未改动的 `VmMetadata`，不会偷偷调整基址或换档。`page_states()` 改为按值读取的逻辑视图，提供 `len/get/iter/copy_to`，仅 Flat 有 `as_slice()`。构造错误中的无效映射清理记录不属于页表。
 
 以 64 页为一字，M=ceil(N/64)，H 为从 M 开始反复向上除 64（向上取整）至 1 的结果和，不含初值。T 为不小于 M 的最小二幂。借用表最小长度不含 handle、诊断、调用方超配和业务数据：
 
@@ -646,12 +646,12 @@ NUMA 测试验证 node mask、Default acquisition/report、Strict failure、Best
 
 | 范围 | 必须记录 |
 | --- | --- |
-| `RawMutex` / `FifoRawMutex` / `Mutex` | LIFO 与 FIFO 原始锁在无竞争/不同竞争度下的吞吐、CPU 时间、p50/p99/p99.9/max acquire 延迟、wait/wake 调用数、active-call demand 与实际 waiter 队列深度；FIFO handoff 按队首、队尾和 late arrival 分开报告；历史数据见 [原始基线](../benchmarks/raw-mutex-baseline.md)，另见[终止策略回归复测](../benchmarks/raw-mutex-fatal-policy.md) |
+| `RawMutex` / `FifoRawMutex` / `Mutex` | LIFO 与 FIFO 原始锁在无竞争/不同竞争度下的吞吐、CPU 时间、p50/p99/p99.9/max acquire 延迟、wait/wake 调用数、active-call demand 与实际 waiter 队列深度；FIFO handoff 按队首、队尾和 late arrival 分开报告；历史数据见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)），另见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)） |
 | `ThreadCache` | TLS lookup、hit/miss、上游调用、实存与收费、闲置保留、epoch、同步与托管退出 |
-| 跨 context 归还 | 生产/消费比例、p50/p99、上游压力，见[预算与退休实测](../benchmarks/thread-cache-retirement.md) |
-| `VM` | [区间与维护矩阵](../benchmarks/vm-range.md)：查段工作、元数据、批长、首次触写、回收、二次触写、隔离与修复 |
-| `NUMA` | 节点 placement、first-touch 与 remote access 吞吐，记录 CPU affinity 与系统配置；当前 Linux x86_64 单节点结果见 [`numa-baseline.md`](../benchmarks/numa-baseline.md)，无 remote-node 数据 |
-| `Stats` | 无统计与 `Stats` wrapper 的请求成本、inspect buffer 大小和截断成本；当前本机结果见 [`stats-baseline.md`](../benchmarks/stats-baseline.md) |
+| 跨 context 归还 | 生产/消费比例、p50/p99、上游压力，见历史基准（记录已移除；见[现行规范](../benchmarks/README.md)） |
+| `VM` | 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)）：查段工作、元数据、批长、首次触写、回收、二次触写、隔离与修复 |
+| `NUMA` | 节点 placement、first-touch 与 remote access 吞吐，记录 CPU affinity 与系统配置；当前 Linux x86_64 单节点结果见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)），无 remote-node 数据 |
+| `Stats` | 无统计与 `Stats` wrapper 的请求成本、inspect buffer 大小和截断成本；当前本机结果见 历史基准（记录已移除；见[现行规范](../benchmarks/README.md)） |
 
 结果记录编译器、版本、目标 OS/kernel、CPU、线程绑核、page size、随机种子、class 表、owner/queue 容量及上游 allocator。不得在没有实测时承诺优于 `SpinLock`、全局 allocator 或平台默认分配器。
 

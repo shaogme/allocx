@@ -748,12 +748,6 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         }
     }
 
-    #[cfg(feature = "diagnostic-events")]
-    fn observe_peak(counter: &mut allocx_core::EventCount, value: Option<usize>) {
-        counter.value = counter.value.max(value.unwrap_or(usize::MAX));
-        counter.overflow |= value.is_none();
-    }
-
     fn rebuild<E: From<ReserveError>>(
         &mut self,
         plan: Plan,
@@ -784,8 +778,8 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         let old_size = self.raw.request.map(|r| r.layout().size());
         #[cfg(feature = "diagnostic-events")]
         if let Some(old) = old_size {
-            Self::observe_peak(&mut self.events[0], old.checked_add(transient));
-            Self::observe_peak(&mut self.events[1], Some(old));
+            self.events[0].observe_peak(old.checked_add(transient));
+            self.events[1].observe_peak(Some(old));
         }
         // Arm before both block guards: unwind returns both allocations before
         // refunding S and M. After the first move there is no new admission.
@@ -796,10 +790,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         let guard = BlockGuard::try_new(&self.alloc, plan.request).map_err(ReserveError::Alloc)?;
         #[cfg(feature = "diagnostic-events")]
         if let Some(old) = old_size {
-            Self::observe_peak(
-                &mut self.events[1],
-                old.checked_add(plan.request.layout().size()),
-            );
+            self.events[1].observe_peak(old.checked_add(plan.request.layout().size()));
         }
         // SAFETY: Matching plan and block. The tentative metadata is never
         // exposed as an initialized table until transfer completes.
@@ -809,7 +800,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
                 BlockGuard::try_new(&self.alloc, index.request()).map_err(ReserveError::Alloc)?;
             #[cfg(feature = "diagnostic-events")]
             if let Some(old) = old_size {
-                Self::observe_peak(&mut self.events[1], old.checked_add(transient));
+                self.events[1].observe_peak(old.checked_add(transient));
             }
             let slots = map.pointer().as_ptr();
             // SAFETY: IndexPlan selected both the request and its element

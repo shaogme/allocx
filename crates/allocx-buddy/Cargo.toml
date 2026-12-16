@@ -1,4 +1,6 @@
 [package]
+autobenches = false
+exclude = ["/benches/**"]
 name = "allocx-buddy"
 version.workspace = true
 edition.workspace = true
@@ -14,6 +16,7 @@ allocx-index.workspace = true
 allocx-source.workspace = true
 
 [dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-buffer.workspace = true
 allocx-quota.workspace = true
 allocx-testkit.workspace = true
@@ -23,3 +26,56 @@ inspect-ext = ["allocx-core/inspect-ext"]
 diagnostic-events = ["allocx-core/diagnostic-events"]
 default = []
 diagnostics = []
+
+[[bench]]
+name = "buddy_ops"
+path = "benches/buddy_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "buddy_ops"
+variant = "native"
+features = []
+parts = ["all"]
+lanes = ["timing", "space", "failure"]
+policy = "four-4k-roots"
+placement = "single"
+cases = [
+    "buddy.borrowed.bind.v1", "buddy.allocated.bind.v1",
+    "buddy.borrowed.hit.v1", "buddy.allocated.hit.v1",
+    "buddy.borrowed.split.v1", "buddy.allocated.split.v1",
+    "buddy.borrowed.trim.v1", "buddy.allocated.trim.v1",
+    "buddy.borrowed.scatter.v1", "buddy.allocated.scatter.v1",
+    "buddy.retention.v1", "buddy.refusal.v1",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"buddy.borrowed.bind.v1" = ["timing"]
+"buddy.allocated.bind.v1" = ["timing"]
+"buddy.borrowed.hit.v1" = ["timing"]
+"buddy.allocated.hit.v1" = ["timing"]
+"buddy.borrowed.split.v1" = ["timing"]
+"buddy.allocated.split.v1" = ["timing"]
+"buddy.borrowed.trim.v1" = ["timing"]
+"buddy.allocated.trim.v1" = ["timing"]
+"buddy.borrowed.scatter.v1" = ["timing"]
+"buddy.allocated.scatter.v1" = ["timing"]
+"buddy.retention.v1" = ["space"]
+"buddy.refusal.v1" = ["failure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "buddy_ops"
+variant = "diagnostics"
+identity_capability = "diagnostics"
+features = ["diagnostics"]
+parts = ["all"]
+lanes = ["structure"]
+policy = "four-4k-roots"
+placement = "single"
+cases = ["buddy.links.v1"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"buddy.links.v1" = ["structure"]
