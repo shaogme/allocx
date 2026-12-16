@@ -1,6 +1,6 @@
 //! Allocation ownership and typed raw-storage helpers.
 
-use core::{alloc::Layout, marker::PhantomData, mem::size_of, ptr::NonNull};
+use core::{alloc::Layout, mem::size_of, ptr::NonNull};
 
 use crate::contracts::{AllocError, AllocRequest, Release, ReserveError, ResizeRange};
 
@@ -329,75 +329,6 @@ impl<T, A: Release> Drop for RawBuffer<T, A> {
         if let Some(request) = self.request.take() {
             // SAFETY: `request` is stored with the unique block returned to this exact allocator.
             unsafe { self.allocator.release(self.pointer.cast::<u8>(), request) };
-        }
-    }
-}
-
-/// Drops an initialized prefix unless ownership is transferred to its consumer.
-///
-/// If an element destructor panics during cleanup, the current element is not retried and the
-/// remaining initialized values may leak. This guard does not provide cleanup after that panic.
-pub struct InitGuard<T> {
-    pointer: NonNull<T>,
-    initialized: usize,
-    capacity: usize,
-    marker: PhantomData<T>,
-}
-
-impl<T> InitGuard<T> {
-    /// Begins tracking an empty initialized prefix in caller-owned storage.
-    ///
-    /// # Safety
-    /// `pointer` must be aligned. For non-zero-sized `T` and non-zero `capacity`, it must designate
-    /// `capacity` consecutive, currently uninitialized slots in live writable storage. The caller
-    /// must keep that storage valid and exclusively owned for the guard's lifetime, and must not
-    /// read, write, move, or
-    /// drop any slot that the guard initializes unless ownership is transferred with `disarm`.
-    /// Pointer arithmetic for the full slot range must be valid. For zero capacity, no live
-    /// allocation is required because no slot is accessed. For zero-sized `T`, each logical write
-    /// must represent a distinct owned value even though the slots have no byte extent
-    /// (C1–C3, C7, C11).
-    pub unsafe fn new(pointer: NonNull<T>, capacity: usize) -> Self {
-        Self {
-            pointer,
-            initialized: 0,
-            capacity,
-            marker: PhantomData,
-        }
-    }
-
-    /// Writes a value into the next uninitialized slot and starts owning it.
-    pub fn try_push(&mut self, value: T) -> Result<(), T> {
-        if self.initialized == self.capacity {
-            return Err(value);
-        }
-        // SAFETY: `initialized < capacity`; the constructor's contract makes this slot writable
-        // and the prefix invariant means it is currently uninitialized (C1–C3, C7, C11).
-        unsafe { self.pointer.as_ptr().add(self.initialized).write(value) };
-        self.initialized += 1;
-        Ok(())
-    }
-
-    /// Returns the number of values currently owned by this guard.
-    pub const fn initialized(&self) -> usize {
-        self.initialized
-    }
-
-    /// Transfers the initialized prefix to another owner and disables cleanup.
-    pub fn disarm(mut self) -> usize {
-        let initialized = self.initialized;
-        self.initialized = 0;
-        initialized
-    }
-}
-
-impl<T> Drop for InitGuard<T> {
-    fn drop(&mut self) {
-        while self.initialized > 0 {
-            self.initialized -= 1;
-            // SAFETY: The guard owns exactly the initialized prefix; decrementing first prevents
-            // a panicking destructor from being retried during unwind (C5–C7, C11).
-            unsafe { self.pointer.as_ptr().add(self.initialized).drop_in_place() };
         }
     }
 }

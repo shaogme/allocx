@@ -1,4 +1,4 @@
-use core::alloc::Layout;
+use core::{alloc::Layout, ptr::NonNull};
 use std::{
     cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -154,5 +154,64 @@ fn shared_block_guard_releases_or_transfers_exactly_one_block() {
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(1));
     // SAFETY: `into_raw_parts` transferred the unique block and its exact request to this test.
     unsafe { allocator.release(pointer, request) };
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+struct ClonePanic<'a>(&'a Cell<usize>);
+
+impl Clone for ClonePanic<'_> {
+    fn clone(&self) -> Self {
+        self.0.set(self.0.get() + 1);
+        panic!("clone failed")
+    }
+}
+
+#[test]
+fn clone_reserves_before_user_code_and_releases_on_unwind() {
+    let calls = Cell::new(0);
+    let source = make_allocator(128);
+    let target = make_allocator(128);
+    let item = Box::try_new_in(ClonePanic(&calls), &source).unwrap_or_else(|_| panic!("source"));
+    let blocker = Box::try_new_in([0u8; 128], &target).unwrap_or_else(|_| panic!("blocker"));
+    assert!(item.try_clone_in(&target).is_err());
+    assert_eq!(calls.get(), 0);
+    drop(blocker);
+    assert!(catch_unwind(AssertUnwindSafe(|| item.try_clone_in(&target))).is_err());
+    assert_eq!(item.0.get(), 1);
+    assert_eq!(target.inspect_stats().live_blocks(), Some(0));
+    assert_eq!(source.inspect_stats().live_blocks(), Some(1));
+}
+
+struct PanicHandle<'a>(&'a ModelAllocator);
+
+impl Drop for PanicHandle<'_> {
+    fn drop(&mut self) {
+        panic!("handle drop")
+    }
+}
+
+// SAFETY: forwards to one stable, borrowed model endpoint.
+unsafe impl Allocate for PanicHandle<'_> {
+    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        self.0.try_allocate(request)
+    }
+}
+
+// SAFETY: release itself is distinct from dropping the handle.
+unsafe impl Release for PanicHandle<'_> {
+    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        // SAFETY: forwards the exact allocation and unique return right.
+        unsafe { self.0.release(pointer, request) };
+    }
+}
+
+#[test]
+fn handle_drop_panic_drops_extracted_local_exactly_once() {
+    let allocator = make_allocator(128);
+    let drops = Rc::new(Cell::new(0));
+    let item = Box::try_new_in(DropCount(Rc::clone(&drops)), PanicHandle(&allocator))
+        .unwrap_or_else(|_| panic!("fits"));
+    assert!(catch_unwind(AssertUnwindSafe(|| item.into_inner())).is_err());
+    assert_eq!(drops.get(), 1);
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
 }

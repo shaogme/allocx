@@ -4,6 +4,8 @@
 应用接口时还要看对应方法的 `# Safety`；[Core 状态表](../status/allocx-core.md) 和
 [Testkit 状态表](../status/allocx-testkit.md) 分别列生产接口与测试替身。
 
+> 迁移提示：[AX-1004](../decisions/AX-1004-typed-prefix.md) 尚未采用。此分支已用 `typed::OwnedPrefix` 取代下文所述的独立 `InitGuard`，调用前请核对[实现状态](../status/allocx-core.md)。
+
 <a id="CORE-REQUEST"></a>
 ## 请求以字节为单位
 

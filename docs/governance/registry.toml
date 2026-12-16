@@ -100,3 +100,13 @@ decision = "decisions/AX-1002-lock-provenance.md"
 id = "AX-1003"
 state = "proposed"
 decision = "decisions/AX-1003-bench-policy.md"
+
+[[rfc]]
+id = "AX-1004"
+state = "proposed"
+decision = "decisions/AX-1004-typed-prefix.md"
+
+[[rfc.change]]
+scope = "core"
+amends = "carried:core"
+replace = ["CORE-OWNERSHIP"]

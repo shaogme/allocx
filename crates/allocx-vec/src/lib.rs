@@ -3,28 +3,26 @@
 //! `Vec` dereferences to its initialized slice; iterator construction and cloning stay fallible.
 //! The optional `serde` feature adds sequence serialization and allocator-aware deserialization.
 #![no_std]
-#![deny(unsafe_op_in_unsafe_fn)]
+#![forbid(unsafe_code)]
 
 mod range;
 
 pub use allocx_core::{CloneBuildError, InsertError, InsertErrorKind, PushError};
-pub use range::{Drain, RangeError, SpliceError};
+pub use range::{Drain, IntoIter, RangeError, SpliceError};
 
 use core::{
     borrow::{Borrow, BorrowMut},
     convert::Infallible,
     hash::{Hash, Hasher},
-    iter::FusedIterator,
-    mem::{ManuallyDrop, forget, size_of},
+    mem::size_of,
     ops::{Deref, DerefMut, Range},
-    ptr::{NonNull, copy, copy_nonoverlapping, read, swap_nonoverlapping},
     slice,
 };
 
 use allocx_core::{
-    AllocatorAware, BuildInError, CollectError, CollectParts, InitGuard, NewIn, RawBuffer, Release,
-    ReserveError, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryFromIterIn, TryInsertAt,
-    TryPush, TryReserve, TryWithCapacityIn,
+    AllocatorAware, BuildInError, CollectError, CollectParts, NewIn, Release, ReserveError,
+    TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryFromIterIn, TryInsertAt, TryPush,
+    TryReserve, TryWithCapacityIn, typed::OwnedPrefix,
 };
 
 #[cfg(feature = "serde")]
@@ -53,17 +51,9 @@ pub enum Growth {
     ThreeHalves,
 }
 
-/// An owning, double-ended iterator that releases its backing block on drop.
-pub struct IntoIter<T, A: Release> {
-    buffer: RawBuffer<T, A>,
-    front: usize,
-    back: usize,
-}
-
 /// A fallible contiguous collection that owns its allocator handle.
 pub struct Vec<T, A: Release> {
-    buffer: RawBuffer<T, A>,
-    len: usize,
+    owner: OwnedPrefix<T, A>,
 }
 
 /// A failed iterator construction retaining the prefix, rejected item and tail.
@@ -191,19 +181,26 @@ impl<'a, T: Clone, A: Release + ?Sized> TryFromBorrowedIn<[T], &'a A> for Vec<T,
     }
 }
 
+// Checked positions and successful preflight guarantee the owner can commit.
+// A rejected commit is a library bug, never a recoverable reservation error.
+#[inline]
+fn require_reserved(committed: bool) {
+    assert!(committed, "invalid reserved vector operation");
+}
+
 impl<T, A: Release> Vec<T, A> {
     /// Creates an empty collection without requesting storage.
     pub fn new_in(allocator: A) -> Self {
         Self {
-            buffer: RawBuffer::new(allocator),
-            len: 0,
+            owner: OwnedPrefix::new(allocator),
         }
     }
 
     /// Creates an empty collection with at least `capacity` element slots.
     pub fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        let buffer = RawBuffer::try_with_capacity(capacity, allocator)?;
-        Ok(Self { buffer, len: 0 })
+        let owner = OwnedPrefix::try_with_capacity_recovering_allocator(capacity, allocator)
+            .map_err(|(error, _)| error)?;
+        Ok(Self { owner })
     }
 
     /// Builds a vector from an iterator while retaining its prefix and remainder on failure.
@@ -219,38 +216,34 @@ impl<T, A: Release> Vec<T, A> {
 
     /// Returns the number of initialized elements owned by this collection.
     pub const fn len(&self) -> usize {
-        self.len
+        self.owner.len()
     }
 
     /// Returns the number of elements that fit without another allocation.
     pub const fn capacity(&self) -> usize {
-        self.buffer.capacity()
+        self.owner.capacity()
     }
 
     /// Reports whether the collection contains no elements.
     pub const fn is_empty(&self) -> bool {
-        self.len == 0
+        self.owner.is_empty()
     }
 
     /// Returns the allocator handle held by this collection.
     pub const fn allocator(&self) -> &A {
-        self.buffer.allocator()
+        self.owner.allocator()
     }
 
     /// Returns the initialized elements as a shared slice.
     #[inline]
     pub fn as_slice(&self) -> &[T] {
-        // SAFETY: The buffer is aligned and live when non-empty; `len` is advanced only after a
-        // value is initialized and never exceeds its element capacity (C1–C3, C7, C11).
-        unsafe { slice::from_raw_parts(self.buffer.as_ptr(), self.len) }
+        self.owner.as_slice()
     }
 
     /// Returns the initialized elements as an exclusive slice.
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [T] {
-        // SAFETY: `&mut self` excludes all other access, and the representation invariant says
-        // that exactly the first `len` elements are initialized (C1–C3, C7, C11).
-        unsafe { slice::from_raw_parts_mut(self.buffer.as_mut_ptr(), self.len) }
+        self.owner.as_mut_slice()
     }
 
     /// Returns the element at `index`, if it is initialized.
@@ -294,7 +287,7 @@ impl<T, A: Release> Vec<T, A> {
         growth: Growth,
     ) -> Result<(), ReserveError> {
         let required = self
-            .len
+            .len()
             .checked_add(additional)
             .ok_or(ReserveError::CapacityOverflow)?;
         let capacity = self.capacity();
@@ -314,9 +307,7 @@ impl<T, A: Release> Vec<T, A> {
     }
 
     fn resize_storage(&mut self, capacity: usize) -> Result<(), ReserveError> {
-        // SAFETY: `self.len` describes the initialized prefix exclusively owned by this Vec; raw
-        // storage forwards the full mapping and only adopts the returned owner on success.
-        unsafe { self.buffer.try_set_capacity(capacity, self.len) }
+        self.owner.try_set_capacity(capacity)
     }
 
     // Keep the allocator-specific resize transaction out of the per-item loop.
@@ -329,24 +320,15 @@ impl<T, A: Release> Vec<T, A> {
     /// Appends `value`, returning it with the error if capacity growth fails.
     #[inline]
     pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
-        let Some(new_len) = self.len.checked_add(1) else {
-            return Err(PushError::new(ReserveError::CapacityOverflow, value));
+        let Err(value) = self.owner.try_push_reserved(value) else {
+            return Ok(());
         };
-        if new_len > self.capacity()
-            && let Err(error) = self.grow_for_push()
-        {
+        if let Err(error) = self.grow_for_push() {
             return Err(PushError::new(error, value));
         }
-        if size_of::<T>() == 0 {
-            forget(value);
-            self.len = new_len;
-            return Ok(());
-        }
-        // SAFETY: Reserve guarantees a free slot at `len`; writing it before increasing `len`
-        // preserves the initialized-prefix invariant (C1–C3, C7, C11).
-        unsafe { self.buffer.as_mut_ptr().add(self.len).write(value) };
-        self.len = new_len;
-        Ok(())
+        self.owner
+            .try_push_reserved(value)
+            .map_err(|value| PushError::new(ReserveError::CapacityOverflow, value))
     }
 
     /// Appends a copied slice after reserving once, leaving the vector unchanged on failure.
@@ -354,45 +336,24 @@ impl<T, A: Release> Vec<T, A> {
     where
         T: Copy,
     {
-        let new_len = self
-            .len
-            .checked_add(values.len())
-            .ok_or(ReserveError::CapacityOverflow)?;
         self.try_reserve(values.len())?;
-        if size_of::<T>() != 0 && !values.is_empty() {
-            // SAFETY: Reserve guarantees writable slots for the whole suffix, and the safe borrow
-            // rules prevent `values` from overlapping this exclusively borrowed vector.
-            unsafe {
-                copy_nonoverlapping(
-                    values.as_ptr(),
-                    self.buffer.as_mut_ptr().add(self.len),
-                    values.len(),
-                )
-            };
-        }
-        self.len = new_len;
+        require_reserved(self.owner.insert_copy_reserved(self.len(), values));
         Ok(())
     }
 
     /// Removes and returns the last element, if present.
     #[inline]
     pub fn pop(&mut self) -> Option<T> {
-        if self.len == 0 {
-            return None;
-        }
-        self.len -= 1;
-        // SAFETY: The decremented length excludes the former last element, which remains
-        // initialized and is transferred to the caller exactly once (C5–C7, C11).
-        Some(unsafe { self.buffer.as_mut_ptr().add(self.len).read() })
+        self.owner.pop()
     }
 
     /// Inserts `value` at `index`, returning it unchanged on an invalid index or allocation error.
     pub fn try_insert(&mut self, index: usize, value: T) -> Result<(), InsertError<T>> {
-        if index > self.len {
+        if index > self.len() {
             return Err(InsertError::new(
                 InsertErrorKind::OutOfBounds {
                     index,
-                    len: self.len,
+                    len: self.len(),
                 },
                 value,
             ));
@@ -400,19 +361,7 @@ impl<T, A: Release> Vec<T, A> {
         if let Err(error) = self.try_reserve(1) {
             return Err(InsertError::new(InsertErrorKind::Reserve(error), value));
         }
-        if size_of::<T>() == 0 {
-            forget(value);
-            self.len += 1;
-            return Ok(());
-        }
-        // SAFETY: The reserved destination range is large enough; `ptr::copy` permits the
-        // overlapping right shift and the input write has no panic point (C1–C3, C7, C11).
-        unsafe {
-            let pointer = self.buffer.as_mut_ptr();
-            copy(pointer.add(index), pointer.add(index + 1), self.len - index);
-            pointer.add(index).write(value);
-        }
-        self.len += 1;
+        require_reserved(self.owner.insert_reserved(index, value).is_ok());
         Ok(())
     }
 
@@ -425,86 +374,26 @@ impl<T, A: Release> Vec<T, A> {
     where
         T: Copy,
     {
-        if index > self.len {
+        if index > self.len() {
             return Err(InsertErrorKind::OutOfBounds {
                 index,
-                len: self.len,
+                len: self.len(),
             });
         }
-        let new_len = self
-            .len
-            .checked_add(values.len())
-            .ok_or(InsertErrorKind::Reserve(ReserveError::CapacityOverflow))?;
         self.try_reserve(values.len())
             .map_err(InsertErrorKind::Reserve)?;
-        if size_of::<T>() != 0 && !values.is_empty() {
-            // SAFETY: Reserve guarantees enough space, `copy` permits the overlapping suffix
-            // shift, and the safe borrow rules keep `values` outside this vector's storage.
-            unsafe {
-                let pointer = self.buffer.as_mut_ptr();
-                copy(
-                    pointer.add(index),
-                    pointer.add(index + values.len()),
-                    self.len - index,
-                );
-                copy_nonoverlapping(values.as_ptr(), pointer.add(index), values.len());
-            }
-        }
-        self.len = new_len;
+        require_reserved(self.owner.insert_copy_reserved(index, values));
         Ok(())
     }
 
     /// Removes and returns the element at `index`, or `None` when out of bounds.
     pub fn try_remove(&mut self, index: usize) -> Option<T> {
-        if index >= self.len {
-            return None;
-        }
-        let value = if size_of::<T>() == 0 {
-            // SAFETY: The dangling pointer is aligned and valid for a zero-sized read; decrementing
-            // the logical count transfers this element's destructor ownership (C5–C7, C11).
-            unsafe { self.buffer.as_mut_ptr().read() }
-        } else {
-            // SAFETY: `index < len` identifies an initialized element. `ptr::copy` shifts the
-            // initialized suffix over the hole with overlap permitted (C5–C7, C11).
-            unsafe {
-                let pointer = self.buffer.as_mut_ptr();
-                let value = read(pointer.add(index));
-                copy(
-                    pointer.add(index + 1),
-                    pointer.add(index),
-                    self.len - index - 1,
-                );
-                value
-            }
-        };
-        self.len -= 1;
-        Some(value)
+        self.owner.remove(index)
     }
 
     /// Removes the indexed element by replacing it with the final element.
     pub fn try_swap_remove(&mut self, index: usize) -> Option<T> {
-        if index >= self.len {
-            return None;
-        }
-        let last = self.len - 1;
-        let value = if size_of::<T>() == 0 {
-            // SAFETY: A zero-sized value can be read from its aligned dangling pointer; the
-            // logical length tracks its independent destructor ownership (C5–C7, C11).
-            unsafe { self.buffer.as_mut_ptr().read() }
-        } else {
-            // SAFETY: Both indices are initialized; moving the final element into the hole does
-            // not overlap unless the indices are equal, which is handled separately (C5–C7, C11).
-            unsafe {
-                let pointer = self.buffer.as_mut_ptr();
-                let value = read(pointer.add(index));
-                if index != last {
-                    pointer.add(index).write(read(pointer.add(last)));
-                }
-                value
-            }
-        };
-        self.len -= 1;
-        Some(value)
+        self.owner.swap_remove(index)
     }
 
     /// Removes a half-open range without allocation, returning its values in order.
@@ -514,16 +403,17 @@ impl<T, A: Release> Vec<T, A> {
     /// survivors are contiguous before the drain escapes, even if it is forgotten
     /// or a destructor unwinds while dropping it.
     pub fn try_drain(&mut self, range: Range<usize>) -> Result<Drain<'_, T, A>, RangeError> {
-        let old_len = self.len;
+        let old_len = self.len();
         let removed = RangeError::checked_len(&range, old_len)?;
         if removed != 0 && range.end != old_len && size_of::<T>() != 0 {
             // The checked end guarantees removed <= the suffix length.
             self.as_mut_slice()[range.start..].rotate_left(removed);
         }
-        self.len -= removed;
-        // SAFETY: Rotation placed all removed elements in order after the new
-        // prefix. An empty range, suffix or ZST needs no physical movement.
-        Ok(unsafe { Drain::from_tail(&mut self.buffer, self.len, old_len) })
+        let tail = self
+            .owner
+            .take_tail(old_len - removed)
+            .expect("checked range fits");
+        Ok(Drain::new(tail))
     }
 
     /// Drains a half-open range, panicking on invalid bounds.
@@ -545,11 +435,8 @@ impl<T, A: Release> Vec<T, A> {
         range: Range<usize>,
         exchange: &mut Vec<T, B>,
     ) -> Result<(), SpliceError> {
-        let removed = RangeError::checked_len(&range, self.len).map_err(SpliceError::Range)?;
-        let added = exchange.len;
-        let new_len = (self.len - removed)
-            .checked_add(added)
-            .ok_or(SpliceError::Reserve(ReserveError::CapacityOverflow))?;
+        let removed = RangeError::checked_len(&range, self.len()).map_err(SpliceError::Range)?;
+        let added = exchange.len();
         if added > removed {
             self.try_reserve(added - removed)
                 .map_err(SpliceError::Reserve)?;
@@ -559,42 +446,15 @@ impl<T, A: Release> Vec<T, A> {
                 .map_err(SpliceError::ExchangeReserve)?;
         }
 
-        if size_of::<T>() != 0 {
-            let tail = self.len - range.end;
-            let start = range.start;
-            let end = new_len - tail;
-            let dst = self.buffer.as_mut_ptr();
-            let src = exchange.buffer.as_mut_ptr();
-            // SAFETY: Both bases were obtained after the sole possible resize.
-            // The checked range and capacities cover [start, range.end), [start,
-            // end), both tail placements and both exchange lengths. Independent
-            // live buffers cannot alias. Only a tail shift may overlap itself.
-            // Stale copies are retired by the two length stores; no user code,
-            // allocator operation or fallible step runs during the transfer.
-            unsafe {
-                swap_nonoverlapping(dst.add(start), src, removed.min(added));
-                if added > removed {
-                    copy(dst.add(range.end), dst.add(end), tail);
-                    copy_nonoverlapping(src.add(removed), dst.add(range.end), added - removed);
-                } else if removed > added {
-                    copy_nonoverlapping(dst.add(end), src.add(added), removed - added);
-                    copy(dst.add(range.end), dst.add(end), tail);
-                }
-            }
-        }
-        self.len = new_len;
-        exchange.len = removed;
+        // A rejection here would violate the reservation invariant, not
+        // represent an ordinary failure after capacity has already changed.
+        require_reserved(self.owner.exchange_reserved(range, &mut exchange.owner));
         Ok(())
     }
 
     /// Drops elements from the end until `len` remains.
     pub fn truncate(&mut self, len: usize) {
-        while self.len > len {
-            self.len -= 1;
-            // SAFETY: Length is reduced before invoking user Drop, so unwinding cannot retry this
-            // element; the remaining prefix stays valid (C5–C7, C11).
-            unsafe { self.buffer.as_mut_ptr().add(self.len).drop_in_place() };
-        }
+        self.owner.truncate(len);
     }
 
     /// Drops all initialized elements while retaining the backing allocation.
@@ -604,10 +464,10 @@ impl<T, A: Release> Vec<T, A> {
 
     /// Releases excess capacity, preserving the collection if a smaller block cannot be allocated.
     pub fn try_shrink_to_fit(&mut self) -> Result<(), ReserveError> {
-        if size_of::<T>() == 0 || self.len == self.capacity() {
+        if size_of::<T>() == 0 || self.len() == self.capacity() {
             return Ok(());
         }
-        self.resize_storage(self.len)
+        self.resize_storage(self.len())
     }
 
     /// Extends from an iterator, preserving committed elements and returning the failed value.
@@ -674,22 +534,13 @@ impl<T, A: Release> Vec<T, A> {
     {
         let mut clone = Self::try_with_capacity_in(source.len(), allocator)
             .map_err(CloneBuildError::Reserve)?;
-        // SAFETY: The buffer has source.len() writable slots (an aligned dangling pointer
-        // for ZSTs). The guard owns precisely the initialized prefix until disarmed (C1–C3, C7, C11).
-        let mut guard = unsafe {
-            InitGuard::new(
-                NonNull::new_unchecked(clone.buffer.as_mut_ptr()),
-                source.len(),
-            )
-        };
         for (index, value) in source.iter().enumerate() {
             let value = copy(value).map_err(|cause| CloneBuildError::Element { index, cause })?;
-            if let Err(value) = guard.try_push(value) {
+            if let Err(value) = clone.owner.try_push_reserved(value) {
                 drop(value);
                 return Err(CloneBuildError::Reserve(ReserveError::CapacityOverflow));
             }
         }
-        clone.len = guard.disarm();
         Ok(clone)
     }
 
@@ -711,17 +562,6 @@ impl<T, A: Release> Vec<T, A> {
     pub fn insert(&mut self, index: usize, value: T) {
         if let Err(_error) = self.try_insert(index, value) {
             panic!("allocx: Vec::insert failed");
-        }
-    }
-}
-
-impl<T, A: Release> Drop for Vec<T, A> {
-    fn drop(&mut self) {
-        while self.len > 0 {
-            self.len -= 1;
-            // SAFETY: The length is reduced before user code runs; if Drop unwinds, the raw-buffer
-            // field still releases its block and no element is retried (C5–C7, C11).
-            unsafe { self.buffer.as_mut_ptr().add(self.len).drop_in_place() };
         }
     }
 }
@@ -840,67 +680,12 @@ impl<T, A: Release> BorrowMut<[T]> for Vec<T, A> {
     }
 }
 
-impl<T, A: Release> Iterator for IntoIter<T, A> {
-    type Item = T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.front == self.back {
-            return None;
-        }
-        let index = self.front;
-        self.front += 1;
-        // SAFETY: The cursors select one initialized element and advance before ownership leaves
-        // the iterator, so Drop will not read it again (C5–C7, C11).
-        Some(unsafe { self.buffer.as_mut_ptr().add(index).read() })
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.back - self.front;
-        (remaining, Some(remaining))
-    }
-}
-
-impl<T, A: Release> DoubleEndedIterator for IntoIter<T, A> {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        if self.front == self.back {
-            return None;
-        }
-        self.back -= 1;
-        // SAFETY: The back cursor is moved inward before the unique initialized element is read.
-        Some(unsafe { self.buffer.as_mut_ptr().add(self.back).read() })
-    }
-}
-
-impl<T, A: Release> ExactSizeIterator for IntoIter<T, A> {}
-
-impl<T, A: Release> FusedIterator for IntoIter<T, A> {}
-
-impl<T, A: Release> Drop for IntoIter<T, A> {
-    fn drop(&mut self) {
-        while self.front < self.back {
-            let index = self.front;
-            self.front += 1;
-            // SAFETY: Advancing first avoids retrying a panicking destructor; the raw buffer field
-            // then releases the backing block during unwind (C5–C7, C11).
-            unsafe { self.buffer.as_mut_ptr().add(index).drop_in_place() };
-        }
-    }
-}
-
 impl<T, A: Release> IntoIterator for Vec<T, A> {
     type Item = T;
     type IntoIter = IntoIter<T, A>;
 
     fn into_iter(self) -> Self::IntoIter {
-        let collection = ManuallyDrop::new(self);
-        // SAFETY: `ManuallyDrop` suppresses Vec::drop; this is the sole move of its raw owner, and
-        // the iterator assumes responsibility for dropping the initialized range and block.
-        let buffer = unsafe { read(&collection.buffer) };
-        IntoIter {
-            buffer,
-            front: 0,
-            back: collection.len,
-        }
+        IntoIter::new(self.owner.into_remainder())
     }
 }
 

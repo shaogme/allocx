@@ -21,7 +21,8 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | base | `allocx::core` | 默认 `default=[]` | 唯一必需的正常依赖是 allocx-core；没有为调用者选堆或来源 | present | exported | unspecified | manifest,lib,build,link | WS-PRODUCTION | SAFE-FACADE |
 | dev | `allocx-bench、allocx-testkit` | dev-dependencies | 仅测试或基准，不能从门面取得；路径构建不代表归档可用 | present | not-exported | n/a | manifest,deps | WS-PACKAGE | SAFE-FACADE |
-| raw | `allocx::core::{RawBuffer,BlockGuard,InitGuard}` | 默认 | Core 整包别名，原始存储工具可达；不是门面定义的新 owner | present | exported | unspecified | lib,H | WS-FACADE | SAFE-FACADE |
+| raw | `allocx::core::{RawBuffer,BlockGuard}` | 默认 | Core 整包别名，原始存储工具可达；不是门面定义的新 owner | present | exported | unspecified | lib,H | WS-FACADE | SAFE-FACADE |
+| typed | `allocx::core::typed::{OwnedPrefix,Tail,Remainder}` | 默认 | 仅经 Core 到达；不再提供独立的 InitGuard | present | exported | experimental | lib,typed-src | WS-FACADE,CORE-OWNERSHIP | SAFE-FACADE |
 | flat | `allocx::{raw,RawBuffer,TryClone}` | 门面根 | 不平铺。TryClone 在 panic-api 下是私有导入，公共 trait 走 core::TryClone | absent | not-exported | n/a | lib,Hn | WS-FACADE | n/a |
 | via | `allocx::ViaClone、allocx::core::ViaClone` | 默认；实现 TryClone 需 T: Clone | 同一类型。new 移入、get 借用、into_inner 取回；转换的错误为 Infallible，不捕获用户 panic | present | exported | unspecified | via,H,tests | WS-FACADE | SAFE-FACADE |
 | panic-value | `allocx::PanicClone<T>` | 默认 | new 移入、get 借用、into_inner 消耗取回，无隐式复制 | present | exported | unspecified | lib,H,tests | WS-FACADE | SAFE-FACADE |
@@ -227,6 +228,7 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
 | manifest | `Cargo.toml:1-112, crates/allocx/Cargo.toml:1-99` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| typed-src | crates/allocx-core/src/lib.rs:40-50 | source-only | 基础 | n/a | 64ff1e2c29b9b2a197fd9be02e14b0e09d25d896 | unknown |
 | lib | `crates/allocx/src/lib.rs:1-230` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | core | `crates/allocx-core/src/lib.rs:15-95` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | via | `crates/allocx-core/src/capabilities.rs:34-62` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

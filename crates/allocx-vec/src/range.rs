@@ -1,6 +1,9 @@
 use core::{iter::FusedIterator, ops::Range};
 
-use allocx_core::{RawBuffer, Release, ReserveError};
+use allocx_core::{
+    Release, ReserveError,
+    typed::{Remainder, Tail},
+};
 
 /// An invalid half-open vector range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,26 +54,12 @@ pub enum SpliceError {
 /// }
 /// ```
 pub struct Drain<'a, T, A: Release> {
-    buffer: &'a mut RawBuffer<T, A>,
-    front: usize,
-    back: usize,
+    inner: Tail<'a, T, A>,
 }
 
 impl<'a, T, A: Release> Drain<'a, T, A> {
-    /// # Safety
-    ///
-    /// `front..back` must be an initialized, exclusively owned range inside
-    /// `buffer`, no longer counted in the parent's length.
-    pub(crate) unsafe fn from_tail(
-        buffer: &'a mut RawBuffer<T, A>,
-        front: usize,
-        back: usize,
-    ) -> Self {
-        Self {
-            buffer,
-            front,
-            back,
-        }
+    pub(super) fn new(inner: Tail<'a, T, A>) -> Self {
+        Self { inner }
     }
 }
 
@@ -78,30 +67,17 @@ impl<T, A: Release> Iterator for Drain<'_, T, A> {
     type Item = T;
 
     fn next(&mut self) -> Option<T> {
-        if self.front == self.back {
-            return None;
-        }
-        let index = self.front;
-        self.front += 1;
-        // SAFETY: The cursor retired this initialized element exactly once. ZST
-        // reads use the aligned dangling pointer and transfer one logical value.
-        Some(unsafe { self.buffer.as_mut_ptr().add(index).read() })
+        self.inner.next()
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.back - self.front;
-        (remaining, Some(remaining))
+        self.inner.size_hint()
     }
 }
 
 impl<T, A: Release> DoubleEndedIterator for Drain<'_, T, A> {
     fn next_back(&mut self) -> Option<T> {
-        if self.front == self.back {
-            return None;
-        }
-        self.back -= 1;
-        // SAFETY: The original last remaining value was just retired from the range.
-        Some(unsafe { self.buffer.as_mut_ptr().add(self.back).read() })
+        self.inner.next_back()
     }
 }
 
@@ -109,14 +85,35 @@ impl<T, A: Release> ExactSizeIterator for Drain<'_, T, A> {}
 
 impl<T, A: Release> FusedIterator for Drain<'_, T, A> {}
 
-impl<T, A: Release> Drop for Drain<'_, T, A> {
-    fn drop(&mut self) {
-        while self.front < self.back {
-            let index = self.front;
-            self.front += 1;
-            // SAFETY: Advance before invoking Drop. Unwinding may leak the
-            // remainder but cannot retry it or touch the survivor prefix.
-            unsafe { self.buffer.as_mut_ptr().add(index).drop_in_place() };
-        }
+/// An owning, double-ended iterator that releases its backing block on drop.
+pub struct IntoIter<T, A: Release> {
+    inner: Remainder<T, A>,
+}
+
+impl<T, A: Release> IntoIter<T, A> {
+    pub(super) fn new(inner: Remainder<T, A>) -> Self {
+        Self { inner }
     }
 }
+
+impl<T, A: Release> Iterator for IntoIter<T, A> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl<T, A: Release> DoubleEndedIterator for IntoIter<T, A> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.inner.next_back()
+    }
+}
+
+impl<T, A: Release> ExactSizeIterator for IntoIter<T, A> {}
+
+impl<T, A: Release> FusedIterator for IntoIter<T, A> {}

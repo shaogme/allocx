@@ -84,13 +84,12 @@ address with the original provenance. A newly grown tail is uninitialized.
   range and do not access the storage during the move. A circular move checks
   the head and maps up to two source spans into the logical prefix. Requesting
   the same capacity does not linearize the buffer.
-* [`InitGuard`] owns only an initialized prefix. Provide aligned, writable,
-  exclusively accessible storage for all slots while the guard lives. At zero
-  capacity no slot is accessed and no block is required. Zero-sized values
-  still need a non-null, aligned pointer and distinct logical ownership.
-  A full guard returns the input unchanged; [`InitGuard::disarm`] hands off the
-  prefix. Cleanup decrements the count before each destructor. If one panics,
-  that value is not retried and the remaining values may leak.
+* [`typed::OwnedPrefix`] owns both the buffer and its live prefix. Write
+  before publishing each value; count zero-sized values individually. A
+  full reserved push returns the input unchanged. Consumption transfers
+  the block and values to [`typed::Remainder`]; [`typed::Tail`] borrows
+  storage and only takes the detached values. Retire before destruction;
+  a panicking destructor is not retried and remaining values may leak.
 
 ## Failures, reclamation and observation
 
