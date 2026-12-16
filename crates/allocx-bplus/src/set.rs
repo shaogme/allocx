@@ -11,10 +11,9 @@ use core::{
     ops::RangeBounds,
 };
 
-use allocx_core::BuildInError;
 use allocx_core::{
-    AllocatorAware, CollectError, CollectParts, NewIn, PushError, Release, ReserveError, TryClone,
-    TryCloneIn, TryExtend, TryFromIterIn,
+    AllocatorAware, BuildInError, CollectError, CollectParts, NewIn, PushError, Release,
+    ReserveError, TryClone, TryCloneIn, TryExtend, TryFromIterIn,
 };
 
 use crate::{

@@ -182,7 +182,8 @@ pub fn supplied_hash<A: Release, S: BuildHasher>(
     a: A,
     s: S,
 ) -> Result<HashMap<u32, u32, A, S>, ReserveError> {
-    let mut out = HashMap::<_, _, _, _>::try_from_iter_with_hasher_in([(1, 2)], s, a)
+    let mut out = HashMap::<_, _, _, _>::with_hasher_in(s, a);
+    out.try_extend(&mut [(1, 2)].into_iter())
         .map_err(|e| e.error())?;
     out.try_extend(&mut [(2, 3)].into_iter())
         .map_err(|e| e.error())?;

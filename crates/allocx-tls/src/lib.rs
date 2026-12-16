@@ -8,6 +8,8 @@
 mod binding;
 mod platform;
 
+pub use binding::{StaticBinding, StaticBindingKey};
+
 use core::{
     alloc::Layout,
     cell::UnsafeCell,
@@ -18,13 +20,12 @@ use core::{
     marker::PhantomData,
     mem::MaybeUninit,
     ptr::{self, NonNull},
-    sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use allocx_core::{AllocError, AllocRequest, Allocate, BackendError, Release};
 
-pub use binding::{StaticBinding, StaticBindingKey};
-use platform::Platform;
+use platform::{NativeKey, Platform};
 
 #[cfg(not(all(
     target_has_atomic = "8",
@@ -35,10 +36,6 @@ compile_error!(
     "allocx-tls requires 8-bit and 32-bit atomics plus Linux, Android, or Windows TLS destructors"
 );
 
-const KEY_EMPTY: u8 = 0;
-const KEY_INITIALIZING: u8 = 1;
-const KEY_READY: u8 = 2;
-const KEY_POISONED: u8 = 3;
 const TLS_SENTINEL: usize = 1;
 
 /// A failed operation on a [`LocalKey`] or a [`StaticBindingKey`].
@@ -87,8 +84,7 @@ where
     A: Allocate + Release + Sync + 'static,
 {
     allocator: &'static A,
-    key_state: AtomicU8,
-    native_key: AtomicU32,
+    native: NativeKey,
     marker: PhantomData<T>,
 }
 
@@ -169,8 +165,7 @@ where
     pub const fn new(allocator: &'static A) -> Self {
         Self {
             allocator,
-            key_state: AtomicU8::new(KEY_EMPTY),
-            native_key: AtomicU32::new(0),
+            native: NativeKey::new(),
             marker: PhantomData,
         }
     }
@@ -198,15 +193,10 @@ where
         &'static self,
         closure: impl for<'a> FnOnce(&'a mut T) -> R,
     ) -> Result<R, TlsError> {
-        match self.key_state.load(Ordering::Acquire) {
-            KEY_READY => {
-                let native_key = self.native_key.load(Ordering::Relaxed);
-                let value = Self::get_value(native_key);
-                self.access(value, closure)
-            }
-            KEY_EMPTY | KEY_INITIALIZING => Err(TlsError::NotInitialized),
-            KEY_POISONED => Err(TlsError::Poisoned),
-            _ => Err(TlsError::Poisoned),
+        match self.native.published() {
+            Ok(Some(index)) => self.access(Self::get_value(index), closure),
+            Ok(None) | Err(TlsError::Reentrant) => Err(TlsError::NotInitialized),
+            Err(error) => Err(error),
         }
     }
 
@@ -233,7 +223,7 @@ where
             return match Self::clear_value(native_key) {
                 Ok(()) => Err(TlsError::Backend(error)),
                 Err(clear_error) => {
-                    self.poison();
+                    self.native.poison();
                     Err(TlsError::Backend(clear_error))
                 }
             };
@@ -303,36 +293,17 @@ where
 
     fn ensure_key(&'static self) -> Result<u32, TlsError> {
         loop {
-            match self.key_state.load(Ordering::Acquire) {
-                KEY_READY => return Ok(self.native_key.load(Ordering::Relaxed)),
-                KEY_POISONED => return Err(TlsError::Poisoned),
-                KEY_EMPTY => {
-                    if self
-                        .key_state
-                        .compare_exchange(
-                            KEY_EMPTY,
-                            KEY_INITIALIZING,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        )
-                        .is_err()
-                    {
-                        continue;
-                    }
-                    match Self::create_key() {
-                        Ok(native_key) => {
-                            self.native_key.store(native_key, Ordering::Relaxed);
-                            self.key_state.store(KEY_READY, Ordering::Release);
-                            return Ok(native_key);
-                        }
-                        Err(error) => {
-                            self.key_state.store(KEY_EMPTY, Ordering::Release);
-                            return Err(TlsError::KeyCreation(error));
-                        }
-                    }
-                }
-                KEY_INITIALIZING => spin_loop(),
-                _ => return Err(TlsError::Poisoned),
+            match self.native.published() {
+                Ok(Some(index)) => return Ok(index),
+                Ok(None) => match self
+                    .native
+                    .initialize(|| Platform::create_key(Self::destroy_state))
+                {
+                    Err(TlsError::Reentrant) => continue,
+                    result => return result,
+                },
+                Err(TlsError::Reentrant) => spin_loop(),
+                Err(error) => return Err(error),
             }
         }
     }
@@ -348,7 +319,7 @@ where
         if value.addr() == TLS_SENTINEL {
             return Err(TlsError::Reentrant);
         }
-        if self.key_state.load(Ordering::Acquire) == KEY_POISONED {
+        if self.native.poisoned() {
             return Err(TlsError::Poisoned);
         }
 
@@ -368,18 +339,6 @@ where
         // SAFETY: The successful `in_use` transition grants exclusive access to initialized `T`.
         let value = unsafe { (&mut *state.value.get()).assume_init_mut() };
         Ok(closure(value))
-    }
-
-    fn poison(&self) {
-        self.key_state.store(KEY_POISONED, Ordering::Release);
-    }
-
-    fn native_key(&self) -> u32 {
-        self.native_key.load(Ordering::Acquire)
-    }
-
-    fn create_key() -> Result<u32, BackendError> {
-        Platform::create_key(Self::destroy_state)
     }
 
     fn get_value(native_key: u32) -> *mut c_void {
@@ -408,26 +367,31 @@ where
         let state = unsafe { pointer.as_ref() };
         let key = state.key;
         let request = state.request;
-        if Self::set_value(key.native_key(), ptr::null_mut()).is_err() {
-            key.poison();
+        if Self::set_value(key.native.cleanup_index(), ptr::null_mut()).is_err() {
+            key.native.poison();
             return;
         }
-        if Self::set_value(key.native_key(), ptr::without_provenance_mut(TLS_SENTINEL)).is_err() {
-            key.poison();
+        if Self::set_value(
+            key.native.cleanup_index(),
+            ptr::without_provenance_mut(TLS_SENTINEL),
+        )
+        .is_err()
+        {
+            key.native.poison();
         }
         if state
             .in_use
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            key.poison();
+            key.native.poison();
             return;
         }
 
         // SAFETY: The callback has exclusive ownership after the OS clears the slot and `in_use` is acquired.
         unsafe { state.value.get().cast::<T>().drop_in_place() };
-        if Self::set_value(key.native_key(), ptr::null_mut()).is_err() {
-            key.poison();
+        if Self::set_value(key.native.cleanup_index(), ptr::null_mut()).is_err() {
+            key.native.poison();
         }
         // SAFETY: This block came from the key's allocator with the exact stored request.
         unsafe { key.allocator.release(pointer.cast(), request) };
@@ -459,7 +423,7 @@ where
         let result = LocalKey::<T, A>::clear_value(self.native_key);
         self.active = false;
         if result.is_err() {
-            self.key.poison();
+            self.key.native.poison();
         }
         result
     }
@@ -472,7 +436,7 @@ where
 {
     fn drop(&mut self) {
         if self.active && self.clear().is_err() {
-            self.key.poison();
+            self.key.native.poison();
         }
     }
 }
@@ -483,8 +447,8 @@ where
     A: Allocate + Release + Sync + 'static,
 {
     fn drop(&mut self) {
-        if LocalKey::<T, A>::clear_value(self.key.native_key()).is_err() {
-            self.key.poison();
+        if LocalKey::<T, A>::clear_value(self.key.native.cleanup_index()).is_err() {
+            self.key.native.poison();
         }
         // SAFETY: The slot contains only null or the reentrancy sentinel, never this block.
         unsafe {
@@ -505,17 +469,17 @@ where
             return;
         }
         if self.publish_attempted {
-            if LocalKey::<T, A>::clear_value(self.key.native_key()).is_err() {
-                self.key.poison();
+            if LocalKey::<T, A>::clear_value(self.key.native.cleanup_index()).is_err() {
+                self.key.native.poison();
                 return;
             }
             if LocalKey::<T, A>::set_value(
-                self.key.native_key(),
+                self.key.native.cleanup_index(),
                 ptr::without_provenance_mut(TLS_SENTINEL),
             )
             .is_err()
             {
-                self.key.poison();
+                self.key.native.poison();
             }
         }
 

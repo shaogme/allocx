@@ -6,6 +6,10 @@
 #[cfg(test)]
 extern crate std;
 
+pub use allocx_core::{
+    BuildError as SharedAllocError, BuildParts as SharedAllocParts, RefCountError,
+};
+
 use core::{
     alloc::Layout,
     cell::Cell,
@@ -18,9 +22,6 @@ use core::{
 
 use allocx_core::{
     AllocRequest, Release, ReserveError, TryClone, TryDowngrade, TryNewIn, TryUpgrade,
-};
-pub use allocx_core::{
-    BuildError as SharedAllocError, BuildParts as SharedAllocParts, RefCountError,
 };
 
 #[cfg(test)]

@@ -1,7 +1,3 @@
-mod storage;
-
-pub(crate) use self::storage::TreeStorage;
-
 use core::{borrow::Borrow, mem::MaybeUninit};
 
 use allocx_core::{Release, ReserveError};
@@ -11,6 +7,7 @@ use crate::{
     map::{InsertOutcome, TreeInsertError},
     node::{MAX_HEIGHT, MAX_KEYS, MAX_RESERVATIONS, MIN_KEYS, NodeKind, NodePtr, ReservedNode},
     search::{SearchFrame, SearchPath, SearchResult, TreeSearch},
+    storage::TreeStorage,
 };
 
 #[cfg(feature = "diagnostics")]
@@ -22,11 +19,6 @@ struct PendingEntry<K, V> {
     right: Option<NodePtr<K, V>>,
 }
 
-pub(crate) enum Location<K, V> {
-    Occupied { node: NodePtr<K, V>, index: usize },
-    Vacant(InsertionLocation<K, V>),
-}
-
 pub(crate) struct InsertionLocation<K, V> {
     node: Option<NodePtr<K, V>>,
     index: usize,
@@ -34,6 +26,11 @@ pub(crate) struct InsertionLocation<K, V> {
     // A split cascade always needs one leaf followed only by internal
     // nodes (including a possible new root). No per-level array is needed.
     reservations: usize,
+}
+
+pub(crate) enum Location<K, V> {
+    Occupied { node: NodePtr<K, V>, index: usize },
+    Vacant(InsertionLocation<K, V>),
 }
 
 // Split preflight creates guards in exactly their consumption order: leaf,

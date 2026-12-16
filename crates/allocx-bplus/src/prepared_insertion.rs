@@ -7,8 +7,9 @@ use crate::{
         BoundaryRef, LeafPtr, MAX_INTERNAL_SEPARATORS, MAX_LEAF_ENTRIES, MIN_LEAF_ENTRIES,
         NodeKind, NodePtr, ReservationPool,
     },
-    ops::{TreeOps, tree_editor::TreeEditor},
+    ops::TreeOps,
     search::SearchPath,
+    tree_editor::TreeEditor,
 };
 
 pub(crate) struct OccupiedLocation<'a, K, V, A: Release> {

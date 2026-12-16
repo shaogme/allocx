@@ -13,9 +13,11 @@ mod map;
 mod merge;
 mod node;
 mod ops;
+mod prepared_insertion;
 mod search;
 mod set;
 mod storage;
+mod tree_editor;
 
 #[cfg(feature = "diagnostics")]
 mod diagnostics;

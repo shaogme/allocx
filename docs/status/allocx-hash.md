@@ -6,6 +6,14 @@
 
 `基础` 表示无额外叶包特性，不代表所有目标均已验证。
 `M` 为 `HashMap<K,V,A,S,B,P>`，`T` 为 `HashSet<K,A,S,B,P>`。`A: Release`，`B: Backend<K>` 默认 Swiss，`P: BudgetPort<Rebuild>` 默认 Unmetered（下称 U）。`S` 无默认类型。
+
+**不兼容迁移（下一破坏性发布）**：Map 和 Set 各移除三个固有构造方法。
+旧的 `T::try_from_iter_in(input, a)` 需导入 `allocx_core::TryFromIterIn`；
+`T::try_from_iter_with_hasher_in(input, s, a)` 改为
+`let mut t = T::with_hasher_in(s, a); t.try_extend(&mut input)`；
+`T::try_from_iter_with_budget_in(input, s, a, p)` 同理先用 `T::with_budget_in(s, a, p)`。
+此处 `input` 为具名迭代器。两步写法在失败时不必装箱或搬回整张表；先重试
+`e.into_value()`，再继续余流，不能重新消费原前缀。
 `构` 指 `S: BuildHasher`，`写` 再需 `K: Hash + Eq`，`借` 为构加 `K: Borrow<Q>, Q: Hash + Eq + ?Sized`。`V` 约束只对 Map 生效。下列通用操作用于 Chained 时均沿用该后端的实验性限制。
 
 适用条款：[collection-common](../spec/collection-common.md)、[hash](../spec/hash.md)。`safety = n/a` 表示本表未据此签收安全证明，不能用测试通过替代。
@@ -24,10 +32,10 @@
 | hash.meter | `M/T::with_budget_in` | 构 | 空表绑定 S、A、P，尚无控制区费用。 | present | exported | unspecified | METER | HASH-REBUILD | SAFE-HASH |
 | hash.meter-cap | `M/T::try_with_capacity_and_budget_in` | 构 | 初始只占控制区；失败 `BuildError<S,(A,P)>`，不是 RebuildError。 | present | exported | unspecified | METER,RUN | HASH-REBUILD | SAFE-HASH |
 | hash.view | `M/T::allocator, hasher, len, is_empty, capacity, AllocatorAware` | 基础 | 无需散列键；返回借用或总项数保证，不是物理槽数。 | present | exported | unspecified | VIEW | HASH-CAPACITY | SAFE-HASH |
-| hash.build | `M/T::try_from_iter_with_hasher_in, MapTryFromIterError, SetTryFromIterError` | 写, U | 给定 builder，返回部分容器、失败项、余迭代器及原因。 | present | exported | unspecified | STREAM | COLL-STREAM | SAFE-HASH |
-| hash.build-default | `M/T::try_from_iter_in, TryFromIterIn` | 写, U, S: Default | 只默认一次 S，失败仍可恢复；不选安全种子。 | present | exported | unspecified | STREAM | HASH-IDENTITY | SAFE-HASH |
+| hash.build | `M/T::with_hasher_in + try_extend` | 写, U | 给定 builder，表和余流留给调用方，返还失败项及原因。 | present | exported | unspecified | STREAM | COLL-STREAM | SAFE-HASH |
+| hash.build-default | `TryFromIterIn::try_from_iter_in, MapTryFromIterError, SetTryFromIterError` | 写, U, S: Default | 只默认一次 S，失败仍可恢复；不选安全种子。 | present | exported | unspecified | STREAM | HASH-IDENTITY | SAFE-HASH |
 | hash.from | `TryFromIterIn::try_from_iter` | 写, U, A/S: Default | 默认 trait 方法，无需 panic-api。 | present | exported | unspecified | STREAM | COLL-ADAPTER | SAFE-HASH |
-| hash.build-meter | `M/T::try_from_iter_with_budget_in` | 写 | 显式 S、A、P；错误中的部分表仍持端口和已提交控制区费用。 | present | exported | unspecified | STREAM | COLL-STREAM,HASH-REBUILD | SAFE-HASH |
+| hash.build-meter | `M/T::with_budget_in + try_extend` | 写 | 显式 S、A、P；失败后调用方的表仍持端口和已提交控制区费用。 | present | exported | unspecified | STREAM | COLL-STREAM,HASH-REBUILD | SAFE-HASH |
 | hash.extend | `M/T::try_extend, TryExtend` | 写 | 输入逐项提交，PushError 交回拒绝项，可能在追加时重建。 | present | exported | unspecified | STREAM,RUN | COLL-STREAM,HASH-OP | SAFE-HASH |
 | hash.clone-in | `M/T::try_clone_in, TryCloneIn` | 构, U, K: Clone + Hash, V/S: Clone | 另建于指定域，克隆后重算散列；ReserveError 不返目标句柄。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-HASH |
 | hash.clone | `M/T::try_clone, TryClone` | 构, U, K: Clone + Hash, V/S/A: Clone | 复制当前句柄，不要求共享原块。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-HASH |

@@ -4,7 +4,7 @@ use allocx_core::{Release, ReserveError};
 
 use crate::{
     map::{BPlusTreeMap, TreeInsertError},
-    ops::{OccupiedLocation, PreparedInsertion},
+    prepared_insertion::{OccupiedLocation, PreparedInsertion},
 };
 
 /// An entry lookup failure that returns the key and capacity error.

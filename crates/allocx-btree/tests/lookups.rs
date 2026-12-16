@@ -3,13 +3,11 @@ use std::{
     cmp::Ordering,
     ops::Bound::{Excluded, Included, Unbounded},
     panic::{AssertUnwindSafe, catch_unwind},
+    ptr::eq,
 };
 
 use allocx_btree::{BTreeMap, BTreeSet, Entry, InsertOutcome, RangeError};
 use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
-
-#[cfg(feature = "diagnostics")]
-use std::ptr::eq;
 
 type Domain = FaultInjectingAllocator<ModelAllocator>;
 
@@ -154,11 +152,13 @@ fn every_node_size_hit_gap_and_comparison_panic() {
 
 #[test]
 fn word_sized_keys_follow_the_editor_midpoints_for_borrowed_queries() {
+    use std::borrow::Borrow;
+
     #[repr(transparent)]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct Indirect<'a>(&'a Key<'a>);
 
-    impl<'a> std::borrow::Borrow<Key<'a>> for Indirect<'a> {
+    impl<'a> Borrow<Key<'a>> for Indirect<'a> {
         fn borrow(&self) -> &Key<'a> {
             self.0.1.projected.borrow_mut().push(self.0.0);
             self.0
@@ -200,11 +200,13 @@ fn word_sized_keys_follow_the_editor_midpoints_for_borrowed_queries() {
 
 #[test]
 fn wide_probes_borrow_once_per_midpoint_and_stop_on_equality() {
+    use std::borrow::Borrow;
+
     #[repr(align(32))]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct Wide<'a>(Key<'a>);
 
-    impl<'a> std::borrow::Borrow<Key<'a>> for Wide<'a> {
+    impl<'a> Borrow<Key<'a>> for Wide<'a> {
         fn borrow(&self) -> &Key<'a> {
             let key = &self.0;
             key.1.projected.borrow_mut().push(key.0);
@@ -545,12 +547,9 @@ fn insert_probes_only_the_unbroken_left_spine_before_any_edit() {
             else {
                 panic!("equal key must replace");
             };
-            assert!(std::ptr::eq(unused_key.1, &incoming));
+            assert!(eq(unused_key.1, &incoming));
             assert_eq!(old_value, q);
-            assert!(std::ptr::eq(
-                map.get_key_value(&key()).expect("stored").0.1,
-                &stored
-            ));
+            assert!(eq(map.get_key_value(&key()).expect("stored").0.1, &stored));
         }
         assert_eq!(map.allocator().requests_seen(), requests);
     }

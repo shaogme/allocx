@@ -6,7 +6,7 @@
 mod chains;
 mod compact;
 
-pub use chains::{Heads, Links};
+pub use chains::{Heads, Links, Queues};
 pub use compact::{Columns, Directory, Fork};
 
 #[derive(Clone, Copy)]
@@ -160,71 +160,6 @@ impl<const N: usize> Radix<N> {
             self.root = None;
         }
         Some(leaf)
-    }
-}
-
-/// K disjoint doubly linked queues over N stable slot numbers. No links point
-/// into the possibly movable engine or into a client's data.
-pub struct Queues<const N: usize, const K: usize> {
-    head: [usize; K],
-    next: [usize; N],
-    prev: [usize; N],
-    class: [usize; N],
-}
-
-impl<const N: usize, const K: usize> Queues<N, K> {
-    /// Builds empty queues with all slots detached.
-    pub const fn empty() -> Self {
-        Self {
-            head: [N; K],
-            next: [N; N],
-            prev: [N; N],
-            class: [K; N],
-        }
-    }
-
-    /// Returns the most recently attached slot in one queue.
-    pub fn front(&self, class: usize) -> Option<usize> {
-        self.head.get(class).copied().filter(|&slot| slot < N)
-    }
-
-    /// Tests whether this slot is linked.
-    pub fn contains(&self, slot: usize) -> bool {
-        self.class.get(slot).is_some_and(|&k| k < K)
-    }
-
-    /// Detaches a slot, leaving all other links in order.
-    pub fn detach(&mut self, slot: usize) {
-        if !self.contains(slot) {
-            return;
-        }
-        let prev = self.prev[slot];
-        let next = self.next[slot];
-        if prev == N {
-            self.head[self.class[slot]] = next;
-        } else {
-            self.next[prev] = next;
-        }
-        if next != N {
-            self.prev[next] = prev;
-        }
-        self.class[slot] = K;
-    }
-
-    /// Moves a slot to the front, ignoring out-of-range indices.
-    pub fn push(&mut self, class: usize, slot: usize) {
-        if slot >= N || class >= K {
-            return;
-        }
-        self.detach(slot);
-        let old = self.head[class];
-        if old != N {
-            self.prev[old] = slot;
-        }
-        self.next[slot] = old;
-        self.prev[slot] = N;
-        self.class[slot] = class;
-        self.head[class] = slot;
     }
 }
 

@@ -48,7 +48,7 @@ python3 scripts/bench.py verify --input "$out/protocol"
 - 单集合归 `vec/string/deque/binary-heap/box/cow/rc/arc` 本包；LinkedList 与 VecDeque 同属 deque。Arena/Buddy/Slab 各测自己的缓存与空间/回收策略。Quota/Stats/Sync/Lock/Cache/Shard 分开独立算法和线程控制；VM 与 NUMA 不混淆提交、逻辑归还和实际驻留。需要同时使用多个包的端到端问题才允许新建门面组合基准，不恢复已删除的原实现。
 - NUMA 两节点 QEMU 用 `numa-guest` 调用 `numa_ops:placement` 的 `guest` part。两个读核方向分别验证五次独立冷租约的实际页面节点；不解析旧文本，宿主核对两份封存 CSV 的每次观测。保留 exit-code、日志和双向证据，不用虚拟节点结果评价宿主物理 NUMA。
 
-树的共用案例、种子、工作集、分母与等价操作见 [tree-v1 协议](../../crates/allocx-bench/benches/TREE_PROTOCOL.md)。 对两份以相同配置生成的结果运行 `python3 scripts/bench.py align --left <经典树结果> --right <B+ 树结果>`，离线核对两边已封存的案例、种子、分母和轨迹。`align` 核对 policy、计划键、规模、准备、分配器、参考、单位、摘要和预计对数。它不比较两边实际执行的轨道：一边跑 audit、另一边只跑 `--lanes verify`，也可能对齐 60 行。先查 `run.csv` 的 `requested_lanes` 和实际样本、指标及拒绝行。两次独立运行不是两树之间的配对样本；各树的 AX 各自相对 std。
+树的 `benches/adapter.rs` 将具体类型静态绑定到 `allocx-bench/src/trees.rs`。计时与审计由叶入口选择，只有审计入口安装全局计量器。共用案例、种子、工作集、分母与等价操作见 [tree-v1 协议](../../crates/allocx-bench/benches/TREE_PROTOCOL.md)。 对两份以相同配置生成的结果运行 `python3 scripts/bench.py align --left <经典树结果> --right <B+ 树结果>`，离线核对两边已封存的案例、种子、分母和轨迹。`align` 核对 policy、计划键、规模、准备、分配器、参考、单位、摘要和预计对数。它不比较两边实际执行的轨道：一边跑 audit、另一边只跑 `--lanes verify`，也可能对齐 60 行。先查 `run.csv` 的 `requested_lanes` 和实际样本、指标及拒绝行。两次独立运行不是两树之间的配对样本；各树的 AX 各自相对 std。
 
 <a id="hash-measurement"></a>
 ## 哈希同轨测量

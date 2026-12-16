@@ -16,7 +16,7 @@ use allocx_core::Release;
 use crate::{
     map::RangeError,
     node::{MAX_HEIGHT, MAX_KEYS, NodePtr},
-    ops::TreeStorage,
+    storage::TreeStorage,
 };
 
 struct EntryPointer<K, V> {

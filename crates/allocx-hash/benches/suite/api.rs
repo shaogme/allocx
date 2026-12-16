@@ -475,13 +475,11 @@ impl Api {
                             s.try_insert(k).expect("insert");
                         },
                         |s: &mut XSet| s.try_extend(&mut tr.keys.iter().copied()).expect("extend"),
-                        XSet::try_from_iter_with_hasher_in(
-                            tr.keys.iter().copied(),
-                            tr.builder,
-                            Heap
-                        )
-                        .ok()
-                        .expect("from")
+                        {
+                            let mut s = XSet::with_hasher_in(tr.builder, Heap);
+                            s.try_extend(&mut tr.keys.iter().copied()).expect("from");
+                            s
+                        }
                     )
                 } else {
                     one!(

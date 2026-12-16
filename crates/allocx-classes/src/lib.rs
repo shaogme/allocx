@@ -2,6 +2,8 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub use allocx_core::InspectableRelease;
+
 use core::{
     error::Error,
     fmt::{self, Debug, Display, Formatter},
@@ -12,8 +14,6 @@ use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
     Release, ResizeRange,
 };
-
-pub use allocx_core::InspectableRelease;
 
 /// An allocation backend and the requests it can serve.
 pub struct SizeClass<'a, A: Release + ?Sized = dyn Release> {

@@ -36,6 +36,7 @@ mod node;
 mod ops;
 mod search;
 mod set;
+mod storage;
 
 pub use self::{
     build::{SortedBuildCause, SortedBuildError},

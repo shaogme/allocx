@@ -968,13 +968,19 @@ impl<'a, K, V, A: Release> ReservationPool<'a, K, V, A> {
     }
 }
 
+#[test]
+fn leaf_directory_capacity_matches_the_payload_bitmap() {
+    assert_eq!(LEAF_STORAGE, MAX_LEAF_ENTRIES);
+    assert!(LEAF_STORAGE.is_power_of_two());
+}
+
 #[cfg(test)]
 mod tests {
     use core::mem::size_of;
 
     use allocx_testkit::{ModelAllocator, ModelConfig};
 
-    use super::{LEAF_STORAGE, MAX_LEAF_ENTRIES, NodeKind, NodePtr, ReservedNode};
+    use super::{NodeKind, NodePtr, ReservedNode};
 
     fn allocator() -> ModelAllocator {
         match ModelAllocator::new(ModelConfig {
@@ -995,8 +1001,6 @@ mod tests {
 
     #[test]
     fn leaf_slot_directory_covers_each_payload_slot() {
-        assert_eq!(LEAF_STORAGE, MAX_LEAF_ENTRIES);
-        assert!(LEAF_STORAGE.is_power_of_two());
         let allocator = allocator();
         let node = match ReservedNode::<u8, u8, _>::try_new(&allocator, NodeKind::Leaf) {
             Ok(node) => node.into_node(),

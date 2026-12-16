@@ -7,6 +7,9 @@
 
 mod range;
 
+pub use allocx_core::{CloneBuildError, InsertError, InsertErrorKind, PushError};
+pub use range::{Drain, RangeError, SpliceError};
+
 use core::{
     borrow::{Borrow, BorrowMut},
     convert::Infallible,
@@ -23,7 +26,6 @@ use allocx_core::{
     ReserveError, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryFromIterIn, TryInsertAt,
     TryPush, TryReserve, TryWithCapacityIn,
 };
-pub use allocx_core::{CloneBuildError, InsertError, InsertErrorKind, PushError};
 
 #[cfg(feature = "serde")]
 use core::{
@@ -37,8 +39,6 @@ use serde::{
     de::{DeserializeSeed, Error as DeError, SeqAccess, Visitor},
     ser::SerializeSeq,
 };
-
-pub use range::{Drain, RangeError, SpliceError};
 
 /// The capacity preference for one call to [`Vec::try_reserve_with`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

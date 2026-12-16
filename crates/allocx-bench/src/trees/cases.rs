@@ -5,7 +5,7 @@ use std::{
     mem::size_of,
 };
 
-use allocx_bench::BenchConfig;
+use crate::BenchConfig;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Build {
@@ -49,7 +49,6 @@ pub(super) enum Op {
 }
 
 impl Op {
-    #[cfg(not(feature = "diagnostics"))]
     pub(super) fn changes(self) -> bool {
         matches!(
             self,
@@ -143,14 +142,14 @@ impl Case {
         Self { id, order, op }
     }
 
-    pub(super) fn select(part: &str, family: &str) -> Vec<Self> {
+    pub(super) fn select(part: &str, family: &str, audit: bool) -> Vec<Self> {
         let mut cases = Vec::new();
         let mut add = |group: &str, build, op| cases.push(Self::new(group, build, op));
         let standard = family.starts_with("standard");
         let layout = family.starts_with("layout");
         let map = family.contains("map");
         let orders = [Build::Ascending, Build::Random];
-        if cfg!(feature = "diagnostics") {
+        if audit {
             for order in orders {
                 add(family, order, Op::Insert);
             }

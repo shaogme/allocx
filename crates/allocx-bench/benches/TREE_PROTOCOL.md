@@ -13,9 +13,9 @@ done
 
 ## 实现和复用边界
 
-- `crates/allocx-btree/benches/btree_ops.rs` 是经典 B-tree 的入口。它给出泛型类型别名 `Map<K,V,A>`、`Set<K,A>`，插入结果 `InsertOutcome`、`SetInsertOutcome`，以及仅在 `diagnostics` 下的 `Shape`。入口调用 `trees::Suite::run(env!("CARGO_PKG_NAME"), "btree_ops")`。
-- `trees.rs`、`trees/{backend,cases,trace,meter,audit}.rs` 构成一套独立于包名的源码。这些文件固定放在公共辅助包的 bench-only 目录，两边入口使用相对 `#[path]` 引用同一个 `trees.rs`，无需让生产库相互依赖。代码在拥有入口的包下编译，所以 `cfg(feature="diagnostics")` 对应被测包而非 helper。B+ 入口提供自己的同名导入（含 `BPlusTreeStructure as Shape`），包和 target 名不同。额外探针或 PMU 不计入以下矩阵。
-- `trees/backend.rs` 是静态分派的接口适配层；只读和可变查询、按序迭代、闭区间、插入与替换的旧值、删除和弹出均在此统一语义。不用动态派发，不把 `std::collect` 当作逐项插入的对照。双方均按给定顺序逐项建树。
+- 两棵树的入口是各自 `benches/{btree,bplus}_ops.rs`。每个可执行文件通过 `TreeProvider` 绑定本地 `adapter.rs` 的 Map / Set 新类型，显式选择 Timing 或 Audit；只有审计入口安装全局 `TreeMeter`。B+ 的 `bplus_pmu` 使用同一适配器与查找轨迹，独立提供硬件计数回调，禁止开启 diagnostics。
+- 矩阵、std 对照、轨迹、计时和审计逻辑只在 `allocx-bench/src/trees.rs` 与 `src/trees/` 定义，开发依赖启用 `host-allocator`。辅助库既不依赖任一生产树，也不根据自身 feature 判断被测树的诊断状态。后端按键值类型单态化，不在单次操作上动态分派。
+- 适配器显式统一只读和可变查询、按序迭代、闭区间、插入与替换的旧值、删除、弹出以及公共结构读数。双方均按给定顺序逐项建树，不用 `std::collect` 对照逐项插入。
 - 清单中的 `policy = "tree-v1"` 是矩阵版本。接入第二棵树时应**共用**该矩阵，按包替换目标名，不再发明另一套 case ID。对齐时按 `case_id,seed,lane` 连接 `plan.csv`，要求 `items,setup,allocator,comparator,unit,units_per_iter,trace_digest,expected_digest` 全等，再检查控制组和样本数。两次独立执行能比较同一工作负载，不能冒充两树在同一进程内的 AX 配对样本。AX 始终是本包相对 std。
 
 ## 计时矩阵（无默认 feature，不开启 diagnostics 和 panic-api）

@@ -3,6 +3,8 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub use allocx_core::{BuildError as BoxAllocError, BuildParts as BoxAllocParts};
+
 use core::{
     mem::MaybeUninit,
     ops::{Deref, DerefMut},
@@ -12,7 +14,6 @@ use core::{
 use allocx_core::{
     AllocatorAware, InitGuard, RawBuffer, Release, ReserveError, TryClone, TryCloneIn, TryNewIn,
 };
-pub use allocx_core::{BuildError as BoxAllocError, BuildParts as BoxAllocParts};
 
 /// An exclusively owned value allocated in an explicit allocator domain.
 pub struct Box<T, A: Release> {

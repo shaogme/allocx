@@ -5,7 +5,7 @@ use std::{
     io::{Error, Result},
 };
 
-use allocx_bench::{BenchConfig, Comparison, Failure, Observation, Output, Stage, Workload};
+use crate::{BenchConfig, Comparison, Failure, Observation, Output, Stage, Workload};
 
 use super::{
     backend::Tree,

@@ -1,5 +1,4 @@
 use core::{
-    alloc::Layout,
     hash::{BuildHasher, Hash},
     marker::PhantomData,
     mem::{MaybeUninit, needs_drop, replace, take},
@@ -14,11 +13,23 @@ use allocx_core::{
 
 use crate::{
     backend::{Backend, Cursor, Geometry, Hit, Query, Search},
+    plan::{IndexPlan, Plan, Slot},
     swiss::Groups,
 };
 
 #[cfg(feature = "diagnostics")]
-use crate::backend::{Diagnostics, Probe};
+use crate::backend::Diagnostics;
+
+#[cfg(any(feature = "inspect-ext", feature = "diagnostics"))]
+use crate::backend::Probe;
+
+#[cfg(feature = "diagnostic-events")]
+use allocx_core::EventCount;
+
+#[cfg(feature = "inspect-ext")]
+use crate::LookupSamples;
+#[cfg(feature = "inspect-ext")]
+use allocx_core::{InspectNodeIndex, InspectOutput};
 
 #[cfg(feature = "tpht-chained")]
 use crate::tpht::Chains;
@@ -42,28 +53,6 @@ pub enum RebuildError {
     Budget(BudgetError),
     /// Layout, capacity, migration or allocator error.
     Reserve(ReserveError),
-}
-
-struct Plan {
-    geometry: Geometry,
-    values: usize,
-    metadata: usize,
-    request: AllocRequest,
-}
-
-// A scratch entry is a *destination slot*, not a vacancy token, an
-// element count, or a Chained edge. Every bit pattern is usable.
-enum IndexPlan {
-    U16(AllocRequest),
-    #[cfg(target_pointer_width = "64")]
-    U32(AllocRequest),
-    Word(AllocRequest),
-}
-
-// Closed to this module. Only lossless integer widening is allowed in
-// the commit loop; no fallible conversion or user code can run there.
-trait Slot: Copy + TryFrom<usize> {
-    fn widen(self) -> usize;
 }
 
 // All three pointers refer to disjoint regions of one exact allocation.
@@ -102,7 +91,7 @@ pub(crate) struct Table<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>>
     budget: P,
     backend: PhantomData<B>,
     #[cfg(feature = "diagnostic-events")]
-    events: [allocx_core::EventCount; 3],
+    events: [EventCount; 3],
 }
 
 // SAFETY: Owned values, block, allocator and budget port move together.
@@ -142,74 +131,6 @@ impl RebuildError {
 impl From<ReserveError> for RebuildError {
     fn from(error: ReserveError) -> Self {
         Self::Reserve(error)
-    }
-}
-
-impl Slot for u16 {
-    fn widen(self) -> usize {
-        usize::from(self)
-    }
-}
-
-#[cfg(target_pointer_width = "64")]
-impl Slot for u32 {
-    fn widen(self) -> usize {
-        self as usize
-    }
-}
-
-impl Slot for usize {
-    fn widen(self) -> usize {
-        self
-    }
-}
-
-impl IndexPlan {
-    fn new(len: usize, slots: usize) -> Result<Option<Self>, ReserveError> {
-        if len == 0 {
-            return Ok(None);
-        }
-        let last = slots.checked_sub(1).ok_or(ReserveError::CapacityOverflow)?;
-        if usize::BITS > u16::BITS && u16::try_from(last).is_ok() {
-            return Ok(Some(Self::U16(Self::array::<u16>(len)?)));
-        }
-        #[cfg(target_pointer_width = "64")]
-        if u32::try_from(last).is_ok() {
-            return Ok(Some(Self::U32(Self::array::<u32>(len)?)));
-        }
-        Ok(Some(Self::Word(Self::array::<usize>(len)?)))
-    }
-
-    fn array<I: Slot>(len: usize) -> Result<AllocRequest, ReserveError> {
-        let layout = Layout::array::<I>(len).map_err(|_| ReserveError::CapacityOverflow)?;
-        AllocRequest::try_new(layout).map_err(|_| ReserveError::CapacityOverflow)
-    }
-
-    fn request(&self) -> AllocRequest {
-        match *self {
-            Self::U16(request) | Self::Word(request) => request,
-            #[cfg(target_pointer_width = "64")]
-            Self::U32(request) => request,
-        }
-    }
-}
-
-impl Plan {
-    fn new<K, V, B: Backend<K>>(n: usize) -> Result<Self, ReserveError> {
-        let overflow = ReserveError::CapacityOverflow;
-        let geometry = Geometry::for_capacity::<K, B>(n)?;
-        let k = Layout::array::<K>(geometry.slots()).map_err(|_| overflow)?;
-        let v = Layout::array::<V>(geometry.slots()).map_err(|_| overflow)?;
-        let m = Layout::array::<u8>(geometry.meta_len()?).map_err(|_| overflow)?;
-        let (kv, values) = k.extend(v).map_err(|_| overflow)?;
-        let (all, metadata) = kv.extend(m).map_err(|_| overflow)?;
-        let request = AllocRequest::try_new(all.pad_to_align()).map_err(|_| overflow)?;
-        Ok(Self {
-            geometry,
-            values,
-            metadata,
-            request,
-        })
     }
 }
 
@@ -257,17 +178,17 @@ impl<K, V> Raw<K, V> {
         let mut raw = Self {
             keys: base.cast(),
             // SAFETY: The checked layout offsets locate aligned non-overlapping arrays.
-            values: unsafe { base.add(plan.values) }.cast(),
+            values: unsafe { base.add(plan.values()) }.cast(),
             // SAFETY: Nonempty metadata follows both possibly zero-sized arrays.
-            metadata: unsafe { base.add(plan.metadata) },
-            geometry: plan.geometry,
-            request: Some(plan.request),
+            metadata: unsafe { base.add(plan.metadata()) },
+            geometry: plan.geometry(),
+            request: Some(plan.request()),
             len: 0,
             debris: 0,
             #[cfg(all(feature = "tpht-chained", feature = "diagnostics"))]
             spill_placements: 0,
         };
-        let n = plan.request.layout().size() - plan.metadata;
+        let n = plan.request().layout().size() - plan.metadata();
         // SAFETY: Initialize metadata and trailing alignment padding before forming slices.
         unsafe {
             raw.metadata.as_ptr().write_bytes(0, n);
@@ -516,7 +437,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             budget,
             backend: PhantomData,
             #[cfg(feature = "diagnostic-events")]
-            events: [allocx_core::EventCount::ZERO; 3],
+            events: [EventCount::ZERO; 3],
         }
     }
 
@@ -538,17 +459,17 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             budget,
             backend: PhantomData,
             #[cfg(feature = "diagnostic-events")]
-            events: [allocx_core::EventCount::ZERO; 3],
+            events: [EventCount::ZERO; 3],
         })
     }
 
     fn allocate(n: usize, alloc: &A, budget: &P) -> Result<Raw<K, V>, ReserveError> {
         let plan = Plan::new::<K, V, B>(n)?;
-        let metadata = BudgetCharge::metadata(plan.geometry.meta_len()?);
+        let metadata = BudgetCharge::metadata(plan.geometry().meta_len()?);
         let pending = budget
             .try_hold(metadata)
             .map_err(|e| ReserveError::Alloc(e.alloc_error()))?;
-        let guard = BlockGuard::try_new(alloc, plan.request).map_err(ReserveError::Alloc)?;
+        let guard = BlockGuard::try_new(alloc, plan.request()).map_err(ReserveError::Alloc)?;
         // SAFETY: Plan computed for K/V and handed over with its own allocation.
         let raw = unsafe { Raw::init(plan, &guard) };
         guard.into_raw_parts();
@@ -669,7 +590,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             return Ok(());
         }
         let plan = Plan::new::<K, V, B>(self.len())?;
-        if plan.geometry == self.raw.geometry && self.raw.debris == 0 {
+        if plan.geometry() == self.raw.geometry && self.raw.debris == 0 {
             return Ok(());
         }
         self.rebuild(plan, builder, denied)
@@ -703,7 +624,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     // until the caller actually supplies a value to the vacant entry.
     pub(crate) fn check_vacancy(&self, token: usize) -> Result<(), ReserveError> {
         if !self.fits(token) {
-            IndexPlan::new(self.len(), self.automatic()?.geometry.slots())?;
+            IndexPlan::new(self.len(), self.automatic()?.geometry().slots())?;
         }
         Ok(())
     }
@@ -757,12 +678,12 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     where
         K: Hash,
     {
-        let index = IndexPlan::new(self.len(), plan.geometry.slots())?;
+        let index = IndexPlan::new(self.len(), plan.geometry().slots())?;
         let scratch = index.as_ref().map_or(0, |i| i.request().layout().size());
         // S covers the *additional* blocks while the old allocation exists,
         // even if it contains no entries. M covers control bytes and scratch.
         let transient = if self.raw.request.is_some() {
-            plan.request
+            plan.request()
                 .layout()
                 .size()
                 .checked_add(scratch)
@@ -770,7 +691,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         } else {
             0
         };
-        let control = plan.geometry.meta_len()?;
+        let control = plan.geometry().meta_len()?;
         let metadata = control
             .checked_add(scratch)
             .ok_or(ReserveError::CapacityOverflow)?;
@@ -787,10 +708,11 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             .budget
             .try_hold(BudgetCharge::rebuild(transient, metadata))
             .map_err(denied)?;
-        let guard = BlockGuard::try_new(&self.alloc, plan.request).map_err(ReserveError::Alloc)?;
+        let guard =
+            BlockGuard::try_new(&self.alloc, plan.request()).map_err(ReserveError::Alloc)?;
         #[cfg(feature = "diagnostic-events")]
         if let Some(old) = old_size {
-            self.events[1].observe_peak(old.checked_add(plan.request.layout().size()));
+            self.events[1].observe_peak(old.checked_add(plan.request().layout().size()));
         }
         // SAFETY: Matching plan and block. The tentative metadata is never
         // exposed as an initialized table until transfer completes.
@@ -942,59 +864,15 @@ impl<'a, K, V> ViewMut<'a, K, V> {
     }
 }
 
-#[cfg(test)]
-#[test]
-fn scratch_uses_the_whole_unsigned_slot_domain() {
-    fn width(slots: usize) -> usize {
-        let plan = IndexPlan::new(1, slots)
-            .expect("representable")
-            .expect("one entry");
-        plan.request().layout().size()
-    }
-
-    fn roundtrip<I: Slot>(slot: usize) {
-        let Ok(index) = I::try_from(slot) else {
-            panic!("index did not fit");
-        };
-        assert_eq!(index.widen(), slot);
-    }
-
-    assert!(matches!(IndexPlan::new(0, 0), Ok(None)));
-    assert!(matches!(IndexPlan::new(0, usize::MAX), Ok(None)));
-    assert!(matches!(
-        IndexPlan::new(1, 0),
-        Err(ReserveError::CapacityOverflow)
-    ));
-    assert!(matches!(
-        IndexPlan::new(usize::MAX, usize::MAX),
-        Err(ReserveError::CapacityOverflow)
-    ));
-    assert_eq!(width(1), 2);
-    assert_eq!(width(65_535), 2);
-    assert_eq!(width(65_536), 2);
-    assert_eq!(width(65_537), 4);
-    roundtrip::<u16>(0);
-    roundtrip::<u16>(65_535);
-    roundtrip::<usize>(usize::MAX - 1);
-    #[cfg(target_pointer_width = "64")]
-    {
-        assert_eq!(width(4_294_967_295), 4);
-        assert_eq!(width(4_294_967_296), 4);
-        assert_eq!(width(4_294_967_297), 8);
-        roundtrip::<u32>(0);
-        roundtrip::<u32>(4_294_967_295);
-    }
-}
-
 #[cfg(feature = "inspect-ext")]
 impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, P> {
     pub(crate) fn observed<const SET: bool>(
         &self,
         hash: u64,
         mut eq: impl FnMut(&K) -> bool,
-        samples: &mut crate::LookupSamples<B, SET>,
+        samples: &mut LookupSamples<B, SET>,
     ) -> Option<(&K, &V)> {
-        let mut work = crate::backend::Probe::default();
+        let mut work = Probe::default();
         let query = Query::new(
             |i| eq(self.raw.pair(i).0),
             samples.due().then_some(&mut work),
@@ -1006,14 +884,26 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         samples.finish(pair.is_some(), work, B::SLACK != 0);
         pair
     }
+
     pub(crate) fn inspect_table(
         &self,
-        out: &mut allocx_core::InspectOutput<'_>,
-        parent: Option<allocx_core::InspectNodeIndex>,
+        out: &mut InspectOutput<'_>,
+        parent: Option<InspectNodeIndex>,
         name: &'static str,
     ) {
-        use crate::diag::*;
-        use allocx_core::diagnostics::{Reading::*, Reason::*, Window::Node};
+        use crate::diag::{
+            BACKEND, BACKING, CAPACITY, COMPLETED, DELETED, HELD_PEAK, LEN, PLAN_PEAK, SLOTS,
+        };
+        #[cfg(any(
+            not(feature = "diagnostic-events"),
+            all(feature = "tpht-chained", not(feature = "diagnostics"))
+        ))]
+        use allocx_core::diagnostics::Reason::Disabled;
+        use allocx_core::diagnostics::{
+            Reading::{Exact, Unavailable},
+            Reason::NotApplicable,
+            Window::Node,
+        };
         let Some(node) = out.push_node(name, None, parent, Default::default()) else {
             return;
         };
@@ -1051,7 +941,13 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         }
         #[cfg(feature = "tpht-chained")]
         if chained {
-            use allocx_core::diagnostics::Cost;
+            use crate::{
+                diag::{HEADS, PLACEMENTS, SPILLS},
+                metrics::ChainScan,
+            };
+
+            #[cfg(feature = "diagnostics")]
+            use allocx_core::diagnostics::Reading::LowerBound;
             out.record(node, &HEADS, Exact(g.heads()), Node);
             out.record(node, &SPILLS, Exact(self.raw.debris), Node);
             #[cfg(feature = "diagnostics")]
@@ -1062,26 +958,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             #[cfg(not(feature = "diagnostics"))]
             let placements = Unavailable(Disabled);
             out.record(node, &PLACEMENTS, placements, Node);
-            let mut pair = None;
-            for def in [&MARKED, &LONGEST] {
-                let cost = if pair.is_some() {
-                    Cost::Scan(0)
-                } else {
-                    g.heads()
-                        .checked_add(g.slots())
-                        .map_or(Cost::Unbounded, Cost::Scan)
-                };
-                if let Some(batch) = out.prepare(node, def, 1, cost) {
-                    let (marks, longest) = *pair.get_or_insert_with(|| {
-                        if g.heads() == 0 {
-                            (0, 0)
-                        } else {
-                            Chains::lengths(self.raw.meta(), g)
-                        }
-                    });
-                    batch.scalar(Exact(if def == &MARKED { marks } else { longest }), Node);
-                }
-            }
+            ChainScan::record(out, node, self.raw.meta(), g);
         }
     }
 }

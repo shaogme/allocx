@@ -1,6 +1,82 @@
-use core::ffi::c_void;
+use core::{
+    ffi::c_void,
+    sync::atomic::{AtomicU8, AtomicU32, Ordering},
+};
 
 use allocx_core::{BackendDomain, BackendError};
+
+use crate::TlsError;
+
+const EMPTY: u8 = 0;
+const INITIALIZING: u8 = 1;
+const READY: u8 = 2;
+const POISONED: u8 = 3;
+
+/// A process-lifetime index. Creation is shared; waiting, callbacks and
+/// interpretation of a missing value belong to the two distinct owners.
+pub(super) struct NativeKey {
+    state: AtomicU8,
+    index: AtomicU32,
+}
+
+impl NativeKey {
+    pub(super) const fn new() -> Self {
+        Self {
+            state: AtomicU8::new(EMPTY),
+            index: AtomicU32::new(0),
+        }
+    }
+
+    pub(super) fn published(&self) -> Result<Option<u32>, TlsError> {
+        match self.state.load(Ordering::Acquire) {
+            EMPTY => Ok(None),
+            INITIALIZING => Err(TlsError::Reentrant),
+            READY => Ok(Some(self.index.load(Ordering::Relaxed))),
+            _ => Err(TlsError::Poisoned),
+        }
+    }
+
+    // Do not wait here: a static binding must reject concurrent entry.
+    // The creator is a non-unwinding native call, not a user callback.
+    pub(super) fn initialize(
+        &self,
+        create: impl FnOnce() -> Result<u32, BackendError>,
+    ) -> Result<u32, TlsError> {
+        match self
+            .state
+            .compare_exchange(EMPTY, INITIALIZING, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => {}
+            Err(READY) => return Ok(self.index.load(Ordering::Relaxed)),
+            Err(INITIALIZING) => return Err(TlsError::Reentrant),
+            Err(_) => return Err(TlsError::Poisoned),
+        }
+        match create() {
+            Ok(index) => {
+                self.index.store(index, Ordering::Relaxed);
+                self.state.store(READY, Ordering::Release);
+                Ok(index)
+            }
+            Err(error) => {
+                self.state.store(EMPTY, Ordering::Release);
+                Err(TlsError::KeyCreation(error))
+            }
+        }
+    }
+
+    pub(super) fn poison(&self) {
+        self.state.store(POISONED, Ordering::Release);
+    }
+
+    pub(super) fn poisoned(&self) -> bool {
+        self.state.load(Ordering::Acquire) == POISONED
+    }
+
+    // Only an existing state/guard calls this, also after poisoning.
+    pub(super) fn cleanup_index(&self) -> u32 {
+        self.index.load(Ordering::Acquire)
+    }
+}
 
 #[cfg(target_os = "linux")]
 #[link(name = "c")]
@@ -156,4 +232,18 @@ impl Platform {
             ))
         }
     }
+}
+
+#[test]
+fn poisoning_closes_entry_but_preserves_the_published_cleanup_index() {
+    let key = NativeKey::new();
+    assert_eq!(key.initialize(|| Ok(13)), Ok(13));
+    assert_eq!(key.initialize(|| panic!("cannot register twice")), Ok(13));
+    key.poison();
+    assert_eq!(key.published(), Err(TlsError::Poisoned));
+    assert_eq!(
+        key.initialize(|| panic!("poison is final")),
+        Err(TlsError::Poisoned)
+    );
+    assert_eq!(key.cleanup_index(), 13);
 }
