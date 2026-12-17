@@ -9,50 +9,16 @@ use allocx_core::{
         Cost, Coverage,
         Reading::{self, Exact, Saturated, Unavailable},
         Reason,
-        Window::Batch,
+        Window::{Batch, Node},
     },
 };
 use core::marker::PhantomData;
 
+#[cfg(feature = "diagnostic-events")]
+use allocx_core::EventCount;
+
 #[cfg(feature = "tpht-chained")]
 use crate::{backend::Geometry, tpht::Chains};
-
-#[cfg(feature = "tpht-chained")]
-pub(crate) struct ChainScan;
-
-#[cfg(feature = "tpht-chained")]
-impl ChainScan {
-    pub(crate) fn record(
-        out: &mut InspectOutput<'_>,
-        node: InspectNodeIndex,
-        metadata: &[u8],
-        g: Geometry,
-    ) {
-        use allocx_core::diagnostics::Window::Node;
-        // Reserve space and pay for the traversal first. Both values come from
-        // one walk, even when only the second metric was admitted.
-        let mut pair = None;
-        for def in [&MARKED, &LONGEST] {
-            let cost = if pair.is_some() {
-                Cost::Scan(0)
-            } else {
-                g.heads()
-                    .checked_add(g.slots())
-                    .map_or(Cost::Unbounded, Cost::Scan)
-            };
-            if let Some(batch) = out.prepare(node, def, 1, cost) {
-                let (marks, longest) = *pair.get_or_insert_with(|| {
-                    if g.heads() == 0 {
-                        (0, 0)
-                    } else {
-                        Chains::lengths(metadata, g)
-                    }
-                });
-                batch.scalar(Exact(if def == &MARKED { marks } else { longest }), Node);
-            }
-        }
-    }
-}
 
 diagnostic_metrics! {"allocx-hash";
     BACKEND:"backend",Category,Code,Scalar,Current;
@@ -78,6 +44,88 @@ diagnostic_metrics! {"allocx-hash";
     MISS_SCAN:"probe_miss_scan_slots",Bucket,Queries,Bin,Batch;
     HIT_CMP:"probe_hit_comparisons",Bucket,Queries,Bin,Batch;
     MISS_CMP:"probe_miss_comparisons",Bucket,Queries,Bin,Batch;
+}
+
+// A snapshot of the ordinary table metrics. Only Swiss tracks deletions;
+// a Chained table reports spill metadata separately under its own descriptors.
+pub(crate) struct TableUsage {
+    pub(crate) len: usize,
+    pub(crate) capacity: usize,
+    pub(crate) slots: usize,
+    pub(crate) backing: usize,
+    pub(crate) deleted: Option<usize>,
+    #[cfg(feature = "diagnostic-events")]
+    pub(crate) events: [EventCount; 3],
+}
+
+pub(crate) struct TableReport;
+
+impl TableReport {
+    pub(crate) fn record(out: &mut InspectOutput<'_>, node: InspectNodeIndex, usage: TableUsage) {
+        for (def, val) in [
+            (&BACKEND, Exact(usage.deleted.is_none() as usize)),
+            (&LEN, Exact(usage.len)),
+            (&SLOTS, Exact(usage.slots)),
+            (&CAPACITY, Exact(usage.capacity)),
+            (&BACKING, Exact(usage.backing)),
+            (
+                &DELETED,
+                usage
+                    .deleted
+                    .map_or(Unavailable(Reason::NotApplicable), Exact),
+            ),
+        ] {
+            out.record(node, def, val, Node);
+        }
+        #[cfg(feature = "diagnostic-events")]
+        let ev = usage.events.map(Into::into);
+        #[cfg(not(feature = "diagnostic-events"))]
+        let ev = [Unavailable(Reason::Disabled); 3];
+        for (def, v) in [&PLAN_PEAK, &HELD_PEAK, &COMPLETED].into_iter().zip(ev) {
+            out.record(node, def, v, Node);
+        }
+    }
+
+    #[cfg(feature = "tpht-chained")]
+    pub(crate) fn record_chains(
+        out: &mut InspectOutput<'_>,
+        node: InspectNodeIndex,
+        metadata: &[u8],
+        g: Geometry,
+        spill_counts: (usize, Option<usize>),
+    ) {
+        let (spills, placements) = spill_counts;
+        out.record(node, &HEADS, Exact(g.heads()), Node);
+        out.record(node, &SPILLS, Exact(spills), Node);
+        let count = match placements {
+            Some(usize::MAX) => Reading::LowerBound(usize::MAX),
+            Some(v) => Exact(v),
+            None => Unavailable(Reason::Disabled),
+        };
+        out.record(node, &PLACEMENTS, count, Node);
+        // Reserve space and pay for the traversal first. Both values come from
+        // one walk, even when only the second metric was admitted.
+        let mut pair = None;
+        for def in [&MARKED, &LONGEST] {
+            let cost = if pair.is_some() {
+                Cost::Scan(0)
+            } else {
+                g.heads()
+                    .checked_add(g.slots())
+                    .map_or(Cost::Unbounded, Cost::Scan)
+            };
+            if let Some(batch) = out.prepare(node, def, 1, cost) {
+                let (marks, longest) = *pair.get_or_insert_with(|| {
+                    if g.heads() == 0 {
+                        (0, 0)
+                    } else {
+                        Chains::lengths(metadata, g)
+                    }
+                });
+                batch.scalar(Exact(if def == &MARKED { marks } else { longest }), Node);
+            }
+        }
+    }
 }
 
 /// One backend and container kind per batch. Sampling advances only after

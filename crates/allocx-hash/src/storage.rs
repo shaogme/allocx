@@ -888,19 +888,8 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         parent: Option<InspectNodeIndex>,
         name: &'static str,
     ) {
-        use crate::diag::{
-            BACKEND, BACKING, CAPACITY, COMPLETED, DELETED, HELD_PEAK, LEN, PLAN_PEAK, SLOTS,
-        };
-        #[cfg(any(
-            not(feature = "diagnostic-events"),
-            all(feature = "tpht-chained", not(feature = "diagnostics"))
-        ))]
-        use allocx_core::diagnostics::Reason::Disabled;
-        use allocx_core::diagnostics::{
-            Reading::{Exact, Unavailable},
-            Reason::NotApplicable,
-            Window::Node,
-        };
+        use crate::metrics::{TableReport, TableUsage};
+
         let Some(node) = out.push_node(name, None, parent, Default::default()) else {
             return;
         };
@@ -909,53 +898,32 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         }
         let g = self.raw.geometry;
         let chained = B::SLACK != 0;
-        for (def, val) in [
-            (&BACKEND, Exact(chained as usize)),
-            (&LEN, Exact(self.len())),
-            (&SLOTS, Exact(g.slots())),
-            (&CAPACITY, Exact(self.capacity())),
-            (
-                &BACKING,
-                Exact(self.raw.request.map_or(0, |r| r.layout().size())),
-            ),
-            (
-                &DELETED,
-                if chained {
-                    Unavailable(NotApplicable)
-                } else {
-                    Exact(self.raw.debris)
-                },
-            ),
-        ] {
-            out.record(node, def, val, Node);
-        }
-        #[cfg(feature = "diagnostic-events")]
-        let ev = self.events.map(Into::into);
-        #[cfg(not(feature = "diagnostic-events"))]
-        let ev = [Unavailable(Disabled); 3];
-        for (def, v) in [&PLAN_PEAK, &HELD_PEAK, &COMPLETED].into_iter().zip(ev) {
-            out.record(node, def, v, Node);
-        }
+        TableReport::record(
+            out,
+            node,
+            TableUsage {
+                len: self.len(),
+                capacity: self.capacity(),
+                slots: g.slots(),
+                backing: self.raw.request.map_or(0, |r| r.layout().size()),
+                deleted: (!chained).then_some(self.raw.debris),
+                #[cfg(feature = "diagnostic-events")]
+                events: self.events,
+            },
+        );
         #[cfg(feature = "tpht-chained")]
         if chained {
-            use crate::{
-                diag::{HEADS, PLACEMENTS, SPILLS},
-                metrics::ChainScan,
-            };
-
             #[cfg(feature = "diagnostics")]
-            use allocx_core::diagnostics::Reading::LowerBound;
-            out.record(node, &HEADS, Exact(g.heads()), Node);
-            out.record(node, &SPILLS, Exact(self.raw.debris), Node);
-            #[cfg(feature = "diagnostics")]
-            let placements = match self.raw.spill_placements {
-                usize::MAX => LowerBound(usize::MAX),
-                v => Exact(v),
-            };
+            let placements = Some(self.raw.spill_placements);
             #[cfg(not(feature = "diagnostics"))]
-            let placements = Unavailable(Disabled);
-            out.record(node, &PLACEMENTS, placements, Node);
-            ChainScan::record(out, node, self.raw.meta(), g);
+            let placements = None;
+            TableReport::record_chains(
+                out,
+                node,
+                self.raw.meta(),
+                g,
+                (self.raw.debris, placements),
+            );
         }
     }
 }
