@@ -277,6 +277,34 @@ fn check_slot(a: &impl Inspect, requested: usize) {
 }
 
 #[test]
+fn a_live_grant_protects_its_whole_root_or_page_during_trim() {
+    fn observe(endpoint: &mut (impl GrantEndpoint + Trim), granted: usize, retired: usize) {
+        // SAFETY: Retain this endpoint and the sole grant across maintenance.
+        let current = unsafe { endpoint.try_allocate_grant(goal(17, 32)) }.expect("grant");
+        assert_eq!(current.granted_len(), granted);
+        // SAFETY: The final byte is in the grant, outside the exact request.
+        let tail = unsafe { current.pointer().as_ptr().add(granted - 1) };
+        // SAFETY: Sole storage access. No derived reference survives trim.
+        unsafe { tail.write(0xa7) };
+        assert_eq!(endpoint.try_trim(usize::MAX), Ok(TrimReport::default()));
+        // SAFETY: Trim cannot retire a live grant or invalidate its pointer.
+        assert_eq!(unsafe { tail.read() }, 0xa7);
+        // SAFETY: The issuing endpoint takes back its one current receipt.
+        unsafe { endpoint.release_grant(current) };
+        assert_eq!(
+            endpoint.try_trim(usize::MAX),
+            Ok(TrimReport::new(retired, 1))
+        );
+    }
+
+    let mut memory = Storage::new();
+    let mut buddy = memory.buddy();
+    observe(&mut buddy, 32, 65536);
+    let mut slab = Slab::try_indexed_in(&buddy, slot(), Inline::<1>::new()).expect("page");
+    observe(&mut slab, 25, 64);
+}
+
+#[test]
 fn slab_renews_exact_request_without_lending_stride_padding() {
     let mut memory = Storage::new();
     let buddy = memory.buddy();
@@ -301,7 +329,10 @@ fn slab_renews_exact_request_without_lending_stride_padding() {
     assert_eq!(q.stats().live_accessible_bytes(), 25);
     #[cfg(all(feature = "inspect-ext", feature = "diagnostic-events"))]
     check_slot(&slab, 24);
-    b.try_resize_prefix(goal(24, 24), 24).expect("decrease E");
+    b.try_resize_prefix(goal(17, 25), 17).expect("same E");
+    b.try_resize_prefix(goal(24, 24), 17)
+        .expect("increase Q, decrease E");
+    assert_eq!(q.stats().live_requested_bytes(), 24);
     assert_eq!(q.stats().live_accessible_bytes(), 24);
     b.try_resize_prefix(goal(17, 25), 17)
         .expect("decrease Q, increase E");
