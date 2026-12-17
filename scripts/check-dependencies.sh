@@ -9,13 +9,29 @@ if printf '%s\n' "$simd_tree" | rg -qv '^allocx-simd v'; then
     exit 1
 fi
 
-for package in allocx-observe allocx-index allocx-core allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-shard allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-bplus allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
+for package in allocx-observe allocx-index allocx-core allocx-interop allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-shard allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-bplus allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
     normal_tree=$(cargo tree --all-features -e normal,features -p "$package")
     if printf '%s\n' "$normal_tree" | rg -q '(^| )(allocx-testkit|loom|std|alloc) v'; then
         echo "a forbidden dependency appeared in the $package normal dependency graph" >&2
         exit 1
     fi
 done
+
+# Rust Allocator interop is Core-only, and the facade exposes it only with
+# an explicit feature. The link fixture separately checks actual symbols.
+bridge_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-interop)
+if printf '%s\n' "$bridge_tree" | rg -qv '^allocx-(interop|core) v'; then
+    echo "unexpected interop dependency: $bridge_tree" >&2
+    exit 1
+fi
+no_bridge=$(cargo tree --no-default-features -e normal --prefix none -p allocx)
+with_bridge=$(cargo tree --no-default-features --features interop -e normal --prefix none -p allocx)
+if printf '%s\n' "$no_bridge" | rg -q '^allocx-interop v' ||
+    ! printf '%s\n' "$with_bridge" | rg -q '^allocx-interop v'; then
+    echo "wrong facade dependency boundary for interop" >&2
+    exit 1
+fi
+cargo check -p allocx --no-default-features --features interop --target thumbv6m-none-eabi
 
 # The portable sharding route must stay Core-only. Neither fixed locking
 # pools nor the dynamic directory may leak into this feature.

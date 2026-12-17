@@ -5,6 +5,9 @@
 
 pub use allocx_core::{self as core, ViaClone};
 
+#[cfg(feature = "interop")]
+pub use allocx_interop as interop;
+
 #[cfg(feature = "source")]
 pub use allocx_source as source;
 

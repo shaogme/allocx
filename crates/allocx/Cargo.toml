@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 allocx-core.workspace = true
+allocx-interop = { workspace = true, optional = true }
 allocx-source = { workspace = true, optional = true }
 allocx-vm = { workspace = true, optional = true }
 allocx-numa = { workspace = true, optional = true }
@@ -53,6 +54,7 @@ inspect-ext = [
 diagnostic-events = ["allocx-buddy?/diagnostic-events", "allocx-slab?/diagnostic-events", "allocx-arena?/diagnostic-events", "allocx-hash?/diagnostic-events"]
 vm-diagnostics = ["allocx-vm?/diagnostics"]
 default = []
+interop = ["dep:allocx-interop"]
 source = ["dep:allocx-source"]
 vm = ["source", "dep:allocx-vm"]
 numa = ["vm", "dep:allocx-numa"]
