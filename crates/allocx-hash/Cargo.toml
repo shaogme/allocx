@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 allocx-core.workspace = true
+allocx-simd = { workspace = true, optional = true }
 
 [dev-dependencies]
 allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
@@ -29,7 +30,7 @@ inspect-ext = ["allocx-core/inspect-ext"]
 diagnostic-events = ["allocx-core/diagnostic-events"]
 default = []
 tpht-chained = []
-simd = []
+simd = ["dep:allocx-simd"]
 diagnostics = []
 panic-api = []
 

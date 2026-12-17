@@ -3,7 +3,7 @@ use core::{
     sync::atomic::{AtomicU8, Ordering},
 };
 
-use crate::engine::{Backend, InitError};
+use crate::engine::{InitError, Profile};
 
 const COLD: u8 = 0;
 const PROBING: u8 = 1;
@@ -28,25 +28,32 @@ impl Cache {
         Self(AtomicU8::new(COLD))
     }
 
-    fn decode(id: u8) -> Result<Backend, InitError> {
+    // Copy the one byte a child would inherit. Never publish synthetic
+    // profiles to the process cache or convert them to executable handles.
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> Self {
+        Self(AtomicU8::new(self.0.load(Ordering::Acquire)))
+    }
+
+    fn decode(id: u8) -> Result<Profile, InitError> {
         match id {
-            SSE => Ok(Backend::Sse2),
-            AVX => Ok(Backend::Avx2),
-            F => Ok(Backend::Avx512F),
-            BW => Ok(Backend::Avx512Bw),
+            SSE => Ok(Profile::Sse2),
+            AVX => Ok(Profile::Avx2),
+            F => Ok(Profile::Avx512F),
+            BW => Ok(Profile::Avx512Bw),
             PROBING => Err(InitError::Busy),
             _ => Err(InitError::Failed),
         }
     }
 
-    pub(crate) fn ready(&self) -> Option<Backend> {
+    pub(crate) fn ready(&self) -> Option<Profile> {
         Self::decode(self.0.load(Ordering::Acquire)).ok()
     }
 
     pub(crate) fn publish(
         &self,
-        detect: impl FnOnce() -> Result<Backend, InitError>,
-    ) -> Result<Backend, InitError> {
+        detect: impl FnOnce() -> Result<Profile, InitError>,
+    ) -> Result<Profile, InitError> {
         if let Err(id) = self
             .0
             .compare_exchange(COLD, PROBING, Ordering::AcqRel, Ordering::Acquire)
@@ -56,10 +63,10 @@ impl Cache {
         let pending = Pending(&self.0);
         let backend = detect()?;
         let id = match backend {
-            Backend::Sse2 => SSE,
-            Backend::Avx2 => AVX,
-            Backend::Avx512F => F,
-            Backend::Avx512Bw => BW,
+            Profile::Sse2 => SSE,
+            Profile::Avx2 => AVX,
+            Profile::Avx512F => F,
+            Profile::Avx512Bw => BW,
             _ => return Err(InitError::Failed),
         };
         forget(pending);
@@ -74,7 +81,7 @@ impl Cache {
         signature: impl FnOnce() -> (u32, u32),
         extended: impl FnOnce() -> u32,
         xcr: impl FnOnce() -> u64,
-    ) -> Result<Backend, InitError> {
+    ) -> Result<Profile, InitError> {
         const SSE2: u32 = (1 << 24) | (1 << 25) | (1 << 26);
         // LLVM may fold count_ones to POPCNT on the SSE4.2 feature chain.
         const PRE_AVX: u32 = 1 | (1 << 9) | (1 << 19) | (1 << 20) | (1 << 23);
@@ -88,23 +95,23 @@ impl Cache {
             return Err(InitError::Failed);
         }
         if max_leaf < 7 || ecx & (PRE_AVX | SAVE_AVX) != PRE_AVX | SAVE_AVX {
-            return Ok(Backend::Sse2);
+            return Ok(Profile::Sse2);
         }
         let ebx = extended();
         if ebx & (1 << 5) == 0 {
-            return Ok(Backend::Sse2);
+            return Ok(Profile::Sse2);
         }
         let state = xcr();
         if state & 0x06 != 0x06 {
-            return Ok(Backend::Sse2);
+            return Ok(Profile::Sse2);
         }
         if state & 0xe6 != 0xe6 || ebx & (1 << 16) == 0 || ecx & AVX512_BASE != AVX512_BASE {
-            return Ok(Backend::Avx2);
+            return Ok(Profile::Avx2);
         }
         if ebx & (1 << 30) == 0 {
-            Ok(Backend::Avx512F)
+            Ok(Profile::Avx512F)
         } else {
-            Ok(Backend::Avx512Bw)
+            Ok(Profile::Avx512Bw)
         }
     }
 }

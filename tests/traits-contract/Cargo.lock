@@ -81,6 +81,7 @@ name = "allocx-hash"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "allocx-simd",
 ]
 
 [[package]]
@@ -89,6 +90,10 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
 ]
+
+[[package]]
+name = "allocx-simd"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-string"

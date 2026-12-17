@@ -529,7 +529,8 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         let matches = |slot| {
             if B::SLACK == 0 {
                 // SAFETY: Groups::lookup visits exact tag matches in complete
-                // groups of this published Swiss table. Each matching byte is
+                // groups of this published Swiss table (SAFE-SIMD exact
+                // mask; tag < 0x80 excludes both sentinels). Each matching byte is
                 // in bounds and live, independently of hash or key equality.
                 // The shared table borrow prevents removal and reallocation.
                 eq(unsafe { self.view().live_pair(slot) }.0)

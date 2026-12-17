@@ -85,7 +85,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | thread | `thread-cache → cache, cache/thread-local` | C | ThreadCache、CacheConfig；内部 TLS 不导出门面 tls | present | exported | unspecified | manifest,H,Hn,cache | WS-FEATURES | SAFE-FACADE |
 | retire | `managed-retire → thread-cache, cache/managed-retire` | C | ReapBudget 与交接入口；仍要显式启用实例策略，无自动后台清理 | present | exported | unspecified | manifest,H,cache | WS-FEATURES | SAFE-FACADE |
 | chain | `hash-tpht → hash, hash/tpht-chained` | hash | ChainedMap、ChainedSet、TphtChained；不替换默认 Swiss | present | exported | experimental | manifest,hash,H | WS-FEATURES | SAFE-FACADE |
-| simd | `hash-simd → hash, hash/simd` | hash | 仅 x86_64 + SSE2、非 Miri 选向量分支，其余可回退标量 | present | exported | unspecified | manifest,simd,H,I,U | WS-FEATURES | SAFE-FACADE |
+| simd | `hash-simd → hash, hash/simd` | hash | 仅 x86_64 + 静态 SSE2、非 Miri 选 Block16，其他回退标量；不打开 runtime-dispatch | present | exported | unspecified | manifest,simd,H,I,U | WS-FEATURES | SAFE-FACADE |
 | hdiag | `hash-diagnostics → hash, hash/diagnostics` | hash | Diagnostics、Probe；不是 inspect-ext | present | exported | unspecified | manifest,hash,H | WS-FEATURES | SAFE-FACADE |
 | chain.cfg | `hash::ChainedConfig` | hash-tpht 且 hash-diagnostics | 单开前者无该导出 | present | exported | experimental | hash,H,Hn | WS-FEATURES | SAFE-FACADE |
 | retired | `remote-free` | 作为门面 feature 请求 | 已撤销，Cargo 选项不解析；不是空转发 | removed | compile-error | n/a | manifest | WS-FEATURES | n/a |
@@ -244,7 +244,7 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 | stats | `crates/allocx-stats/src/lib.rs:5-31` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | shard | `crates/allocx-shard/Cargo.toml:13-30` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | hash | `crates/allocx-hash/src/lib.rs:91-115` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| simd | `crates/allocx-hash/src/swiss.rs:3-77` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| simd | `crates/allocx-hash/src/swiss.rs` | source-only | 按 cfg | `n/a` | 5c31ee1400afcf1628b21586d3ed3fc2c810dc92 | unknown |
 | integration | `crates/allocx/Cargo.toml:101-131, crates/allocx/benches/integration_paths.rs:4-75` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | build | `crates/allocx/src/lib.rs:3-6` | compile | H | `cargo check --offline --locked -p allocx --no-default-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | tests | `crates/allocx/tests/arena_tail.rs:428-489, crates/allocx/tests/capabilities.rs:313-345` | native | H | `cargo test --offline --locked -p allocx -p allocx-bench --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |

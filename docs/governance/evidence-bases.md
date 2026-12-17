@@ -10,6 +10,9 @@
 | `08a2057` | `d689a55f406f6aeaec4dfa470d3497c7ced2c980` | `2553d882b42ee2164a0abe29d3c6488fb6649523` | 集合规范重构独立验收；不包含同阶改容。 |
 | `347e5cb` | `b3caed9652910c009d6762f4f022f1ded8c1238f` | `4141f2d0a06e630f778f0d6a8c7c8b1f8e038946` | Buddy／Slab 同阶改容独立原生与 Miri 取证；不包含集合重构。 |
 | `8e6781e` | `da2db74be087ecd33742cda3c3ad3a97d88272d0` | `b661e8d75fdc1114ea8a7fcfce480596869eaecf` | Typed Owner：Box／Vec 所有权交接与预留 push 验收。 |
+| `35d11bc` | `35d11bc35ecc854efefe416769f37c1d989b80f7` | `2a2692d6f4b91dfe3b85f8d9e8b93abedcfdc7c9` | SIMD 操作门槛、固定掩码与 Swiss 适配；模拟与交叉编译不代表原生吞吐。 |
+| `5c31ee1` | `5c31ee1400afcf1628b21586d3ed3fc2c810dc92` | `e66c6380fdb7a34f952ce65f4825e892395a9558` | 未启用 SIMD 时保留原始标量掩码；复核 Hash、门面及打包边界。 |
+| `ef8e51c` | `ef8e51cee8eefc255afd6e9d595c24ab887be6c6` | `97b1e164fb42068c52fd1a7f930ae90570f2619b` | 绑定自动窄路径，复测旧新短入口；未将实验内核晋级为默认策略。 |
 | `a50471c` | `a50471c91be0725590a4f9ca13dee8e4f411c461` | `15ecee70942c2129b49c82a9b64ba3ec99ce1bfd` | AX-1005 候选：统一票据的原生及严格来源用例，含单值 owner。非规范批准或性能保证。 |
 | `189d192` | `189d192c4bb6b8d52c3260b342477dbb7333bfb1` | `703a208c131965d2421dfb1f33220ccb1187676c` | AX-1005 候选：原槽发放/归还，故障空态、跨域义务和同一代记录复用。非规范批准或性能保证。 |
 

@@ -137,6 +137,7 @@ name = "allocx-hash"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "allocx-simd",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 use std::{vec, vec::Vec};
 
 use crate::{
-    backend::{Geometry, Query, Search, Swiss},
+    backend::{Geometry, Probe, Query, Search, Swiss},
     swiss::Groups,
 };
 
@@ -213,4 +213,125 @@ fn swiss_probes_pass_tombstones_and_check_the_whole_final_group() {
             Search::Vacant(22)
         ));
     }
+}
+
+#[test]
+fn swiss_masks_preserve_candidate_order_and_probe_counters() {
+    let mut bytes = [0; 80];
+    let offsets = if cfg!(miri) { 1 } else { 16 };
+    let tags = if cfg!(miri) { 3 } else { 128 };
+    for offset in 0..offsets {
+        let ctrl = &mut bytes[offset..offset + 64];
+        for tag in 0..tags {
+            // Home 3, then groups 0, 2, 1. A tombstone in the first
+            // group must not preempt a matching key after the first EMPTY.
+            let hash = (u64::from(tag) << 57) | 3;
+            ctrl.fill(tag ^ 1);
+            for i in [48, 49, 63, 0, 3, 15, 32, 47, 19, 31] {
+                ctrl[i] = tag;
+            }
+            ctrl[51] = 0x80;
+            ctrl[16] = 0xff;
+            let order: Vec<_> = [3, 0, 2, 1]
+                .into_iter()
+                .flat_map(|g| g * 16..g * 16 + 16)
+                .filter(|&i| ctrl[i] == tag)
+                .collect();
+            for limit in [Some(63), Some(15), Some(31), None] {
+                let mut work = Probe::default();
+                let mut seen = Vec::new();
+                let outcome = Groups::lookup(
+                    ctrl,
+                    hash,
+                    Query::new(
+                        |i| {
+                            seen.push(i);
+                            Some(i) == limit
+                        },
+                        Some(&mut work),
+                    ),
+                );
+                let count = limit.map_or(order.len(), |last| {
+                    order.iter().position(|&i| i == last).expect("hit") + 1
+                });
+                assert_eq!(seen, order[..count]);
+                assert_eq!(work.comparisons, count);
+                assert_eq!(
+                    work.groups,
+                    match limit {
+                        Some(63) => 1,
+                        Some(15) => 2,
+                        _ => 4,
+                    }
+                );
+                assert_eq!(outcome.map(|hit| hit.slot), limit);
+                seen.clear();
+                let result = Groups::find(
+                    ctrl,
+                    hash,
+                    Query::new(
+                        |i| {
+                            seen.push(i);
+                            Some(i) == limit
+                        },
+                        None,
+                    ),
+                );
+                assert_eq!(seen, order[..count]);
+                match result {
+                    Search::Occupied(hit) => assert_eq!(Some(hit.slot), limit),
+                    Search::Vacant(i) => {
+                        assert_eq!(limit, None);
+                        assert_eq!(i, 51);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    not(miri)
+))]
+fn swiss_final_group_borders_an_inaccessible_page() {
+    use std::{ptr::null_mut, slice::from_raw_parts_mut};
+
+    unsafe extern "C" {
+        fn getpagesize() -> i32;
+        fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
+        fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+        fn munmap(addr: *mut u8, len: usize) -> i32;
+    }
+
+    // SAFETY: Linux LP64, anonymous nonfixed private mapping.
+    let page = unsafe { getpagesize() } as usize;
+    assert!(page >= 4096 && page.is_power_of_two());
+    let size = page.checked_mul(2).expect("mapping");
+    // SAFETY: Two pages initially inaccessible.
+    let base = unsafe { mmap(null_mut(), size, 0, 0x22, -1, 0) };
+    assert_ne!(base.addr(), usize::MAX);
+    assert!(!base.is_null());
+    // SAFETY: Only enable the first page. The last group abuts PROT_NONE.
+    assert_eq!(unsafe { mprotect(base, page, 3) }, 0);
+    // SAFETY: Last 32 initialized bytes of the exclusively held mapping.
+    let ctrl = unsafe { from_raw_parts_mut(base.add(page - 32), 32) };
+    Groups::reset(ctrl);
+    ctrl[31] = 0;
+    assert_eq!(
+        Groups::lookup(ctrl, 1, Query::new(|i| i == 31, None))
+            .expect("last")
+            .slot,
+        31
+    );
+    assert!(matches!(
+        Groups::find(ctrl, 1, Query::new(|_| false, None)),
+        Search::Vacant(16)
+    ));
+    assert_eq!(Groups::fresh_vacancy(ctrl, 1), 16);
+    // SAFETY: Last use of the only mapping; no remaining borrows.
+    assert_eq!(unsafe { munmap(base, size) }, 0);
 }

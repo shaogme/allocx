@@ -190,6 +190,7 @@ dependencies = [
  "allocx-buffer",
  "allocx-core",
  "allocx-quota",
+ "allocx-simd",
  "allocx-stats",
  "allocx-string",
  "allocx-testkit",
