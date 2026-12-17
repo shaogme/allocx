@@ -8,6 +8,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GRANT01 | `AccessSnapshot / Stats / AtomicStats / StatsLane` | 原子端点另需 atomic-stats | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：原计数按精确请求，另列访问量、余量与峰值。仅观测，不作授权或准入。 | present | exported | experimental | GRANT,GRANT-MIRI | STATS-BOUNDARY,STATS-PEAK | SAFE-STATS |
 | T01 | `Stats<A>::new / inner` | 默认；A: Release | Cell 记录本层变化，本身非 Sync。inner 返回共享引用；绕过包装器的调用不入账，不能据此错层交还。 | present | exported | unspecified | Base,Local | STATS-BOUNDARY,C5 | SAFE-STATS |
 | T02 | `Stats: Allocate / Release` | 默认 | 仅成功随请求增减 live；最终申请错误一次计失败总量，每种类别至多一次。统一伸缩失败另计，旧块不变。 | present | exported | unspecified | Ops,Local | STATS-BOUNDARY,STATS-FAILURES | SAFE-STATS |
 | T03 | `Stats: InPlaceResize` | A: InPlaceResize | 成功调差额；失败独立计数，不改旧请求。 | present | exported | unspecified | Ops,Local | STATS-FAILURES | SAFE-STATS |
@@ -32,6 +33,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
 | Gate | `crates/allocx-stats/Cargo.toml:12-28`、`crates/allocx-stats/src/lib.rs:5-31`、`crates/allocx/Cargo.toml:49-79` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | Base | `crates/allocx-stats/src/lib.rs:105-109`、`crates/allocx-stats/src/lib.rs:208-221` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | Ops | `crates/allocx-stats/src/lib.rs:223-329` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

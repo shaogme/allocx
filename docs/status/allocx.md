@@ -19,6 +19,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GRANT01 | `allocx::core::grant / allocx::vec::GrantedVec` | Core 默认；容器需 vec | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：重导出显式授权和按可访问字节计算容量的向量；不自动扩展其他容器。 | present | exported | experimental | GRANT,GRANT-MIRI | WS-FACADE | SAFE-FACADE |
 | base | `allocx::core` | 默认 `default=[]` | 唯一必需的正常依赖是 allocx-core；没有为调用者选堆或来源 | present | exported | unspecified | manifest,lib,build,link | WS-PRODUCTION | SAFE-FACADE |
 | dev | `allocx-bench、allocx-testkit` | dev-dependencies | 仅测试或基准，不能从门面取得；路径构建不代表归档可用 | present | not-exported | n/a | manifest,deps | WS-PACKAGE | SAFE-FACADE |
 | raw | `allocx::core::{RawBuffer,BlockGuard}` | 默认 | Core 整包别名，原始存储工具可达；不是门面定义的新 owner | present | exported | unspecified | lib,H | WS-FACADE | SAFE-FACADE |
@@ -227,6 +228,8 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
 | manifest | `Cargo.toml:1-112, crates/allocx/Cargo.toml:1-99` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | typed-src | crates/allocx-core/src/lib.rs:40-50 | source-only | 基础 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | lib | `crates/allocx/src/lib.rs:1-230` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

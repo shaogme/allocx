@@ -28,6 +28,8 @@
 <a id="SAFE-SYNC"></a>
 ## 同步包装：能借出可替换值，就不能代它归还
 
+[授权协议](../decisions/AX-1005-live-grants.md)只经不可替换的 SpinLock、ProfiledSpinLock、AllocMutex 与 FairAllocMutex。锁覆盖一次完整端点调用而非块生命周期；跨线程持有须另证句柄、元素的线程条件及用户发布同步。能交出可替换 guard 的锁不能替代这些端点。
+
 [MutexGuard 与 Mutex](../../crates/allocx-sync/src/mutex.rs#L76-L159)将一次获取与受保护的 `UnsafeCell` 借用配对，释放同一把锁。移动或共享锁要求内部值可转移；guard 不跨线程转交，分享其引用另要求内部值可共享。`FairMutex` 的队列不同，不能放宽别名证明。正常栈展开会运行 guard，安全调用者仍可遗忘它；不能依赖 Drop 必达来保护内存，也不能承诺重入、遗忘或外部锁环仍能进展。原始调用方义务与安全封装对这些情况的完整活性论证分开审查。
 
 通用锁允许通过共享入口取得可变 guard，内部端点可能被整个替换。即使互斥正确也不能从它推得 [C5](../../crates/allocx-core/src/invariants.md#C5)。[分配适配器](../../crates/allocx-sync/src/mutex.rs#L204-L278)与 [SpinLock](../../crates/allocx-sync/src/spin.rs#L45-L125) 把守卫留在内部；对外组合先固定端点再[锚定](core.md#SAFE-CORE)，只有合法的独占访问才可做维护。自旋取得与释放按 Acquire / Release 交接，有条件的 `Trim` 不转化为任意借用句柄的能力。

@@ -8,6 +8,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GRANT01 | `ByLayout: GrantEndpoint` | 两侧均支持授权 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：按 R 而非 g 选侧，跨侧替换。带私有头的 Fallback 不提供。 | present | exported | experimental | GRANT,GRANT-MIRI | ROUTE-LAYOUT | SAFE-ROUTE |
 | R01 | `LayoutBounds::try_new / max_size / max_align` | 默认 | 尺寸零、对齐非法、合并上界无法形成布局分别为 LayoutBoundsError 的 ZeroSize、InvalidAlignment、UnsupportedLayout。 | present | exported | unspecified | Bounds | ROUTE-LAYOUT | SAFE-ROUTE |
 | R02 | `ByLayout::new / bounds` | 默认；两端 Release | `const unsafe` 按值绑定两个端点。可读固定边界，不暴露可交换后端。 | present | exported | unspecified | Bounds,By,Manifest | ROUTE-SEPARATION,ROUTE-LAYOUT | SAFE-ROUTE |
 | R03 | `ByLayout::try_allocate / release` | 默认 | 两上界同时满足选主端，否则选次端；失败不改道。归还以原请求重判，无前缀。 | present | exported | unspecified | By,Layout | ROUTE-LAYOUT,C5 | SAFE-ROUTE |
@@ -27,6 +28,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
 | Manifest | `crates/allocx-route/Cargo.toml:11-19`、`crates/allocx/src/lib.rs:58-59` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | Bounds | `crates/allocx-route/src/lib.rs:17-35`、`crates/allocx-route/src/lib.rs:191-217` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | By | `crates/allocx-route/src/lib.rs:242-266`、`crates/allocx-route/src/lib.rs:367-464` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

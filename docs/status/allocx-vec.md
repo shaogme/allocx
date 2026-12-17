@@ -11,6 +11,8 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GRANT01 | `VecImpl / GrantedVec / Vec / Drain / IntoIter` | 授权要求 A: GrantEndpoint | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：完整元素容量按 g，增长基数按请求，迭代保留协议；普通 Vec 仍为精确模式。 | present | exported | experimental | GRANT,GRANT-MIRI | SEQ-STORAGE | SAFE-VEC |
+| GRANT02 | `try_with_capacity_limit_in / granted_len / requested_capacity / try_clone_granted_in` | 显式授权 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：初次字节上限不约束以后增长；目标也须支持授权。try_clone_in 仍复制到普通 Vec。 | present | exported | experimental | GRANT,GRANT-MIRI | SEQ-STORAGE | SAFE-VEC |
 | vec.new | `new_in / NewIn, allocator / AllocatorAware, len, capacity, is_empty` | 基础 | 无申请空构造；观察不移交句柄。 | present | exported | unspecified | BASE | COLL-HANDLE | SAFE-VEC |
 | vec.capacity | `try_with_capacity_in / TryWithCapacityIn` | 基础 | 按元素申请，失败 ReserveError 不返 A。 | present | exported | unspecified | BASE | SEQ-STORAGE | SAFE-VEC |
 | vec.view | `as_slice, as_mut_slice, get, get_mut, first, last, Deref(Mut), Borrow(Mut)` | 基础 | 只借有效前缀；单下标 get 越界 None，切片索引可 panic。 | present | exported | unspecified | VIEW | SEQ-STORAGE | SAFE-VEC |
@@ -52,6 +54,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
 | BASE | crates/allocx-vec/src/lib.rs:55,77,193,200 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | VIEW | crates/allocx-vec/src/lib.rs:239,569,671 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | CAP | crates/allocx-vec/src/lib.rs:43,271,284,466 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |

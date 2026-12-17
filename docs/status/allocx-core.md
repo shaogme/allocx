@@ -15,6 +15,9 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GRANT01 | `grant::{GrantGoal,InvalidCeiling,RawGrant,GrantEndpoint,GrantedBlock}` | 基础 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：唯一 owner 保存原始指针、精确请求 R 和可访问 g；只经签发者同协议归还，等长也不能混用。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-REQUEST,CORE-OWNERSHIP | SAFE-CORE |
+| GRANT02 | `validate_grant_ranges / RawGrant::resize_via_copy` | 基础 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：源按旧 g、目标按新 R；同址也换代，复制失败保留完整旧记录。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-RESIZE | SAFE-CORE |
+| GRANT03 | `typed::{Mode,Exact,Granted,PrefixImpl,Tail,Remainder} / DomainRef` | 静态模式 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：前缀与游标交接同一模式；默认 OwnedPrefix 固定为精确模式；域引用按能力转发。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-OWNERSHIP | SAFE-CORE |
 | K01 | `AllocRequest::{try_new,layout}`、`AllocRequestError` | 基础 | 有效 Layout 再拒绝零大小为 ZeroSize；保留精确布局 | present | exported | unspecified | K-BASE,K-TEST | CORE-REQUEST,C1 | SAFE-CORE |
 | K02 | `AllocError`、`AllocErrorKind`、`ErrorCause`、`ErrorFlags` | 基础 | 具名构造，kind 为末因；with_prior 合并首末、类别位和饱和 u16 次数，超过两个原因即截断 | present | exported | unspecified | K-ERR,K-TEST | CORE-ERROR | SAFE-CORE |
 | K03 | `BackendDomain`、`BackendError` | 基础 | 内置 UNKNOWN、POSIX_ERRNO、WINDOWS_LAST_ERROR、WASI_ERRNO；custom 仅接受 128 至 255，代码 i32。Display 可显示域和码 | present | exported | unspecified | K-ERR,K-TEST | CORE-ERROR | SAFE-CORE |
@@ -157,6 +160,8 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
 | K-ROOT | crates/allocx-core/src/lib.rs:5-45,78-95; crates/allocx-core/Cargo.toml:12; crates/allocx/src/lib.rs:6,100-130; crates/allocx/Cargo.toml:49-53 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-BASE | crates/allocx-core/src/contracts.rs:16-84; crates/allocx-core/src/contracts/error.rs:10 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-ERR | crates/allocx-core/src/contracts/error.rs:28-348 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

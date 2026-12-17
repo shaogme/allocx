@@ -10,6 +10,8 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GRANT01 | `Quota::{with_access_limit,access_limit} / QuotaStats::live_accessible_bytes` | 内层支持授权 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：默认裁至请求，启用 E 后普通与授权共用硬限；按各轴正差预留，实际结算。 | present | exported | experimental | GRANT,GRANT-MIRI | QUOTA-ADMIT,QUOTA-RESIZE | SAFE-QUOTA |
+| GRANT02 | `Overlap: GrantEndpoint` | 内层支持授权 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：旧新共存和临时申请按精确请求；组合层次影响计费。 | present | exported | experimental | GRANT,GRANT-MIRI | OVERLAP-MOVE | SAFE-QUOTA |
 | Q01 | `QuotaLimits / RequestedBudget / Quota::new / limits` | 默认；A: Release | RequestedBudget 是别名；用 `QuotaLimits::new(bytes, blocks)`，以 max_live_bytes、max_live_blocks 读上限。局部 Cell 不是 Sync。 | present | exported | unspecified | Base,Local | QUOTA-ADMIT | SAFE-QUOTA |
 | Q02 | `Quota::stats / QuotaStats` | 默认 | 读取 live_requested_bytes 与 live_blocks，只列已提交量，不列在途。 | present | exported | unspecified | Base,Local | QUOTA-ADMIT | SAFE-QUOTA |
 | Q03 | `Quota: Allocate` | 默认 | 同时预留字节和块，超限先拒绝，存量异常 CorruptState；未提交预留由 guard 回滚。 | present | exported | unspecified | LocalOps,Local | QUOTA-ADMIT | SAFE-QUOTA |
@@ -55,6 +57,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
 | Base | `crates/allocx-quota/src/lib.rs:69-164` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | Gate | `crates/allocx-quota/Cargo.toml:12-28`、`crates/allocx-quota/src/lib.rs:10-57`、`crates/allocx/Cargo.toml:49-70` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | LocalOps | `crates/allocx-quota/src/lib.rs:166-341` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

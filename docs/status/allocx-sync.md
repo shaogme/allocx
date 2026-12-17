@@ -10,6 +10,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GRANT01 | `SpinLock / ProfiledSpinLock / AllocMutex / FairAllocMutex: GrantEndpoint` | 依各锁门控；A: Send + GrantEndpoint | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：锁只包一次操作；能替换端点的公开 guard 不提供授权。 | present | exported | experimental | GRANT,GRANT-MIRI | LOCK-ENDPOINT | SAFE-SYNC |
 | S00 | `SpinLock::new` | 8 | const 私有自旋端点；A: Send 才可转移和共享，无 OS 停驻及公开 guard | present | exported | unspecified | root,spin,spinTest | LOCK-ENDPOINT | SAFE-SYNC |
 | SX00 | `ProfiledSpinLock::new`、`spin_diag` | 8+ptr+X | 显式计获取、竞争与自旋提示；不提供无锁载荷视图 | present | exported | experimental | root,spinX,spinTestX,xcheck | LOCK-ENDPOINT,LOCK-MEASURE | SAFE-SYNC |
 | G01 | `G::new`、Send/Sync | P | const 通用锁；A: Send 时锁可跨线程移动或共享 | present | exported | unspecified | mutex | LOCK-GUARD | SAFE-SYNC |
@@ -70,6 +71,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
 | root | `crates/allocx-sync/src/lib.rs:13-132, crates/allocx-sync/Cargo.toml:13-26` | source-only | 按本表配置 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | spin | `crates/allocx-sync/src/spin.rs:18-137` | source-only | 按本表配置 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | spinX | `crates/allocx-sync/src/spin.rs:139-264` | source-only | 按本表配置 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
