@@ -68,7 +68,7 @@ impl Refusal {
                 )?;
                 Fixture::ensure(
                     heap.len() == cap
-                        && heap.capacity() == cap
+                        && heap.usable_capacity() == cap
                         && heap.iter().as_slice().as_ptr() == original,
                     "incorrect committed prefix",
                 )?;
@@ -119,7 +119,7 @@ impl Refusal {
                     "wrong batch rejection",
                 )?;
                 Fixture::ensure(
-                    heap.capacity() == old
+                    heap.usable_capacity() == old
                         && heap.iter().as_slice().as_ptr() == original
                         && heap.iter().as_slice() == before
                         && batch.as_ptr() == ptr

@@ -12,7 +12,9 @@ use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline};
 use allocx_buffer::BufferSource;
 use allocx_core::{AllocError, ReserveError};
 use allocx_hash::{Backend, HashMap, InsertOutcome, Swiss};
-use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
+use allocx_testkit::{
+    FaultInjectingAllocator, GrantRecorder, InspectStatsExt, ModelAllocator, ModelConfig,
+};
 
 #[cfg(feature = "tpht-chained")]
 use allocx_hash::TphtChained;
@@ -362,15 +364,20 @@ fn reuse_engine<B: Backend<u32>>() {
         Inline::<1, 128, 10>::new(),
     )
     .expect("buddy");
+    let receipts = GrantRecorder::<_, 8>::new(&a);
     for _ in 0..3 {
-        let mut m = HashMap::<u32, u64, _, _, B>::with_hasher_in(Seed(0), &a);
+        let mut m = HashMap::<u32, u64, _, _, B>::with_hasher_in(Seed(0), &receipts);
         for k in 0..125 {
             m.try_insert(k, k as u64 + 1).expect("growth");
+            // A fixed table layout cannot turn Buddy rounding into extra buckets.
+            let issued = receipts.last_goal().expect("table allocation");
+            assert_eq!(issued, issued.request().exact());
         }
         assert_eq!(m.remove(&73), Some(74));
         assert_eq!(m.get(&124), Some(&125));
         drop(m);
         assert_eq!(a.inspect_stats().live_blocks(), Some(0));
+        assert_eq!((receipts.live(), receipts.mismatches()), (0, 0));
     }
 }
 

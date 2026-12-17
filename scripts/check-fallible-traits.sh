@@ -92,3 +92,10 @@ if printf '%s\n' "$string_tree" | rg -q 'allocx-vec feature "panic-api"'; then
     echo "String enabled the Vec panic API" >&2
     exit 1
 fi
+
+for feature in string deque binary-heap; do
+    reject sequence_negative 'no method named `capacity`' --features "$feature"
+    if [ "$feature" = deque ]; then
+        rg -qF 'the trait bound `T: Copy` is not satisfied' "$diagnostic_file"
+    fi
+done

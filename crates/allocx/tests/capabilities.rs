@@ -106,7 +106,7 @@ fn independent_capabilities_preserve_input_and_use_byte_units_for_strings() {
     );
     assert_eq!(rejected.into_value(), '乙');
     assert_eq!(text.as_str(), "甲");
-    assert_eq!(text.capacity(), 4);
+    assert_eq!(text.usable_capacity(), 4);
     TryExtend::try_extend(&mut text, &mut ['乙'].into_iter()).expect("retry");
     assert_eq!(text.as_str(), "甲乙");
 }

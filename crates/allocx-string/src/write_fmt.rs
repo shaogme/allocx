@@ -3,7 +3,7 @@ use core::{
     fmt::{self, Display, Formatter, Write},
 };
 
-use allocx_core::{Release, ReserveError};
+use allocx_core::{Release, ReserveError, typed::ReservePolicy};
 
 use crate::String;
 
@@ -73,6 +73,7 @@ impl Error for WriteFmtError {
 pub(crate) struct FmtSink<'a, A: Release> {
     dst: &'a mut String<A>,
     first: Option<ReserveError>,
+    policy: ReservePolicy,
 }
 
 impl<A: Release> Write for FmtSink<'_, A> {
@@ -80,10 +81,12 @@ impl<A: Release> Write for FmtSink<'_, A> {
         if self.first.is_some() {
             return Err(fmt::Error);
         }
-        self.dst.try_push_str(text).map_err(|error| {
-            self.first = Some(error);
-            fmt::Error
-        })
+        self.dst
+            .try_push_str_with(text, self.policy)
+            .map_err(|error| {
+                self.first = Some(error);
+                fmt::Error
+            })
     }
 }
 
@@ -91,9 +94,14 @@ impl<'a, A: Release> FmtSink<'a, A> {
     pub(crate) fn append(
         dst: &'a mut String<A>,
         args: fmt::Arguments<'_>,
+        policy: ReservePolicy,
     ) -> Result<(), WriteFmtError> {
         let start = dst.len();
-        let mut sink = Self { dst, first: None };
+        let mut sink = Self {
+            dst,
+            first: None,
+            policy,
+        };
         let result = fmt::write(&mut sink, args);
         sink.finish(start, result)
     }
@@ -127,6 +135,7 @@ fn capacity_overflow_is_not_collapsed_into_format_or_allocation_failure() {
     let sink = FmtSink {
         dst: &mut text,
         first,
+        policy: ReservePolicy::GROW_EXACT,
     };
     let error = sink.finish(0, Ok(())).expect_err("latched overflow");
     assert_eq!(

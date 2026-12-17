@@ -2,22 +2,23 @@ use core::{
     iter::FusedIterator,
     marker::PhantomData,
     mem::{MaybeUninit, forget, size_of},
-    ptr::{NonNull, copy, read},
+    ptr::{NonNull, copy, copy_nonoverlapping, read},
     slice,
 };
 
 use allocx_core::{
     AllocRequest, AllocatorAware, CollectError, InsertError, InsertErrorKind, NewIn, PushError,
     RawBuffer, Release, ReserveError, TryClone, TryCloneIn, TryExtend, TryFromIterIn, TryInsertAt,
-    TryPushBack, TryPushFront, TryReserve, TryWithCapacityIn,
-    typed::{GrantPolicy, Growth, ReservePolicy},
+    TryPushBack, TryPushFront, TryReserve, TryWithCapacityIn, typed::ReservePolicy,
 };
 
 #[cfg(test)]
 use {
+    allocx_core::typed::{GrantPolicy, Growth},
     allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig, TracingAllocator},
     std::{
         cell::Cell,
+        collections::VecDeque as StdDeque,
         sync::atomic::{AtomicUsize, Ordering},
         vec::Vec,
     },
@@ -156,9 +157,56 @@ impl<T, A: Release> VecDeque<T, A> {
     /// Appends each item at the back, stopping at the first failure.
     /// The prefix remains committed; `input` is just past the returned item.
     pub fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
+        self.try_extend_with(input, ReservePolicy::GROW_EXACT)
+    }
+
+    /// Appends in input order with this policy. Each accepted item is committed; on refusal
+    /// `input` is just past the returned item.
+    pub fn try_extend_with<I: Iterator<Item = T>>(
+        &mut self,
+        input: &mut I,
+        policy: ReservePolicy,
+    ) -> Result<(), PushError<T>> {
         for item in input {
-            self.try_push_back(item)?;
+            self.try_push_back_with(item, policy)?;
         }
+        Ok(())
+    }
+
+    /// Appends a whole Copy slice at the back, growing geometrically with exact authorization.
+    pub fn try_extend_from_slice(&mut self, values: &[T]) -> Result<(), ReserveError>
+    where
+        T: Copy,
+    {
+        self.try_extend_from_slice_with(values, ReservePolicy::GROW_EXACT)
+    }
+
+    /// Reserves once before copying the entire slice. A refusal leaves the ring untouched;
+    /// appending inside the current grant does not change the head or move existing values.
+    pub fn try_extend_from_slice_with(
+        &mut self,
+        values: &[T],
+        policy: ReservePolicy,
+    ) -> Result<(), ReserveError>
+    where
+        T: Copy,
+    {
+        self.try_reserve_with(values.len(), policy)?;
+        if !values.is_empty() && size_of::<T>() != 0 {
+            let capacity = self.usable_capacity();
+            let tail = slot_for(self.head, capacity, self.len);
+            let first = values.len().min(capacity - tail);
+            let (right, left) = values.split_at(first);
+            let base = self.buffer.as_mut_ptr();
+            // SAFETY: Reserve checked len + count and refreshed the ring on growth. Starting
+            // at the logical tail, both runs fit complete, vacant slots of this grant. The
+            // independent shared input cannot alias these slots. Copy invokes no user code.
+            unsafe {
+                copy_nonoverlapping(right.as_ptr(), base.add(tail), right.len());
+                copy_nonoverlapping(left.as_ptr(), base, left.len());
+            }
+        }
+        self.len += values.len();
         Ok(())
     }
 
@@ -201,7 +249,7 @@ impl<T, A: Release> VecDeque<T, A> {
     }
 
     /// Returns the number of elements that fit without another allocation.
-    pub const fn capacity(&self) -> usize {
+    pub const fn usable_capacity(&self) -> usize {
         self.buffer.capacity()
     }
 
@@ -227,7 +275,7 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Capacity not yet occupied by values.
     pub const fn spare_capacity(&self) -> usize {
-        self.capacity() - self.len()
+        self.usable_capacity() - self.len()
     }
 
     /// Reports whether the deque contains no elements.
@@ -242,10 +290,7 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Reserves enough capacity for `additional` elements.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(
-            additional,
-            ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact),
-        )
+        self.try_reserve_with(additional, ReservePolicy::GROW_EXACT)
     }
 
     /// Reserves additional element slots with the supplied one-call policy.
@@ -258,12 +303,12 @@ impl<T, A: Release> VecDeque<T, A> {
             .len
             .checked_add(additional)
             .ok_or(ReserveError::CapacityOverflow)?;
-        if required <= self.capacity() || size_of::<T>() == 0 {
+        if required <= self.usable_capacity() || size_of::<T>() == 0 {
             return Ok(());
         }
         let capacity = policy.target::<T>(required, self.requested_capacity())?;
-        // SAFETY: `head` and `len` describe exactly the initialized circular range; raw storage
-        // allocates before moving it and preserves the old range on allocation failure (C1–C7, C11).
+        // SAFETY: head/len delimit the two live runs in the *old grant*, which may extend
+        // beyond its request. C8 maps both into the new request; refusal keeps the old ring.
         unsafe {
             self.buffer.try_set_capacity_circular_with(
                 capacity,
@@ -278,11 +323,20 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Appends `value` to the back, returning it if storage cannot grow.
     pub fn try_push_back(&mut self, value: T) -> Result<(), PushError<T>> {
+        self.try_push_back_with(value, ReservePolicy::GROW_EXACT)
+    }
+
+    /// As [Self::try_push_back], choosing the policy for any required growth.
+    pub fn try_push_back_with(
+        &mut self,
+        value: T,
+        policy: ReservePolicy,
+    ) -> Result<(), PushError<T>> {
         let Some(new_len) = self.len.checked_add(1) else {
             return Err(PushError::new(ReserveError::CapacityOverflow, value));
         };
-        if new_len > self.capacity()
-            && let Err(error) = self.try_reserve(1)
+        if new_len > self.usable_capacity()
+            && let Err(error) = self.try_reserve_with(1, policy)
         {
             return Err(PushError::new(error, value));
         }
@@ -291,7 +345,7 @@ impl<T, A: Release> VecDeque<T, A> {
             self.len = new_len;
             return Ok(());
         }
-        let slot = slot_for(self.head, self.capacity(), self.len);
+        let slot = slot_for(self.head, self.usable_capacity(), self.len);
         // SAFETY: Reserve guarantees `slot` is an uninitialized element slot in the live block.
         unsafe { self.buffer.as_mut_ptr().add(slot).write(value) };
         self.len = new_len;
@@ -300,11 +354,20 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Prepends `value` to the front, returning it if storage cannot grow.
     pub fn try_push_front(&mut self, value: T) -> Result<(), PushError<T>> {
+        self.try_push_front_with(value, ReservePolicy::GROW_EXACT)
+    }
+
+    /// As [Self::try_push_front], choosing the policy for any required growth.
+    pub fn try_push_front_with(
+        &mut self,
+        value: T,
+        policy: ReservePolicy,
+    ) -> Result<(), PushError<T>> {
         let Some(new_len) = self.len.checked_add(1) else {
             return Err(PushError::new(ReserveError::CapacityOverflow, value));
         };
-        if new_len > self.capacity()
-            && let Err(error) = self.try_reserve(1)
+        if new_len > self.usable_capacity()
+            && let Err(error) = self.try_reserve_with(1, policy)
         {
             return Err(PushError::new(error, value));
         }
@@ -313,7 +376,7 @@ impl<T, A: Release> VecDeque<T, A> {
             self.len = new_len;
             return Ok(());
         }
-        let capacity = self.capacity();
+        let capacity = self.usable_capacity();
         let new_head = if self.head == 0 {
             capacity - 1
         } else {
@@ -337,7 +400,7 @@ impl<T, A: Release> VecDeque<T, A> {
         if self.len == 0 {
             self.head = 0;
         } else if size_of::<T>() != 0 {
-            self.head = if self.head == self.capacity() - 1 {
+            self.head = if self.head == self.usable_capacity() - 1 {
                 0
             } else {
                 self.head + 1
@@ -353,7 +416,7 @@ impl<T, A: Release> VecDeque<T, A> {
         if self.len == 0 {
             return None;
         }
-        let slot = slot_for(self.head, self.capacity(), self.len - 1);
+        let slot = slot_for(self.head, self.usable_capacity(), self.len - 1);
         self.len -= 1;
         if self.len == 0 {
             self.head = 0;
@@ -368,7 +431,7 @@ impl<T, A: Release> VecDeque<T, A> {
         if index >= self.len {
             return None;
         }
-        let slot = slot_for(self.head, self.capacity(), index);
+        let slot = slot_for(self.head, self.usable_capacity(), index);
         let offset = if size_of::<T>() == 0 { 0 } else { slot };
         // SAFETY: `index < len` selects an initialized slot within the live allocation.
         Some(unsafe { &*self.buffer.as_ptr().add(offset) })
@@ -379,7 +442,7 @@ impl<T, A: Release> VecDeque<T, A> {
         if index >= self.len {
             return None;
         }
-        let slot = slot_for(self.head, self.capacity(), index);
+        let slot = slot_for(self.head, self.usable_capacity(), index);
         let offset = if size_of::<T>() == 0 { 0 } else { slot };
         // SAFETY: `&mut self` is exclusive and `index < len` selects one initialized slot.
         Some(unsafe { &mut *self.buffer.as_mut_ptr().add(offset) })
@@ -387,6 +450,16 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Inserts `value` at `index`, returning it on invalid index or allocation failure.
     pub fn try_insert(&mut self, index: usize, value: T) -> Result<(), InsertError<T>> {
+        self.try_insert_with(index, value, ReservePolicy::GROW_EXACT)
+    }
+
+    /// Checks the index before reserving with this policy, returning the value on either error.
+    pub fn try_insert_with(
+        &mut self,
+        index: usize,
+        value: T,
+        policy: ReservePolicy,
+    ) -> Result<(), InsertError<T>> {
         if index > self.len {
             return Err(InsertError::new(
                 InsertErrorKind::OutOfBounds {
@@ -396,7 +469,7 @@ impl<T, A: Release> VecDeque<T, A> {
                 value,
             ));
         }
-        if let Err(error) = self.try_reserve(1) {
+        if let Err(error) = self.try_reserve_with(1, policy) {
             return Err(InsertError::new(InsertErrorKind::Reserve(error), value));
         }
         if size_of::<T>() == 0 {
@@ -404,7 +477,7 @@ impl<T, A: Release> VecDeque<T, A> {
             self.len += 1;
             return Ok(());
         }
-        let capacity = self.capacity();
+        let capacity = self.usable_capacity();
         let pointer = self.buffer.as_mut_ptr();
         if index < self.len / 2 {
             let new_head = if self.head == 0 {
@@ -455,7 +528,7 @@ impl<T, A: Release> VecDeque<T, A> {
             // logical length transfers this element's destructor ownership to the return value.
             return Some(unsafe { read(self.buffer.as_ptr()) });
         }
-        let capacity = self.capacity();
+        let capacity = self.usable_capacity();
         let pointer = self.buffer.as_mut_ptr();
         let removed_slot = slot_for(self.head, capacity, index);
         // SAFETY: `index < len` selects an initialized value that is removed from the range below.
@@ -498,7 +571,7 @@ impl<T, A: Release> VecDeque<T, A> {
     /// Takes O(len) time regardless of spare capacity. No allocation, cloning,
     /// or element destruction occurs, and an existing prefix is not moved.
     pub fn make_contiguous(&mut self) -> &mut [T] {
-        let capacity = self.capacity();
+        let capacity = self.usable_capacity();
         let base = self.buffer.as_mut_ptr();
         let mut rotate = 0;
         if self.head != 0 && self.len != 0 && size_of::<T>() != 0 {
@@ -610,7 +683,7 @@ impl<T, A: Release> VecDeque<T, A> {
 impl<T, A: Release> Drop for VecDeque<T, A> {
     fn drop(&mut self) {
         while self.len > 0 {
-            let slot = slot_for(self.head, self.capacity(), self.len - 1);
+            let slot = slot_for(self.head, self.usable_capacity(), self.len - 1);
             self.len -= 1;
             if self.len == 0 {
                 self.head = 0;
@@ -659,7 +732,7 @@ impl<T, A: Release> VecDeque<T, A> {
         IterMut {
             pointer: NonNull::new(self.buffer.as_mut_ptr()).unwrap_or_else(NonNull::dangling),
             head: self.head,
-            capacity: self.capacity(),
+            capacity: self.usable_capacity(),
             front: 0,
             back: self.len,
             marker: PhantomData,
@@ -828,7 +901,7 @@ fn all_small_layouts_return_the_physical_prefix_and_remain_editable() {
                 assert_eq!(prefix.as_ptr(), base);
                 assert_eq!(prefix, expected);
                 assert_eq!(deque.head, 0);
-                assert_eq!(deque.capacity(), capacity);
+                assert_eq!(deque.usable_capacity(), capacity);
                 assert_eq!(deque.make_contiguous(), expected);
                 deque.try_push_front(100).expect("front");
                 expected.insert(0, 100);
@@ -950,4 +1023,51 @@ fn zst_contiguous_preserves_all_logical_drops() {
     assert_eq!(DROPS.load(Ordering::Relaxed), 0);
     drop(deque);
     assert_eq!(DROPS.load(Ordering::Relaxed), 17);
+}
+
+#[cfg(test)]
+#[test]
+fn whole_copy_matches_std_at_every_small_tail_and_preserves_head_on_a_hit() {
+    let allocator = model(4096);
+    let bounded = ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes: 0 });
+    let inputs = [97u16; 10];
+    let largest = if cfg!(miri) { 3 } else { 8 };
+    for cap in 1..=largest {
+        for head in 0..cap {
+            for len in 0..=cap {
+                for count in 0..=cap + 1 {
+                    let mut d =
+                        VecDeque::try_with_capacity_in(cap, &allocator).expect("valid small ring");
+                    d.head = head;
+                    let mut std = StdDeque::new();
+                    for n in 0..len {
+                        d.try_push_back_with(n as u16, bounded)
+                            .expect("valid small ring");
+                        std.push_back(n as u16);
+                    }
+                    let old = d.buffer.as_ptr();
+                    let slice = &inputs[..count];
+                    if len + count <= cap {
+                        d.try_extend_from_slice_with(slice, bounded)
+                            .expect("valid small ring");
+                        assert_eq!(d.head, head);
+                        assert_eq!(d.buffer.as_ptr(), old);
+                    } else {
+                        assert!(matches!(
+                            d.try_extend_from_slice_with(slice, bounded),
+                            Err(ReserveError::GrantCeilingTooSmall { .. })
+                        ));
+                        assert!(d.iter().eq(std.iter()));
+                        assert_eq!(d.head, head);
+                        assert_eq!(d.buffer.as_ptr(), old);
+                        d.try_extend_from_slice(slice).expect("valid small ring");
+                        assert_eq!(d.head, 0);
+                    }
+                    std.extend(slice);
+                    assert!(d.iter().eq(std.iter()));
+                }
+            }
+        }
+    }
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
 }

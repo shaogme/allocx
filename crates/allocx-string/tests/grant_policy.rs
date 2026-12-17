@@ -2,10 +2,13 @@ use core::mem::MaybeUninit;
 
 use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline64K};
 use allocx_buffer::BufferSource;
-use allocx_core::typed::{GrantPolicy, Growth, ReservePolicy};
-use allocx_testkit::GrantRecorder;
+use allocx_core::{
+    AllocError, Release, ReserveError,
+    typed::{GrantPolicy, Growth, ReservePolicy},
+};
+use allocx_testkit::{GrantFault, GrantRecorder};
 
-use allocx_string::String;
+use allocx_string::{String, StringEditError, StringIndexError};
 use allocx_vec::Vec;
 
 #[repr(align(4096))]
@@ -59,4 +62,101 @@ fn utf8_and_format_preserve_the_byte_ticket() {
     drop(bytes);
     assert_eq!(alloc.live(), 0);
     assert_eq!(alloc.mismatches(), 0);
+}
+
+fn bounded(bytes: usize) -> ReservePolicy {
+    ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes: bytes })
+}
+
+#[test]
+fn complete_scalars_and_index_checks_preserve_the_issuer_and_iterator_tail() {
+    let mut storage = Storage([MaybeUninit::uninit(); 4096]);
+    let alloc = storage.endpoint();
+    let mut s = String::new_in(&alloc as &dyn Release);
+    s.try_push_str_with("", bounded(0))
+        .expect("valid UTF-8 operation");
+    let refused = s
+        .try_push_with('猫', bounded(2))
+        .expect_err("operation must be refused");
+    assert_eq!(
+        refused.error(),
+        ReserveError::GrantCeilingTooSmall {
+            requested_bytes: 3,
+            max_bytes: 2
+        }
+    );
+    assert_eq!(refused.into_value(), '猫');
+    assert_eq!(alloc.generation(), 0);
+    s.try_push_with('a', bounded(5))
+        .expect("valid UTF-8 operation");
+    assert_eq!((s.requested_bytes(), s.granted_bytes()), (1, 5));
+    // Existing excess belongs to this ticket, even under a zero ceiling.
+    let original = s.as_ptr();
+    s.try_insert_str_with(0, "é", bounded(0))
+        .expect("valid UTF-8 operation");
+    assert_eq!(s.as_ptr(), original);
+    assert_eq!(
+        s.try_insert_str_with(1, "", bounded(0)),
+        Err(StringEditError::Index(StringIndexError::NotCharBoundary {
+            index: 1
+        }))
+    );
+    assert_eq!(
+        s.try_insert_str_with(9, "猫", bounded(0)),
+        Err(StringEditError::Index(StringIndexError::OutOfBounds {
+            index: 9,
+            len: 3
+        }))
+    );
+    assert_eq!(
+        s.try_insert_str_with(3, "猫", bounded(0)),
+        Err(StringEditError::Reserve(
+            ReserveError::GrantCeilingTooSmall {
+                requested_bytes: 6,
+                max_bytes: 0
+            }
+        ))
+    );
+    assert_eq!(alloc.resizes(), 0);
+    let mut chars = "猫🦀!".chars();
+    let refused = s
+        .try_extend_with(&mut chars, bounded(6))
+        .expect_err("operation must be refused");
+    assert_eq!(s.as_str(), "éa猫");
+    assert_eq!((s.requested_bytes(), s.granted_bytes()), (6, 6));
+    assert_eq!(s.as_ptr(), original); // same class, fresh record despite identical address
+    assert_eq!(alloc.generation(), 2);
+    assert_eq!(
+        refused.error(),
+        ReserveError::GrantCeilingTooSmall {
+            requested_bytes: 10,
+            max_bytes: 6
+        }
+    );
+    assert_eq!(chars.as_str(), "!");
+    let ptr = s.as_ptr();
+    let request = s.allocation_request();
+    let ch = refused.into_value();
+    alloc.inject(GrantFault::Refuse(AllocError::quota_exceeded()));
+    let refusal = s
+        .try_push_with(ch, ReservePolicy::GROW)
+        .expect_err("operation must be refused");
+    assert_eq!(
+        refusal.error(),
+        ReserveError::Alloc(AllocError::quota_exceeded())
+    );
+    assert_eq!(s.as_ptr(), ptr);
+    assert_eq!(s.allocation_request(), request);
+    assert_eq!(s.as_str(), "éa猫");
+    assert_eq!(alloc.generation(), 2);
+    s.try_push_with(refusal.into_value(), ReservePolicy::GROW)
+        .expect("valid UTF-8 operation");
+    s.try_extend_with(&mut chars, bounded(0))
+        .expect("valid UTF-8 operation");
+    assert_eq!(s.as_str(), "éa猫🦀!");
+    assert_eq!((s.requested_bytes(), s.granted_bytes()), (12, 16));
+    s.try_push_str("123456").expect("valid UTF-8 operation");
+    assert_eq!((s.requested_bytes(), s.granted_bytes()), (24, 24));
+    drop(s);
+    assert_eq!((alloc.live(), alloc.mismatches()), (0, 0));
 }

@@ -36,7 +36,7 @@ trait Ring {
 
 impl<A: Release> Ring for VecDeque<u64, A> {
     fn capacity(&self) -> usize {
-        self.capacity()
+        self.usable_capacity()
     }
 
     fn push(&mut self, front: bool, value: u64) {

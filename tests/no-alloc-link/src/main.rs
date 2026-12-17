@@ -271,7 +271,7 @@ static mut LARGE_STORAGE: AlignedLargeStorage =
     AlignedLargeStorage([const { MaybeUninit::uninit() }; 4096]);
 
 fn linked_algorithms<A: Release>(a: &A) -> bool {
-    use allocx::core::ViaClone;
+    use allocx::core::{ViaClone, typed::ReservePolicy};
 
     let mut data = [Some((1_u32, 2)), Some((3, 4))];
     let Ok(mut index) = BTreeMap::try_from_sorted_slots_in(&mut data, a) else {
@@ -294,7 +294,14 @@ fn linked_algorithms<A: Release>(a: &A) -> bool {
     let mut list = LinkedList::new_in(a);
     let mut batch = Vec::new_in(a);
     let mut values = Vec::new_in(a);
-    if text.try_write_fmt(format_args!("{}", index.len())).is_err()
+    let mut ring = VecDeque::new_in(a);
+    if ring
+        .try_extend_from_slice_with(&[3u8, 1], ReservePolicy::GROW)
+        .is_err()
+        || ring.pop_front() != Some(3)
+        || text
+            .try_write_fmt_with(format_args!("{}", index.len()), ReservePolicy::GROW)
+            .is_err()
         || text.as_str() != "2"
         || list.cursor_front_mut().try_insert(set.len()).is_err()
         || batch.try_push(5_u32).is_err()
@@ -311,7 +318,8 @@ fn linked_algorithms<A: Release>(a: &A) -> bool {
     let Ok(mut owner) = Arc::try_new_cyclic_in(|_| Ok::<_, ()>(ViaClone::new(7_u32)), a) else {
         return false;
     };
-    heap.try_append_batch(&mut batch, &mut [0]).is_ok()
+    heap.try_append_batch_with(&mut batch, &mut [0], ReservePolicy::KNOWN)
+        .is_ok()
         && heap.pop() == Some(5)
         && lookup.try_insert(1, 2).is_ok()
         && lookup.get_many([&1, &0]) == [Some(&2), None]

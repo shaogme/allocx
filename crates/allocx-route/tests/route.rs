@@ -7,7 +7,8 @@ use allocx_core::{
 use allocx_quota::{Quota, QuotaLimits};
 use allocx_route::{ByLayout, Fallback, FallbackPolicy, LayoutBounds};
 use allocx_testkit::{
-    AllocatorFactory, ConformanceOptions, ConformanceRunner, ModelAllocator, ModelConfig,
+    AllocatorFactory, ConformanceOptions, ConformanceRunner, GrantRecorder, ModelAllocator,
+    ModelConfig,
 };
 
 type ConformanceByLayout = ByLayout<ModelAllocator, ModelAllocator>;
@@ -526,4 +527,51 @@ fn fallback_can_explicitly_retry_would_block_without_changing_primary_state() {
 fn by_layout_and_fallback_pass_allocx_testkit_conformance() {
     assert_conformance(ByLayoutFactory, 0xB7_1A);
     assert_conformance(FallbackFactory, 0xFA_11_BA_C0);
+}
+
+#[test]
+fn fallback_header_never_turns_backend_bytes_into_payload_authority() {
+    let primary = GrantRecorder::<_, 4>::new(model(128, 64));
+    let secondary = GrantRecorder::<_, 4>::new(model(1024, 64));
+    // SAFETY: The two models own disjoint regions, and these handles keep them live.
+    let route = unsafe { Fallback::new(&primary, &secondary, FallbackPolicy::default()) };
+    let first = request(19, 32);
+    let next = request(100, 32);
+    let old = route
+        .try_allocate(first.with_ceiling(96).expect("valid payload and header"))
+        .expect("valid payload and header");
+    assert_eq!(old.granted_len(), 19);
+    assert_eq!(old.request(), first);
+    let inner = primary.last_goal().expect("valid payload and header");
+    assert!(inner.request().layout().size() > 19);
+    assert_eq!(inner, inner.request().exact());
+    // A moving replacement cannot overlap the original header or payload (C3/C8).
+    let mut block = old;
+    // SAFETY: Byte 18 is in the exclusively owned live payload, not its header.
+    unsafe { block.pointer().as_ptr().add(18).write(0xe3) };
+    // SAFETY: Move the only initialized byte; both bounds are inside the actual records.
+    unsafe {
+        route.try_resize(
+            &mut block,
+            next.with_ceiling(160).expect("valid payload and header"),
+            &[ResizeRange {
+                source_offset: 18,
+                destination_offset: 99,
+                len: 1,
+            }],
+        )
+    }
+    .expect("valid payload and header");
+    assert_eq!(block.granted_len(), 100);
+    assert_eq!(block.request(), next);
+    assert_eq!(primary.live(), 0);
+    let new_inner = secondary.last_goal().expect("valid payload and header");
+    assert!(new_inner.request().layout().size() > 100);
+    assert_eq!(new_inner, new_inner.request().exact());
+    // SAFETY: The mapping initialized the final payload byte in the new record.
+    assert_eq!(unsafe { block.pointer().as_ptr().add(99).read() }, 0xe3);
+    // SAFETY: Return the unique receipt to its own route, including the original request.
+    unsafe { route.release(block) };
+    assert_eq!((primary.live(), secondary.live()), (0, 0));
+    assert_eq!((primary.mismatches(), secondary.mismatches()), (0, 0));
 }
