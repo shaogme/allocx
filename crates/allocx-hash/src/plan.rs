@@ -92,6 +92,28 @@ impl Plan {
         self.metadata
     }
 
+    pub(crate) fn growth<K, V, B: Backend<K>>(
+        current: Geometry,
+        len: usize,
+        debris: usize,
+    ) -> Result<Self, ReserveError> {
+        let need = len.checked_add(1).ok_or(ReserveError::CapacityOverflow)?;
+        let slots = current.slots();
+        let preferred = if B::SLACK != 0 {
+            let capacity = current.limit::<K, B>(debris);
+            capacity
+                .checked_add(capacity.div_ceil(2))
+                .map(|v| v.max(need))
+        } else if need <= slots / 4 * 3 {
+            Some(slots / 8 * 7)
+        } else {
+            (slots / 8 * 7).checked_add(1)
+        };
+        preferred
+            .and_then(|n| Self::new::<K, V, B>(n).ok())
+            .map_or_else(|| Self::new::<K, V, B>(need), Ok)
+    }
+
     pub(crate) fn new<K, V, B: Backend<K>>(n: usize) -> Result<Self, ReserveError> {
         let overflow = ReserveError::CapacityOverflow;
         let geometry = Geometry::for_capacity::<K, B>(n)?;

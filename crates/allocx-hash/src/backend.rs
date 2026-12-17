@@ -1,4 +1,4 @@
-use allocx_core::ReserveError;
+use allocx_core::{BudgetError, ReserveError};
 
 #[cfg(feature = "tpht-chained")]
 use {
@@ -7,6 +7,27 @@ use {
 };
 
 pub(crate) const BUCKET: usize = 127;
+
+/// Two requests in a mutable batch resolved to the same live entry.
+/// Both fields are zero-based input positions, never storage indices.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DuplicateHit {
+    /// Position of the original request.
+    pub first: usize,
+    /// Earliest position repeating a hit.
+    pub second: usize,
+}
+
+/// A failed explicit capacity operation. Only the table's own rebuild
+/// admission exposes a precise budget axis; a refusal by the allocation
+/// endpoint remains an ordinary allocation error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RebuildError {
+    /// Rebuild-port refusal before asking the allocator for any new block.
+    Budget(BudgetError),
+    /// Layout, capacity, migration or allocator error.
+    Reserve(ReserveError),
+}
 
 /// Not re-exported: only this crate may select a representation.
 pub trait Sealed<K> {
@@ -204,5 +225,21 @@ impl<'a, F: FnMut(usize) -> bool> Query<'a, F> {
         if let Some(p) = &mut self.work {
             p.spill_scan += 1;
         }
+    }
+}
+
+impl RebuildError {
+    /// Maps to the same error as the ordinary capacity operation.
+    pub const fn reserve_error(self) -> ReserveError {
+        match self {
+            Self::Budget(error) => ReserveError::Alloc(error.alloc_error()),
+            Self::Reserve(error) => error,
+        }
+    }
+}
+
+impl From<ReserveError> for RebuildError {
+    fn from(error: ReserveError) -> Self {
+        Self::Reserve(error)
     }
 }
