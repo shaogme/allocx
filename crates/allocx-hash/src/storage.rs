@@ -861,12 +861,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
                 deleted: 0,
             };
         }
-        Diagnostics {
-            slots: g.slots(),
-            bytes,
-            deleted: self.raw.debris,
-            ..Diagnostics::default()
-        }
+        g.swiss_diagnostics(bytes, self.raw.debris)
     }
 }
 

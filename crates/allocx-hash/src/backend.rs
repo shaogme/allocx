@@ -171,6 +171,16 @@ pub(crate) struct Cursor {
 }
 
 impl Geometry {
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn swiss_diagnostics(self, bytes: usize, deleted: usize) -> Diagnostics {
+        Diagnostics {
+            slots: self.slots,
+            bytes,
+            deleted,
+            ..Diagnostics::default()
+        }
+    }
+
     pub(crate) fn for_capacity<K, B: Backend<K>>(n: usize) -> Result<Self, ReserveError> {
         let overflow = ReserveError::CapacityOverflow;
         if n == 0 {
