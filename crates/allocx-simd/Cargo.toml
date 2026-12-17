@@ -1,0 +1,92 @@
+[package]
+name = "allocx-simd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository = "https://github.com/shaogme/allocx"
+description = "Allocation-free portable lanes and dispatched slice kernels"
+autobenches = false
+exclude = ["/benches/**"]
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+allocx-bench = { path = "../allocx-bench" }
+
+[features]
+default = []
+runtime-dispatch = []
+
+[[bench]]
+name = "simd_ops"
+path = "benches/simd_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "simd_ops"
+variant = "baseline"
+features = []
+parts = ["fixed", "scan", "compare", "transform", "dispatch"]
+lanes = ["timing"]
+policy = "simd-v1"
+identity_capability = "dispatch-v1"
+placement = "single"
+cases = [
+    "fixed.match3",
+    "find.none.15", "find.none.16", "find.none.17", "find.none.31", "find.none.32", "find.none.33",
+    "find.none.63", "find.none.64", "find.none.65",
+    "find.none.256", "find.none.1024", "find.none.4096", "find.none.65536",
+    "find.first", "find.last", "find.none", "find.word", "count.dense", "count.sparse",
+    "equal.same", "equal.first", "equal.last", "equal.slice",
+    "xor.restore",
+    "count.portable", "count.bound", "count.current", "count.mixed",
+]
+[package.metadata.allocx-bench.runs.part_cases]
+fixed = ["fixed.match3"]
+scan = [
+    "find.none.15", "find.none.16", "find.none.17", "find.none.31", "find.none.32", "find.none.33",
+    "find.none.63", "find.none.64", "find.none.65",
+    "find.none.256", "find.none.1024", "find.none.4096", "find.none.65536",
+    "find.first", "find.last", "find.none", "find.word", "count.dense", "count.sparse",
+]
+compare = ["equal.same", "equal.first", "equal.last", "equal.slice"]
+transform = ["xor.restore"]
+dispatch = ["count.portable", "count.bound", "count.current", "count.mixed"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "simd_ops"
+variant = "runtime"
+features = ["runtime-dispatch"]
+parts = ["fixed", "scan", "compare", "transform", "dispatch"]
+lanes = ["timing"]
+policy = "simd-v1"
+identity_capability = "dispatch-v1"
+placement = "single"
+cases = [
+    "fixed.match3",
+    "find.none.15", "find.none.16", "find.none.17", "find.none.31", "find.none.32", "find.none.33",
+    "find.none.63", "find.none.64", "find.none.65",
+    "find.none.256", "find.none.1024", "find.none.4096", "find.none.65536",
+    "find.first", "find.last", "find.none", "find.word", "count.dense", "count.sparse",
+    "equal.same", "equal.first", "equal.last", "equal.slice",
+    "xor.restore",
+    "count.portable", "count.bound", "count.current", "count.mixed",
+]
+[package.metadata.allocx-bench.runs.part_cases]
+fixed = ["fixed.match3"]
+scan = [
+    "find.none.15", "find.none.16", "find.none.17", "find.none.31", "find.none.32", "find.none.33",
+    "find.none.63", "find.none.64", "find.none.65",
+    "find.none.256", "find.none.1024", "find.none.4096", "find.none.65536",
+    "find.first", "find.last", "find.none", "find.word", "count.dense", "count.sparse",
+]
+compare = ["equal.same", "equal.first", "equal.last", "equal.slice"]
+transform = ["xor.restore"]
+dispatch = ["count.portable", "count.bound", "count.current", "count.mixed"]

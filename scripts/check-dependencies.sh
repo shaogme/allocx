@@ -1,6 +1,14 @@
 #!/bin/sh
 set -eu
 
+# The SIMD library is extractable; even optional production/build edges
+# on a non-host target would break that property.
+simd_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-simd)
+if printf '%s\n' "$simd_tree" | rg -qv '^allocx-simd v'; then
+    echo "unexpected SIMD dependency: $simd_tree" >&2
+    exit 1
+fi
+
 for package in allocx-observe allocx-index allocx-core allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-shard allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-bplus allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
     normal_tree=$(cargo tree --all-features -e normal,features -p "$package")
     if printf '%s\n' "$normal_tree" | rg -q '(^| )(allocx-testkit|loom|std|alloc) v'; then

@@ -153,6 +153,7 @@ version = "0.3.0"
 dependencies = [
  "allocx",
  "allocx-lock",
+ "allocx-simd",
 ]
 
 [[package]]
@@ -200,6 +201,10 @@ dependencies = [
  "allocx-slab",
  "allocx-sync",
 ]
+
+[[package]]
+name = "allocx-simd"
+version = "0.3.0"
 
 [[package]]
 name = "allocx-slab"
