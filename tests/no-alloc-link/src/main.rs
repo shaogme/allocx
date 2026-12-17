@@ -361,6 +361,34 @@ fn linked_accounting() -> bool {
     let Ok(quota) = ShardedQuota::<_, 2>::try_new(&CACHE_UPSTREAM, limits, marks) else {
         return false;
     };
+    // Exercise the opt-in joint ledger in the actual freestanding caller.
+    let Ok(access) =
+        ShardedQuota::<_, 2>::try_with_access_limit(&CACHE_UPSTREAM, limits, marks, 32)
+    else {
+        return false;
+    };
+    let Ok(spec) = AllocRequest::try_new(Layout::new::<u64>()) else {
+        return false;
+    };
+    let Ok(goal) = spec.with_ceiling(32) else {
+        return false;
+    };
+    let Ok(live) = access.try_allocate(goal) else {
+        return false;
+    };
+    let actual = live.granted_len();
+    let matched = access.try_access_snapshot().is_ok_and(|s| {
+        s.live_accessible_bytes() == actual && s.quota().live_requested_bytes() == 8
+    });
+    // SAFETY: This exact endpoint issued the one live record above.
+    unsafe { access.release(live) };
+    if !matched
+        || !access
+            .try_access_snapshot()
+            .is_ok_and(|s| s.live_accessible_bytes() == 0)
+    {
+        return false;
+    }
     let Ok(stats) = AtomicStats::<_, 2>::try_new(quota, PeakMode::Exact) else {
         return false;
     };

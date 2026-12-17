@@ -225,9 +225,21 @@ impl<const N: usize> Ledger<N> {
         }
     }
 
-    fn fail(&self) -> AllocError {
+    pub(crate) fn fail(&self) -> AllocError {
         self.poisoned.store(1, SeqCst);
         AllocError::corrupt_state()
+    }
+
+    pub(crate) fn check_admission(&self) -> Result<(), AllocError> {
+        if self.poisoned.load(SeqCst) != 0 {
+            Err(AllocError::corrupt_state())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn cancel(&self, bytes: usize, blocks: usize) {
+        let _ = self.refund(Amount { bytes, blocks });
     }
 
     fn check(&self, amount: Amount, limit: Amount) -> Result<Amount, AllocError> {

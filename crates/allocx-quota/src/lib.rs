@@ -3,6 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod book;
+mod gate;
 mod ledger;
 mod metrics;
 mod overlap;
@@ -21,7 +22,8 @@ mod overlap;
 ))]
 mod sharded;
 
-pub use book::{Book, Gate, Local, Pending, Port};
+pub use book::{Book, Pending, Port};
+pub use gate::{Gate, Local};
 pub use metrics::{AxisSnapshot, BudgetLimits, BudgetSnapshot, OwnerBalance, OwnerSnapshot};
 pub use overlap::{AdmissionError, NoStageResize, Overlap};
 
@@ -37,7 +39,7 @@ pub use overlap::{AdmissionError, NoStageResize, Overlap};
         all(target_os = "windows", target_arch = "x86_64")
     )
 ))]
-pub use book::{Shared, SharedBook};
+pub use {book::SharedBook, gate::Shared};
 
 #[cfg(all(
     feature = "sharded",
@@ -52,8 +54,8 @@ pub use book::{Shared, SharedBook};
     )
 ))]
 pub use sharded::{
-    QuotaInitError, QuotaInitReason, QuotaLane, QuotaSnapshot, ShardedQuota, SnapshotError,
-    Watermarks,
+    QuotaAccessSnapshot, QuotaInitError, QuotaInitReason, QuotaLane, QuotaSnapshot, ShardedQuota,
+    SnapshotError, Watermarks,
 };
 
 use core::{cell::Cell, num::NonZeroUsize};

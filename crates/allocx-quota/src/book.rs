@@ -10,7 +10,7 @@
         all(target_os = "windows", target_arch = "x86_64")
     )
 ))]
-pub use private::Shared;
+use crate::gate::Shared;
 
 use core::{cell::UnsafeCell, fmt, marker::PhantomData, mem::size_of};
 
@@ -20,12 +20,10 @@ use allocx_core::{
 };
 
 use crate::{
+    Gate, Local,
     ledger::{Identity, Ledger, Transition},
     metrics::{BudgetLimits, BudgetSnapshot, OwnerSnapshot},
 };
-
-/// Single-thread storage. A local book cannot be shared across threads.
-pub struct Local;
 
 /// Fixed-capacity book. The lock, when present, never spans client, OS,
 /// upstream or inspection callbacks. Keep this book alive for the lifetime
@@ -46,113 +44,6 @@ pub struct Book<const N: usize, G = Local> {
     gate: G,
     state: UnsafeCell<Ledger<N>>,
 }
-
-mod private {
-    #[cfg(all(
-        feature = "shared-book",
-        target_has_atomic = "ptr",
-        any(
-            all(
-                target_os = "linux",
-                any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-            ),
-            all(target_os = "android", target_arch = "aarch64"),
-            all(target_os = "windows", target_arch = "x86_64")
-        )
-    ))]
-    pub use shared::Shared;
-
-    pub trait Access {
-        fn enter<R>(&self, run: impl FnOnce() -> R) -> R;
-    }
-
-    #[cfg(all(
-        feature = "shared-book",
-        target_has_atomic = "ptr",
-        any(
-            all(
-                target_os = "linux",
-                any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-            ),
-            all(target_os = "android", target_arch = "aarch64"),
-            all(target_os = "windows", target_arch = "x86_64")
-        )
-    ))]
-    mod shared {
-        use core::sync::atomic::Ordering;
-
-        use super::Access;
-        use crate::Gate;
-
-        #[cfg(not(all(test, not(miri))))]
-        use core::{hint::spin_loop, sync::atomic::AtomicUsize};
-
-        #[cfg(all(test, not(miri)))]
-        use loom::{sync::atomic::AtomicUsize, thread};
-
-        /// Exclusive, non-fair synchronization of the book only.
-        #[repr(align(128))]
-        pub struct Shared {
-            word: AtomicUsize,
-        }
-
-        struct Guard<'a>(&'a AtomicUsize);
-
-        impl Gate for Shared {}
-
-        impl Access for Shared {
-            fn enter<R>(&self, run: impl FnOnce() -> R) -> R {
-                #[cfg(not(all(test, not(miri))))]
-                let mut pause = 1;
-                while self
-                    .word
-                    .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-                    .is_err()
-                {
-                    // Wait on reads instead of continuously invalidating the
-                    // word being published by the owner. Only a successful CAS
-                    // grants access, not an observation of zero.
-                    #[cfg(not(all(test, not(miri))))]
-                    while self.word.load(Ordering::Relaxed) != 0 {
-                        for _ in 0..pause {
-                            spin_loop();
-                        }
-                        pause = (pause * 2).min(64);
-                    }
-                    #[cfg(all(test, not(miri)))]
-                    thread::yield_now();
-                }
-                let _guard = Guard(&self.word);
-                run()
-            }
-        }
-
-        impl Drop for Guard<'_> {
-            fn drop(&mut self) {
-                self.0.store(0, Ordering::Release);
-            }
-        }
-
-        impl Shared {
-            #[cfg(not(all(test, not(miri))))]
-            pub(crate) const fn new() -> Self {
-                Self {
-                    word: AtomicUsize::new(0),
-                }
-            }
-
-            #[cfg(all(test, not(miri)))]
-            pub(crate) fn new() -> Self {
-                Self {
-                    word: AtomicUsize::new(0),
-                }
-            }
-        }
-    }
-}
-
-/// Sealed storage modes keep arbitrary client code out of the critical section.
-pub trait Gate: private::Access {}
 
 /// A non-copyable registration. Dropping it with debt strands its slot and
 /// leaves all charges in the book. Only a clean slot can be reused.
@@ -178,15 +69,6 @@ pub struct Pending<'a, const N: usize, G: Gate> {
     reserved: BudgetCharge,
     started: bool,
     settled: bool,
-}
-
-impl Gate for Local {}
-
-impl private::Access for Local {
-    #[inline]
-    fn enter<R>(&self, run: impl FnOnce() -> R) -> R {
-        run()
-    }
 }
 
 impl<const N: usize> Book<N> {

@@ -1,0 +1,13 @@
+[package]
+name = "allocx-observe-model"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# This is a test-only projection of the same source, not a model of the algorithm.
+[lib]
+path = "../../../crates/allocx-observe/src/lib.rs"
+doctest = false
+
+[dependencies]
+loom = "=0.7.3"

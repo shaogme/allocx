@@ -1,0 +1,28 @@
+[package]
+name = "allocx-quota-access-model"
+version = "0.0.0"
+edition = "2024"
+publish = false
+autotests = false
+
+# Compile the actual endpoint as a test crate (its gate, Q and E use Loom).
+[lib]
+name = "allocx_quota"
+path = "../../crates/allocx-quota/src/lib.rs"
+doctest = false
+
+[dependencies]
+allocx-core = { path = "../../crates/allocx-core", default-features = false }
+allocx-observe = { package = "allocx-observe-model", path = "observer" }
+
+[dev-dependencies]
+loom = "=0.7.3"
+
+[features]
+default = ["sharded"]
+sharded = []
+shared-book = []
+inspect-ext = ["allocx-core/inspect-ext"]
+
+[workspace]
+members = ["observer"]
