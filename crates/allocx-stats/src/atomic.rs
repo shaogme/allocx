@@ -438,10 +438,10 @@ impl<A: Release, const N: usize> AtomicStats<A, N> {
 }
 
 #[cfg(feature = "quota-lanes")]
-impl<A: Release, const N: usize> AtomicStats<ShardedQuota<A, N>, N> {
+impl<A: Release, const N: usize, const E: usize> AtomicStats<ShardedQuota<A, N, E>, N> {
     /// Selects both the outer statistics and the inner quota lane. All
     /// handles remain in the same allocation domain, even across workers.
-    pub fn quota_lane(&self, index: usize) -> Option<StatsLane<'_, QuotaLane<'_, A, N>, N>> {
+    pub fn quota_lane(&self, index: usize) -> Option<StatsLane<'_, QuotaLane<'_, A, N, E>, N>> {
         self.inner
             .lane(index)
             .map(|inner| self.accounting.lane(inner, index))

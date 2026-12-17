@@ -13,14 +13,7 @@ use core::sync::atomic::Ordering::SeqCst;
 use core::sync::atomic::AtomicUsize;
 
 #[cfg(all(test, not(miri)))]
-use {
-    core::array,
-    loom::{
-        model::Builder,
-        sync::{Arc, atomic::AtomicUsize},
-        thread,
-    },
-};
+use {core::array, loom::sync::atomic::AtomicUsize};
 
 const ARMED: usize = usize::MAX;
 const DISABLED: usize = ARMED - 1;
@@ -188,16 +181,13 @@ impl<const N: usize> Drop for Probe<'_, N> {
 }
 
 #[cfg(all(test, not(miri)))]
-fn explore(run: impl Fn() + Send + Sync + 'static) {
-    let mut builder = Builder::new();
-    builder.preemption_bound = Some(2);
-    builder.check(run);
-}
-
-#[cfg(all(test, not(miri)))]
 #[test]
 fn loom_rejects_mixed_pairs_on_a_different_lane() {
-    explore(|| {
+    use loom::{model::Builder, sync::Arc, thread};
+
+    let mut model = Builder::new();
+    model.preemption_bound = Some(2);
+    model.check(|| {
         let observer = Arc::new(Observer::<2>::new());
         let pair = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
         let worker = observer.clone();
@@ -218,7 +208,11 @@ fn loom_rejects_mixed_pairs_on_a_different_lane() {
 #[cfg(all(test, not(miri)))]
 #[test]
 fn loom_overlapping_writers_never_arm_while_counted() {
-    explore(|| {
+    use loom::{model::Builder, sync::Arc, thread};
+
+    let mut model = Builder::new();
+    model.preemption_bound = Some(2);
+    model.check(|| {
         let observer = Arc::new(Observer::<1>::new());
         let worker = observer.clone();
         let writer = thread::spawn(move || {
@@ -236,7 +230,11 @@ fn loom_overlapping_writers_never_arm_while_counted() {
 #[cfg(all(test, not(miri)))]
 #[test]
 fn loom_reader_cannot_rearm_another_reader_or_lose_a_completed_write() {
-    explore(|| {
+    use loom::{model::Builder, sync::Arc, thread};
+
+    let mut model = Builder::new();
+    model.preemption_bound = Some(2);
+    model.check(|| {
         let observer = Arc::new(Observer::<2>::new());
         let worker = observer.clone();
         assert_eq!(
@@ -256,7 +254,11 @@ fn loom_reader_cannot_rearm_another_reader_or_lose_a_completed_write() {
 #[cfg(all(test, not(miri)))]
 #[test]
 fn loom_disable_is_sticky_and_partial_marks_are_retired() {
-    explore(|| {
+    use loom::model::Builder;
+
+    let mut model = Builder::new();
+    model.preemption_bound = Some(2);
+    model.check(|| {
         let mut observer = Observer::<2>::new();
         observer.lanes[1].get().store(DISABLED - 1, SeqCst);
         drop(observer.write(1));
