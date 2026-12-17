@@ -16,7 +16,7 @@ use allocx::{
     },
     scratch::try_with_vec,
     source::SourceOutcome,
-    vec::Vec,
+    vec::{ReservePolicy, Vec},
 };
 
 #[cfg(all(feature = "quota", feature = "stats"))]
@@ -85,19 +85,19 @@ fn growth<P: TailPolicy>(policy: P, bytes: usize, expected: Trace) {
             assert_eq!(v.as_ptr().addr(), old);
             break;
         }
-        if capacity != v.capacity() {
-            assert_eq!(v.capacity(), (capacity * 2).max(4));
+        if capacity != v.usable_capacity() {
+            assert_eq!(v.usable_capacity(), (capacity * 2).max(4));
             if capacity != 0 && v.as_ptr().addr() != old {
                 moves += 1;
                 copied += capacity * 4;
             }
-            capacity = v.capacity();
+            capacity = v.usable_capacity();
             peak = peak.max(arena.used());
             assert_eq!(arena.live_blocks(), 1);
         }
     }
     assert_eq!(v.len(), expected.len);
-    assert_eq!(v.capacity(), expected.len);
+    assert_eq!(v.usable_capacity(), expected.len);
     assert!(v.iter().copied().eq(0..expected.len as u32));
     assert_eq!(moves, expected.moves);
     assert_eq!(copied, expected.copied);
@@ -165,22 +165,23 @@ fn forwarded<A: Release>(allocator: A) {
     let mut v = Vec::<u32, _>::new_in(allocator);
     v.try_push(9).expect("first");
     let first = v.as_ptr().addr();
-    v.try_reserve_exact(15).expect("grow");
-    assert_eq!(v.capacity(), 16);
+    v.try_reserve_with(15, ReservePolicy::EXACT).expect("grow");
+    assert_eq!(v.usable_capacity(), 16);
     assert_eq!(v.as_ptr().addr(), first);
     assert_eq!(
-        v.try_reserve_exact(16),
+        v.try_reserve_with(16, ReservePolicy::EXACT),
         Err(ReserveError::Alloc(AllocError::exhausted()))
     );
     assert_eq!(&*v, &[9]);
-    assert_eq!(v.capacity(), 16);
-    v.try_shrink_to_fit().expect("shrink");
-    assert_eq!(v.capacity(), 1);
-    v.try_reserve_exact(15).expect("regrow");
+    assert_eq!(v.usable_capacity(), 16);
+    v.try_shrink_exact().expect("shrink");
+    assert_eq!(v.usable_capacity(), 1);
+    v.try_reserve_with(15, ReservePolicy::EXACT)
+        .expect("regrow");
     v.clear();
-    assert_eq!(v.capacity(), 16);
-    v.try_shrink_to_fit().expect("logical release");
-    assert_eq!(v.capacity(), 0);
+    assert_eq!(v.usable_capacity(), 16);
+    v.try_shrink_exact().expect("logical release");
+    assert_eq!(v.usable_capacity(), 0);
 }
 
 #[test]
@@ -215,7 +216,7 @@ fn an_obstacle_forces_one_move_or_returns_the_uncommitted_input() {
         if bytes == 55 {
             assert_eq!(result.expect_err("cannot move").into_value(), 4);
             assert_eq!(v.as_ptr().addr(), old);
-            assert_eq!(v.capacity(), 4);
+            assert_eq!(v.usable_capacity(), 4);
             assert_eq!(&*v, &[0, 1, 2, 3]);
             assert_eq!(arena.used(), 24);
         } else {

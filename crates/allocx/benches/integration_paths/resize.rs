@@ -13,7 +13,7 @@ use allocx::{
     core::{AllocError, Endpoint, Lease, ReserveError, Trim, Vm},
     quota::{Book, BudgetLimits, BudgetSnapshot, Overlap, Quota, QuotaLimits, QuotaStats},
     source::{BudgetedExtents, SourceOutcome},
-    vec::Vec as ClientVec,
+    vec::{ReservePolicy, Vec as ClientVec},
     vm::{PageState, VmMode, VmOptions, VmPlan, VmSource},
 };
 use allocx_bench::{BenchConfig, Comparison, Datum, Failure, Observation, Output, Stage, Workload};
@@ -120,7 +120,7 @@ impl Trace {
             seed,
             items: self.data.len() as u64,
             unit: "reserve",
-            setup: "N live u64; target T=max(page,next_pow2(16N)) bytes. Time only try_reserve_exact into a fresh second chunk; rejection lowers named limit by 1 byte.",
+            setup: "N live u64; target T=max(page,next_pow2(16N)) bytes. Time only Minimum + Exact reserve into a fresh second chunk; rejection lowers named limit by 1 byte.",
             allocator: "Vec/Quota/Overlap/Arena<Bump,2>/BudgetedExtents/VmSource<Flat>",
             trace_digest: digest(&self.data, self.chunk)
                 ^ (self.page as u64).rotate_left(19)
@@ -320,7 +320,7 @@ fn trial(trace: &Trace, path: Path, timed: bool) -> Evidence {
 
     let additional = chunk / WORD - v.len();
     let start = timed.then(Instant::now);
-    let status = black_box(&mut v).try_reserve_exact(black_box(additional));
+    let status = black_box(&mut v).try_reserve_with(black_box(additional), ReservePolicy::EXACT);
     let elapsed = start.map_or(Duration::ZERO, |start| start.elapsed());
 
     let after = Cut::read("resize", &book, q.stats());
@@ -329,21 +329,21 @@ fn trial(trace: &Trace, path: Path, timed: bool) -> Evidence {
     if path == Path::Grow {
         status.expect("expansion");
         assert_ne!(original, v.as_ptr());
-        assert_eq!(v.capacity(), chunk / WORD);
+        assert_eq!(v.usable_capacity(), chunk / WORD);
     } else {
         assert_eq!(
             status,
             Err(ReserveError::Alloc(AllocError::quota_exceeded()))
         );
         assert_eq!(original, v.as_ptr());
-        assert_eq!(v.capacity(), trace.data.len());
+        assert_eq!(v.usable_capacity(), trace.data.len());
     }
     assert_eq!(v.as_slice(), trace.data);
-    assert_eq!(after.requested, v.capacity() * WORD);
+    assert_eq!(after.requested, v.usable_capacity() * WORD);
     assert_eq!((q.stats().live_blocks(), arena.live_blocks()), (1, 1));
     let result = Datum {
         units_per_iter: 1,
-        digest: digest(&v, v.capacity()),
+        digest: digest(&v, v.usable_capacity()),
     };
     drop(v);
     let settled = q.stats();

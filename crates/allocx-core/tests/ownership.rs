@@ -12,7 +12,7 @@ use std::{
 
 use allocx_core::{
     AllocError, AllocGoal, AllocRequest, Allocate, BlockGuard, LiveBlock, RawBuffer, Release,
-    ReserveError, ResizeRange, typed::OwnedPrefix,
+    ReserveError, ResizeRange, typed::Prefix,
 };
 
 static ZERO_SIZED_DROPS: AtomicUsize = AtomicUsize::new(0);
@@ -468,9 +468,8 @@ fn circular_resize_linearizes_the_complete_initialized_range() {
 #[test]
 fn owned_prefix_drops_only_its_prefix_and_returns_full_capacity_input() {
     let drops = Rc::new(Cell::new(0));
-    let mut guard =
-        OwnedPrefix::try_with_capacity_recovering_allocator(1, TrackingAllocator::new(1))
-            .unwrap_or_else(|_| panic!("allocation must succeed"));
+    let mut guard = Prefix::try_with_capacity_recovering_allocator(1, TrackingAllocator::new(1))
+        .unwrap_or_else(|_| panic!("allocation must succeed"));
     assert_eq!(guard.len(), 0);
     assert!(
         guard
@@ -492,9 +491,8 @@ fn owned_prefix_drops_only_its_prefix_and_returns_full_capacity_input() {
 #[test]
 fn owned_prefix_consumption_transfers_the_prefix_and_zst_values_are_counted_logically() {
     let drops = Rc::new(Cell::new(0));
-    let mut guard =
-        OwnedPrefix::try_with_capacity_recovering_allocator(2, TrackingAllocator::new(2))
-            .unwrap_or_else(|_| panic!("allocation must succeed"));
+    let mut guard = Prefix::try_with_capacity_recovering_allocator(2, TrackingAllocator::new(2))
+        .unwrap_or_else(|_| panic!("allocation must succeed"));
     assert!(
         guard
             .try_push_reserved(DropProbe(Rc::clone(&drops)))
@@ -512,7 +510,7 @@ fn owned_prefix_consumption_transfers_the_prefix_and_zst_values_are_counted_logi
     assert_eq!(drops.get(), 2);
 
     ZERO_SIZED_DROPS.store(0, Ordering::SeqCst);
-    let mut zero_sized = OwnedPrefix::new(TrackingAllocator::new(3));
+    let mut zero_sized = Prefix::new(TrackingAllocator::new(3));
     assert!(zero_sized.try_push_reserved(ZeroSizedProbe).is_ok());
     assert!(zero_sized.try_push_reserved(ZeroSizedProbe).is_ok());
     assert!(zero_sized.try_push_reserved(ZeroSizedProbe).is_ok());
@@ -524,9 +522,8 @@ fn owned_prefix_consumption_transfers_the_prefix_and_zst_values_are_counted_logi
 #[test]
 fn owned_prefix_uses_the_initialized_count_before_running_a_panicking_drop() {
     let drops = Rc::new(Cell::new(0));
-    let mut guard =
-        OwnedPrefix::try_with_capacity_recovering_allocator(1, TrackingAllocator::new(4))
-            .unwrap_or_else(|_| panic!("allocation must succeed"));
+    let mut guard = Prefix::try_with_capacity_recovering_allocator(1, TrackingAllocator::new(4))
+        .unwrap_or_else(|_| panic!("allocation must succeed"));
     assert!(
         guard
             .try_push_reserved(PanicDropProbe(Rc::clone(&drops)))

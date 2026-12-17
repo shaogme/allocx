@@ -7,7 +7,7 @@ use std::io::{Error, Result};
 use allocx_bench::{BenchConfig, Comparison, Datum, Failure, Output, Stage, Workload};
 use allocx_binary_heap::{BatchError, BinaryHeap};
 use allocx_core::{AllocError, ReserveError};
-use allocx_vec::SpliceError;
+use allocx_vec::{ExchangeError, ExchangeSide};
 
 use super::{metrics::Meter, trajectory::Fixture};
 
@@ -108,7 +108,10 @@ impl Refusal {
                 } else {
                     (
                         "batch-growth-denied",
-                        BatchError::Splice(SpliceError::Reserve(denied)),
+                        BatchError::Exchange(ExchangeError::Reserve {
+                            side: ExchangeSide::Destination,
+                            cause: denied,
+                        }),
                     )
                 };
                 Fixture::ensure(
@@ -120,7 +123,7 @@ impl Refusal {
                         && heap.iter().as_slice().as_ptr() == original
                         && heap.iter().as_slice() == before
                         && batch.as_ptr() == ptr
-                        && batch.capacity() == n - old
+                        && batch.usable_capacity() == n - old
                         && batch.as_slice() == &data[old..],
                     "transaction changed an owner",
                 )?;
@@ -129,7 +132,7 @@ impl Refusal {
                 heap.try_append_batch(&mut batch, &mut order)
                     .map_err(|_| Error::other("batch retry failed"))?;
                 Fixture::ensure(
-                    batch.is_empty() && batch.capacity() == n - old && batch.as_ptr() == ptr,
+                    batch.is_empty() && batch.usable_capacity() == n - old && batch.as_ptr() == ptr,
                     "batch retry lost storage",
                 )?;
                 Failure {

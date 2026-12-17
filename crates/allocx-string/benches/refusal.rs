@@ -185,7 +185,7 @@ impl Reject {
             Run::ensure(
                 recovered.as_slice() == expected
                     && recovered.as_slice().as_ptr() == ptr
-                    && recovered.capacity() == capacity,
+                    && recovered.usable_capacity() == capacity,
                 "failed UTF-8 conversion lost storage",
             )?;
             digest = run.trace("returned", recovered.as_slice());

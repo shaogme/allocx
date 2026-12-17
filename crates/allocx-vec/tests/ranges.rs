@@ -9,7 +9,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use allocx_core::{AllocError, ReserveError};
 use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
-use allocx_vec::{Growth, RangeError, SpliceError, Vec};
+use allocx_vec::{
+    ExchangeError, ExchangeSide, GrantPolicy, Growth, RangeError, ReservePolicy, Vec,
+};
 
 fn model(bytes: usize) -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
@@ -44,8 +46,8 @@ fn malformed_ranges_do_not_modify_either_input() {
             Some(RangeError::InvalidBounds)
         );
         assert_eq!(
-            v.try_splice(range, &mut exchange),
-            Err(SpliceError::Range(RangeError::InvalidBounds))
+            v.try_exchange_range(range, &mut exchange),
+            Err(ExchangeError::Range(RangeError::InvalidBounds))
         );
     }
     assert_eq!(v.as_slice(), [1, 2, 3]);
@@ -88,7 +90,7 @@ fn every_small_exchange_and_drain_matches_the_sequence_model() {
                     let mut exchange = bytes(&b, &replacements[..count]);
                     let v_base = v.as_ptr();
                     let other_base = exchange.as_ptr();
-                    assert_eq!(v.try_splice(start..end, &mut exchange), Ok(()));
+                    assert_eq!(v.try_exchange_range(start..end, &mut exchange), Ok(()));
                     assert!(
                         v.iter().eq(initial[..start]
                             .iter()
@@ -122,20 +124,26 @@ fn resize_failure_on_either_side_keeps_both_buffers_and_reports_the_failing_side
     let other_base = exchange.as_ptr();
     let exhausted = ReserveError::Alloc(AllocError::exhausted());
     assert_eq!(
-        v.try_splice(1..2, &mut exchange),
-        Err(SpliceError::Reserve(exhausted))
+        v.try_exchange_range(1..2, &mut exchange),
+        Err(ExchangeError::Reserve {
+            side: ExchangeSide::Destination,
+            cause: exhausted
+        })
     );
     assert_eq!(
-        v.try_splice(0..3, &mut exchange),
-        Err(SpliceError::ExchangeReserve(exhausted))
+        v.try_exchange_range(0..3, &mut exchange),
+        Err(ExchangeError::Reserve {
+            side: ExchangeSide::Exchange,
+            cause: exhausted
+        })
     );
     assert_eq!(v.as_ptr(), main_base);
     assert_eq!(exchange.as_ptr(), other_base);
-    assert_eq!(v.capacity(), 4);
-    assert_eq!(exchange.capacity(), 2);
+    assert_eq!(v.usable_capacity(), 4);
+    assert_eq!(exchange.usable_capacity(), 2);
     assert_eq!(v.as_slice(), [1, 2, 3, 4]);
     assert_eq!(exchange.as_slice(), [5, 6]);
-    assert_eq!(v.try_splice(1..3, &mut exchange), Ok(()));
+    assert_eq!(v.try_exchange_range(1..3, &mut exchange), Ok(()));
     assert_eq!(v.as_slice(), [1, 5, 6, 4]);
     assert_eq!(exchange.as_slice(), [2, 3]);
     drop(v);
@@ -180,10 +188,10 @@ fn cross_domain_noncopy_values_keep_unique_ownership_through_both_resize_directi
     let drops = [const { Cell::new(0) }; 9];
     let mut v = tracked(&a, &drops, 0..5, None);
     let mut exchange = tracked(&b, &drops, 5..9, None);
-    assert_eq!(v.try_splice(2..3, &mut exchange), Ok(()));
+    assert_eq!(v.try_exchange_range(2..3, &mut exchange), Ok(()));
     assert!(v.iter().map(|t| t.id).eq([0, 1, 5, 6, 7, 8, 3, 4]));
     assert!(exchange.iter().map(|t| t.id).eq([2]));
-    assert_eq!(v.try_splice(1..7, &mut exchange), Ok(()));
+    assert_eq!(v.try_exchange_range(1..7, &mut exchange), Ok(()));
     assert!(v.iter().map(|t| t.id).eq([0, 2, 4]));
     assert!(exchange.iter().map(|t| t.id).eq([1, 5, 6, 7, 8, 3]));
     assert!(drops.iter().all(|count| count.get() == 0));
@@ -263,7 +271,7 @@ fn aligned_zero_sized_exchange_and_drain_transfer_logical_values_without_allocat
         assert!(v.try_push(AlignedZst).is_ok());
     }
     assert!(exchange.try_push(AlignedZst).is_ok());
-    assert_eq!(v.try_splice(1..4, &mut exchange), Ok(()));
+    assert_eq!(v.try_exchange_range(1..4, &mut exchange), Ok(()));
     assert_eq!(exchange.len(), 3);
     assert_eq!(v.len(), 2);
     let mut drain = exchange
@@ -284,13 +292,19 @@ fn capacity_overflow_checks_even_logical_zst_lengths() {
     let mut exchange = Vec::new_in(&a);
     assert!(v.try_push(()).is_ok());
     assert_eq!(exchange.try_extend_from_slice(&[(); usize::MAX]), Ok(()));
-    let splice = v.try_splice(1..1, &mut exchange);
-    let reserve = exchange.try_reserve_with(1, Growth::ThreeHalves);
+    let splice = v.try_exchange_range(1..1, &mut exchange);
+    let reserve = exchange.try_reserve_with(
+        1,
+        ReservePolicy::new(Growth::ThreeHalves, GrantPolicy::Exact),
+    );
     let len = exchange.len();
     forget(exchange);
     assert_eq!(
         splice,
-        Err(SpliceError::Reserve(ReserveError::CapacityOverflow))
+        Err(ExchangeError::Reserve {
+            side: ExchangeSide::Destination,
+            cause: ReserveError::CapacityOverflow
+        })
     );
     assert_eq!(reserve, Err(ReserveError::CapacityOverflow));
     assert_eq!(v.len(), 1);
@@ -303,16 +317,22 @@ fn growth_is_per_request_and_a_failed_preference_is_not_retried() {
     let a = model(13);
     let mut v = bytes(&a, &[0; 5]);
     assert_eq!(
-        v.try_reserve_with(1, Growth::Default),
+        v.try_reserve_with(1, ReservePolicy::GROW),
         Err(ReserveError::Alloc(AllocError::exhausted()))
     );
-    assert_eq!(v.capacity(), 5);
-    assert_eq!(v.try_reserve_with(1, Growth::ThreeHalves), Ok(()));
-    assert_eq!(v.capacity(), 8);
-    assert_eq!(v.try_reserve_with(1, Growth::Exact), Ok(()));
-    assert_eq!(v.capacity(), 8);
+    assert_eq!(v.usable_capacity(), 5);
     assert_eq!(
-        v.try_reserve_with(usize::MAX, Growth::Exact),
+        v.try_reserve_with(
+            1,
+            ReservePolicy::new(Growth::ThreeHalves, GrantPolicy::Exact)
+        ),
+        Ok(())
+    );
+    assert_eq!(v.usable_capacity(), 8);
+    assert_eq!(v.try_reserve_with(1, ReservePolicy::EXACT), Ok(()));
+    assert_eq!(v.usable_capacity(), 8);
+    assert_eq!(
+        v.try_reserve_with(usize::MAX, ReservePolicy::EXACT),
         Err(ReserveError::CapacityOverflow)
     );
     drop(v);
@@ -320,18 +340,39 @@ fn growth_is_per_request_and_a_failed_preference_is_not_retried() {
 
     let b = model(512);
     let mut other = Vec::<u16, _>::new_in(&b);
-    assert_eq!(other.try_reserve_with(1, Growth::ThreeHalves), Ok(()));
-    assert_eq!(other.capacity(), 4);
-    assert_eq!(other.try_reserve_exact(5), Ok(()));
-    assert_eq!(other.capacity(), 5);
-    assert_eq!(other.try_reserve_with(6, Growth::ThreeHalves), Ok(()));
-    assert_eq!(other.capacity(), 8);
-    assert_eq!(other.try_reserve(9), Ok(()));
-    assert_eq!(other.capacity(), 16);
-    assert_eq!(other.try_reserve_with(33, Growth::ThreeHalves), Ok(()));
-    assert_eq!(other.capacity(), 33);
     assert_eq!(
-        other.try_reserve_with(isize::MAX as usize, Growth::ThreeHalves),
+        other.try_reserve_with(
+            1,
+            ReservePolicy::new(Growth::ThreeHalves, GrantPolicy::Exact)
+        ),
+        Ok(())
+    );
+    assert_eq!(other.usable_capacity(), 4);
+    assert_eq!(other.try_reserve_with(5, ReservePolicy::EXACT), Ok(()));
+    assert_eq!(other.usable_capacity(), 5);
+    assert_eq!(
+        other.try_reserve_with(
+            6,
+            ReservePolicy::new(Growth::ThreeHalves, GrantPolicy::Exact)
+        ),
+        Ok(())
+    );
+    assert_eq!(other.usable_capacity(), 8);
+    assert_eq!(other.try_reserve(9), Ok(()));
+    assert_eq!(other.usable_capacity(), 16);
+    assert_eq!(
+        other.try_reserve_with(
+            33,
+            ReservePolicy::new(Growth::ThreeHalves, GrantPolicy::Exact)
+        ),
+        Ok(())
+    );
+    assert_eq!(other.usable_capacity(), 33);
+    assert_eq!(
+        other.try_reserve_with(
+            isize::MAX as usize,
+            ReservePolicy::new(Growth::ThreeHalves, GrantPolicy::Exact)
+        ),
         Err(ReserveError::CapacityOverflow)
     );
     drop(other);

@@ -15,7 +15,7 @@ use allocx_arena::{Arena, ArenaResetError, Bump};
 use allocx_buffer::BufferSource;
 use allocx_core::{AllocError, AllocRequest, Allocate, Release, ReserveError};
 use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
-use allocx_vec::{CloneBuildError, InsertErrorKind, Vec};
+use allocx_vec::{CloneBuildError, InsertErrorKind, ReservePolicy, Vec};
 
 #[cfg(feature = "serde")]
 use allocx_vec::VecDeserializeSeed;
@@ -81,8 +81,8 @@ fn growth_insert_remove_clone_iteration_and_shrink_work_with_a_borrowed_arena() 
         Err(_) => panic!("the clone must fit"),
     };
     assert_eq!(clone.as_slice(), values.as_slice());
-    assert!(values.try_shrink_to_fit().is_ok());
-    assert_eq!(values.capacity(), values.len());
+    assert!(values.try_shrink_exact().is_ok());
+    assert_eq!(values.usable_capacity(), values.len());
 
     let mut iterator = values.into_iter();
     assert_eq!(iterator.next(), Some(10));
@@ -136,7 +136,7 @@ fn slice_append_and_insert_reserve_failures_leave_the_vector_unchanged() {
         )))
     );
     assert_eq!(values.as_slice(), &[4, 8]);
-    assert_eq!(values.capacity(), 2);
+    assert_eq!(values.usable_capacity(), 2);
     // SAFETY: The blocker is the unique allocation returned above for this exact request.
     unsafe { arena.release(blocker) };
 }
@@ -152,11 +152,11 @@ fn allocation_failures_preserve_elements_and_return_uninserted_values() {
     assert!(values.try_push(4_u32).is_ok());
     assert!(values.try_push(8_u32).is_ok());
     assert_eq!(
-        values.try_reserve_exact(100),
+        values.try_reserve_with(100, ReservePolicy::EXACT),
         Err(ReserveError::Alloc(AllocError::exhausted()))
     );
     assert_eq!(values.as_slice(), &[4, 8]);
-    assert_eq!(values.capacity(), 2);
+    assert_eq!(values.usable_capacity(), 2);
 
     let blocker = match arena.try_allocate(request(48, 1).exact()) {
         Ok(blocker) => blocker,
@@ -190,10 +190,10 @@ fn failed_shrink_keeps_the_old_buffer_and_contents() {
         Err(_) => panic!("the remaining region must fit the blocker"),
     };
     assert_eq!(
-        values.try_shrink_to_fit(),
+        values.try_shrink_exact(),
         Err(ReserveError::Alloc(AllocError::exhausted()))
     );
-    assert_eq!(values.capacity(), 2);
+    assert_eq!(values.usable_capacity(), 2);
     assert_eq!(values.as_slice(), &[7]);
     // SAFETY: The blocker is the unique allocation returned above for this exact request.
     unsafe { arena.release(blocker) };
@@ -238,7 +238,7 @@ fn zero_sized_values_keep_logical_capacity_and_drop_each_owner_once() {
     let mut arena = arena(&mut storage);
     let start = ZST_DROPS.load(Ordering::SeqCst);
     let mut values = Vec::new_in(&arena);
-    assert_eq!(values.capacity(), usize::MAX);
+    assert_eq!(values.usable_capacity(), usize::MAX);
     assert!(values.try_push(Zst).is_ok());
     assert!(values.try_push(Zst).is_ok());
     assert!(values.try_push(Zst).is_ok());
@@ -282,7 +282,7 @@ fn vector_honors_element_alignment_and_rejects_capacity_overflow() {
         Err(ReserveError::CapacityOverflow)
     );
     assert_eq!(empty.len(), 0);
-    assert_eq!(empty.capacity(), 0);
+    assert_eq!(empty.usable_capacity(), 0);
     drop(empty);
     assert_eq!(arena.try_reset(), Ok(()));
 }
@@ -603,7 +603,7 @@ fn every_clone_failure_retires_only_the_written_prefix_in_reverse() {
             let calls = Cell::new(0);
             copies.set(0);
             let result = catch_unwind(AssertUnwindSafe(|| {
-                source.try_clone_with_in(&target, |item| {
+                source.try_clone_by_in(&target, ReservePolicy::KNOWN, |item| {
                     calls.set(calls.get() + 1);
                     if item.index == fail {
                         assert!(!unwind);

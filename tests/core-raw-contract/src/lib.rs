@@ -3,7 +3,7 @@
 
 use allocx_core::{
     AllocError, AllocGoal, AllocRequest, BlockGuard, OwnedBlock, RawBuffer, Release, ReserveError,
-    typed::{Granted, OwnedPrefix, PrefixImpl},
+    typed::{GrantPolicy, Prefix},
 };
 
 /// Exercises the Core raw ownership API from an independent `no_std` consumer.
@@ -16,7 +16,7 @@ pub fn exercise<A: Release>(allocator: A, request: AllocRequest) -> Result<usize
     let buffer = RawBuffer::<u8, _>::try_with_capacity(2, &allocator)?;
     let capacity = buffer.capacity();
     drop(buffer);
-    let mut owner = OwnedPrefix::try_with_capacity_recovering_allocator(capacity, allocator)
+    let mut owner = Prefix::try_with_capacity_recovering_allocator(capacity, allocator)
         .map_err(|(error, _)| error)?;
     owner
         .try_push_reserved(1u8)
@@ -35,8 +35,8 @@ pub fn exercise_grant<A: Release>(allocator: &A, goal: AllocGoal) -> Result<usiz
     let last = bytes.granted_len() - 1;
     bytes.bytes_mut()[last].write(5);
     drop(bytes);
-    let mut owner = PrefixImpl::<u8, _, Granted>::new(allocator);
-    owner.try_set_capacity_with_ceiling(1, 16)?;
+    let mut owner = Prefix::<u8, _>::new(allocator);
+    owner.try_set_capacity_with(1, GrantPolicy::Bounded { max_bytes: 16 })?;
     owner
         .try_push_reserved(42)
         .map_err(|_| ReserveError::CapacityOverflow)?;

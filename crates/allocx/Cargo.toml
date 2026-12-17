@@ -148,25 +148,25 @@ lanes = ["timing", "space", "failure"]
 policy = "live-grants-v1"
 placement = "single"
 cases = [
-    "direct.default.128", "direct.default.129", "direct.default.150", "direct.default.170",
-    "direct.default.171", "direct.default.256", "direct.default.257", "direct.exact.128",
+    "direct.geometric-exact.128", "direct.geometric-exact.129", "direct.geometric-exact.150", "direct.geometric-exact.170",
+    "direct.geometric-exact.171", "direct.geometric-exact.256", "direct.geometric-exact.257", "direct.exact.128",
     "direct.exact.129", "direct.exact.150", "direct.exact.170", "direct.exact.171",
     "direct.exact.256", "direct.exact.257", "direct.small", "direct.aligned",
-    "direct.full", "stack.default.128", "stack.default.129", "stack.default.150",
-    "stack.default.170", "stack.default.171", "stack.default.256", "stack.default.257",
+    "direct.full", "stack.geometric-exact.128", "stack.geometric-exact.129", "stack.geometric-exact.150",
+    "stack.geometric-exact.170", "stack.geometric-exact.171", "stack.geometric-exact.256", "stack.geometric-exact.257",
     "stack.exact.128", "stack.exact.129", "stack.exact.150", "stack.exact.170",
     "stack.exact.171", "stack.exact.256", "stack.exact.257", "stack.small",
     "stack.aligned", "stack.full", "slab.full",
 ]
 
 [package.metadata.allocx-bench.runs.case_lanes]
-"direct.default.128" = ["timing", "space"]
-"direct.default.129" = ["timing", "space"]
-"direct.default.150" = ["timing", "space"]
-"direct.default.170" = ["timing", "space"]
-"direct.default.171" = ["timing", "space"]
-"direct.default.256" = ["timing", "space"]
-"direct.default.257" = ["timing", "space"]
+"direct.geometric-exact.128" = ["timing", "space"]
+"direct.geometric-exact.129" = ["timing", "space"]
+"direct.geometric-exact.150" = ["timing", "space"]
+"direct.geometric-exact.170" = ["timing", "space"]
+"direct.geometric-exact.171" = ["timing", "space"]
+"direct.geometric-exact.256" = ["timing", "space"]
+"direct.geometric-exact.257" = ["timing", "space"]
 "direct.exact.128" = ["timing", "space"]
 "direct.exact.129" = ["timing", "space"]
 "direct.exact.150" = ["timing", "space"]
@@ -177,13 +177,13 @@ cases = [
 "direct.small" = ["timing", "space"]
 "direct.aligned" = ["timing", "space"]
 "direct.full" = ["space", "failure"]
-"stack.default.128" = ["timing", "space"]
-"stack.default.129" = ["timing", "space"]
-"stack.default.150" = ["timing", "space"]
-"stack.default.170" = ["timing", "space"]
-"stack.default.171" = ["timing", "space"]
-"stack.default.256" = ["timing", "space"]
-"stack.default.257" = ["timing", "space"]
+"stack.geometric-exact.128" = ["timing", "space"]
+"stack.geometric-exact.129" = ["timing", "space"]
+"stack.geometric-exact.150" = ["timing", "space"]
+"stack.geometric-exact.170" = ["timing", "space"]
+"stack.geometric-exact.171" = ["timing", "space"]
+"stack.geometric-exact.256" = ["timing", "space"]
+"stack.geometric-exact.257" = ["timing", "space"]
 "stack.exact.128" = ["timing", "space"]
 "stack.exact.129" = ["timing", "space"]
 "stack.exact.150" = ["timing", "space"]

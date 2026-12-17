@@ -1,248 +1,355 @@
 //! Allocation ownership and typed raw-storage helpers.
 
-use core::{alloc::Layout, marker::PhantomData, mem::size_of, ptr::NonNull};
+use core::{
+    alloc::Layout,
+    marker::PhantomData,
+    mem::{ManuallyDrop, size_of},
+    ptr::{NonNull, read},
+};
 
-use crate::{AllocRequest, LiveBlock, OwnedBlock, Release, ReserveError, ResizeRange};
+use crate::{
+    AllocGoal, AllocRequest, ExactOnly, LiveSlot, OwnedBlock, Release, ReserveError, ResizeRange,
+    typed::GrantPolicy,
+};
 
 /// A raw storage owner using a borrowed endpoint.
 pub type BlockGuard<'a, A> = OwnedBlock<&'a A>;
 
-fn request_for<T>(capacity: usize) -> Result<AllocRequest, ReserveError> {
-    let layout = Layout::array::<T>(capacity).map_err(|_| ReserveError::CapacityOverflow)?;
-    AllocRequest::try_new(layout).map_err(|_| ReserveError::CapacityOverflow)
-}
-
-/// Owns typed storage and its allocator handle without tracking or dropping initialized `T` values.
+/// Owns typed storage and its issuing handle. Never tracks or drops values of `T`.
 ///
-/// The buffer retains the exact byte request associated with each non-empty allocation. Its raw
-/// pointers do not grant permission to read, write, or create references; callers must maintain
-/// initialized ranges and collection invariants themselves. Dropping the buffer releases its
-/// backing block once but never drops values of `T`.
+/// Exact constructors remain exact even if this endpoint can grant excess. Explicit grant
+/// operations retain the original byte request and the *actual* byte authorization in one slot.
+/// Raw pointers are borrowed views, not release tokens or initialized-value witnesses.
 pub struct RawBuffer<T, A: Release> {
-    live: Option<LiveBlock>,
+    live: LiveSlot,
     marker: PhantomData<T>,
     allocator: A,
 }
 
-// SAFETY: Moving a buffer moves its allocation pointer and allocator handle together, preserving
-// the allocation domain. Any initialized values in its slots may cross threads only when `T: Send`.
+// SAFETY: The endpoint and unique receipt move with all live slots of T.
 unsafe impl<T: Send, A: Release + Send> Send for RawBuffer<T, A> {}
 
-// SAFETY: Shared access exposes the allocator by shared reference and the backing pointer as
-// read-only; `A: Sync` and `T: Sync` preserve those shared-access guarantees.
+// SAFETY: Shared access does not permit mutation or resize of the backing storage.
 unsafe impl<T: Sync, A: Release + Sync> Sync for RawBuffer<T, A> {}
 
 impl<T, A: Release> RawBuffer<T, A> {
-    /// Creates an empty raw buffer that owns the allocator handle.
-    ///
-    /// For a zero-sized `T`, the logical capacity is `usize::MAX` and no allocation is requested.
-    pub fn new(allocator: A) -> Self {
+    /// A ZST has logical capacity usize::MAX and never requests a byte.
+    pub const fn new(allocator: A) -> Self {
         Self {
-            live: None,
+            live: LiveSlot::new(),
             marker: PhantomData,
             allocator,
         }
     }
 
-    /// Allocates storage for `capacity` elements while retaining the exact block request.
-    pub fn try_with_capacity(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        Self::try_with_capacity_recovering_allocator(capacity, allocator)
-            .map_err(|(error, _allocator)| error)
+    fn goal(capacity: usize, grant: GrantPolicy) -> Result<AllocGoal, ReserveError> {
+        let layout = Layout::array::<T>(capacity).map_err(|_| ReserveError::CapacityOverflow)?;
+        let request = AllocRequest::try_new(layout).map_err(|_| ReserveError::CapacityOverflow)?;
+        grant.goal(request)
     }
 
-    /// Allocates storage and returns the allocator handle if the request fails.
-    ///
-    /// A zero capacity or zero-sized `T` succeeds without calling the allocator. Layout overflow
-    /// is returned as `ReserveError::CapacityOverflow`; allocation failure is returned as
-    /// `ReserveError::Alloc` with the original handle.
+    /// Requests and authorizes exactly `capacity` slots.
+    pub fn try_with_capacity(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
+        Self::try_with_capacity_and_grant(capacity, allocator, GrantPolicy::Exact)
+    }
+
+    /// Requests and authorizes exactly `capacity` slots, recovering the issuer on failure.
     pub fn try_with_capacity_recovering_allocator(
         capacity: usize,
         allocator: A,
     ) -> Result<Self, (ReserveError, A)> {
+        Self::try_with_grant_recovering(capacity, allocator, GrantPolicy::Exact)
+    }
+
+    /// Applies a ceiling only to this issuance; the returned grant need not reach it.
+    #[inline]
+    pub fn try_with_capacity_and_grant(
+        capacity: usize,
+        allocator: A,
+        grant: GrantPolicy,
+    ) -> Result<Self, ReserveError> {
+        Self::try_with_grant_recovering(capacity, allocator, grant).map_err(|(e, _)| e)
+    }
+
+    #[inline]
+    pub(super) fn try_with_grant_recovering(
+        capacity: usize,
+        allocator: A,
+        grant: GrantPolicy,
+    ) -> Result<Self, (ReserveError, A)> {
         if size_of::<T>() == 0 || capacity == 0 {
             return Ok(Self::new(allocator));
         }
-        let request = match request_for::<T>(capacity) {
-            Ok(request) => request,
-            Err(error) => return Err((error, allocator)),
-        };
-        let live = match allocator.try_allocate(request.exact()) {
-            Ok(live) => live,
-            Err(error) => return Err((ReserveError::Alloc(error), allocator)),
-        };
-        Ok(Self {
-            live: Some(live),
-            marker: PhantomData,
-            allocator,
-        })
+        let mut live = LiveSlot::new();
+        match Self::goal(capacity, grant).and_then(|goal| {
+            live.try_allocate_with(&allocator, goal)
+                .map_err(ReserveError::from)
+        }) {
+            Ok(()) => Ok(Self {
+                live,
+                marker: PhantomData,
+                allocator,
+            }),
+            Err(error) => Err((error, allocator)),
+        }
     }
 
-    /// Returns the number of elements this buffer can hold without another allocation.
-    pub const fn capacity(&self) -> usize {
-        if size_of::<T>() == 0 {
-            return usize::MAX;
+    /// The current complete request, including alignment; vacant slots do not hold a request.
+    pub const fn allocation_request(&self) -> Option<AllocRequest> {
+        match self.live.as_record() {
+            Some(live) => Some(live.request()),
+            None => None,
         }
-        match &self.live {
-            Some(live) => live.granted_len() / size_of::<T>(),
+    }
+
+    /// Number of requested bytes; zero also for logical ZST slots.
+    pub const fn requested_bytes(&self) -> usize {
+        match self.allocation_request() {
+            Some(request) => request.layout().size(),
             None => 0,
         }
     }
 
+    /// Element count in the actual request, never inferred from an absent block.
+    pub const fn requested_capacity(&self) -> usize {
+        match self.allocation_request() {
+            Some(request) => request.layout().size() / size_of::<T>(),
+            None => 0,
+        }
+    }
+
+    /// Accessible bytes in the current record, including any partial trailing element.
+    pub const fn granted_bytes(&self) -> usize {
+        match self.live.as_record() {
+            Some(live) => live.granted_len(),
+            None => 0,
+        }
+    }
+
+    /// Complete usable slots, or usize::MAX logical slots for a ZST.
+    #[inline(always)]
+    pub const fn capacity(&self) -> usize {
+        if size_of::<T>() == 0 {
+            usize::MAX
+        } else {
+            self.granted_bytes() / size_of::<T>()
+        }
+    }
+
+    /// Resolving the immutable ticket once ties the bounds check directly to its writable base.
+    #[inline(always)]
+    pub(super) fn append_base(&mut self, initialized: usize) -> Option<NonNull<T>> {
+        if size_of::<T>() == 0 {
+            return (initialized < usize::MAX).then(NonNull::dangling);
+        }
+        let live = self.live.as_record()?;
+        (initialized < live.granted_len() / size_of::<T>()).then(|| live.pointer().cast())
+    }
+
+    #[inline(always)]
     const fn base(&self) -> NonNull<T> {
-        match &self.live {
-            Some(live) => live.pointer().cast(),
+        match self.live.pointer() {
+            Some(pointer) => pointer.cast(),
             None => NonNull::dangling(),
         }
     }
 
-    /// Returns a pointer to the beginning of the backing storage.
+    /// Returns a nonowning pointer to the backing storage.
     pub const fn as_ptr(&self) -> *const T {
         self.base().as_ptr()
     }
 
-    /// Returns a mutable pointer to the beginning of the backing storage.
+    /// Returns a nonowning pointer to the backing storage.
     pub const fn as_mut_ptr(&mut self) -> *mut T {
         self.base().as_ptr()
     }
 
-    /// Returns the allocator handle that owns this buffer's allocation domain.
+    /// The issuing handle cannot be exchanged independently of its live slot.
     pub const fn allocator(&self) -> &A {
         &self.allocator
     }
 
-    /// Changes capacity, moving the complete initialized prefix without dropping its values.
-    ///
-    /// When `new_capacity` equals the current capacity, this is a no-op. A count larger than the
-    /// current capacity or a new capacity smaller than `initialized` returns
-    /// `ReserveError::CapacityOverflow`. Existing non-empty blocks use the allocator's unified
-    /// resize operation. Any error preserves the pointer, capacity, request, and initialized
-    /// values. A new zero capacity is valid only when `initialized` is zero and releases the old
-    /// block.
+    /// Changes both the requested and authorized capacity to `new_capacity`.
     ///
     /// # Safety
-    /// `initialized` must be at most the current capacity and identify every initialized value in
-    /// this buffer as the prefix `0..initialized`; each value must be uniquely owned by the
-    /// caller. No other slot may contain a live value. The caller must not access these values or
-    /// the backing storage during the operation. The buffer must remain the sole owner of its
-    /// allocation, and its allocator must remain valid for the call (C1–C7, C10–C11). For a
-    /// zero-sized `T`, the count describes logical values rather than distinct addresses.
+    /// Same requirements as [Self::try_set_capacity_with]: all live elements form the named
+    /// uniquely owned prefix and there are no outstanding storage borrows.
     pub unsafe fn try_set_capacity(
         &mut self,
         new_capacity: usize,
         initialized: usize,
     ) -> Result<(), ReserveError> {
-        if initialized > self.capacity() || new_capacity < initialized {
+        // SAFETY: Identical prefix and ownership; only exact authorization is requested.
+        unsafe { self.try_set_capacity_with(new_capacity, initialized, GrantPolicy::Exact) }
+    }
+
+    /// Requests a new layout with an explicit ceiling, preserving every complete live value.
+    /// A refusal preserves the previous generation. Zero retires an empty allocation.
+    ///
+    /// # Safety
+    /// The caller owns exactly `0..initialized`, including any live values beyond the old
+    /// requested count. No other slot is live or borrowed. On success acquire new views from
+    /// this owner, even when the allocator preserved the address.
+    pub unsafe fn try_set_capacity_with(
+        &mut self,
+        new_capacity: usize,
+        initialized: usize,
+        grant: GrantPolicy,
+    ) -> Result<(), ReserveError> {
+        if initialized > self.capacity() || initialized > new_capacity {
             return Err(ReserveError::CapacityOverflow);
         }
-        if size_of::<T>() == 0 || new_capacity == self.capacity() {
+        if size_of::<T>() == 0 {
             return Ok(());
         }
         if new_capacity == 0 {
             self.retire();
             return Ok(());
         }
-        let next = request_for::<T>(new_capacity)?.exact();
-        if self.live.is_none() {
-            self.live = Some(self.allocator.try_allocate(next)?);
-            return Ok(());
-        }
-        let initialized_bytes = initialized
-            .checked_mul(size_of::<T>())
-            .ok_or(ReserveError::CapacityOverflow)?;
+        let next = Self::goal(new_capacity, grant)?;
         let ranges = [ResizeRange {
             source_offset: 0,
             destination_offset: 0,
-            len: initialized_bytes,
+            // Validated old capacity and new request both fit isize::MAX.
+            len: initialized * size_of::<T>(),
         }];
-        // SAFETY: The range maps the full initialized prefix, whose values are uniquely owned and
-        // inaccessible for the duration of this call. The typed array layouts provide alignment.
-        unsafe {
-            self.allocator
-                .try_resize(self.live.as_mut().expect("live storage"), next, &ranges)?
-        };
-        Ok(())
+        // SAFETY: The complete live prefix fits the new minimum, retaining offsets and alignment.
+        unsafe { self.replace(next, &ranges, true) }
     }
 
-    /// Changes capacity while moving a complete initialized circular range into logical order.
-    ///
-    /// When `new_capacity` equals the current capacity, this is a no-op and does not linearize the
-    /// range. An invalid count, capacity, or head returns `ReserveError::CapacityOverflow`. Any
-    /// error preserves the pointer, capacity, request, and initialized values. A new zero capacity
-    /// is valid only when `initialized` is zero and releases the old block.
+    /// Changes exact capacity, linearizing a circular range when a resize is necessary.
+    /// An already exact block of the requested size does not change its shape.
     ///
     /// # Safety
-    /// `initialized` must be at most the current capacity and identify every initialized value in
-    /// the buffer as the circular range of `initialized` slots beginning at `head`; each value
-    /// must be uniquely owned by the caller, and no other slot may contain a live value. For an
-    /// empty buffer, `head` must be zero. For a non-empty buffer, `head` must be below the current
-    /// capacity. The caller must not access the values or backing storage during the operation.
-    /// The buffer must remain the sole owner of its allocation, and its allocator must remain
-    /// valid for the call (C1–C7, C10–C11). For a zero-sized `T`, the count describes logical
-    /// values rather than distinct addresses.
+    /// Same uniquely owned circular range and borrowing obligations as [Self::try_set_capacity_circular_with].
     pub unsafe fn try_set_capacity_circular(
         &mut self,
         new_capacity: usize,
         initialized: usize,
         head: usize,
     ) -> Result<(), ReserveError> {
+        self.check_ring(new_capacity, initialized, head)?;
+        if new_capacity == self.requested_capacity()
+            && self.requested_bytes() == self.granted_bytes()
+        {
+            return Ok(());
+        }
+        // SAFETY: Same range and owner, requesting exact storage.
+        unsafe {
+            self.try_set_capacity_circular_with(new_capacity, initialized, head, GrantPolicy::Exact)
+        }
+    }
+
+    fn check_ring(
+        &self,
+        new_capacity: usize,
+        initialized: usize,
+        head: usize,
+    ) -> Result<(), ReserveError> {
         if initialized > self.capacity()
-            || new_capacity < initialized
-            || (self.capacity() == 0 && head != 0)
-            || (self.capacity() > 0 && head >= self.capacity())
+            || initialized > new_capacity
+            || (head != 0 && head >= self.capacity())
         {
             return Err(ReserveError::CapacityOverflow);
         }
-        if size_of::<T>() == 0 || new_capacity == self.capacity() {
+        Ok(())
+    }
+
+    /// Linearizes the complete circular range into the new minimum; even an unchanged layout
+    /// must re-map a nonempty nonzero head. The resulting usable capacity comes from its grant.
+    ///
+    /// # Safety
+    /// Exactly `initialized` uniquely owned values start at `head` modulo the old usable
+    /// capacity; no storage is borrowed or concurrently accessible. Only the newly issued
+    /// record authorizes later accesses. ZSTs transfer logical positions without moving bytes.
+    pub unsafe fn try_set_capacity_circular_with(
+        &mut self,
+        new_capacity: usize,
+        initialized: usize,
+        head: usize,
+        grant: GrantPolicy,
+    ) -> Result<(), ReserveError> {
+        self.check_ring(new_capacity, initialized, head)?;
+        if size_of::<T>() == 0 {
             return Ok(());
         }
         if new_capacity == 0 {
             self.retire();
             return Ok(());
         }
-        let next = request_for::<T>(new_capacity)?.exact();
-        if self.live.is_none() {
-            self.live = Some(self.allocator.try_allocate(next)?);
-            return Ok(());
-        }
+        let next = Self::goal(new_capacity, grant)?;
         let first_len = initialized.min(self.capacity() - head);
-        let second_len = initialized - first_len;
-        let element_size = size_of::<T>();
-        let first_source_offset = head
-            .checked_mul(element_size)
-            .ok_or(ReserveError::CapacityOverflow)?;
-        let first_bytes = first_len
-            .checked_mul(element_size)
-            .ok_or(ReserveError::CapacityOverflow)?;
-        let second_bytes = second_len
-            .checked_mul(element_size)
-            .ok_or(ReserveError::CapacityOverflow)?;
+        let s = size_of::<T>();
+        // Both subranges are in the old grant and every destination fits the selected minimum.
         let ranges = [
             ResizeRange {
-                source_offset: first_source_offset,
+                source_offset: head * s,
                 destination_offset: 0,
-                len: first_bytes,
+                len: first_len * s,
             },
             ResizeRange {
                 source_offset: 0,
-                destination_offset: first_bytes,
-                len: second_bytes,
+                destination_offset: first_len * s,
+                len: (initialized - first_len) * s,
             },
         ];
-        // SAFETY: These disjoint ranges map every initialized circular value into logical order;
-        // the typed array layouts preserve alignment and the caller holds unique ownership.
-        unsafe {
-            self.allocator
-                .try_resize(self.live.as_mut().expect("live storage"), next, &ranges)?
-        };
+        // SAFETY: The two disjoint ranges transfer complete values in logical order.
+        unsafe { self.replace(next, &ranges, initialized == 0 || head == 0) }
+    }
+
+    unsafe fn replace(
+        &mut self,
+        next: AllocGoal,
+        ranges: &[ResizeRange],
+        identity: bool,
+    ) -> Result<(), ReserveError> {
+        if let Some(old) = self.live.as_record_mut() {
+            if identity && old.request() == next.request() && old.granted_len() <= next.ceiling() {
+                return Ok(());
+            }
+            // SAFETY: The caller computed complete source and destination mappings, with no live borrows.
+            unsafe {
+                self.allocator.try_resize(old, next, ranges)?;
+            }
+        } else {
+            self.live.try_allocate_with(&self.allocator, next)?;
+        }
         Ok(())
+    }
+
+    fn retire(&mut self) {
+        if !self.live.is_empty() {
+            // SAFETY: No outstanding value or borrow. Return the uniquely held original record in its slot.
+            unsafe { self.allocator.release_from(&mut self.live) };
+        }
+    }
+
+    fn into_parts(self) -> (A, LiveSlot) {
+        let owner = ManuallyDrop::new(self);
+        // SAFETY: Transfer both nontrivial fields exactly once, with no fallible operations.
+        unsafe { (read(&owner.allocator), read(&owner.live)) }
+    }
+
+    pub(super) fn try_into_exact_only(self) -> Result<RawBuffer<T, ExactOnly<A>>, Self> {
+        if self.requested_bytes() != self.granted_bytes() {
+            return Err(self);
+        }
+        let (issuer, live) = self.into_parts();
+        Ok(RawBuffer {
+            allocator: ExactOnly::new(issuer),
+            live,
+            marker: PhantomData,
+        })
     }
 }
 
-impl<T, A: Release> RawBuffer<T, A> {
-    fn retire(&mut self) {
-        if let Some(current) = self.live.take() {
-            // SAFETY: The unique owner is being retired with its endpoint.
-            unsafe { self.allocator.release(current) };
+impl<T, A: Release> RawBuffer<T, ExactOnly<A>> {
+    pub(super) fn into_unrestricted(self) -> RawBuffer<T, A> {
+        let (issuer, live) = self.into_parts();
+        RawBuffer {
+            allocator: issuer.into_inner(),
+            live,
+            marker: PhantomData,
         }
     }
 }

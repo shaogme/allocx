@@ -14,7 +14,7 @@ use allocx_arena::{Arena, Bump};
 use allocx_binary_heap::{BatchError, BinaryHeap};
 use allocx_buffer::BufferSource;
 use allocx_core::{AllocError, AllocRequest, Release, ReserveError};
-use allocx_vec::{SpliceError, Vec};
+use allocx_vec::{ExchangeError, ExchangeSide, Vec};
 
 fn arena(storage: &mut [MaybeUninit<u8>]) -> Arena<BufferSource<'_>> {
     let layout =
@@ -50,7 +50,7 @@ fn compare_with_std(initial: &[i32], incoming: &[i32]) {
     assert_eq!(heap.try_append_batch(&mut batch, &mut scratch), Ok(()));
     assert_eq!(scratch[len], usize::MAX);
     assert_eq!(batch.as_ptr(), batch_base);
-    assert_eq!(batch.capacity(), incoming.len());
+    assert_eq!(batch.usable_capacity(), incoming.len());
     assert!(batch.is_empty());
     let mut reference = initial
         .iter()
@@ -115,16 +115,17 @@ fn empty_scratch_and_failed_resize_leave_the_heap_and_batch_intact() {
     );
     assert_eq!(
         heap.try_append_batch(&mut batch, &mut scratch),
-        Err(BatchError::Splice(SpliceError::Reserve(
-            ReserveError::Alloc(AllocError::exhausted())
-        )))
+        Err(BatchError::Exchange(ExchangeError::Reserve {
+            side: ExchangeSide::Destination,
+            cause: ReserveError::Alloc(AllocError::exhausted())
+        }))
     );
     assert_eq!(heap.iter().as_slice(), [7, 4, 5, 3]);
     assert_eq!(batch.as_slice(), [10, 2, 6]);
     assert_eq!(heap.iter().as_slice().as_ptr(), heap_base);
     assert_eq!(batch.as_ptr(), batch_base);
     assert_eq!(heap.capacity(), 4);
-    assert_eq!(batch.capacity(), 4);
+    assert_eq!(batch.usable_capacity(), 4);
     drop(heap);
     drop(batch);
     assert_eq!(a.try_reset(), Ok(()));
@@ -253,7 +254,7 @@ fn every_batch_comparison_precedes_reservation_and_any_move() {
         assert_eq!(audit.comparisons.get(), fail + 1);
         assert_eq!(a.used(), used);
         assert_eq!(heap.capacity(), 4);
-        assert_eq!(batch.capacity(), 6);
+        assert_eq!(batch.usable_capacity(), 6);
         assert!(heap.iter().map(|v| v.id).eq([5, 3, 2, 0]));
         assert!(batch.iter().map(|v| v.id).eq([1, 8, 4, 7, 9, 6]));
         assert!(audit.drops.iter().all(|count| count.get() == 0));

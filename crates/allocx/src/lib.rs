@@ -160,7 +160,7 @@ impl<T, S: ExtentSource, P: TailPolicy, const N: usize> ScratchVec<'_, '_, T, S,
 
     /// Returns the current capacity, independent of length.
     pub const fn capacity(&self) -> usize {
-        self.owner.capacity()
+        self.owner.usable_capacity()
     }
 
     /// Ensures room for at least this many additional elements.

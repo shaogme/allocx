@@ -16,6 +16,8 @@ allocx-string.workspace = true
 allocx-vec.workspace = true
 
 [dev-dependencies]
+allocx-buddy.workspace = true
+allocx-buffer.workspace = true
 allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-testkit.workspace = true
 

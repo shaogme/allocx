@@ -20,7 +20,7 @@ python3 scripts/bench.py verify --input "$out/resize"
 每轮使用新映射。先按种子写满 N 个 u64（smoke 256，small 16,384，
 `--items` 为 1 到 524,288；没有 full 判据）。记旧请求 O = 8N 字节，设段长
 T = max(本机页长, next_power_of_two(2O))。预留 3T 地址，给两段 T 对齐的租约留足余量。
-第一次租约容纳旧块；调用一次 `try_reserve_exact(T/8 - N)`，需要完整的新段。
+第一次租约容纳旧块；调用一次 `try_reserve_with(T/8 - N, ReservePolicy::EXACT)`，需要完整的新段。
 逻辑配额只有 T 字节、1 块，按净增长记账。下游则先获取暂存许可，再申请新块，
 复制旧前缀并释放旧块。验证地址、实际容量、全部元素、每轴拒绝数、峰值及释放结算。
 
@@ -52,8 +52,8 @@ python3 scripts/bench.py run -p allocx --bench live_grants --variant buddy-slab 
 python3 scripts/bench.py verify --input /tmp/allocx-grants-run
 ```
 
-The fixed smoke/small matrix compares a grant vector to ordinary doubling
-(`default`) and per-item exact reserve (`exact`) with the **same values**.
+The fixed smoke/small matrix compares the same Vec with its default excess-allowing policy to exact-only doubling
+(`geometric-exact`) and per-item minimum+exact reserve (`exact`) with the **same values**.
 The extra space-only `grant-exact-control` caps the first grant and uses
 exact reserve so its requests and refusal point match `exact`. Each trace
 starts at 128 × 24 bytes; the seven stops bracket usable and geometric
@@ -77,5 +77,5 @@ move, including representation padding, not cache traffic. The retained
 peak is the fixed backing root, not RSS. The size of a one-entry directory
 bucket is a type measurement, not an allocation by the windowed pool.
 Suite binary size includes every arm and the harness, not per-arm code size.
-Use the driver's paired controls and noise classification; no default
-strategy change follows from these exploratory timings.
+These same-version policy comparisons do not measure the cost of a source change.
+Compare to a separately built old Vec/GrantedVec using matched policies before claiming a speed change.

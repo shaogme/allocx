@@ -12,14 +12,11 @@ use std::{
 use allocx::{
     buddy::{Buddy, BuddyOptions, Geometry, Inline64K},
     buffer::BufferSource,
-    core::{
-        AllocError, AllocRequest, BlockGuard, Release, ReserveError,
-        typed::{Exact, Granted, Mode},
-    },
+    core::{AllocError, AllocRequest, BlockGuard, ExactOnly, Release, ReserveError},
     quota::{Quota, QuotaLimits, QuotaStats},
     shard::{Bucket, FixedHome, FixedPools, ProbePolicy},
     slab::{Inline, Slab, SlabOptions},
-    vec::VecImpl,
+    vec::{GrantPolicy, Growth, ReservePolicy, Vec as AxVec},
 };
 use allocx_bench::{
     BenchConfig, Comparison, Datum, Failure, Observation, Output, Stage, Workload,
@@ -80,7 +77,7 @@ struct Report {
 impl Policy {
     fn name(self) -> &'static str {
         match self {
-            Self::Double => "default",
+            Self::Double => "geometric-exact",
             Self::Each => "exact",
             Self::Grant => "grant",
             Self::Capped => "grant-exact-control",
@@ -129,12 +126,12 @@ fn digest<T: Payload>(data: &[T]) -> u64 {
         .fold(data.len() as u64, |acc, x| acc.wrapping_mul(37) ^ x.fold())
 }
 
-fn trial<'a, T: Payload, A: Release, M: Mode<&'a A>, const AUDIT: bool>(
+fn trial<'a, T: Payload, A: Release, const AUDIT: bool>(
     a: &'a A,
     trace: Trace,
     policy: Policy,
     values: &[T],
-    build: impl FnOnce(usize, usize, &'a A) -> VecImpl<T, &'a A, M>,
+    build: impl FnOnce(usize, usize, &'a A) -> AxVec<T, &'a A>,
 ) -> Report {
     let mut report = Report::default();
     let limit = if policy == Policy::Capped {
@@ -146,13 +143,13 @@ fn trial<'a, T: Payload, A: Release, M: Mode<&'a A>, const AUDIT: bool>(
     let mut v = build(trace.initial, limit, a);
     for &value in black_box(values) {
         let old = v.as_ptr();
-        let full = v.len() == v.capacity();
+        let full = v.len() == v.usable_capacity();
         let n = v.len();
         if AUDIT && full {
-            report.before = v.request().expect("live").layout().size();
+            report.before = v.allocation_request().expect("live").layout().size();
         }
         if matches!(policy, Policy::Each | Policy::Capped)
-            && let Err(error) = v.try_reserve_exact(1)
+            && let Err(error) = v.try_reserve_with(1, ReservePolicy::EXACT)
         {
             report.refusal = Some(error);
             break;
@@ -177,7 +174,7 @@ fn trial<'a, T: Payload, A: Release, M: Mode<&'a A>, const AUDIT: bool>(
     assert_eq!(v.len(), trace.expected(policy));
     assert!(v.as_slice() == &values[..v.len()]);
     report.digest = digest(v.as_slice());
-    report.requested = v.request().expect("nonempty").layout().size();
+    report.requested = v.allocation_request().expect("nonempty").layout().size();
     if trace.full {
         let error = if trace.path == Path::Slab {
             AllocError::unsupported_layout()
@@ -187,9 +184,9 @@ fn trial<'a, T: Payload, A: Release, M: Mode<&'a A>, const AUDIT: bool>(
         assert_eq!(report.refusal, Some(ReserveError::Alloc(error)));
         assert_eq!(report.before, report.requested);
     }
-    report.access = v.granted_len();
+    report.access = v.granted_bytes();
     report.initialized = size_of_val(v.as_slice());
-    report.capacity = v.capacity();
+    report.capacity = v.usable_capacity();
     report.owner = size_of_val(&v);
     report
 }
@@ -227,13 +224,21 @@ impl Trace {
         for _ in 0..n {
             result = match p {
                 Policy::Grant | Policy::Capped => {
-                    trial::<_, _, Granted, AUDIT>(a, self, p, data, |n, c, a| {
-                        VecImpl::try_with_capacity_limit_in(n, c, a).expect("initial block")
+                    trial::<_, _, AUDIT>(a, self, p, data, |n, c, a| {
+                        AxVec::try_with_capacity_with_policy_in(
+                            n,
+                            a,
+                            ReservePolicy::new(
+                                Growth::Minimum,
+                                GrantPolicy::Bounded { max_bytes: c },
+                            ),
+                        )
+                        .expect("initial block")
                     })
                 }
                 Policy::Double | Policy::Each => {
-                    trial::<_, _, Exact, AUDIT>(a, self, p, data, |n, _, a| {
-                        VecImpl::try_with_capacity_in(n, a).expect("initial block")
+                    trial::<_, _, AUDIT>(&ExactOnly::new(a), self, p, data, |n, _, a| {
+                        AxVec::try_with_capacity_in(n, a).expect("initial block")
                     })
                 }
             };

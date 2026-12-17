@@ -3,7 +3,7 @@
 
 use allocx_bench::{Comparison, Datum, Failure, HostSystem, Output, Stage, Workload};
 use allocx_core::{AllocError, ReserveError};
-use allocx_vec::{SpliceError, Vec as AxVec};
+use allocx_vec::{ExchangeError, ExchangeSide, Vec as AxVec};
 use std::io::{Error, Result};
 
 use super::{meter::Meter, suite::Run};
@@ -47,15 +47,22 @@ impl Reject {
             }
             Self::Destination => {
                 Run::ensure(
-                    source.try_splice(8..16, &mut exchange) == Err(SpliceError::Reserve(refusal)),
+                    source.try_exchange_range(8..16, &mut exchange)
+                        == Err(ExchangeError::Reserve {
+                            side: ExchangeSide::Destination,
+                            cause: refusal,
+                        }),
                     "destination refusal",
                 )?;
                 ("destination-allocation-refused", 0)
             }
             Self::Exchange => {
                 Run::ensure(
-                    source.try_splice(8..40, &mut exchange)
-                        == Err(SpliceError::ExchangeReserve(refusal)),
+                    source.try_exchange_range(8..40, &mut exchange)
+                        == Err(ExchangeError::Reserve {
+                            side: ExchangeSide::Exchange,
+                            cause: refusal,
+                        }),
                     "exchange refusal",
                 )?;
                 ("exchange-allocation-refused", 0)
@@ -68,8 +75,8 @@ impl Reject {
         )?;
         Run::ensure(
             before == (source.as_slice().as_ptr(), exchange.as_slice().as_ptr())
-                && source.capacity() == data.len()
-                && exchange.capacity() == rhs.len()
+                && source.usable_capacity() == data.len()
+                && exchange.usable_capacity() == rhs.len()
                 && source.as_slice() == data
                 && exchange.as_slice() == rhs,
             "refusal changed a vector",

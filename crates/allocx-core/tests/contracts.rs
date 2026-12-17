@@ -8,7 +8,7 @@ use std::slice;
 
 use allocx_core::{
     AllocError, AllocErrorKind, AllocGoal, AllocRequest, AllocRequestError, Allocate,
-    BackendDomain, BackendError, ErrorFlags, InPlaceResize, Inspect, InspectCounter,
+    BackendDomain, BackendError, ErrorFlags, ExactOnly, InPlaceResize, Inspect, InspectCounter,
     InspectNodeIndex, InspectOutput, InspectOutputError, LiveBlock, MemoryStats, MemoryStatsParts,
     Release, ReserveError, ResizeRange, Trim, TrimError, TrimReport, Zeroed, replace_via_copy,
     validate_resize_ranges,
@@ -235,6 +235,7 @@ struct ForwardRegion([MaybeUninit<u8>; 32]);
 
 struct ForwardAllocator {
     region: UnsafeCell<ForwardRegion>,
+    last_goal: Cell<Option<AllocGoal>>,
     active: Cell<bool>,
     request: Cell<Option<AllocRequest>>,
 }
@@ -243,6 +244,7 @@ impl ForwardAllocator {
     fn new() -> Self {
         Self {
             region: UnsafeCell::new(ForwardRegion([const { MaybeUninit::uninit() }; 32])),
+            last_goal: Cell::new(None),
             active: Cell::new(false),
             request: Cell::new(None),
         }
@@ -252,6 +254,7 @@ impl ForwardAllocator {
 // SAFETY: This test allocator lends one aligned region at a time and rejects requests outside it.
 unsafe impl Allocate for ForwardAllocator {
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.last_goal.set(Some(goal));
         let request = goal.request();
         if request.layout().size() > 32 || request.layout().align() > 16 {
             return Err(AllocError::unsupported_layout());
@@ -292,6 +295,7 @@ unsafe impl Release for ForwardAllocator {
         ranges: &[ResizeRange],
     ) -> Result<(), AllocError> {
         validate_resize_ranges(current, goal, ranges)?;
+        self.last_goal.set(Some(goal));
         let old = current.request();
         let new = goal.request();
         let pointer = current.pointer();
@@ -325,6 +329,7 @@ unsafe impl InPlaceResize for ForwardAllocator {
         current: &mut LiveBlock,
         goal: AllocGoal,
     ) -> Result<(), AllocError> {
+        self.last_goal.set(Some(goal));
         let old = current.request();
         let new = goal.request();
         let pointer = current.pointer();
@@ -593,4 +598,42 @@ fn checked_resize_mappings_accept_only_two_disjoint_sets_within_bounds() {
     }
     // SAFETY: No accesses remain; validation did not modify the record.
     unsafe { a.release(live) };
+}
+
+#[test]
+fn exact_only_caps_every_issuance_without_broadening_trim_or_changing_the_domain() {
+    let mut host = ForwardAllocator::new();
+    let small = AllocRequest::try_new(Layout::new::<u64>()).expect("eight bytes");
+    let larger = AllocRequest::try_new(Layout::new::<[u64; 2]>()).expect("sixteen bytes");
+    let adapter = ExactOnly::new(&host);
+    let mut block = adapter
+        .try_allocate(small.with_ceiling(32).expect("valid"))
+        .expect("fresh");
+    assert_eq!(host.last_goal.get(), Some(small.exact()));
+    // SAFETY: One current record and no initialized values or outstanding borrows.
+    unsafe {
+        adapter
+            .try_resize(&mut block, larger.with_ceiling(32).expect("valid"), &[])
+            .expect("resize");
+    }
+    assert_eq!(host.last_goal.get(), Some(larger.exact()));
+    let address = block.pointer();
+    // SAFETY: The caller owns the current generation and there are no surviving typed values.
+    unsafe {
+        adapter
+            .try_resize_in_place(&mut block, small.with_ceiling(32).expect("valid"))
+            .expect("narrow");
+    }
+    assert_eq!(block.pointer(), address);
+    assert_eq!(block.granted_len(), 8);
+    // SAFETY: Return the sole current receipt to the same wrapped issuer.
+    unsafe {
+        adapter.release(block);
+    }
+    assert_eq!(
+        ExactOnly::new(&mut host).try_trim(1),
+        Ok(TrimReport::default())
+    );
+    assert_eq!(host.last_goal.get(), Some(small.exact()));
+    assert!(!host.active.get());
 }

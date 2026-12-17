@@ -7,9 +7,10 @@ use core::{
 };
 
 use allocx_core::{
-    AllocatorAware, CollectError, InsertError, InsertErrorKind, NewIn, PushError, RawBuffer,
-    Release, ReserveError, TryClone, TryCloneIn, TryExtend, TryFromIterIn, TryInsertAt,
+    AllocRequest, AllocatorAware, CollectError, InsertError, InsertErrorKind, NewIn, PushError,
+    RawBuffer, Release, ReserveError, TryClone, TryCloneIn, TryExtend, TryFromIterIn, TryInsertAt,
     TryPushBack, TryPushFront, TryReserve, TryWithCapacityIn,
+    typed::{GrantPolicy, Growth, ReservePolicy},
 };
 
 #[cfg(test)]
@@ -172,7 +173,21 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Creates an empty deque with at least the requested capacity.
     pub fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        let buffer = RawBuffer::try_with_capacity(capacity, allocator)?;
+        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::EXACT)
+    }
+
+    /// Creates empty storage with a policy for the initial request only.
+    pub fn try_with_capacity_with_policy_in(
+        capacity: usize,
+        allocator: A,
+        policy: ReservePolicy,
+    ) -> Result<Self, ReserveError> {
+        let target = if capacity == 0 || size_of::<T>() == 0 {
+            capacity
+        } else {
+            policy.target::<T>(capacity, 0)?
+        };
+        let buffer = RawBuffer::try_with_capacity_and_grant(target, allocator, policy.grant())?;
         Ok(Self {
             buffer,
             head: 0,
@@ -190,6 +205,31 @@ impl<T, A: Release> VecDeque<T, A> {
         self.buffer.capacity()
     }
 
+    /// Original exact allocation request.
+    pub const fn allocation_request(&self) -> Option<AllocRequest> {
+        self.buffer.allocation_request()
+    }
+
+    /// Requested bytes, or zero without an allocation.
+    pub const fn requested_bytes(&self) -> usize {
+        self.buffer.requested_bytes()
+    }
+
+    /// Authorized bytes, including any non-element tail.
+    pub const fn granted_bytes(&self) -> usize {
+        self.buffer.granted_bytes()
+    }
+
+    /// Capacity represented by the exact request.
+    pub const fn requested_capacity(&self) -> usize {
+        self.buffer.requested_capacity()
+    }
+
+    /// Capacity not yet occupied by values.
+    pub const fn spare_capacity(&self) -> usize {
+        self.capacity() - self.len()
+    }
+
     /// Reports whether the deque contains no elements.
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -202,6 +242,18 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Reserves enough capacity for `additional` elements.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
+        self.try_reserve_with(
+            additional,
+            ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact),
+        )
+    }
+
+    /// Reserves additional element slots with the supplied one-call policy.
+    pub fn try_reserve_with(
+        &mut self,
+        additional: usize,
+        policy: ReservePolicy,
+    ) -> Result<(), ReserveError> {
         let required = self
             .len
             .checked_add(additional)
@@ -209,17 +261,16 @@ impl<T, A: Release> VecDeque<T, A> {
         if required <= self.capacity() || size_of::<T>() == 0 {
             return Ok(());
         }
-        let maximum = isize::MAX as usize / size_of::<T>();
-        if required > maximum {
-            return Err(ReserveError::CapacityOverflow);
-        }
-        let doubled = self.capacity().checked_mul(2).unwrap_or(maximum);
-        let capacity = doubled.max(4).min(maximum).max(required);
+        let capacity = policy.target::<T>(required, self.requested_capacity())?;
         // SAFETY: `head` and `len` describe exactly the initialized circular range; raw storage
         // allocates before moving it and preserves the old range on allocation failure (C1–C7, C11).
         unsafe {
-            self.buffer
-                .try_set_capacity_circular(capacity, self.len, self.head)?;
+            self.buffer.try_set_capacity_circular_with(
+                capacity,
+                self.len,
+                self.head,
+                policy.grant(),
+            )?;
         }
         self.head = 0;
         Ok(())

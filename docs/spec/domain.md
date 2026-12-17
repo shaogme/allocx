@@ -1,5 +1,7 @@
 # 分配域：什么能证明跨 owner 归还
 
+> 实现备注：[ExactOnly](../decisions/AX-1005-live-grants.md) 限制本次签发，不提供 DomainMember。消耗式进出该薄包装时移交的是同一完整句柄和原票，不从地址推断两个域可互换。此候选不改变现行同域证明。
+
 [Core 状态表](../status/allocx-core.md) 给出可达句柄、动态派发边界与反例。
 本页只处理块在两个 owner 间原样交接；逐值搬迁到新存储是另一种操作。
 

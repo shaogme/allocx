@@ -17,18 +17,18 @@
 
 保留 BlockGuard、RawBuffer、环形同容量及展开限制。以以下责任取代 InitGuard：
 
-- `typed::OwnedPrefix<T,A>` 同时持有存储和唯一的已初始化前缀。不接收外来指针、
+- `typed::Prefix<T,A>` 同时持有存储和唯一的已初始化前缀。不接收外来指针、
   长度或借用槽。写完才发布、先退休再析构，满载保留输入。改容保存整个前缀；
   失败保留旧请求和内容，成功即使原址也以新请求为准。
 - `into_remainder` 移交整块及所有活值；`take_tail` 仅借块并接管指定后缀，
   遗忘时父前缀无需修复。两种游标均从前向后清理未消费项；
   本体从后向前清理。单次展开不得重试已退休项，不保证处理全部余项。
 - 两侧预留完成后交换值，不交换块。下标、容量和表示范围不合法时，底层操作拒绝，
-  两侧均未修改。增长策略属于容器而不是 Core。
+  两侧均未修改。增长策略由容器选择；Core 提供可复用的纯计算，不给非序列客户改变默认授权。
 
 ## 破坏面与迁移
 
-持有分配器的调用者在申请前改用 `OwnedPrefix::try_with_capacity_recovering_allocator`，
+持有分配器的调用者在申请前改用 `Prefix::try_with_capacity_recovering_allocator`，
 按次调用 `try_push_reserved`，直接移动 owner 或消费游标。见
 [独立 no_std 示例](../../tests/core-raw-contract/src/lib.rs)。
 栈槽与借用存储不匹配本接口，必须继续由其实际 owner 跟踪和清理，不能伪造分配域或

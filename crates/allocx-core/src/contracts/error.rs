@@ -326,6 +326,13 @@ impl Error for AllocError {}
 pub enum ReserveError {
     /// The requested element count or byte layout cannot be represented.
     CapacityOverflow,
+    /// A valid element request exceeds the ceiling selected for this issuance.
+    GrantCeilingTooSmall {
+        /// Byte size of the valid layout selected by the growth policy.
+        requested_bytes: usize,
+        /// Selected maximum authorization, insufficient for this layout.
+        max_bytes: usize,
+    },
     /// The byte allocation failed.
     Alloc(AllocError),
 }
@@ -340,12 +347,26 @@ impl Display for ReserveError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::CapacityOverflow => formatter.write_str("requested capacity overflowed"),
+            Self::GrantCeilingTooSmall {
+                requested_bytes,
+                max_bytes,
+            } => write!(
+                formatter,
+                "requested {requested_bytes} bytes exceed the grant ceiling of {max_bytes} bytes"
+            ),
             Self::Alloc(error) => Display::fmt(error, formatter),
         }
     }
 }
 
-impl Error for ReserveError {}
+impl Error for ReserveError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Alloc(error) => Some(error),
+            Self::CapacityOverflow | Self::GrantCeilingTooSmall { .. } => None,
+        }
+    }
+}
 
 #[cfg(test)]
 #[test]

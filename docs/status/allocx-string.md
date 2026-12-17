@@ -13,11 +13,13 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | string.new | `new_in / NewIn, len, capacity, is_empty, allocator / AllocatorAware` | 基础 | 空构造不申请，持有 A。 | present | exported | unspecified | NEW | COLL-HANDLE | SAFE-STRING |
 | string.capacity | `try_with_capacity_in / TryWithCapacityIn` | 基础 | 构造失败给 ReserveError，不返 A。 | present | exported | unspecified | NEW | SEQ-UTF8 | SAFE-STRING |
+| string.policy | `try_with_capacity_with_policy_in, try_reserve_with` | 基础 | 传入的两项策略只作用于新的票；可用容量已足时不重签。 | present | exported | unspecified | GRANT | SEQ-UTF8 | SAFE-STRING |
+| string.grant | `allocation_request, requested_bytes, requested_capacity, granted_bytes, spare_capacity` | 基础 | 分开观察原布局、授权及字节容量；不暴露未初始化值。 | present | exported | unspecified | GRANT | SEQ-UTF8 | SAFE-STRING |
 | string.view | `as_str, as_mut_str, AsRef, Deref(Mut), Borrow(Mut)` | 基础 | 投影为 str，不提供可变字节数组。 | present | exported | unspecified | VIEW | SEQ-UTF8 | SAFE-STRING |
 | string.value | `Display, PartialEq, Eq, Hash` | 基础 | 按文本比较、显示或散列；Display 不向本串追加。 | present | exported | unspecified | VIEW | SEQ-UTF8 | SAFE-STRING |
 | string.text | `try_from_str_in` | 基础 | 复制借入文本，按追加策略增长；失败不返 A。 | present | exported | unspecified | COPY | SEQ-UTF8 | SAFE-STRING |
 | string.borrowed | `TryFromBorrowedIn<str, &A> for String<&A>` | 基础 | A 可 ?Sized；按文本长度预建，错误带回借用句柄。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-STRING |
-| string.utf8 | `try_from_utf8, StringFromUtf8Error` | 基础 | 验证后接管 Vec；错误上用 utf8_error、valid_up_to、error_len、into_bytes 定位并取回原向量。 | present | exported | unspecified | UTF,RUN | SEQ-UTF8 | SAFE-STRING |
+| string.utf8 | `try_from_utf8, StringFromUtf8Error` | 基础 | 验证后接管 Vec；错误上用 utf8_error、valid_up_to、error_len、into_bytes 定位并取回原向量。 | present | exported | unspecified | UTF,RUN,GRANT,GRANT-MIRI | SEQ-UTF8 | SAFE-STRING |
 | string.reserve | `try_reserve / TryReserve` | 基础 | 预留额外字节，失败保原串。 | present | exported | unspecified | UTF | SEQ-UTF8 | SAFE-STRING |
 | string.fragment | `try_push_str` | 基础 | 单个借入片段全部写入或返回 ReserveError。 | present | exported | unspecified | UTF | SEQ-UTF8 | SAFE-STRING |
 | string.char | `try_push / TryPush, StringPushError, pop` | 基础 | 加入失败交回整个 char；弹出末标量或 None。 | present | exported | unspecified | EDIT | SEQ-UTF8 | SAFE-STRING |
@@ -41,6 +43,9 @@
 
 ## 证据
 
+String 按字节观察请求与授权。普通构造、增长和克隆仍为精确签发；显式策略只作用于新的票。UTF-8 成功转换接管原票，失败退还原向量。
+本组件沿用 `capacity()` 表示可用容量，不额外提供 `usable_capacity()` 别名；单独的 Vec 接口已切换到 `usable_capacity()`。性能对照未在本页签收。新增证据对应所列实现提交；原有行仍为历史快照。
+
 源码行号按 `344263e`。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 15 项通过（含文档测试）。
 `RUN` 只记录该测试集的运行结果，不代表每个泛型、功能组合、析构路径都实测。
 
@@ -56,5 +61,7 @@
 | PAN | `crates/allocx-string/src/lib.rs:193,201` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | SER | `crates/allocx-string/src/lib.rs:101,481,489,519` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | RUN | `crates/allocx-string/tests/string.rs`；`crates/allocx-string/tests/write_fmt.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-string --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| GRANT | `crates/allocx-string/tests/grant_policy.rs` | native | x86_64-unknown-linux-gnu | `cargo test -p allocx-string --all-features --test grant_policy` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
+| GRANT-MIRI | `crates/allocx-string/tests/grant_policy.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test -p allocx-string --all-features --test grant_policy` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 
 本页安全列如列出 `SAFE-STRING`，指[组件论证与缺口](../safety/sequence.md#SAFE-STRING)，不是单项安全签收。

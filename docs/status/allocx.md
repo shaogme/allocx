@@ -19,11 +19,11 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GRANT01 | `allocx::core::{AllocGoal,LiveBlock,OwnedBlock} / allocx::vec::GrantedVec` | Core 默认；容器需 vec | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：重导出显式授权和按可访问字节计算容量的向量；不自动扩展其他容器。 | present | exported | experimental | GRANT,GRANT-MIRI | WS-FACADE | SAFE-FACADE |
+| GRANT01 | `allocx::core::{AllocGoal,LiveBlock,OwnedBlock} / allocx::vec::{Vec,ReservePolicy,ExactOnly}` | Core 默认；容器需 vec | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：重导出唯一向量与按次授权策略，保留完整现役票与原端点；其他容器分别选择默认授权。 | present | exported | experimental | PREFIX,PREFIX-MIRI | WS-FACADE | SAFE-FACADE |
 | base | `allocx::core` | 默认 `default=[]` | 唯一必需的正常依赖是 allocx-core；没有为调用者选堆或来源 | present | exported | unspecified | manifest,lib,build,link | WS-PRODUCTION | SAFE-FACADE |
 | dev | `allocx-bench、allocx-testkit` | dev-dependencies | 仅测试或基准，不能从门面取得；路径构建不代表归档可用 | present | not-exported | n/a | manifest,deps | WS-PACKAGE | SAFE-FACADE |
 | raw | `allocx::core::{RawBuffer,BlockGuard}` | 默认 | Core 整包别名，原始存储工具可达；不是门面定义的新 owner | present | exported | unspecified | lib,H | WS-FACADE | SAFE-FACADE |
-| typed | `allocx::core::typed::{OwnedPrefix,Tail,Remainder}` | 默认 | 仅经 Core 到达；不再提供独立的 InitGuard | present | exported | experimental | lib,typed-src | WS-FACADE,CORE-OWNERSHIP | SAFE-FACADE |
+| typed | `allocx::core::typed::{Prefix,Tail,Remainder}` | 默认 | 仅经 Core 到达；不再提供独立的 InitGuard | present | exported | experimental | lib,typed-src | WS-FACADE,CORE-OWNERSHIP | SAFE-FACADE |
 | flat | `allocx::{raw,RawBuffer,TryClone}` | 门面根 | 不平铺。TryClone 在 panic-api 下是私有导入，公共 trait 走 core::TryClone | absent | not-exported | n/a | lib,Hn | WS-FACADE | n/a |
 | via | `allocx::ViaClone、allocx::core::ViaClone` | 默认；实现 TryClone 需 T: Clone | 同一类型。new 移入、get 借用、into_inner 取回；转换的错误为 Infallible，不捕获用户 panic | present | exported | unspecified | via,H,tests | WS-FACADE | SAFE-FACADE |
 | panic-value | `allocx::PanicClone<T>` | 默认 | new 移入、get 借用、into_inner 消耗取回，无隐式复制 | present | exported | unspecified | lib,H,tests | WS-FACADE | SAFE-FACADE |
@@ -228,6 +228,8 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PREFIX-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
+| PREFIX | `crates/allocx/tests/live_block_grant.rs`；`crates/allocx-core/tests/live_slot.rs`；`crates/allocx-vec/tests/ranges.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-core -p allocx-vec -p allocx --all-features --test typed --test live_slot --test live_block_grant --test ranges --test vec` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | manifest | `Cargo.toml:1-112, crates/allocx/Cargo.toml:1-99` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

@@ -48,12 +48,10 @@ Buddy 的 3,072 B 请求可以独占 4,096 B。已有的同阶原地改容能把
    透明转发授权上限但不存访问统计；需要访问快照改用 `Stats::with_access_tracking`
    构造 `Stats<A, 1>`。关闭峰值或饱和不冒充零。
    同一根的 lane 用同一次成功快照，跨层不要相加。诊断不能决定准入。
-7. **容器。** `Vec<T,A>` 固定 Exact，`GrantedVec<T,A>` 固定 Granted。
-   容量是完整元素数，len 才是初始化范围。几何增长按请求元素数计算，
-   128→170 后默认目标 256 而不是 340。显式精确预留在已够时不动，新增时不取余量。
-   `try_with_capacity_limit_in` 的字节上限只约束初次申请，持续限制要用 Quota。
-   空存储和 ZST 不签发授权。消费迭代移交完整记录，借用迭代仅接管值。
-   `try_clone_in` 仍以普通 Vec 为目标；要授予目标余量请用 `try_clone_granted_in`。
+7. **序列。** 一种 `Vec<T,A>` 持有 `Prefix<T,A>`，后者在一个 RawBuffer 中保有唯一的当前票。len 才界定活值。请求元素数 r/s 用于几何增长，完整可写元素数为 floor(g/s)；ZST 的请求字节、授权字节和请求容量都是 0，可用逻辑容量为 usize::MAX。
+   初始已知容量、借入复制及克隆默认为 Minimum + AllowExcess，流式预留/插入为 Doubling + AllowExcess。即使旧块容纳了 170 个 24 B 元素，上次只请求 128 个，下一次几何目标是 256，不是 340；移动时复制全部 4,080 B。
+   GrantPolicy 可选 Exact、AllowExcess 或 Bounded。先检 len + additional，再检现有授权够不够；足够时连过低的本次 ceiling 也不使旧票降权。如需增长，先选几何大小，再按字节限额预检，限额小于所选请求则报 GrantCeilingTooSmall，不重试也不产生端点调用。ExactOnly 封住整个端点链的新签发与续签；归还原样透传。
+8. **缩容与转接。** `try_shrink_request` 从不增 r；可减时以旧 g 作上限。`try_shrink_exact` 收紧至 len·s：r 如果不足，必须允许其增大或拒绝并保留旧票；虽无完整空槽，碎尾也可触发收窄。两者在无活值时退非空块。消费前缀、迭代器、UTF-8 转换和堆接管同一 owner；与其他域交换的是值，不是票。`try_exchange_range` 只让增长侧预留，随后无拒绝点。克隆按源 len 为目标从零规划；可失败的逐项复制由 `try_clone_by_in` 报原预留错误或失败下标。
 
 ## 迁移和取舍
 
@@ -64,6 +62,11 @@ Buddy 的 3,072 B 请求可以独占 4,096 B。已有的同阶原地改容能把
 | `try_resize(p, old, new, map)` | `try_resize(&mut current, new.exact(), map)`；只回传成败。原位续签也要重新取得指针 |
 | 直接点名默认替换方法 | 业务方只调用 `try_resize`；仅实现端点时可在守住本层预算与路由后用 `replace_via_copy`，不能跳过外层策略 |
 | 字节 owner / 借用守卫 | `OwnedBlock<A>` 与 `BlockGuard<'a,A>` 共用生命周期，`into_raw_parts()` 同时交还完整句柄和票 |
+| `GrantedVec`、`try_with_capacity_limit_in` | `Vec::try_with_capacity_with_policy_in(n,a,ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes }))`；不保存策略 |
+| `Vec` 默认整段生命周期 exact | `Vec::new_in(ExactOnly::new(a))`；仅本次新票精确用 `try_reserve_with(n,ReservePolicy::EXACT)`，不会收窄已足够的旧票 |
+| `capacity/request/granted_len` | `usable_capacity/allocation_request/granted_bytes`；另有 `requested_capacity/requested_bytes/spare_capacity` |
+| `try_shrink_to_fit`、`try_splice` | 按意图选 `try_shrink_request/try_shrink_exact`；即时交换用 `try_exchange_range` |
+| `try_clone_granted_in`、`try_clone_with_in` | `try_clone_in` 默认接受目标的显式授权；策略克隆 `try_clone_with_policy_in`，回调克隆 `try_clone_by_in` |
 | 一个指针等于一块存储 | `try_into_exact` 对 g>r 返还原票；仅在 g=r 时消去冗余长度。固定布局还可把 `ExactBase` 与不可变布局见证分存，复原要证明唯一所有权、来源和精确布局 |
 
 实现者用 `LiveBlock::issue` 或在 `LiveSlot` 中发布同一记录，只签发自己可证明
@@ -75,14 +78,14 @@ Buddy 的 3,072 B 请求可以独占 4,096 B。已有的同阶原地改容能把
 
 
 先让所有旧活块由原端点按旧协议退役；也可构造新 owner 后逐值转移，不能就地
-重解释旧记录。公共别名固定模式，显式命名底层类型、指定 splice 泛型参数、
+重解释旧记录。已移除旧类型级模式，显式命名旧类型、指定旧交换泛型参数、
 依赖旧类型名、手算动态桶尺寸或模式匹配具体池类型的调用方须复核。
 普通 Vec 没有额外授权字段，但不保证 ABI；Quota 默认不存 E，显式选择 `Quota<A, 1>` 才增加独立账页，
 AtomicStats 在精确峰值模式直接复用两个峰值记录内的 live 字。多出的容量不承诺实际内存降低。
 
 Fallback、缓存、分片配额、Arena/Scope 均签发精确记录。Source/VM 的 extent 契约保持独立，
 可替换锁仍无法提供稳定端点。
-String、Heap、Deque、Box、共享头、树和哈希继续只请求精确存储，均从申请点保票。
+String、Heap 与 Deque 默认继续精确签发，显式带策略的入口及消费转换可保留授权。Cow 切片物化沿用 Vec，字符串物化沿用 String，借入态不申请。Box、共享头、树、哈希主布局继续精确，均从申请点保票。
 Box 采用单值 `typed::OwnedValue`，以 T 的静态布局为见证，仅存持有端点和一个精确基址令牌，ZST 不占真实块。
 
 ## 在同一个槽签发和归还
