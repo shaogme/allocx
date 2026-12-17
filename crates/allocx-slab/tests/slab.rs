@@ -7,8 +7,8 @@ use std::{
 use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline};
 use allocx_buffer::BufferSource;
 use allocx_core::{
-    AllocError, AllocGoal, AllocRequest, Allocate, InspectOutput, LiveBlock, Page, Release, Trim,
-    TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, InspectOutput, LiveBlock, LiveSlot, Page,
+    Release, Trim, TrimReport,
 };
 use allocx_quota::{Book, BudgetLimits};
 use allocx_slab::{BudgetedPages, PageLayout, Slab, SlabOptions};
@@ -534,26 +534,56 @@ fn reentrant_free_during_acquisition_reuses_the_old_page() {
         .expect("single slot page"),
     );
     let r = request(80, 16);
-    let old = slab.try_allocate(r.exact()).expect("one page");
-    let before = old.pointer();
-    let old = Cell::new(Some(old));
+    let endpoint: &dyn Release = slab.as_ref();
+    let mut old = LiveSlot::new();
+    old.try_allocate_with(endpoint, r.exact())
+        .expect("one page");
+    let before = old.as_record().expect("live record").pointer();
+    let old = Cell::new(old);
     let weak = Rc::downgrade(&slab);
     hook = move || {
         let slab = weak.upgrade().expect("live domain");
+        let endpoint: &dyn Release = slab.as_ref();
+        let mut nested = LiveSlot::new();
         assert_eq!(
-            slab.try_allocate(r.exact()).err(),
-            Some(AllocError::would_block())
+            nested.try_allocate_with(endpoint, r.exact()),
+            Err(AllocError::would_block())
         );
-        // SAFETY: The hook owns this unique slot and runs just once.
-        unsafe { slab.release(old.take().expect("one callback")) };
+        assert!(nested.is_empty());
+        let mut old = old.take();
+        // SAFETY: The hook owns this unique slot and runs just once. An
+        // attempted same-slot renewal keeps all existing bytes stationary.
+        unsafe {
+            let record = old.as_record_mut().expect("occupied during acquire");
+            assert_eq!(
+                endpoint.try_resize(record, request(64, 16).exact(), &[]),
+                Err(AllocError::would_block())
+            );
+            assert_eq!(record.request(), r);
+            assert_eq!(record.pointer(), before);
+            endpoint.release_from(&mut old);
+        }
+        assert!(old.is_empty());
+        assert_eq!(
+            nested.try_allocate_with(endpoint, r.exact()),
+            Err(AllocError::would_block())
+        );
+        assert!(nested.is_empty());
     };
     callback.set(Some(&hook));
-    let reused = slab.try_allocate(r.exact()).expect("reentrant free");
-    assert_eq!(reused.pointer(), before);
+    let mut reused = LiveSlot::new();
+    reused
+        .try_allocate_with(endpoint, r.exact())
+        .expect("reentrant free");
+    assert_eq!(
+        reused.as_record().expect("new generation").pointer(),
+        before
+    );
     assert_eq!(returns.get(), 1);
     assert_eq!(slab.page_count(), 1);
-    // SAFETY: Only the latest owner is released.
-    unsafe { slab.release(reused) };
+    // SAFETY: Only the latest owner is released, through the issuing domain.
+    unsafe { endpoint.release_from(&mut reused) };
+    assert!(reused.is_empty());
     drop(slab);
     assert_eq!(returns.get(), 2);
 }

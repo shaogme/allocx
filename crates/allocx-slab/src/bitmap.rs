@@ -333,20 +333,19 @@ impl PageLayout {
         &self,
         base: NonNull<u8>,
         work: &mut Work,
-    ) -> Result<(NonNull<u8>, usize), AllocError> {
-        let corrupt = AllocError::corrupt_state();
+    ) -> Option<(NonNull<u8>, usize)> {
         let header = base.cast::<usize>();
         // SAFETY: Only the initialized prefix is borrowed. The lowest clear
         // slot selected by occupy is disjoint from every live owner (C2,C3,C7).
         unsafe {
             let live = header.read();
             if live >= self.slots {
-                return Err(corrupt);
+                return None;
             }
             let map = from_raw_parts_mut(header.add(1).as_ptr(), self.words);
-            let slot = self.occupy(map, work).ok_or(corrupt)?;
+            let slot = self.occupy(map, work)?;
             header.write(live + 1);
-            Ok((base.add(self.offset + slot * self.stride), live + 1))
+            Some((base.add(self.offset + slot * self.stride), live + 1))
         }
     }
 

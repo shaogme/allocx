@@ -57,7 +57,7 @@ pub use bitmap::Work;
 
 use core::{
     alloc::Layout,
-    cell::RefCell,
+    cell::{RefCell, RefMut},
     error::Error,
     fmt::{self, Debug, Display, Formatter},
     mem::size_of,
@@ -268,16 +268,9 @@ impl<I: Mode, T: Store<I>> State<I, T> {
     }
 
     #[inline]
-    fn occupy(
-        &mut self,
-        i: usize,
-        page: &PageLayout,
-        _bytes: usize,
-    ) -> Result<NonNull<u8>, AllocError> {
+    fn occupy(&mut self, i: usize, page: &PageLayout, _bytes: usize) -> Option<NonNull<u8>> {
         let mut tables = self.storage.tables();
-        let owner = tables.pages[i]
-            .as_ref()
-            .ok_or(AllocError::corrupt_state())?;
+        let owner = tables.pages[i].as_ref()?;
         let c = &mut self.control;
         // SAFETY: Published owner; only page metadata is exclusively borrowed.
         // Plan::checked established that the whole live count fits (C1–C3,C7).
@@ -292,7 +285,7 @@ impl<I: Mode, T: Store<I>> State<I, T> {
         {
             c.requests = c.requests.and_then(|n| n.checked_add(_bytes));
         }
-        Ok(pointer)
+        Some(pointer)
     }
 
     fn publish(
@@ -662,21 +655,48 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
 
     #[inline(never)]
     fn occupy_slot(&self, bytes: usize) -> Result<NonNull<u8>, AllocError> {
-        let mut borrow = self
+        self.occupy_with(bytes, |p| p)
+    }
+
+    #[inline(always)]
+    fn occupy_with<T>(
+        &self,
+        bytes: usize,
+        issue: impl FnOnce(NonNull<u8>) -> T,
+    ) -> Result<T, AllocError> {
+        // A new request is busy during an upstream callback, even if the
+        // callback has freed a slot. Resident occupancy itself has no callbacks.
+        let gate = self
             .upstream
             .try_borrow_mut()
             .map_err(|_| AllocError::would_block())?;
-        let upstream = borrow.as_mut().ok_or(AllocError::corrupt_state())?;
-        {
-            let mut state = self.state.borrow_mut();
-            if let Some(i) = state.available() {
-                return state.occupy(i, &self.page, bytes);
-            }
-            if state.control.count == state.control.limit {
-                return Err(AllocError::metadata_exhausted());
-            }
+        if gate.is_none() {
+            return Err(AllocError::corrupt_state());
         }
-        self.acquire_page(upstream, bytes)
+        let mut state = self.state.borrow_mut();
+        if let Some(i) = state.available() {
+            drop(gate);
+            return state
+                .occupy(i, &self.page, bytes)
+                .map(issue)
+                .ok_or(AllocError::corrupt_state());
+        }
+        if state.control.count == state.control.limit {
+            return Err(AllocError::metadata_exhausted());
+        }
+        drop(state);
+        self.grow_with(gate, bytes, issue)
+    }
+
+    #[cold]
+    fn grow_with<T>(
+        &self,
+        mut gate: RefMut<'_, Option<A>>,
+        bytes: usize,
+        issue: impl FnOnce(NonNull<u8>) -> T,
+    ) -> Result<T, AllocError> {
+        let upstream = gate.as_mut().ok_or(AllocError::corrupt_state())?;
+        self.acquire_page(upstream, bytes).map(issue)
     }
 
     #[cold]
@@ -712,7 +732,9 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
         }
         let mut state = self.state.borrow_mut();
         let i = state.available().ok_or(AllocError::corrupt_state())?;
-        state.occupy(i, &self.page, bytes)
+        state
+            .occupy(i, &self.page, bytes)
+            .ok_or(AllocError::corrupt_state())
     }
 
     /// Exact handle, directory and data lease accounting for the chosen mode.
@@ -834,10 +856,8 @@ unsafe impl<A, I: Supply<A>, M: Factory<I>> Allocate for Engine<A, I, M> {
         // SAFETY: The caller guarantees an empty slot and validated ceiling.
         // Layout validation and the class guarantee the planned prefix fits.
         let pending = unsafe { slot.prepare(request, granted) };
-        let pointer = self.occupy_slot(bytes)?;
         // SAFETY: This fresh occupied slot excludes page metadata and neighbors.
-        unsafe { pending.publish(pointer) };
-        Ok(())
+        self.occupy_with(bytes, |pointer| unsafe { pending.publish(pointer) })
     }
 }
 

@@ -36,6 +36,12 @@ path = "benches/slab_ops.rs"
 harness = false
 required-features = ["window"]
 
+[[bench]]
+name = "slab_dyn"
+path = "benches/slab_dyn.rs"
+harness = false
+required-features = ["window"]
+
 [package.metadata.allocx-bench]
 schema = 1
 
@@ -86,3 +92,35 @@ cases = [
 "slab.summary2-first.v1" = ["structure"]
 "slab.cross.v1" = ["structure"]
 "slab.grow-trim.v1" = ["structure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "slab_dyn"
+variant = "dyn"
+identity_capability = "window"
+features = ["window"]
+parts = ["all"]
+lanes = ["timing"]
+policy = "live-slot-consumer"
+placement = "single"
+cases = [
+    "slab.dyn-raw.v1", "slab.static-raw.v1", "slab.dyn-checked.v1", "slab.dyn-value.v1",
+    "slab.dyn-default.v1", "slab.dyn-mixed.v1", "slab.dyn-ceiling.v1", "slab.window-dyn.v1",
+    "slab.dyn-partial.v1", "slab.dyn-cross.v1", "slab.dyn-borrowed.v1", "slab.dyn-allocated.v1",
+    "slab.dyn-window-cross.v1", "slab.dyn-cold.v1", "slab.dyn-renew.v1", "slab.dyn-sole-hole.v1",
+]
+
+[[package.metadata.allocx-bench.runs]]
+target = "slab_dyn"
+variant = "dyn-events"
+identity_capability = "window-events"
+features = ["window", "diagnostic-events"]
+parts = ["all"]
+lanes = ["timing"]
+policy = "live-slot-consumer"
+placement = "single"
+cases = [
+    "slab.dyn-raw.v1", "slab.static-raw.v1", "slab.dyn-checked.v1", "slab.dyn-value.v1",
+    "slab.dyn-default.v1", "slab.dyn-mixed.v1", "slab.dyn-ceiling.v1", "slab.window-dyn.v1",
+    "slab.dyn-partial.v1", "slab.dyn-cross.v1", "slab.dyn-borrowed.v1", "slab.dyn-allocated.v1",
+    "slab.dyn-window-cross.v1", "slab.dyn-cold.v1", "slab.dyn-renew.v1", "slab.dyn-sole-hole.v1",
+]

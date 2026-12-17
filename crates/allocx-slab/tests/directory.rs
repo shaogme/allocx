@@ -15,7 +15,7 @@ use allocx_core::{
     Page, Release, ResizeRange, Trim, TrimReport,
 };
 use allocx_index::Directory;
-use allocx_quota::{Book, BudgetLimits};
+use allocx_quota::{Book, BudgetLimits, Quota, QuotaLimits};
 use allocx_slab::{
     Allocated, Borrowed, Budget, BudgetedDirectory, BudgetedPages, CloseOutcome, IndexedPlan,
     InitStage, Inline, PageLayout, Slab, SlabOptions, StorageKind,
@@ -40,6 +40,8 @@ use allocx_source::Extent;
 struct Bytes([MaybeUninit<u8>; 2048]);
 
 struct Heap;
+
+struct ValueOnly<'a>(&'a dyn Release);
 
 #[derive(Default)]
 struct Single {
@@ -82,6 +84,21 @@ unsafe impl Release for Heap {
         let pointer = block.pointer();
         // SAFETY: The unique block is paired with this exact request by C5.
         unsafe { dealloc(pointer.as_ptr(), *request.layout()) };
+    }
+}
+
+// SAFETY: This view preserves the underlying endpoint and complete record.
+unsafe impl Allocate for ValueOnly<'_> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate(goal)
+    }
+}
+
+// SAFETY: Retirement forwards the unchanged record to the issuing endpoint.
+unsafe impl Release for ValueOnly<'_> {
+    unsafe fn release(&self, current: LiveBlock) {
+        // SAFETY: The caller supplies the live record issued through this view.
+        unsafe { self.0.release(current) };
     }
 }
 
@@ -427,22 +444,23 @@ fn live_slot_uses_slab_occupancy_and_rolls_back_page_callback_failures() {
     let pages = Single::default();
     let mut slab = Slab::try_indexed_in(&pages, compact(64), Inline::<1>::new())
         .expect("single-page directory");
+    let endpoint: &dyn Release = &slab;
     let old = request(17);
-    let goal = old.with_ceiling(40).expect("bounded request");
+    let goal = old.with_ceiling(31).expect("bounded request");
     let mut slot = LiveSlot::new();
     let backend = AllocError::backend(BackendDomain::POSIX_ERRNO, 12);
     pages.failure.set(Some(backend));
-    assert_eq!(slot.try_allocate_with(&slab, goal), Err(backend));
+    assert_eq!(slot.try_allocate_with(endpoint, goal), Err(backend));
     assert!(slot.is_empty());
     pages
         .before_acquire
         .set(Some(|| panic!("precommit page callback")));
-    assert!(catch_unwind(AssertUnwindSafe(|| slot.try_allocate_with(&slab, goal))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| slot.try_allocate_with(endpoint, goal))).is_err());
     assert!(slot.is_empty());
     assert_eq!(slab.page_count(), 0);
     assert_eq!(pages.returns.get(), 0);
 
-    slot.try_allocate_with(&slab, goal)
+    slot.try_allocate_with(endpoint, goal)
         .expect("reuse after failure");
     let record = slot.as_record().expect("live slot");
     let pointer = record.pointer();
@@ -450,9 +468,14 @@ fn live_slot_uses_slab_occupancy_and_rolls_back_page_callback_failures() {
     assert_eq!(record.granted_len(), 25);
     #[cfg(feature = "inspect-ext")]
     check_bytes(&slab, 1, 17);
+    assert_eq!(
+        slot.try_allocate_with(endpoint, request(33).exact()),
+        Err(AllocError::corrupt_state())
+    );
+    assert_eq!(slot.as_record().expect("still live").pointer(), pointer);
     let mut other = LiveSlot::new();
     assert_eq!(
-        other.try_allocate_with(&slab, goal),
+        other.try_allocate_with(endpoint, goal),
         Err(AllocError::metadata_exhausted())
     );
     assert!(other.is_empty());
@@ -467,7 +490,8 @@ fn live_slot_uses_slab_occupancy_and_rolls_back_page_callback_failures() {
     unsafe {
         pointer.add(23).write(13);
         let record = slot.as_record_mut().expect("still live");
-        slab.try_resize(record, new.exact(), &[retained])
+        endpoint
+            .try_resize(record, new.exact(), &[retained])
             .expect("same slab slot");
         assert_eq!(record.request(), new);
         assert_eq!(record.granted_len(), 24);
@@ -475,7 +499,7 @@ fn live_slot_uses_slab_occupancy_and_rolls_back_page_callback_failures() {
         assert_eq!(record.pointer().add(23).read(), 13);
         #[cfg(feature = "inspect-ext")]
         check_bytes(&slab, 1, 24);
-        slab.release_from(&mut slot);
+        endpoint.release_from(&mut slot);
     }
     assert!(slot.is_empty());
     #[cfg(feature = "inspect-ext")]
@@ -484,6 +508,117 @@ fn live_slot_uses_slab_occupancy_and_rolls_back_page_callback_failures() {
     assert_eq!(slab.try_trim(1), Ok(TrimReport::new(64, 1)));
     assert_eq!(pages.returns.get(), 1);
     assert!(!pages.mismatch.get());
+}
+
+#[test]
+fn native_and_default_dyn_slots_keep_exact_requests_separate_from_authorization() {
+    let mut slab = Slab::try_indexed_in(&Heap, compact(128), Inline::<1>::new())
+        .expect("single-page directory");
+    let minimum = request(17);
+    let explicit = minimum.with_ceiling(31).expect("bounded request");
+    let endpoint: &dyn Release = &slab;
+    let fallback = ValueOnly(endpoint);
+    let adapted: &dyn Release = &fallback;
+    let forwarded: &dyn Release = &endpoint;
+    let mut exact = LiveSlot::new();
+    let mut granted = LiveSlot::new();
+
+    for route in [endpoint, adapted, forwarded] {
+        // SAFETY: Both slots are initially vacant and retired through the same view.
+        unsafe {
+            route
+                .try_allocate_into(minimum, None, &mut exact)
+                .expect("raw exact allocation");
+            let (request, ceiling) = explicit.slot_args();
+            route
+                .try_allocate_into(request, ceiling, &mut granted)
+                .expect("raw explicit allocation");
+            let a = exact.as_record().expect("exact record");
+            let b = granted.as_record().expect("authorized record");
+            assert_eq!(a.request(), minimum);
+            assert_eq!(b.request(), minimum);
+            assert_ne!(a.pointer(), b.pointer());
+            assert_eq!(a.granted_len(), 17);
+            assert_eq!(b.granted_len(), 25);
+            a.pointer().add(16).write(0x45);
+            b.pointer().add(24).write(0x78);
+            #[cfg(feature = "inspect-ext")]
+            check_bytes(&slab, 2, 34);
+            route.release_from(&mut granted);
+            assert_eq!(a.pointer().add(16).read(), 0x45);
+            route.release_from(&mut exact);
+        }
+        assert!(exact.is_empty());
+        assert!(granted.is_empty());
+        assert_eq!(
+            granted.try_allocate_with(route, request(33).exact()),
+            Err(AllocError::unsupported_layout())
+        );
+        assert!(granted.is_empty());
+        #[cfg(feature = "inspect-ext")]
+        check_bytes(&slab, 0, 0);
+    }
+    assert_eq!(slab.try_trim(1), Ok(TrimReport::new(128, 1)));
+}
+
+#[test]
+fn dyn_quota_slot_forwarding_caps_grants_and_refunds_both_ledgers() {
+    let mut slab = Slab::try_indexed_in(&Heap, compact(128), Inline::<1>::new())
+        .expect("single-page directory");
+    let minimum = request(17);
+    let explicit = minimum.with_ceiling(31).expect("bounded request");
+    let quota = Quota::with_access_limit(&slab, QuotaLimits::new(34, 2), 39);
+    let endpoint: &dyn Release = &quota;
+    let mut exact = LiveSlot::new();
+    let mut granted = LiveSlot::new();
+    let mut denied = LiveSlot::new();
+    exact
+        .try_allocate_with(endpoint, minimum.exact())
+        .expect("default exact grant");
+    granted
+        .try_allocate_with(endpoint, explicit)
+        .expect("capped grant");
+    let a = exact.as_record().expect("exact record");
+    let b = granted.as_record().expect("authorized record");
+    let pointer = b.pointer();
+    assert_eq!(a.granted_len(), 17);
+    assert_eq!(b.granted_len(), 22);
+    assert_eq!(b.request(), minimum);
+    assert_eq!(quota.stats().live_requested_bytes(), 34);
+    assert_eq!(quota.stats().live_accessible_bytes(), 39);
+    assert_eq!(quota.stats().live_blocks(), 2);
+    // SAFETY: Byte 21 is inside this unique capped grant.
+    unsafe { pointer.add(21).write(0x94) };
+    assert_eq!(
+        denied.try_allocate_with(endpoint, minimum.exact()),
+        Err(AllocError::quota_exceeded())
+    );
+    assert!(denied.is_empty());
+    assert_eq!(granted.as_record().expect("still live").pointer(), pointer);
+    assert_eq!(quota.stats().live_requested_bytes(), 34);
+    assert_eq!(quota.stats().live_accessible_bytes(), 39);
+    assert_eq!(slab.page_count(), 1);
+    #[cfg(feature = "inspect-ext")]
+    check_bytes(&slab, 2, 34);
+
+    // SAFETY: The two unique records are retired through the issuing quota.
+    unsafe {
+        assert_eq!(pointer.add(21).read(), 0x94);
+        endpoint.release_from(&mut granted);
+        assert_eq!(quota.stats().live_requested_bytes(), 17);
+        assert_eq!(quota.stats().live_accessible_bytes(), 17);
+        assert_eq!(quota.stats().live_blocks(), 1);
+        endpoint.release_from(&mut exact);
+    }
+    assert!(exact.is_empty());
+    assert!(granted.is_empty());
+    assert_eq!(quota.stats().live_requested_bytes(), 0);
+    assert_eq!(quota.stats().live_accessible_bytes(), 0);
+    assert_eq!(quota.stats().live_blocks(), 0);
+    #[cfg(feature = "inspect-ext")]
+    check_bytes(&slab, 0, 0);
+    assert_eq!(slab.try_trim(1), Ok(TrimReport::new(128, 1)));
+    assert_eq!(slab.page_count(), 0);
 }
 
 #[test]
