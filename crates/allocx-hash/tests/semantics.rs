@@ -409,6 +409,49 @@ fn swiss_colliding_keys_and_filters() {
 }
 
 #[test]
+fn swiss_borrowed_matches_cross_deleted_groups_and_preceding_empty_lanes() {
+    let a = allocator();
+    let builder = BuildHasherDefault::<Constant>::default();
+    let mut map = HashMap::<String, u32, _, _>::with_hasher_in(builder.clone(), &a);
+    let mut set = HashSet::<String, _, _>::with_hasher_in(builder, &a);
+    // Two groups. The constant hash starts in the last group, then wraps.
+    map.try_reserve(28).expect("map");
+    set.try_reserve(28).expect("set");
+    for i in 0..24 {
+        map.try_insert(i.to_string(), i).expect("insert");
+        set.try_insert(i.to_string()).expect("insert");
+    }
+    // All lanes in the first group are now tombstones. In the second
+    // group the first lane is EMPTY, followed by seven matching tags.
+    for i in 0..=16 {
+        let key = i.to_string();
+        assert_eq!(map.remove(key.as_str()), Some(i));
+        assert!(set.remove(key.as_str()));
+    }
+    let (key, value) = map.get_key_value("23").expect("map hit");
+    let member = set.get("23").expect("set hit");
+    assert_eq!(*value, 23);
+    assert_eq!(key, "23");
+    assert_eq!(member, "23");
+    assert!(
+        map.iter()
+            .any(|(k, v)| ptr::eq(k, key) && ptr::eq(v, value))
+    );
+    assert!(set.iter().any(|k| ptr::eq(k, member)));
+    assert_eq!(map.get_many(["16", "17", "24"]), [None, Some(&17), None]);
+    assert!(!set.contains("16"));
+    assert!(set.contains("17"));
+    assert!(set.get("24").is_none());
+    #[cfg(feature = "diagnostics")]
+    for (query, count) in [("17", 1), ("23", 7), ("24", 7)] {
+        let work = map.probe(query);
+        assert_eq!(work, set.probe(query));
+        assert_eq!(work.groups, 2);
+        assert_eq!(work.comparisons, count);
+    }
+}
+
+#[test]
 fn swiss_entries_mutation_and_early_stop() {
     entries::<Swiss>();
 }

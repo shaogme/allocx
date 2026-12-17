@@ -337,7 +337,10 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>>
     where
         K: Borrow<Q>,
     {
-        Some(self.table.pair(self.lookup(key)?.slot))
+        let hit = self.lookup(key)?;
+        // SAFETY: lookup has just compared the key in this initialized slot,
+        // and the same shared table borrow keeps both fields live and stable.
+        Some(unsafe { self.table.view().live_pair(hit.slot) })
     }
 
     /// Tests membership using a borrowed key.

@@ -188,9 +188,31 @@ impl Groups {
     pub(crate) fn lookup(
         ctrl: &[u8],
         hash: u64,
-        query: Query<'_, impl FnMut(usize) -> bool>,
+        mut query: Query<'_, impl FnMut(usize) -> bool>,
     ) -> Option<Hit> {
-        Self::search(ctrl, hash, query, None, false)
+        let mut walk = Self::walk(ctrl, hash);
+        // No insertion state here. The callback may rely on this exact tag
+        // match: only live lanes have their high bit clear. Check every
+        // candidate before EMPTY; an empty lane need not be the last lane.
+        let probe = |(start, bytes)| {
+            query.group();
+            let bits = Masks::read(bytes, Self::tag(hash));
+            let mut matches = bits.matches;
+            while matches != 0 {
+                let slot = start + matches.trailing_zeros() as usize;
+                if query.eq(slot) {
+                    return Some(Some(Hit {
+                        slot,
+                        #[cfg(feature = "tpht-chained")]
+                        edge: 0,
+                    }));
+                }
+                matches &= matches - 1;
+            }
+            (bits.empty != 0).then_some(None)
+        };
+        walk.find_map(probe)
+            .expect("Swiss occupancy invariant violated")
     }
 
     #[inline]
