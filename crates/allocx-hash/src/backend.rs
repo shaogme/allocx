@@ -157,6 +157,10 @@ impl Geometry {
         Ok(Self { slots, heads: 0 })
     }
 
+    pub(crate) fn grouped(self) -> bool {
+        self.heads == 0
+    }
+
     pub(crate) fn slots(self) -> usize {
         self.slots
     }

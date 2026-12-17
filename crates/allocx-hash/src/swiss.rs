@@ -82,6 +82,17 @@ impl Masks {
 }
 
 impl Groups {
+    pub(crate) const FULL_MASK: u64 = {
+        assert!(DELETED == 0x80);
+        u64::from_le_bytes([DELETED; 8])
+    };
+
+    // Each Swiss group contains two whole words. A live tag has its high
+    // bit clear; little-endian decoding keeps physical slot order on all targets.
+    pub(crate) fn live_mask(bytes: [u8; 8]) -> u64 {
+        !u64::from_le_bytes(bytes) & Self::FULL_MASK
+    }
+
     pub(crate) fn reset(ctrl: &mut [u8]) {
         ctrl.fill(EMPTY);
     }

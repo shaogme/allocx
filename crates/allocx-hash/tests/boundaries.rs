@@ -4,6 +4,7 @@ use std::{
     hash::{BuildHasher, Hasher},
     mem::MaybeUninit,
     num::NonZeroUsize,
+    panic::{AssertUnwindSafe, catch_unwind},
     ptr,
 };
 
@@ -354,4 +355,85 @@ fn reclaimed_blocks_are_reusable_by_the_next_table() {
     reuse_engine::<Swiss>();
     #[cfg(feature = "tpht-chained")]
     reuse_engine::<TphtChained>();
+}
+
+#[test]
+fn borrowed_fold_keeps_physical_order_after_partial_consumption() {
+    let a = model();
+    let mut map = HashMap::<u64, u64, _, _>::with_hasher_in(Seed(0), &a);
+    assert_eq!(map.iter().fold(9, |n, _| n + 1), 9);
+    map.try_reserve(56).expect("four groups");
+    for i in 0..56 {
+        map.try_insert(i * 4, i).expect("fill");
+    }
+    // Repeated group starts create full, partly full and empty words.
+    for i in [0, 7, 8, 15, 16, 18, 19, 37, 47, 55] {
+        assert_eq!(map.remove(&(4 * i)), Some(i));
+    }
+    let mut expected = Vec::new();
+    for (&k, &v) in &map {
+        expected.push((k, v));
+    }
+    assert_eq!(expected.len(), map.len());
+    for consumed in 0..=expected.len() {
+        let mut pairs = map.iter();
+        let mut keys = map.keys();
+        let mut values = map.values();
+        for &(k, v) in &expected[..consumed] {
+            assert_eq!(pairs.next(), Some((&k, &v)));
+            assert_eq!(keys.next(), Some(&k));
+            assert_eq!(values.next(), Some(&v));
+        }
+        let tail = &expected[consumed..];
+        assert_eq!(pairs.len(), tail.len());
+        assert_eq!(
+            pairs.fold(0, |i, (&k, &v)| {
+                assert_eq!(tail[i], (k, v));
+                i + 1
+            }),
+            tail.len()
+        );
+        assert_eq!(
+            keys.fold(0, |i, &k| {
+                assert_eq!(tail[i].0, k);
+                i + 1
+            }),
+            tail.len()
+        );
+        assert_eq!(
+            values.fold(0, |i, &v| {
+                assert_eq!(tail[i].1, v);
+                i + 1
+            }),
+            tail.len()
+        );
+    }
+    let mut iter = map.iter_mut();
+    let (_, first) = iter.next().expect("first");
+    let (_, second) = iter.next().expect("second");
+    *second = 22;
+    *first = 11;
+    assert_eq!(iter.by_ref().count(), expected.len() - 2);
+    assert_eq!(iter.next(), None);
+    assert_eq!(iter.next(), None);
+    assert_eq!(map.get(&expected[0].0), Some(&11));
+    assert_eq!(map.get(&expected[1].0), Some(&22));
+}
+
+#[test]
+fn borrowed_fold_zst_values_and_unwind() {
+    let a = model();
+    let mut m = HashMap::<u64, (), _, _>::with_hasher_in(Seed(0), &a);
+    for i in 0..35 {
+        m.try_insert(i, ()).expect("insert");
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        m.iter().fold(0, |i, _| {
+            assert_ne!(i, 17);
+            i + 1
+        })
+    }));
+    assert!(result.is_err());
+    assert_eq!(m.values().fold(0, |n, &()| n + 1), 35);
+    assert_eq!(m.keys().copied().sum::<u64>(), (0..35).sum::<u64>());
 }

@@ -827,6 +827,17 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Drop for Table<K, 
 }
 
 impl<'a, K, V> View<'a, K, V> {
+    pub(crate) fn swiss(&self) -> Option<&'a [u8]> {
+        self.raw.geometry.grouped().then(|| self.raw.meta())
+    }
+
+    // Caller must prove slot is live in this same view.
+    pub(crate) unsafe fn live_pair(&self, i: usize) -> (&'a K, &'a V) {
+        let r = self.raw;
+        // SAFETY: Published table and live slot, under the original shared borrow.
+        unsafe { (&*r.keys.as_ptr().add(i), &*r.values.as_ptr().add(i)) }
+    }
+
     pub(crate) fn next(&self, cursor: &mut usize) -> Option<(&'a K, &'a V)> {
         let slot = (*cursor..self.raw.geometry.slots()).find(|&i| self.raw.live(i))?;
         *cursor = slot + 1;
