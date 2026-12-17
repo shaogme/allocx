@@ -230,11 +230,36 @@ impl Groups {
         ctrl[slot] = Self::tag(hash);
     }
 
+    #[cfg(all(
+        feature = "simd",
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        not(miri)
+    ))]
+    #[inline]
+    fn has_empty(group: &[u8; WIDTH]) -> bool {
+        Masks::read(group, 0).empty != 0
+    }
+
+    #[cfg(not(all(
+        feature = "simd",
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        not(miri)
+    )))]
+    #[inline]
+    fn has_empty(group: &[u8; WIDTH]) -> bool {
+        // Among valid controls only EMPTY has both top bits set.
+        // DELETED has bit 6 clear; occupied tags have bit 7 clear.
+        let bits = u128::from_ne_bytes(*group);
+        bits & (bits << 1) & u128::from_ne_bytes([0x80; WIDTH]) != 0
+    }
+
     pub(crate) fn erase(ctrl: &mut [u8], slot: usize, deleted: &mut usize) {
-        let start = slot & !(WIDTH - 1);
+        let group = &ctrl.as_chunks::<WIDTH>().0[slot / WIDTH];
         // Fixed group boundaries: a group containing EMPTY has never been full
         // since the last rebuild. No lookup relies on probing beyond it.
-        if ctrl[start..start + WIDTH].contains(&EMPTY) {
+        if Self::has_empty(group) {
             ctrl[slot] = EMPTY;
         } else {
             ctrl[slot] = DELETED;
@@ -271,6 +296,28 @@ fn transposed_group_masks_match_scalar() {
             assert_eq!(got.matches, want.matches);
             assert_eq!(got.empty, want.empty);
             assert_eq!(got.deleted, want.deleted);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn erase_only_reuses_empty_in_its_own_group() {
+    let mut controls = [EMPTY; WIDTH * 3];
+    for lane in 0..WIDTH {
+        for byte in (0..=127).chain([DELETED, EMPTY]) {
+            controls[WIDTH..2 * WIDTH].fill(127);
+            controls[WIDTH + lane] = byte;
+            let slot = WIDTH + (lane + 1) % WIDTH;
+            let mut before = controls;
+            let mut deleted = usize::from(byte == DELETED);
+            Groups::erase(&mut controls, slot, &mut deleted);
+            before[slot] = if byte == EMPTY { EMPTY } else { DELETED };
+            assert_eq!(controls, before);
+            assert_eq!(
+                deleted,
+                usize::from(byte == DELETED) + usize::from(byte != EMPTY)
+            );
         }
     }
 }
