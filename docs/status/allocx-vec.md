@@ -20,7 +20,7 @@
 | vec.value | `PartialEq, Eq, Hash` | 基础 | 依元素相应能力；比较可跨分配器。 | present | exported | unspecified | VIEW | SEQ-STORAGE | SAFE-VEC |
 | vec.reserve | `try_reserve / TryReserve, try_reserve_with, ReservePolicy, Growth, GrantPolicy` | 基础 | 默认 Doubling + AllowExcess；先检查长度、有无足够旧授权、增长布局，最后检查本次字节上限。拒绝不换代。 | present | exported | unspecified | PREFIX,PREFIX-MIRI | SEQ-STORAGE | SAFE-VEC |
 | vec.shrink | `try_shrink_request / try_shrink_exact` | 基础 | 前者只减 r；后者成功则 r=g=len·s，已有活值进入余量时可能增加 r。空向量可退块；失败保全原票。 | present | exported | unspecified | PREFIX,PREFIX-MIRI | SEQ-STORAGE | SAFE-VEC |
-| vec.push | `try_push / TryPush, PushError` | 基础 | 增长错误可取回原值。 | present | exported | unspecified | EDIT,RUN | SEQ-STORAGE | SAFE-VEC |
+| vec.push | `try_push / TryPush, try_push_reserved, PushError` | 基础 | 增长错误可取回原值；try_push_reserved 只尝试在当代票的空槽提交，满时原样还值、不签发。 | present | exported | unspecified | EDIT,RUN,RESERVED | SEQ-STORAGE | SAFE-VEC |
 | vec.insert | `try_insert / TryInsertAt, InsertError, InsertErrorKind` | 基础 | 先位置再预留；两种错误都交回 T。 | present | exported | unspecified | EDIT | SEQ-STORAGE | SAFE-VEC |
 | vec.copy | `try_extend_from_slice / try_insert_from_slice / 带 _with 策略的方法` | 基础 | T: Copy；插入先查位置，完整切片只需一次预留。 | present | exported | unspecified | PREFIX,PREFIX-MIRI | SEQ-STORAGE | SAFE-VEC |
 | vec.remove | `pop, try_remove, try_swap_remove` | 基础 | 空或越界 None；末项、保序或换尾移出，不自动缩容。 | present | exported | unspecified | EDIT | SEQ-STORAGE | SAFE-VEC |
@@ -84,5 +84,6 @@
 | PT | crates/allocx-vec/tests/vec.rs; crates/allocx-vec/tests/ranges.rs | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-vec --all-features --test vec --test ranges` | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | pass |
 | RUN | `crates/allocx-vec/tests/ranges.rs`；`crates/allocx-vec/tests/vec.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-vec --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | MIRI-OLD | `crates/allocx-vec/tests/vec.rs:479,533` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --offline --locked -p allocx-vec --all-features --test vec` | da24e653068566af1e054639124b410814bfefe0 | fail |
+| RESERVED | `crates/allocx-vec/tests/vec.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --all-features -p allocx-vec --test vec reserved_push` | a9319b993faabfdb745874b642167a0227fbb387 | pass |
 
 本页安全列如列出 `SAFE-VEC`，指[组件论证与缺口](../safety/sequence.md#SAFE-VEC)，不是单项安全签收。
