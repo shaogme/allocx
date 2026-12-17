@@ -53,7 +53,7 @@ python3 scripts/bench.py verify --input "$out/protocol"
 <a id="hash-measurement"></a>
 ## SIMD：按操作和长度比较
 
-`simd_ops` 与 Hash 的 `simd` variant 无关。它的 `baseline` 仅使用编译期承诺，`runtime` 在宿主满足[初始化条件](../safety/simd.md#SAFE-SIMD)时显式探测。两者的 identity 均声明构建能力 `dispatch-v1`，不是指令集承诺。请读 `plan.csv` 的 setup：它记录每一对的实际选择、宽度、单位、余数和原因；硬件不支持或输入太短时可能是同一叶函数。只在同一二进制内解释 AX。
+`simd_ops` 测定宽掩码与切片操作，Hash 的 `simd` variant 单独测真实容器，不以切片探测结果代替固定掩码身份。它的 `baseline` 仅使用编译期承诺，`runtime` 在宿主满足[初始化条件](../safety/simd.md#SAFE-SIMD)时显式探测。两者的 identity 均声明构建能力 `dispatch-v2`（策略 `simd-v2`），不是指令集承诺；旧 `dispatch-v1` 数据仍按原含义读，不能直接拼成跨版本配对。请读 `plan.csv` 的 setup：它记录每一对的实际选择、宽度、自动门槛、单位、余数、模式、跳过项和原因；硬件不支持或输入太短时可能是同一叶函数。只在同一二进制内解释 AX。
 
 ```sh
 python3 scripts/bench.py run -p allocx-simd --bench simd_ops --variant runtime \
@@ -63,17 +63,19 @@ python3 scripts/bench.py verify --input "$OUT"
 
 | part | 配对与分母 |
 | --- | --- |
-| fixed | 一组 16 字节三个掩码；普通 Rust 与编译基线 `Block16`，每调用一次。 |
-| scan | 未命中长度 15/16/17、31/32/33、63/64/65、256、1024、4096、65536；另有 N 项首尾命中、未命中、稀疏和密集计数及末位 u32 搜索。A 默认窄路径，X 显式候选。 |
-| compare | 等长同值、首项不同、末项不同；加一组普通切片比较与候选。 |
-| transform | 异或两次恢复起始状态，先验整段中间值和还原值，每轮两次调用。 |
+| fixed | 一组 16 字节分别测一、二、三个精确掩码；普通 Rust 与编译基线 `Block16`，每调用一次。 |
+| scan | 未命中长度 15/16/17、31/32/33、63/64/65、127/128/129、255/256/257、1024、4096、65536；另有 N 项字节与 u32 首、中、尾命中及未命中。零命中、稀疏、密集、全命中的计数输入独立构造。A 默认窄路径，X 显式候选。 |
+| compare | 等长同值、首项/中间/末项不同；分别用默认路径和普通切片比较对照候选。 |
+| transform | 异或两次恢复起始状态，先验整段中间值和还原值，每轮两次调用；另用禁用 AVX-512 的候选作窄对照。 |
+| rotate | 较大缓冲区内轮换位置的异或，与重复处理同一地址的结果分开解释。不假设工作集命中某一缓存级。 |
+| same-leaf | 同叶比较：15/17/31/63/4096 B，预绑定对自动、外提快照对每次 current。 |
 | dispatch | 迭代器对默认、外提句柄对每次 current、候选自动分派对预绑定；N 项与最多 16 项交替的混合轨迹每轮两次调用。 |
 
 `smoke` 取 N=129，`small` 取 4096，`custom` 可指定 1…67,108,864。除 u32 按元素外均为字节。早退仍报告每调用，不把全长当扫描量。输入生成、首次初始化、资格绑定在计时外。冷初始化另用新进程单次测量，不能清空共享缓存来造样本。不得由单机、单尺寸的提速晋级默认路径，也不能把选择分支成本误作 ISA 内核本身的成本。
 
 ## 哈希同轨测量
 
-`hash_ops` 的 `--part core` 分 `swiss`、`simd`、`chained` 三个 variant，各自用相同的 builder、种子、输入顺序和操作语义对照 std。受控 builder 是实验输入，不是默认安全建议。SSE2 需编译目标和原生运行检测均满足条件；不能拿标量回退补位。单 worker，`smoke` 的基数 N 为 1,024，`small` 为 16,384；自定规模不变成 `full`，本套件不支持 `full`。
+`hash_ops` 的 `--part core` 分 `swiss`、`simd`、`chained` 三个 variant，各自用相同的 builder、种子、输入顺序和操作语义对照 std。受控 builder 是实验输入，不是默认安全建议。SSE2 需编译目标、静态 `Block16::BACKEND` 和原生运行检测均满足条件；不能拿标量回退补位。单 worker，`smoke` 的基数 N 为 1,024，`small` 为 16,384；自定规模不变成 `full`，本套件不支持 `full`。
 
 - **Core-26**：Map、Set 各 13 格。按 `floor(N × 档位 / 1000)` 取逻辑元素数；750、875、950 各测 hit、miss、churn，875 另测 scan、repeat、reserve、grow。档位不是后端实际填充率。API、布局、collect、尾延迟、空间与故障观测不加进这 26 格。
 - **独立计量**：先核轨迹和终态，再分开报告计时、存活请求、操作峰值、物理槽位、探测和失败前缀。预算拒绝与上游失败分列，记录退回输入和余额。没有同等恢复协议的 std 操作不拿来算比值。计数器、诊断、维护和拒绝都不得混入纯吞吐。

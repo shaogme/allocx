@@ -22,8 +22,8 @@
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | hash.swiss | `Backend, Swiss` | 基础 | 选择为默认分组探测，所有 K 均可选；不代表任何 K 都能写入。Backend 被封闭。 | present | exported | unspecified | LIB | HASH-IDENTITY | SAFE-HASH |
-| hash.simd | `Masks::read 的 SSE2 路径` | simd, x86_64, target_feature=sse2, 非 Miri | 编译期选择，读取完整控制组；没有公共调用入口。 | present | not-exported | unspecified | SWISS | HASH-IDENTITY | SAFE-HASH |
-| hash.scalar | `Masks::read 的标量路径` | 其余组合 | 与 SIMD 路径同布局；启用 simd 不保证实际采用向量实现。 | present | not-exported | unspecified | SWISS | HASH-IDENTITY | SAFE-HASH |
+| hash.simd | `Masks::read / empty 的 Block16 路径` | simd, x86_64, target_feature=sse2, 非 Miri | 静态 SSE2 精确掩码，读完整控制组；不调用切片分派或探测。 | present | not-exported | unspecified | SWISS,FIXED | HASH-IDENTITY | SAFE-HASH |
+| hash.scalar | `Masks::read 的标量路径` | 其余组合 | 与 SIMD 路径同布局；启用 simd 不保证实际采用向量实现。 | present | not-exported | unspecified | SWISS,FIXEDARM | HASH-IDENTITY | SAFE-HASH |
 | hash.chain | `TphtChained, ChainedMap, ChainedSet` | tpht-chained | 显式选择；只支持 u32、u64 的完整键，可能回扫整个池。 | present | exported | experimental | CHAIN,RUN | HASH-IDENTITY | SAFE-HASH |
 | hash.geometry | `ChainedConfig<DENSE, SHORT>` | tpht-chained + diagnostics | 配置实验几何，TphtChained 为 true、false 组合。 | present | exported | experimental | CHAIN | HASH-IDENTITY | SAFE-HASH |
 | hash.chain-off | `TphtChained, ChainedMap, ChainedSet` | 未启用 tpht-chained | 普通表仍使用 Swiss。 | present | not-exported | experimental | CHAIN | HASH-IDENTITY | SAFE-HASH |
@@ -103,7 +103,9 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | LIB | `crates/allocx-hash/src/lib.rs:1,91`；`crates/allocx-hash/src/backend.rs:11,23,61` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | EXP | `crates/allocx-hash/src/lib.rs:91,103,112` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| SWISS | `crates/allocx-hash/src/swiss.rs:3,23,55` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| SWISS | `crates/allocx-hash/src/swiss.rs`；`crates/allocx-simd/src/lanes.rs` | source-only | 按接口行 | n/a | 5c31ee1400afcf1628b21586d3ed3fc2c810dc92 | unknown |
+| FIXED | `crates/allocx-hash/src/invariants.rs`；`crates/allocx-simd/tests/contracts.rs`；`crates/allocx-simd/tests/protected.rs` | native | x86_64-unknown-linux-gnu，SSE2 | `cargo test --locked --release -p allocx-simd -p allocx-hash --all-features`，定宽掩码、同组候选顺序与保护页 | 5c31ee1400afcf1628b21586d3ed3fc2c810dc92 | pass |
+| FIXEDARM | `crates/allocx-hash/src/invariants.rs`；`crates/allocx-simd/tests/contracts.rs` | emulated | aarch64-unknown-linux-gnu，QEMU | `cargo test --locked --release -p allocx-simd -p allocx-hash --all-features --target aarch64-unknown-linux-gnu --lib --tests`，Hash 走标量，定宽比较另测 NEON | 5c31ee1400afcf1628b21586d3ed3fc2c810dc92 | pass |
 | CHAIN | `crates/allocx-hash/src/lib.rs:106,109`；`crates/allocx-hash/src/backend.rs:25,31,68`；`crates/allocx-hash/src/tpht.rs:65` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | NEW | `crates/allocx-hash/src/map.rs:98,106`；`crates/allocx-hash/src/set.rs:68,78` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | METER | `crates/allocx-hash/src/map.rs:182,193`；`crates/allocx-hash/src/set.rs:145,155` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
