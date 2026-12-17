@@ -8,12 +8,12 @@ pub use allocx_core::{BuildError as BoxAllocError, BuildParts as BoxAllocParts};
 use core::ops::{Deref, DerefMut};
 
 use allocx_core::{
-    AllocatorAware, Release, ReserveError, TryClone, TryCloneIn, TryNewIn, typed::OwnedPrefix,
+    AllocatorAware, Release, ReserveError, TryClone, TryCloneIn, TryNewIn, typed::OwnedValue,
 };
 
 /// An exclusively owned value allocated in an explicit allocator domain.
 pub struct Box<T, A: Release> {
-    owner: OwnedPrefix<T, A>,
+    owner: OwnedValue<T, A>,
 }
 
 impl<T, A: Release> AllocatorAware for Box<T, A> {
@@ -41,6 +41,7 @@ impl<T: Clone, A: Release + Clone> TryClone for Box<T, A> {
 }
 
 impl<T, A: Release> TryNewIn<T, A> for Box<T, A> {
+    #[inline(always)]
     fn try_new_in(value: T, allocator: A) -> Result<Self, BoxAllocError<T, A>> {
         Self::try_new_in(value, allocator)
     }
@@ -48,8 +49,9 @@ impl<T, A: Release> TryNewIn<T, A> for Box<T, A> {
 
 impl<T, A: Release> Box<T, A> {
     /// Allocates one slot and moves `value` into it, preserving both inputs on failure.
+    #[inline(always)]
     pub fn try_new_in(value: T, allocator: A) -> Result<Self, BoxAllocError<T, A>> {
-        OwnedPrefix::try_one_in(value, allocator).map(|owner| Self { owner })
+        OwnedValue::try_new_in(value, allocator).map(|owner| Self { owner })
     }
 
     /// Returns the allocator handle for this box's allocation domain.
@@ -59,21 +61,17 @@ impl<T, A: Release> Box<T, A> {
 
     /// Returns a shared reference to the owned value.
     pub fn get(&self) -> &T {
-        &self.owner.as_slice()[0]
+        self.owner.get()
     }
 
     /// Returns an exclusive reference to the owned value.
     pub fn get_mut(&mut self) -> &mut T {
-        &mut self.owner.as_mut_slice()[0]
+        self.owner.get_mut()
     }
 
     /// Moves the value out and releases its storage without running the value's destructor.
-    pub fn into_inner(mut self) -> T {
-        let Some(value) = self.owner.pop() else {
-            panic!("a Box owns one value")
-        };
-        drop(self);
-        value
+    pub fn into_inner(self) -> T {
+        self.owner.into_inner()
     }
 
     /// Clones the value into the supplied allocator domain.
@@ -88,14 +86,9 @@ impl<T, A: Release> Box<T, A> {
     where
         T: Clone,
     {
-        // Reserve before invoking user code; an unwinding clone leaves
-        // an empty owner that still releases the destination block.
-        let mut owner = OwnedPrefix::try_with_capacity_recovering_allocator(1, allocator)
-            .map_err(|(error, _)| error)?;
-        owner
-            .try_push_reserved(self.get().clone())
-            .map_err(|_| ReserveError::CapacityOverflow)?;
-        Ok(Box { owner })
+        self.owner
+            .try_clone_in(allocator)
+            .map(|owner| Box { owner })
     }
 
     /// Deep-clones the payload into a cloned allocator handle's domain.

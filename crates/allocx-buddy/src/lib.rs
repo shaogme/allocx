@@ -43,12 +43,15 @@ use core::{
     error::Error,
     fmt::{self, Debug, Display, Formatter},
     mem::size_of,
+    num::NonZeroUsize,
     ptr::NonNull,
+    slice::from_ref,
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport, validate_resize_ranges,
+    AllocError, AllocGoal, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput,
+    LiveBlock, LiveSlot, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
+    TrimReport, replace_via_copy, validate_resize_ranges,
 };
 use allocx_source::{ExtentSource, PurgeStep, ReclaimFree, SourceError, SourceOutcome};
 use engine::State;
@@ -249,15 +252,67 @@ impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
         Ok((usize::BITS - (size - 1).leading_zeros()).max(self.geometry.options().min_order))
     }
 
-    fn same_order(
+    #[inline(never)]
+    fn return_block(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        if let Ok(order) = self.order(request) {
+            self.state
+                .borrow_mut()
+                .view(self.geometry.options())
+                .release(pointer.addr().get(), order);
+        }
+    }
+
+    // Do not duplicate directory validation in every inlined caller.
+    #[inline(never)]
+    fn renew(&self, address: usize, order: u32) -> Result<NonNull<u8>, AllocError> {
+        // Reject acquisition/return reentry just like allocation. No source
+        // callback is needed and all surviving bytes stay in place (C8).
+        let source = self
+            .source
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        if source.is_none() {
+            return Err(AllocError::corrupt_state());
+        }
+        self.state
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?
+            .view(self.geometry.options())
+            .live_block(address, order)
+            .ok_or(AllocError::corrupt_state())
+    }
+
+    #[inline(never)]
+    unsafe fn replace_moved(
+        &self,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        // SAFETY: The caller still holds the exact current allocation.
+        unsafe { replace_via_copy(self, current, goal, ranges) }
+    }
+
+    #[inline(always)]
+    fn stationary_order(
         &self,
         address: usize,
         old: AllocRequest,
         new: AllocRequest,
         ranges: &[ResizeRange],
     ) -> Result<Option<u32>, AllocError> {
-        let order = self.order(old).map_err(|_| AllocError::corrupt_state())?;
-        if self.order(new) != Ok(order)
+        let old_size = old.layout().size().max(old.layout().align());
+        if old_size > self.geometry.request().layout().size() {
+            return Err(AllocError::corrupt_state());
+        }
+        let Ok(order) = self.order(new) else {
+            return Ok(None);
+        };
+        // For t > min, precisely (2^(t-1), 2^t] maps to t. At the
+        // minimum order all smaller positive requests belong to it too.
+        let block = 1usize << order;
+        if old_size > block
+            || (order != self.geometry.options().min_order && old_size <= block / 2)
             || !address.is_multiple_of(new.layout().align())
             || ranges
                 .iter()
@@ -265,7 +320,6 @@ impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
         {
             return Ok(None);
         }
-        validate_resize_ranges(old, new, ranges)?;
         Ok(Some(order))
     }
 
@@ -357,6 +411,23 @@ impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
         SourceOutcome::Busy(self)
     }
 
+    #[inline(never)]
+    fn allocate_order(&self, target: u32) -> Result<NonNull<u8>, AllocError> {
+        let mut source = self
+            .source
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        if let Some(block) = self
+            .state
+            .borrow_mut()
+            .view(self.geometry.options())
+            .allocate(target)?
+        {
+            return Ok(block);
+        }
+        self.grow(source.as_mut().ok_or(AllocError::corrupt_state())?, target)
+    }
+
     #[cold]
     fn grow(&self, source: &mut S, target: u32) -> Result<NonNull<u8>, AllocError> {
         if self.root_count() == self.geometry.root_limit() {
@@ -403,66 +474,89 @@ unsafe impl<S: ExtentSource + Send, M: Metadata + Send> Send for Buddy<S, M> {}
 // SAFETY: Checked classes and exact free membership keep blocks aligned
 // and disjoint. No table borrow crosses a source callback (C1–C4).
 unsafe impl<S: ExtentSource, M: Metadata> Allocate for Buddy<S, M> {
-    #[inline]
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    // Let an exact caller discard the record fields it already knows
+    // without inlining the free-list walk.
+    #[inline(always)]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         let target = self.order(request)?;
-        let mut source = self
-            .source
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?;
-        if let Some(block) = self
-            .state
-            .borrow_mut()
-            .view(self.geometry.options())
-            .allocate(target)?
-        {
-            return Ok(block);
-        }
-        self.grow(source.as_mut().ok_or(AllocError::corrupt_state())?, target)
+        let pointer = self.allocate_order(target)?;
+        let requested = request.layout().size();
+        let ceiling = goal.ceiling();
+        let granted = if ceiling == requested {
+            requested
+        } else {
+            ceiling.min(1usize << target)
+        };
+        // SAFETY: The chosen order is fully isolated from other blocks and free lists.
+        Ok(unsafe { LiveBlock::issue(pointer, goal, granted) })
+    }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        let order = self.order(request)?;
+        let granted = ceiling.map_or(request.layout().size(), |limit| limit.get().min(1 << order));
+        // SAFETY: The caller guarantees an empty slot and validated ceiling. The
+        // selected order holds at least the request and excludes every neighbor.
+        let pending = unsafe { slot.prepare(request, granted) };
+        let pointer = self.allocate_order(order)?;
+        // SAFETY: This is the newly occupied block of the chosen order.
+        unsafe { pending.publish(pointer) };
+        Ok(())
     }
 }
 
 // SAFETY: C5 gives an exact request and live domain. No upstream call or
 // allocation occurs while coalescing, and all reads are of free nodes (C6,C7).
 unsafe impl<S: ExtentSource, M: Metadata> Release for Buddy<S, M> {
-    #[inline]
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        if let Ok(order) = self.order(request) {
-            self.state
-                .borrow_mut()
-                .view(self.geometry.options())
-                .release(pointer.addr().get(), order);
-        }
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
+        self.return_block(current.pointer(), current.request());
     }
 
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: The caller transfers this domain's sole live owner. Retirement
+        // uses the original request and calls the same non-unwinding release.
+        unsafe { slot.retire_with(|pointer, request| self.return_block(pointer, request)) };
+    }
+
+    #[inline(always)]
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        let address = pointer.addr().get();
-        let Some(order) = self.same_order(address, old, new, ranges)? else {
-            // SAFETY: No borrow or mutation yet. The helper validates the full
-            // mapping once and moves the exact owner, including on shrink.
-            return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
+    ) -> Result<(), AllocError> {
+        let address = current.pointer().addr().get();
+        let old = current.request();
+        let new = goal.request();
+        let Some(order) = self.stationary_order(address, old, new, ranges)? else {
+            // SAFETY: No mutation yet. Transfer the same record and mapping.
+            return unsafe { self.replace_moved(current, goal, ranges) };
         };
-        // Reject acquisition/return reentry just like allocation. No source
-        // callback is needed and all surviving bytes stay in place (C8).
-        let source = self
-            .source
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?;
-        if source.is_none() {
-            return Err(AllocError::corrupt_state());
+        // The same Core predicate, with a statically single segment when
+        // there cannot be pairwise intersections.
+        match ranges {
+            [one] => validate_resize_ranges(current, goal, from_ref(one))?,
+            _ => validate_resize_ranges(current, goal, ranges)?,
         }
-        self.state
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?
-            .view(self.geometry.options())
-            .live_block(address, order)
-            .ok_or(AllocError::corrupt_state())
+        let pointer = self.renew(address, order)?;
+        let minimum = new.layout().size();
+        let granted = if goal.ceiling() == minimum {
+            minimum
+        } else {
+            goal.ceiling().min(1usize << order)
+        };
+        // SAFETY: Every preserved byte remains stationary, and renewal
+        // derived this fresh base from the full backing allocation.
+        *current = unsafe { LiveBlock::issue(pointer, goal, granted) };
+        Ok(())
     }
 }
 
@@ -542,7 +636,8 @@ mod tests {
 
     use allocx_buffer::BufferSource;
     use allocx_core::{
-        AllocError, AllocRequest, Allocate, Lease, Release, ResizeRange, Trim, TrimReport,
+        AllocError, AllocRequest, Allocate, Lease, LiveBlock, Release, ResizeRange, Trim,
+        TrimReport, validate_resize_ranges,
     };
     use allocx_quota::{Book, BudgetLimits};
     use allocx_source::{BoundedExtentSource, BudgetedExtents, Extent, ExtentSource, SourceError};
@@ -628,7 +723,7 @@ mod tests {
         let start = memory.0.as_ptr().addr();
         let geometry = geometry(8, 3);
         let mut buddy = Buddy::try_new_in(Pool::new(&mut memory), geometry, input).expect("model");
-        let mut owners = [(NonNull::dangling(), 0usize); 48];
+        let mut owners: [Option<LiveBlock>; 48] = [const { None }; 48];
         let mut len = 0;
         let mut seed = 0x9E37_79B9u32;
         let mut trace = 0u64;
@@ -640,22 +735,23 @@ mod tests {
                 assert!(report.bytes_released() == 0 || report.bytes_released() == 256);
             } else if len != 0 && (seed >> 28) < 7 {
                 let i = seed as usize % len;
-                let (pointer, size) = owners[i];
+                let pointer = owners[i].take().expect("owned");
                 len -= 1;
-                owners[i] = owners[len];
+                owners[i] = owners[len].take();
                 // SAFETY: Removing this unique owner supplies the same exact request.
-                unsafe { buddy.release(pointer, request(size)) };
+                unsafe { buddy.release(pointer) };
             } else {
                 let size = if step < 24 {
                     16
                 } else {
                     16 << ((seed >> 4) % 5)
                 };
-                match buddy.try_allocate(request(size)) {
+                match buddy.try_allocate(request(size).exact()) {
                     Ok(pointer) => {
-                        owners[len] = (pointer, size);
+                        trace = trace.rotate_left(5)
+                            ^ ((pointer.pointer().addr().get() - start) as u64);
+                        owners[len] = Some(pointer);
                         len += 1;
-                        trace = trace.rotate_left(5) ^ ((pointer.addr().get() - start) as u64);
                     }
                     Err(error) => assert_eq!(error, AllocError::exhausted()),
                 }
@@ -666,9 +762,9 @@ mod tests {
                 .view(geometry.options())
                 .audit(&owners[..len]);
         }
-        for &(pointer, size) in &owners[..len] {
+        for pointer in owners.into_iter().flatten() {
             // SAFETY: These are the remaining unique live owners.
-            unsafe { buddy.release(pointer, request(size)) };
+            unsafe { buddy.release(pointer) };
         }
         let _ = buddy.try_trim(usize::MAX).expect("drain");
         buddy.state.get_mut().view(geometry.options()).audit(&[]);
@@ -697,13 +793,16 @@ mod tests {
         let mut buddy =
             Buddy::try_new_in(Pool::new(&mut memory), geometry, input).expect("multi-root model");
         let full = request(256);
-        let first = buddy.try_allocate(full).expect("first root");
+        let first = buddy.try_allocate(full.exact()).expect("first root");
         let old = request(17);
         let new = request(32);
-        let left = buddy.try_allocate(new).expect("left sibling");
-        let right = buddy.try_allocate(old).expect("right sibling");
+        let left = buddy.try_allocate(new.exact()).expect("left sibling");
+        let mut right = buddy.try_allocate(old.exact()).expect("right sibling");
         assert_eq!(buddy.root_count(), 2);
-        assert_eq!(right.addr().get(), left.addr().get() + 32);
+        assert_eq!(
+            right.pointer().addr().get(),
+            left.pointer().addr().get() + 32
+        );
         let range = ResizeRange {
             source_offset: 0,
             destination_offset: 0,
@@ -713,26 +812,28 @@ mod tests {
         // exactly the original initialized bytes, ending before resize. Only
         // the returned owner accesses the tail, and the left borrow remains live.
         unsafe {
-            left.write(73);
-            let neighbor = left.as_ref();
-            right.write_bytes(89, 17);
-            let narrow = NonNull::from(&mut *right.cast::<[u8; 17]>().as_ptr()).cast();
-            let grown = buddy
-                .try_resize(narrow, old, new, &[range])
+            left.pointer().write(73);
+            let neighbor = left.pointer().as_ref();
+            right.pointer().write_bytes(89, 17);
+            let narrow = NonNull::from(&mut *right.pointer().cast::<[u8; 17]>().as_ptr()).cast();
+            buddy
+                .try_resize(&mut right, new.exact(), &[range])
                 .expect("same order");
-            assert_eq!(grown, right);
+            let grown = right.pointer();
+            assert_eq!(grown, narrow);
             grown.add(17).write_bytes(9, 15);
             assert_eq!(grown.add(16).read(), 89);
             assert_eq!(grown.add(31).read(), 9);
             assert_eq!(*neighbor, 73);
-            buddy.state.get_mut().view(geometry.options()).audit(&[
-                (first, 256),
-                (left, 32),
-                (grown, 32),
-            ]);
-            buddy.release(grown, new);
-            buddy.release(left, new);
-            buddy.release(first, full);
+            let owners = [Some(first), Some(left), Some(right)];
+            buddy
+                .state
+                .get_mut()
+                .view(geometry.options())
+                .audit(&owners);
+            for owner in owners.into_iter().flatten() {
+                buddy.release(owner);
+            }
         }
         assert_eq!(buddy.try_trim(usize::MAX), Ok(TrimReport::new(512, 2)));
     }
@@ -760,8 +861,8 @@ mod tests {
             .expect("checked geometry");
         let old = request(17);
         let new = request(32);
-        let ptr = buddy.try_allocate(old).expect("first block");
-        let addr = ptr.addr().get();
+        let ptr = buddy.try_allocate(old.exact()).expect("first block");
+        let addr = ptr.pointer().addr().get();
         let same = |offset, len| ResizeRange {
             source_offset: offset,
             destination_offset: offset,
@@ -774,24 +875,24 @@ mod tests {
             &[same(1, 3), same(3, 2)],
         ] {
             assert_eq!(
-                buddy.same_order(addr, old, new, ranges),
+                validate_resize_ranges(&ptr, new.exact(), ranges),
                 Err(AllocError::corrupt_state())
             );
         }
-        assert_eq!(buddy.same_order(addr + 1, old, new, &[]), Ok(None));
+        assert_eq!(buddy.stationary_order(addr + 1, old, new, &[]), Ok(None));
         let mut view = buddy.state.get_mut().view(g.options());
-        assert_eq!(view.live_block(addr, 5), Some(ptr));
+        assert_eq!(view.live_block(addr, 5), Some(ptr.pointer()));
         assert_eq!(view.live_block(addr + 1, 5), None);
         assert_eq!(view.live_block(addr + 32, 5), None);
         assert_eq!(view.live_block(addr + 256, 5), None);
         // SAFETY: Only numeric candidate checks have run; the original is still live.
-        unsafe { buddy.release(ptr, old) };
+        unsafe { buddy.release(ptr) };
     }
 
     #[test]
     fn every_subset_of_small_trees_preserves_exact_membership() {
         let mut memory = Memory([MaybeUninit::uninit(); 768]);
-        let mut owners = [(NonNull::dangling(), 16usize); 8];
+        let mut owners = [const { None }; 8];
         for depth in 0..=3 {
             let leaves = 1 << depth;
             let geometry = geometry(4 + depth, 1);
@@ -804,15 +905,15 @@ mod tests {
             for subset in 0..(1usize << leaves) {
                 let mut count = 0;
                 for slot in &mut owners[..leaves] {
-                    slot.0 = buddy.try_allocate(request(16)).expect("leaf");
+                    *slot = Some(buddy.try_allocate(request(16).exact()).expect("leaf"));
                 }
                 for i in 0..leaves {
                     if subset & (1 << i) != 0 {
-                        owners[count] = owners[i];
+                        owners.swap(count, i);
                         count += 1;
                     } else {
                         // SAFETY: Each excluded leaf is returned exactly once.
-                        unsafe { buddy.release(owners[i].0, request(16)) };
+                        unsafe { buddy.release(owners[i].take().expect("leaf")) };
                     }
                 }
                 buddy
@@ -820,9 +921,9 @@ mod tests {
                     .get_mut()
                     .view(geometry.options())
                     .audit(&owners[..count]);
-                for &(pointer, _) in &owners[..count] {
+                for pointer in &mut owners[..count] {
                     // SAFETY: The compacted prefix retains exactly the selected owners.
-                    unsafe { buddy.release(pointer, request(16)) };
+                    unsafe { buddy.release(pointer.take().expect("remaining leaf")) };
                 }
                 buddy.state.get_mut().view(geometry.options()).audit(&[]);
             }
@@ -839,17 +940,17 @@ mod tests {
             book.bind::<Lease>().expect("lease slot"),
         );
         let mut b = Buddy::try_new_in(pool, g, Inline::<3, 4, 5>::new()).expect("two leases");
-        let a = b.try_allocate(request(256)).expect("first");
-        let c = b.try_allocate(request(256)).expect("second");
+        let a = b.try_allocate(request(256).exact()).expect("first");
+        let c = b.try_allocate(request(256).exact()).expect("second");
         assert_eq!(
-            b.try_allocate(request(256)),
-            Err(AllocError::quota_exceeded())
+            b.try_allocate(request(256).exact()).err(),
+            Some(AllocError::quota_exceeded())
         );
         assert_eq!(book.snapshot().retained().held, 512);
         // SAFETY: Both whole roots are uniquely owned.
         unsafe {
-            b.release(a, request(256));
-            b.release(c, request(256));
+            b.release(a);
+            b.release(c);
         }
         b.state.get_mut().view(g.options()).spoil_next_empty();
         let err = b.try_trim(usize::MAX).expect_err("second bit missing");

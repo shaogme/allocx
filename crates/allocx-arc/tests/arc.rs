@@ -1,9 +1,6 @@
 #![cfg(target_has_atomic = "ptr")]
 
-use core::{
-    cell::Cell,
-    ptr::{self, NonNull},
-};
+use core::{cell::Cell, ptr};
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -17,8 +14,8 @@ use std::{
 
 use allocx_arc::{Arc, CyclicError, MakeMutError, Weak};
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, RefCountError,
-    Release, ReserveError, TryClone,
+    AllocError, AllocGoal, Allocate, Inspect, InspectNodeIndex, InspectOutput, LiveBlock,
+    RefCountError, Release, ReserveError, TryClone,
 };
 use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
 
@@ -34,16 +31,16 @@ unsafe impl Sync for ThreadSafeModelAllocator {}
 
 // SAFETY: This wrapper forwards the ModelAllocator allocation guarantees unchanged.
 unsafe impl Allocate for ThreadSafeModelAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.0.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate(goal)
     }
 }
 
 // SAFETY: This wrapper forwards each exact live allocation to the same synchronized domain.
 unsafe impl Release for ThreadSafeModelAllocator {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         // SAFETY: The caller's Release contract applies unchanged to the wrapped allocator.
-        unsafe { self.0.release(ptr, request) };
+        unsafe { self.0.release(block) };
     }
 }
 
@@ -66,16 +63,16 @@ impl Drop for CountingAllocator<'_> {
 
 // SAFETY: Allocation requests are forwarded unchanged to the synchronized model allocator.
 unsafe impl Allocate for CountingAllocator<'_> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.inner.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.inner.try_allocate(goal)
     }
 }
 
 // SAFETY: Every block is released once in the same wrapped allocation domain.
 unsafe impl Release for CountingAllocator<'_> {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         // SAFETY: The caller's exact block and ownership guarantees apply to the wrapped allocator.
-        unsafe { self.inner.release(ptr, request) };
+        unsafe { self.inner.release(block) };
     }
 }
 
@@ -543,16 +540,16 @@ fn cow_explicit_domain_still_supports_send_but_not_sync_allocators() {
 
     // SAFETY: Accounting stays local to each handle. All storage is provided by the model.
     unsafe impl Allocate for SendOnly<'_> {
-        fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
             self.1.set(self.1.get() + 1);
-            self.0.try_allocate(request)
+            self.0.try_allocate(goal)
         }
     }
     // SAFETY: Exact requests are forwarded to their original domain.
     unsafe impl Release for SendOnly<'_> {
-        unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+        unsafe fn release(&self, block: LiveBlock) {
             // SAFETY: The caller owns this live block with the original request.
-            unsafe { self.0.release(ptr, request) };
+            unsafe { self.0.release(block) };
         }
     }
 

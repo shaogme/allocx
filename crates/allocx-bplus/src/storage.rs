@@ -6,25 +6,17 @@ use core::{
 use allocx_core::{Release, ReserveError};
 
 use crate::node::{
-    BoundaryRef, LeafPtr, MAX_HEIGHT, MAX_INTERNAL_CHILDREN, MAX_LEAF_ENTRIES, NodeKind, NodePtr,
-    PARTIAL_EMPTY_INTERNAL_LEN, ReservedNode,
+    BoundaryRef, LeafPtr, MAX_HEIGHT, MAX_INTERNAL_CHILDREN, MAX_LEAF_ENTRIES, NodeEdge, NodeKind,
+    NodePtr, PARTIAL_EMPTY_INTERNAL_LEN, ReservedNode,
 };
 
 pub(crate) struct TreeStorage;
 
 struct CloneFrame<K, V> {
     source: NodePtr<K, V>,
-    target: NodePtr<K, V>,
+    target: NodeEdge<K, V>,
     next_child: usize,
     first_leaf: Option<LeafPtr<K, V>>,
-}
-
-impl<K, V> Copy for CloneFrame<K, V> {}
-
-impl<K, V> Clone for CloneFrame<K, V> {
-    fn clone(&self) -> Self {
-        *self
-    }
 }
 
 struct CloneGuard<'a, K, V, A: Release> {
@@ -44,20 +36,20 @@ impl<'a, K, V, A: Release> CloneGuard<'a, K, V, A> {
         }
     }
 
-    fn push(&mut self, frame: CloneFrame<K, V>) -> bool {
+    fn push(&mut self, frame: CloneFrame<K, V>) -> Result<(), NodeEdge<K, V>> {
         let Some(slot) = self.frames.get_mut(self.depth) else {
-            return false;
+            return Err(frame.target);
         };
         slot.write(frame);
         self.depth += 1;
-        true
+        Ok(())
     }
 
-    fn top(&self) -> Option<CloneFrame<K, V>> {
+    fn top(&self) -> Option<&CloneFrame<K, V>> {
         let index = self.depth.checked_sub(1)?;
         let frame = self.frames.get(index)?;
         // SAFETY: Every frame below depth was initialized by push and has not been popped.
-        Some(unsafe { *frame.assume_init_ref() })
+        Some(unsafe { frame.assume_init_ref() })
     }
 
     fn pop(&mut self) -> Option<CloneFrame<K, V>> {
@@ -68,44 +60,54 @@ impl<'a, K, V, A: Release> CloneGuard<'a, K, V, A> {
         Some(unsafe { frame.assume_init_read() })
     }
 
-    fn attach_child(&mut self, child: CloneFrame<K, V>) -> bool {
-        let Some(parent_index) = self.depth.checked_sub(2) else {
-            return false;
+    // The completed child has already been popped. Transfer its edge to the
+    // parent only after validating the boundary and destination, or give it back.
+    fn attach_child(&mut self, child: CloneFrame<K, V>) -> Result<(), NodeEdge<K, V>> {
+        let Some(index) = self.depth.checked_sub(1) else {
+            return Err(child.target);
         };
-        let Some(parent_frame) = self.frames.get_mut(parent_index) else {
-            return false;
+        let Some(first) = child.first_leaf else {
+            return Err(child.target);
         };
-        // SAFETY: Every frame below depth was initialized by push and has not been popped.
-        let parent = unsafe { parent_frame.assume_init_mut() };
-        let Some(internal) = parent.target.internal() else {
-            return false;
+        // SAFETY: The remaining top frame is the initialized parent.
+        let parent = unsafe { self.frames[index].assume_init_mut() };
+        let Some(internal) = parent.target.view().internal() else {
+            return Err(child.target);
         };
         let child_index = parent.next_child;
-        if child_index >= MAX_INTERNAL_CHILDREN || child.first_leaf.is_none() {
-            return false;
+        if child_index >= MAX_INTERNAL_CHILDREN {
+            return Err(child.target);
         }
+        if child_index > 0 {
+            // SAFETY: Every completed child contains initialized entries.
+            let boundary = unsafe { BoundaryRef::from_leaf(first) };
+            if !internal.write_boundary(child_index - 1, boundary) {
+                return Err(child.target);
+            }
+        }
+        internal.write_child(child_index, child.target)?;
         if child_index == 0 {
-            if !internal.write_child(0, child.target) {
-                return false;
-            }
-            internal.set_len(0);
-            parent.first_leaf = child.first_leaf;
-        } else {
-            let Some(first_leaf) = child.first_leaf else {
-                return false;
-            };
-            // SAFETY: Every cloned child subtree contains initialized entries, and its first
-            // cloned key remains owned by the target tree.
-            let boundary = unsafe { BoundaryRef::from_leaf(first_leaf) };
-            if !internal.write_boundary(child_index - 1, boundary)
-                || !internal.write_child(child_index, child.target)
-            {
-                return false;
-            }
-            internal.set_len(child_index);
+            parent.first_leaf = Some(first);
         }
+        internal.set_len(child_index);
         parent.next_child += 1;
-        true
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        first_leaf: LeafPtr<K, V>,
+    ) -> Result<Option<NodeEdge<K, V>>, ReserveError> {
+        let mut completed = self.pop().ok_or(ReserveError::CapacityOverflow)?;
+        if self.depth == 0 {
+            return Ok(Some(completed.target));
+        }
+        completed.first_leaf = Some(first_leaf);
+        if let Err(edge) = self.attach_child(completed) {
+            TreeStorage::drop_subtree(self.allocator, edge);
+            return Err(ReserveError::CapacityOverflow);
+        }
+        Ok(None)
     }
 }
 
@@ -118,16 +120,8 @@ impl<K, V, A: Release> Drop for CloneGuard<'_, K, V, A> {
 }
 
 struct DropFrame<K, V> {
-    node: NodePtr<K, V>,
+    node: NodeEdge<K, V>,
     next_child: usize,
-}
-
-impl<K, V> Copy for DropFrame<K, V> {}
-
-impl<K, V> Clone for DropFrame<K, V> {
-    fn clone(&self) -> Self {
-        *self
-    }
 }
 
 struct TreeDropGuard<'a, K, V, A: Release> {
@@ -145,23 +139,23 @@ impl<'a, K, V, A: Release> TreeDropGuard<'a, K, V, A> {
         }
     }
 
-    fn push(&mut self, node: NodePtr<K, V>) -> bool {
+    fn push(&mut self, node: NodeEdge<K, V>) -> Result<(), NodeEdge<K, V>> {
         let Some(slot) = self.frames.get_mut(self.depth) else {
-            return false;
+            return Err(node);
         };
         slot.write(DropFrame {
             node,
             next_child: 0,
         });
         self.depth += 1;
-        true
+        Ok(())
     }
 
-    fn top(&self) -> Option<DropFrame<K, V>> {
+    fn top(&self) -> Option<&DropFrame<K, V>> {
         let index = self.depth.checked_sub(1)?;
         let frame = self.frames.get(index)?;
         // SAFETY: Every frame below depth was initialized by push and has not been popped.
-        Some(unsafe { *frame.assume_init_ref() })
+        Some(unsafe { frame.assume_init_ref() })
     }
 
     fn set_next_child(&mut self, cursor: usize) {
@@ -194,17 +188,21 @@ impl<'a, K, V, A: Release> TreeDropGuard<'a, K, V, A> {
 
     fn drain(&mut self) {
         while let Some(frame) = self.top() {
-            if let Some(internal) = frame.node.internal() {
+            if let Some(internal) = frame.node.view().internal() {
                 let child_count = Self::child_count(internal.len());
                 if frame.next_child < child_count {
                     let child_index = frame.next_child;
                     self.set_next_child(child_index + 1);
-                    if let Some(child) = internal.take_child(child_index) {
-                        let _ = self.push(child);
+                    if let Some(child) = internal.take_child(child_index)
+                        && let Err(child) = self.push(child)
+                    {
+                        // SAFETY: A corrupt height can only leak descendants,
+                        // never return a detached edge to its former parent.
+                        unsafe { child.release(self.allocator) };
                     }
                     continue;
                 }
-            } else if let Some(leaf) = frame.node.leaf() {
+            } else if let Some(leaf) = frame.node.view().leaf() {
                 let key_drops = needs_drop::<K>();
                 let value_drops = needs_drop::<V>();
                 if key_drops || value_drops {
@@ -235,13 +233,17 @@ impl<'a, K, V, A: Release> TreeDropGuard<'a, K, V, A> {
 impl<K, V, A: Release> Drop for TreeDropGuard<'_, K, V, A> {
     fn drop(&mut self) {
         while let Some(frame) = self.top() {
-            if let Some(internal) = frame.node.internal() {
+            if let Some(internal) = frame.node.view().internal() {
                 let child_count = Self::child_count(internal.len());
                 if frame.next_child < child_count {
                     let child_index = frame.next_child;
                     self.set_next_child(child_index + 1);
-                    if let Some(child) = internal.take_child(child_index) {
-                        let _ = self.push(child);
+                    if let Some(child) = internal.take_child(child_index)
+                        && let Err(child) = self.push(child)
+                    {
+                        // SAFETY: A corrupt height can only leak descendants,
+                        // never return a detached edge to its former parent.
+                        unsafe { child.release(self.allocator) };
                     }
                     continue;
                 }
@@ -258,9 +260,9 @@ impl<K, V, A: Release> Drop for TreeDropGuard<'_, K, V, A> {
 impl TreeStorage {
     // The raw unwind path follows only owning child edges. Reserved and
     // evacuated nodes have valid headers and edges, but no live payloads.
-    pub(crate) fn release_shells<K, V, A: Release>(allocator: &A, root: NodePtr<K, V>) {
+    pub(crate) fn release_shells<K, V, A: Release>(allocator: &A, root: NodeEdge<K, V>) {
         let mut guard = TreeDropGuard::new(allocator);
-        if !guard.push(root) {
+        if let Err(root) = guard.push(root) {
             // SAFETY: Even if the derived frame bound were invalid the
             // detached root belongs to this domain; leak descendants.
             unsafe { root.release(allocator) };
@@ -270,14 +272,14 @@ impl TreeStorage {
     pub(crate) fn clone_subtree<K, V, A: Release>(
         allocator: &A,
         source: NodePtr<K, V>,
-    ) -> Result<NodePtr<K, V>, ReserveError>
+    ) -> Result<NodeEdge<K, V>, ReserveError>
     where
         K: Clone,
         V: Clone,
     {
         let mut guard = CloneGuard::new(allocator);
         let root = Self::reserve_clone_node(allocator, source)?;
-        if !guard.push(CloneFrame {
+        if let Err(root) = guard.push(CloneFrame {
             source,
             target: root,
             next_child: 0,
@@ -290,7 +292,7 @@ impl TreeStorage {
 
         while let Some(frame) = guard.top() {
             if let (Some(source_leaf), Some(target_leaf)) =
-                (frame.source.leaf(), frame.target.leaf())
+                (frame.source.leaf(), frame.target.view().leaf())
             {
                 if source_leaf.len() > MAX_LEAF_ENTRIES {
                     return Err(ReserveError::CapacityOverflow);
@@ -317,25 +319,14 @@ impl TreeStorage {
                     previous.set_next(Some(target_leaf));
                 }
                 guard.last_leaf = Some(target_leaf);
-                let Some(completed) = guard.top() else {
-                    return Err(ReserveError::CapacityOverflow);
-                };
-                if guard.depth == 1 {
-                    guard.pop();
-                    return Ok(completed.target);
+                if let Some(root) = guard.finish(target_leaf)? {
+                    return Ok(root);
                 }
-                if !guard.attach_child(CloneFrame {
-                    first_leaf: Some(target_leaf),
-                    ..completed
-                }) {
-                    return Err(ReserveError::CapacityOverflow);
-                }
-                guard.pop();
                 continue;
             }
 
             let (Some(source_internal), Some(_)) =
-                (frame.source.internal(), frame.target.internal())
+                (frame.source.internal(), frame.target.view().internal())
             else {
                 return Err(ReserveError::CapacityOverflow);
             };
@@ -349,7 +340,7 @@ impl TreeStorage {
                     return Err(ReserveError::CapacityOverflow);
                 };
                 let target_child = Self::reserve_clone_node(allocator, source_child)?;
-                if !guard.push(CloneFrame {
+                if let Err(target_child) = guard.push(CloneFrame {
                     source: source_child,
                     target: target_child,
                     next_child: 0,
@@ -362,20 +353,10 @@ impl TreeStorage {
                 continue;
             }
 
-            if frame.first_leaf.is_none() {
-                return Err(ReserveError::CapacityOverflow);
+            let first = frame.first_leaf.ok_or(ReserveError::CapacityOverflow)?;
+            if let Some(root) = guard.finish(first)? {
+                return Ok(root);
             }
-            let Some(completed) = guard.top() else {
-                return Err(ReserveError::CapacityOverflow);
-            };
-            if guard.depth == 1 {
-                guard.pop();
-                return Ok(completed.target);
-            }
-            if !guard.attach_child(completed) {
-                return Err(ReserveError::CapacityOverflow);
-            }
-            guard.pop();
         }
         Err(ReserveError::CapacityOverflow)
     }
@@ -383,7 +364,7 @@ impl TreeStorage {
     fn reserve_clone_node<K, V, A: Release>(
         allocator: &A,
         source: NodePtr<K, V>,
-    ) -> Result<NodePtr<K, V>, ReserveError> {
+    ) -> Result<NodeEdge<K, V>, ReserveError> {
         let kind = if source.is_leaf() {
             NodeKind::Leaf
         } else {
@@ -391,19 +372,19 @@ impl TreeStorage {
         };
         let reserved = ReservedNode::<K, V, A>::try_new(allocator, kind)?;
         let node = reserved.into_node();
-        if let Some(internal) = node.internal() {
+        if let Some(internal) = node.view().internal() {
             internal.set_len(PARTIAL_EMPTY_INTERNAL_LEN);
         }
         Ok(node)
     }
 
-    pub(crate) fn drop_subtree<K, V, A: Release>(allocator: &A, root: NodePtr<K, V>) {
+    pub(crate) fn drop_subtree<K, V, A: Release>(allocator: &A, root: NodeEdge<K, V>) {
         let mut guard = TreeDropGuard::new(allocator);
-        if guard.push(root) {
-            guard.drain();
-        } else {
+        if let Err(root) = guard.push(root) {
             // SAFETY: The detached root is still uniquely owned if the derived depth bound fails.
             unsafe { root.release(allocator) };
+        } else {
+            guard.drain();
         }
     }
 }

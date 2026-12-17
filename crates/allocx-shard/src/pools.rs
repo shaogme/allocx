@@ -14,7 +14,9 @@ use allocx_core::{AllocError, Release};
 use allocx_slab::{Slab, SlabOptions};
 use allocx_sync::AllocMutex;
 
-use crate::{ConfigError, FixedHome, HomeHint, ProbePolicy, ShardedAllocator, Window, Windows};
+use crate::{
+    ConfigError, FixedHome, GrantWindows, HomeHint, ProbePolicy, ShardedAllocator, Window, Windows,
+};
 
 const ROOT_BYTES: usize = 1 << 16;
 
@@ -22,11 +24,11 @@ type Engine<'a> = Buddy<BufferSource<'a>, Inline64K>;
 
 /// N independent, individually locked Buddy engines.
 pub type BuddyPool<'a, const N: usize, H = FixedHome> =
-    ShardedAllocator<AllocMutex<Engine<'a>>, N, H>;
+    ShardedAllocator<AllocMutex<Engine<'a>>, N, H, GrantWindows<N>>;
 
 /// Each slab has a private Buddy upstream; only the outer Slab is locked.
 pub type SlabPool<'a, const N: usize, H = FixedHome> =
-    ShardedAllocator<AllocMutex<Slab<Engine<'a>>>, N, H>;
+    ShardedAllocator<AllocMutex<Slab<Engine<'a>>>, N, H, GrantWindows<N>>;
 
 /// Safe, fixed-geometry constructors over disjoint borrowed storage.
 ///
@@ -47,9 +49,9 @@ pub type SlabPool<'a, const N: usize, H = FixedHome> =
 /// ).expect("aligned room");
 /// let layout = Layout::from_size_align(24, 16).expect("layout");
 /// let request = AllocRequest::try_new(layout).expect("non-zero");
-/// let ptr = pool.lane(1).expect("lane").try_allocate(request).expect("space");
+/// let ptr = pool.lane(1).expect("lane").try_allocate(request.exact()).expect("space");
 /// // SAFETY: This is the unique unmodified block from lane 1 of this root.
-/// unsafe { pool.release(ptr, request) };
+/// unsafe { pool.release(ptr) };
 /// ```
 ///
 /// ```compile_fail
@@ -140,7 +142,7 @@ impl<const N: usize> FixedPools<N> {
         home: H,
         policy: ProbePolicy,
         mut factory: impl FnMut(&'a mut [MaybeUninit<u8>]) -> Result<A, AllocError>,
-    ) -> Result<ShardedAllocator<A, N, H>, PoolError> {
+    ) -> Result<ShardedAllocator<A, N, H, GrantWindows<N>>, PoolError> {
         policy.check(N, &home).map_err(PoolError::Config)?;
         let offset = backing.as_ptr().align_offset(Self::STRIDE);
         let end = pool_end(offset, N)?;
@@ -173,7 +175,9 @@ impl<const N: usize> FixedPools<N> {
         let shards = engines.map(|engine| engine.expect("one private engine per chunk"));
         // SAFETY: Checked policy and matching exclusive sources above;
         // the factory contract preserves their ownership through moves.
-        Ok(unsafe { ShardedAllocator::bind_windows(shards, home, owners, policy) })
+        Ok(unsafe {
+            ShardedAllocator::bind_windows(shards, home, GrantWindows::from_pools(owners), policy)
+        })
     }
 }
 
@@ -199,8 +203,8 @@ fn pool_end(offset: usize, count: usize) -> Result<usize, PoolError> {
 #[cfg(test)]
 #[test]
 fn checked_geometry_and_reverse_rollback_of_every_partial_prefix() {
-    use allocx_core::{AllocRequest, Allocate};
-    use core::{cell::Cell, ptr::NonNull};
+    use allocx_core::{AllocGoal, Allocate, LiveBlock};
+    use core::cell::Cell;
     use std::vec;
 
     struct FailedShard<'a> {
@@ -216,14 +220,14 @@ fn checked_geometry_and_reverse_rollback_of_every_partial_prefix() {
 
     // SAFETY: No successful allocations or live blocks.
     unsafe impl Allocate for FailedShard<'_> {
-        fn try_allocate(&self, _: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        fn try_allocate(&self, _: AllocGoal) -> Result<LiveBlock, AllocError> {
             Err(AllocError::exhausted())
         }
     }
 
     // SAFETY: The always-failing endpoint has no valid release calls.
     unsafe impl Release for FailedShard<'_> {
-        unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {}
+        unsafe fn release(&self, _: LiveBlock) {}
     }
 
     assert_eq!(pool_end(0, usize::MAX), Err(PoolError::Overflow));

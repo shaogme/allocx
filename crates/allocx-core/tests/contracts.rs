@@ -7,10 +7,11 @@ use core::{
 use std::slice;
 
 use allocx_core::{
-    AllocError, AllocErrorKind, AllocRequest, AllocRequestError, Allocate, BackendDomain,
-    BackendError, ErrorFlags, InPlaceResize, Inspect, InspectCounter, InspectNodeIndex,
-    InspectOutput, InspectOutputError, MemoryStats, MemoryStatsParts, Release, ReserveError,
-    ResizeRange, Trim, TrimError, TrimReport, Zeroed, validate_resize_ranges,
+    AllocError, AllocErrorKind, AllocGoal, AllocRequest, AllocRequestError, Allocate,
+    BackendDomain, BackendError, ErrorFlags, InPlaceResize, Inspect, InspectCounter,
+    InspectNodeIndex, InspectOutput, InspectOutputError, LiveBlock, MemoryStats, MemoryStatsParts,
+    Release, ReserveError, ResizeRange, Trim, TrimError, TrimReport, Zeroed, replace_via_copy,
+    validate_resize_ranges,
 };
 
 const BUFFER_ALIGNMENT: usize = 16;
@@ -37,7 +38,8 @@ impl BufferAllocator {
 // SAFETY: The fixed 16-byte-aligned buffer satisfies accepted requests, and `allocated` ensures
 // the allocator returns its sole range at most once so live blocks cannot overlap.
 unsafe impl Allocate for BufferAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if request.layout().size() > BUFFER_SIZE || request.layout().align() > BUFFER_ALIGNMENT {
             return Err(AllocError::unsupported_layout());
         }
@@ -50,7 +52,10 @@ unsafe impl Allocate for BufferAllocator {
         let pointer = unsafe { (*self.buffer.get()).0.as_mut_ptr().cast::<u8>() };
         let pointer = NonNull::new(pointer).ok_or(AllocError::corrupt_state())?;
         self.allocated.set(true);
-        Ok(pointer)
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
@@ -211,7 +216,7 @@ fn zeroed_allocation_initializes_only_the_requested_bytes() {
     // SAFETY: This test retains the unique allocator owner and reads its live backing region only
     // to inspect the bytes returned by the allocation.
     let storage_ptr = unsafe { (*allocator.buffer.get()).0.as_ptr().cast::<u8>() };
-    assert_eq!(ptr.as_ptr(), storage_ptr as *mut u8);
+    assert_eq!(ptr.pointer().as_ptr(), storage_ptr as *mut u8);
     // SAFETY: The full array was initialized with `INITIAL_BYTE`, and the allocation helper wrote
     // only within it; `BUFFER_SIZE` bytes are readable and aligned for `u8`.
     let bytes = unsafe { slice::from_raw_parts(storage_ptr, BUFFER_SIZE) };
@@ -246,7 +251,8 @@ impl ForwardAllocator {
 
 // SAFETY: This test allocator lends one aligned region at a time and rejects requests outside it.
 unsafe impl Allocate for ForwardAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if request.layout().size() > 32 || request.layout().align() > 16 {
             return Err(AllocError::unsupported_layout());
         }
@@ -258,13 +264,19 @@ unsafe impl Allocate for ForwardAllocator {
         let pointer = NonNull::new(pointer).ok_or(AllocError::corrupt_state())?;
         self.active.set(true);
         self.request.set(Some(request));
-        Ok(pointer)
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 // SAFETY: The only valid release is the exact live request returned by the allocator above.
 unsafe impl Release for ForwardAllocator {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
+
         // SAFETY: The test invokes this only with the uniquely owned pointer and original request.
         let expected = unsafe { (*self.region.get()).0.as_mut_ptr().cast::<u8>() };
         if pointer.as_ptr() == expected && self.request.get() == Some(request) {
@@ -275,11 +287,15 @@ unsafe impl Release for ForwardAllocator {
 
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, goal, ranges)?;
+        let old = current.request();
+        let new = goal.request();
+        let pointer = current.pointer();
+
         let expected = unsafe { (*self.region.get()).0.as_mut_ptr().cast::<u8>() };
         if pointer.as_ptr() != expected || self.request.get() != Some(old) {
             return Err(AllocError::corrupt_state());
@@ -292,10 +308,12 @@ unsafe impl Release for ForwardAllocator {
             .any(|range| range.source_offset != range.destination_offset)
         {
             // SAFETY: The helper preserves the old single-slot owner if its replacement cannot fit.
-            return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
+            return unsafe { replace_via_copy(self, current, goal, ranges) };
         }
         self.request.set(Some(new));
-        Ok(pointer)
+        // SAFETY: The unique slot now belongs to the new exact layout.
+        *current = unsafe { LiveBlock::issue(pointer, goal, new.layout().size()) };
+        Ok(())
     }
 }
 
@@ -304,10 +322,13 @@ unsafe impl Release for ForwardAllocator {
 unsafe impl InPlaceResize for ForwardAllocator {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
     ) -> Result<(), AllocError> {
+        let old = current.request();
+        let new = goal.request();
+        let pointer = current.pointer();
+
         let expected = unsafe { (*self.region.get()).0.as_mut_ptr().cast::<u8>() };
         if pointer.as_ptr() != expected || self.request.get() != Some(old) {
             return Err(AllocError::corrupt_state());
@@ -316,6 +337,8 @@ unsafe impl InPlaceResize for ForwardAllocator {
             return Err(AllocError::unsupported_layout());
         }
         self.request.set(Some(new));
+        // SAFETY: The unique slot now belongs to the new exact layout.
+        *current = unsafe { LiveBlock::issue(pointer, goal, new.layout().size()) };
         Ok(())
     }
 }
@@ -384,7 +407,7 @@ fn reference_forwarding_keeps_the_original_allocation_domain() {
         Err(_) => panic!("test request must be non-zero"),
     };
     let handle = &allocator;
-    let pointer = match handle.try_allocate(request) {
+    let pointer = match handle.try_allocate(request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("forwarded allocation must succeed"),
     };
@@ -392,7 +415,7 @@ fn reference_forwarding_keeps_the_original_allocation_domain() {
 
     let moved_handle = handle;
     // SAFETY: The forwarded handle still points to the exact allocator that created this block.
-    unsafe { moved_handle.release(pointer, request) };
+    unsafe { moved_handle.release(pointer) };
     assert!(!allocator.active.get());
 }
 
@@ -435,17 +458,18 @@ fn mutable_references_forward_each_optional_capability() {
         Err(_) => panic!("request must be non-zero"),
     };
     let mut handle: &mut ForwardAllocator = &mut allocator;
-    let pointer = match Allocate::try_allocate(&handle, old) {
+    let mut pointer = match Allocate::try_allocate(&handle, old.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("mutable reference allocation must succeed"),
     };
     // SAFETY: The exact live block and requests are forwarded through the mutable reference.
-    let pointer = match unsafe { Release::try_resize(&handle, pointer, old, resized, &[]) } {
+    match unsafe { Release::try_resize(&handle, &mut pointer, resized.exact(), &[]) } {
         Ok(pointer) => pointer,
         Err(_) => panic!("mutable reference resize must succeed"),
     };
     // SAFETY: The resized block remains uniquely owned and the reference preserves its domain.
-    if unsafe { InPlaceResize::try_resize_in_place(&handle, pointer, resized, shrunk) }.is_err() {
+    if unsafe { InPlaceResize::try_resize_in_place(&handle, &mut pointer, shrunk.exact()) }.is_err()
+    {
         panic!("mutable reference in-place resize must succeed");
     }
     let mut nodes = [None; 1];
@@ -457,7 +481,7 @@ fn mutable_references_forward_each_optional_capability() {
     output.capture(&handle);
     assert_eq!(output.report().nodes_written(), 1);
     // SAFETY: This is the unique block returned by the same allocation domain with `shrunk`.
-    unsafe { Release::release(&handle, pointer, shrunk) };
+    unsafe { Release::release(&handle, pointer) };
     assert_eq!(Trim::try_trim(&mut handle, 0), Ok(TrimReport::default()));
 }
 
@@ -541,7 +565,10 @@ fn checked_resize_mappings_accept_only_two_disjoint_sets_within_bounds() {
         destination_offset,
         len,
     };
-    let validate = |ranges: &[ResizeRange]| validate_resize_ranges(request(8), request(10), ranges);
+    let a = ForwardAllocator::new();
+    let live = a.try_allocate(request(8).exact()).expect("source");
+    let validate =
+        |ranges: &[ResizeRange]| validate_resize_ranges(&live, request(10).exact(), ranges);
     assert_eq!(validate(&[]), Ok(()));
     assert_eq!(
         validate(&[range(8, 10, 0), range(0, 4, 4), range(4, 0, 4)]),
@@ -564,4 +591,6 @@ fn checked_resize_mappings_accept_only_two_disjoint_sets_within_bounds() {
             Err(AllocError::corrupt_state())
         );
     }
+    // SAFETY: No accesses remain; validation did not modify the record.
+    unsafe { a.release(live) };
 }

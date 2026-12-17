@@ -6,7 +6,9 @@ use core::{
     slice::from_raw_parts_mut,
 };
 
-use allocx_core::{AllocError, AllocRequest, BudgetCharge, BudgetHold, BudgetPort, Page, Release};
+use allocx_core::{
+    AllocError, AllocRequest, BudgetCharge, BudgetHold, BudgetPort, ExactBase, Page, Release,
+};
 use allocx_index::{Columns, Directory, Fork};
 
 #[cfg(feature = "window")]
@@ -96,7 +98,7 @@ pub trait Supply<U>: Mode {
 }
 
 impl Mode for Indexed {
-    type Owner = NonNull<u8>;
+    type Owner = ExactBase;
     type Control = Directory;
     type Fixed<const N: usize> = FixedRadix<N>;
     type Offsets = RadixOffsets;
@@ -106,7 +108,7 @@ impl Mode for Indexed {
 
     #[inline]
     fn base(owner: &Self::Owner) -> NonNull<u8> {
-        *owner
+        owner.pointer()
     }
 
     fn bytes(_: &Self::Owner, page_size: usize) -> usize {
@@ -197,12 +199,14 @@ impl Mode for Indexed {
 
 impl<A: Release> Supply<A> for Indexed {
     fn acquire(source: &mut A, request: AllocRequest, _: usize) -> Result<Self::Owner, AllocError> {
-        source.try_allocate(request)
+        source
+            .try_allocate(request.exact())
+            .map(|block| block.try_into_exact().expect("exact page").into_parts().0)
     }
 
     unsafe fn release(source: &mut A, owner: Self::Owner, request: AllocRequest, _: usize) {
         // SAFETY: The original pointer, source and page request remain paired (C5).
-        unsafe { source.release(owner, request) };
+        unsafe { source.release(owner.into_live(request)) };
     }
 }
 
@@ -291,7 +295,7 @@ impl<A: Release, P: BudgetPort<Page>> Supply<BudgetedPages<A, P>> for Indexed {
         let charge = BudgetCharge::storage(request.layout().size(), prefix);
         let mut hold = source.port.try_hold(charge).map_err(|e| e.alloc_error())?;
         hold.mark_started();
-        match source.upstream.try_allocate(request) {
+        match Self::acquire(&mut source.upstream, request, prefix) {
             Ok(page) => {
                 hold.commit(charge);
                 Ok(page)
@@ -313,7 +317,7 @@ impl<A: Release, P: BudgetPort<Page>> Supply<BudgetedPages<A, P>> for Indexed {
         // The entire page and its one prefix were charged in acquire;
         // no slot can remain live when the caller hands it back.
         unsafe {
-            source.upstream.release(owner, request);
+            source.upstream.release(owner.into_live(request));
             source
                 .port
                 .release(BudgetCharge::storage(request.layout().size(), prefix));

@@ -7,12 +7,11 @@ pub use allocx_core::InspectableRelease;
 use core::{
     error::Error,
     fmt::{self, Debug, Display, Formatter},
-    ptr::{self, NonNull},
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    Release, ResizeRange,
+    AllocError, AllocGoal, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput,
+    LiveBlock, MemoryStats, Release, ResizeRange, replace_via_copy,
 };
 
 /// An allocation backend and the requests it can serve.
@@ -63,6 +62,7 @@ impl<'a, const N: usize, A: Release + ?Sized> SizeClasses<'a, N, A> {
     /// Validates a strictly ordered class table and stores its large-object backend.
     ///
     /// # Safety
+    /// Disjointness covers full accessible spans, including grants if enabled.
     /// If this returns `Ok`, every pair of simultaneously live allocations returned by any class
     /// backend or the large-object backend must cover disjoint byte ranges. This includes the old
     /// and replacement blocks that coexist during a moving resize.
@@ -89,53 +89,23 @@ impl<'a, const N: usize, A: Release + ?Sized> SizeClasses<'a, N, A> {
         Ok(Self { classes, large })
     }
 
-    fn class_for(&self, request: AllocRequest) -> Option<&SizeClass<'a, A>> {
+    fn class_for(&self, request: AllocRequest) -> Option<usize> {
         let layout = request.layout();
-        self.classes
-            .iter()
-            .find(|class| layout.size() <= class.slot_size && layout.align() <= class.slot_align)
+        self.classes.iter().position(|class| {
+            layout.size() <= class.slot_size && layout.align() <= class.slot_align
+        })
     }
 
     fn backend(&self, request: AllocRequest) -> &A {
-        match self.class_for(request) {
-            Some(class) => &*class.allocator,
+        self.at(self.class_for(request))
+    }
+
+    // Compare immutable table positions, not addresses of possibly zero-sized handles.
+    fn at(&self, index: Option<usize>) -> &A {
+        match index {
+            Some(index) => &*self.classes[index].allocator,
             None => &*self.large,
         }
-    }
-}
-
-// SAFETY: Every request is routed to one stable backend, which provides the allocation
-// postconditions. The unsafe constructor requires all configured backend allocations to be
-// mutually non-overlapping while live.
-unsafe impl<const N: usize, A: Release + ?Sized> Allocate for SizeClasses<'_, N, A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.backend(request).try_allocate(request)
-    }
-}
-
-// SAFETY: The request-only route is deterministic, so the original request selects the backend
-// that created the pointer and forwards the exact pointer/request pair unchanged.
-unsafe impl<const N: usize, A: Release + ?Sized> Release for SizeClasses<'_, N, A> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        // SAFETY: The caller guarantees this block was returned by this table for this request.
-        unsafe { self.backend(request).release(pointer, request) };
-    }
-
-    unsafe fn try_resize(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        let old_backend = self.backend(old);
-        let new_backend = self.backend(new);
-        if !ptr::eq(old_backend, new_backend) {
-            // SAFETY: The wrapper helper routes replacement allocation and old release by request.
-            return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
-        }
-        // SAFETY: The same backend owns the old block and receives the complete range mapping.
-        unsafe { old_backend.try_resize(pointer, old, new, ranges) }
     }
 }
 
@@ -167,6 +137,40 @@ impl<const N: usize, A: Release + Inspect + ?Sized> Inspect for SizeClasses<'_, 
             MemoryStats::default(),
         ) {
             self.large.inspect(output, Some(large_node));
+        }
+    }
+}
+
+// SAFETY: Both retirement and allocation use the exact request's route;
+// presence of optional bytes cannot select another backend.
+unsafe impl<const N: usize, A: Release + ?Sized> Allocate for SizeClasses<'_, N, A> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        // SAFETY: Forward all grant obligations without transforming the record.
+        self.backend(goal.request()).try_allocate(goal)
+    }
+}
+
+// SAFETY: The original endpoint consumes the same unique record for
+// every operation, independently of whether excess was issued.
+unsafe impl<const N: usize, A: Release + ?Sized> Release for SizeClasses<'_, N, A> {
+    unsafe fn release(&self, current: LiveBlock) {
+        // SAFETY: The exact request reproduces the original immutable route.
+        unsafe { self.backend(current.request()).release(current) };
+    }
+
+    unsafe fn try_resize(
+        &self,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        let previous = self.class_for(current.request());
+        if previous == self.class_for(goal.request()) {
+            // SAFETY: Same backend, same unique record, unchanged mapping.
+            unsafe { self.at(previous).try_resize(current, goal, ranges) }
+        } else {
+            // SAFETY: Replace through the complete route, then retire by R.
+            unsafe { replace_via_copy(self, current, goal, ranges) }
         }
     }
 }

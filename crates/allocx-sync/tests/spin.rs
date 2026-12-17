@@ -11,9 +11,9 @@ use std::{
 };
 
 use allocx_core::{
-    AllocError, AllocErrorKind, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
-    InspectOutput, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
-    TrimReport,
+    AllocError, AllocErrorKind, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect,
+    InspectNodeIndex, InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release,
+    ResizeRange, Trim, TrimError, TrimReport, replace_via_copy, validate_resize_ranges,
 };
 use allocx_sync::SpinLock;
 use allocx_testkit::{AllocatorFactory, ConformanceOptions, ConformanceRunner};
@@ -53,7 +53,8 @@ impl Leaf {
 
 // SAFETY: All accesses to the single stable range go through the outer SpinLock in this fixture.
 unsafe impl Allocate for Leaf {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if request.layout().size() > 64 || request.layout().align() > 16 {
             return Err(AllocError::unsupported_layout());
         }
@@ -63,22 +64,33 @@ unsafe impl Allocate for Leaf {
         let pointer = unsafe { (*self.storage.get()).0.as_mut_ptr().cast::<u8>() };
         let pointer = NonNull::new(pointer).ok_or(AllocError::corrupt_state())?;
         self.request.set(Some(request));
-        Ok(pointer)
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 // SAFETY: The test-only system allocator returns disjoint blocks for each valid Layout.
 unsafe impl Allocate for SystemAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         // SAFETY: AllocRequest contains a valid non-zero Layout.
         let pointer = unsafe { alloc(*request.layout()) };
-        NonNull::new(pointer).ok_or(AllocError::exhausted())
+        let pointer = NonNull::new(pointer).ok_or(AllocError::exhausted())?;
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 // SAFETY: The testkit releases each live block with the exact request used for allocation.
 unsafe impl Release for SystemAllocator {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
+
         // SAFETY: The testkit provides this allocator's exact live allocation and Layout.
         unsafe { dealloc(pointer.as_ptr(), *request.layout()) };
     }
@@ -86,7 +98,10 @@ unsafe impl Release for SystemAllocator {
 
 // SAFETY: The outer lock serializes the exact pointer/request validation and live-state update.
 unsafe impl Release for Leaf {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
+
         let expected = unsafe { (*self.storage.get()).0.as_mut_ptr().cast::<u8>() };
         if pointer.as_ptr() == expected && self.request.get() == Some(request) {
             self.request.set(None);
@@ -95,11 +110,15 @@ unsafe impl Release for Leaf {
 
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, goal, ranges)?;
+        let old = current.request();
+        let new = goal.request();
+        let pointer = current.pointer();
+
         let expected = unsafe { (*self.storage.get()).0.as_mut_ptr().cast::<u8>() };
         if pointer.as_ptr() != expected || self.request.get() != Some(old) {
             return Err(AllocError::corrupt_state());
@@ -112,10 +131,12 @@ unsafe impl Release for Leaf {
             .any(|range| range.source_offset != range.destination_offset)
         {
             // SAFETY: The helper preserves the old fixed slot if a replacement cannot fit.
-            return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
+            return unsafe { replace_via_copy(self, current, goal, ranges) };
         }
         self.request.set(Some(new));
-        Ok(pointer)
+        // SAFETY: The unique slot now belongs to the new exact layout.
+        *current = unsafe { LiveBlock::issue(pointer, goal, new.layout().size()) };
+        Ok(())
     }
 }
 
@@ -123,12 +144,11 @@ unsafe impl Release for Leaf {
 unsafe impl InPlaceResize for Leaf {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
     ) -> Result<(), AllocError> {
         // SAFETY: The same exact validation and bounds as moving resize apply here.
-        unsafe { self.try_resize(pointer, old, new, &[]) }?;
+        unsafe { self.try_resize(current, goal, &[]) }?;
         Ok(())
     }
 }
@@ -171,16 +191,16 @@ fn spin_lock_serializes_allocations_and_forwards_optional_capabilities() {
                 for _ in 0..100 {
                     let request = request(8);
                     let pointer = loop {
-                        match lock.try_allocate(request) {
+                        match lock.try_allocate(request.exact()) {
                             Ok(pointer) => break pointer,
                             Err(error) if error.kind() == AllocErrorKind::Exhausted => spin_loop(),
                             Err(error) => panic!("locked allocation failed: {error}"),
                         }
                     };
                     // SAFETY: The lock returned the unique live range for this thread's request.
-                    unsafe { pointer.as_ptr().write_bytes(0x36, 8) };
+                    unsafe { pointer.pointer().as_ptr().write_bytes(0x36, 8) };
                     // SAFETY: The exact pointer and request are released through the same lock.
-                    unsafe { lock.release(pointer, request) };
+                    unsafe { lock.release(pointer) };
                 }
             });
         }
@@ -188,17 +208,17 @@ fn spin_lock_serializes_allocations_and_forwards_optional_capabilities() {
 
     let old = request(8);
     let new = request(16);
-    let pointer = lock
-        .try_allocate(old)
+    let mut pointer = lock
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("allocation failed: {error}"));
     // SAFETY: The live block and exact requests are forwarded through the lock.
-    let pointer = unsafe { lock.try_resize(pointer, old, new, &[]) }
+    unsafe { lock.try_resize(&mut pointer, new.exact(), &[]) }
         .unwrap_or_else(|error| panic!("locked resize failed: {error}"));
     // SAFETY: The unique resized block is passed unchanged to the inner address-preserving capability.
-    unsafe { lock.try_resize_in_place(pointer, new, old) }
+    unsafe { lock.try_resize_in_place(&mut pointer, old.exact()) }
         .unwrap_or_else(|error| panic!("locked in-place resize failed: {error}"));
     // SAFETY: The same block is released once with its post-resize request.
-    unsafe { lock.release(pointer, old) };
+    unsafe { lock.release(pointer) };
 
     let mut nodes = [None; 2];
     let mut counters = [None; 0];
@@ -249,7 +269,7 @@ fn detail_spin_payload_inspection_does_not_meter_itself() {
     use allocx_sync::{ProfiledSpinLock, spin_diag};
     let lock = ProfiledSpinLock::new(Leaf::new());
     let req = request(8);
-    let pointer = lock.try_allocate(req).expect("block");
+    let pointer = lock.try_allocate(req.exact()).expect("block");
     for _ in 0..2 {
         let mut nodes = [None; 2];
         let mut detail = [None; 3];
@@ -270,5 +290,5 @@ fn detail_spin_payload_inspection_does_not_meter_itself() {
         assert_eq!(calls.value, Reading::Exact(1));
     }
     // SAFETY: Same live address and exact request.
-    unsafe { lock.release(pointer, req) };
+    unsafe { lock.release(pointer) };
 }

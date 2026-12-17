@@ -2,10 +2,13 @@
 //! realloc is one logical replacement: no claim about the allocator's RSS or
 //! transient internal scratch. The helper's two simultaneous blocks are real.
 
-use std::{cell::Cell, io::Result as IoResult, ptr::NonNull};
+use std::{cell::Cell, io::Result as IoResult};
 
 use allocx_bench::{Observation, Output, Workload};
-use allocx_core::{AllocError, AllocRequest, Allocate, Release, ResizeRange};
+use allocx_core::{
+    AllocError, AllocGoal, Allocate, LiveBlock, Release, ResizeRange, replace_via_copy,
+    validate_resize_ranges,
+};
 
 use super::suite::Run;
 
@@ -97,14 +100,14 @@ impl<A> Meter<A> {
 
 // SAFETY: denial acquires nothing; success forwards the original request to A.
 unsafe impl<A: Allocate> Allocate for Meter<A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         if !self.enabled.get() {
             self.rejects.set(self.rejects().saturating_add(1));
             return Err(AllocError::exhausted());
         }
-        let ptr = self.backend.try_allocate(request)?;
+        let ptr = self.backend.try_allocate(goal)?;
         self.allocs.set(self.allocs.get().saturating_add(1));
-        self.add(request.layout().size());
+        self.add(goal.request().layout().size());
         Ok(ptr)
     }
 }
@@ -112,9 +115,11 @@ unsafe impl<A: Allocate> Allocate for Meter<A> {
 // SAFETY: every block stays in the inner domain, including fallback moves;
 // Cell updates do not allocate or unwind and use no global accounting.
 unsafe impl<A: Release> Release for Meter<A> {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+
         // SAFETY: exact original request and live allocation from A.
-        unsafe { self.backend.release(ptr, request) };
+        unsafe { self.backend.release(current) };
         self.frees.set(self.frees.get().saturating_add(1));
         self.live
             .set(self.live().saturating_sub(request.layout().size()));
@@ -122,23 +127,26 @@ unsafe impl<A: Release> Release for Meter<A> {
 
     unsafe fn try_resize(
         &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, goal, ranges)?;
+        let old = current.request();
+        let new = goal.request();
+
         self.resizes.set(self.resizes.get().saturating_add(1));
         if self.native && Run::is_prefix(old, new, ranges) {
             // SAFETY: A holds the original block; the mapping and requests are unchanged.
-            let next = unsafe { self.backend.try_resize(ptr, old, new, ranges) }?;
+            unsafe { self.backend.try_resize(current, goal, ranges) }?;
             self.native_calls
                 .set(self.native_calls.get().saturating_add(1));
             self.live
                 .set(self.live().saturating_sub(old.layout().size()));
             self.add(new.layout().size());
-            return Ok(next);
+            return Ok(());
         }
         // SAFETY: forward the complete mapping to the default helper on this meter.
-        unsafe { self.try_resize_via_allocate_copy_release(ptr, old, new, ranges) }
+        unsafe { replace_via_copy(self, current, goal, ranges) }
     }
 }

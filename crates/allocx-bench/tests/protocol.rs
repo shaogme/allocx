@@ -39,11 +39,11 @@ fn host_allocates_and_releases_the_same_layout() -> Result<()> {
     let request =
         AllocRequest::try_new(layout).map_err(|error| Error::other(format!("{error:?}")))?;
     let ptr = HostSystem
-        .try_allocate(request)
+        .try_allocate(request.exact())
         .map_err(|error| Error::other(format!("{error:?}")))?;
-    let aligned = ptr.as_ptr().addr().is_multiple_of(64);
+    let aligned = ptr.pointer().as_ptr().addr().is_multiple_of(64);
     // SAFETY: The test owns this live pointer and passes the exact original request.
-    unsafe { HostSystem.release(ptr, request) };
+    unsafe { HostSystem.release(ptr) };
     if aligned {
         Ok(())
     } else {

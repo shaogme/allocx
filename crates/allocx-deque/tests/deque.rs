@@ -125,7 +125,7 @@ fn endpoint_push_failures_return_values_and_preserve_the_full_ring() {
         .unwrap_or_else(|_| panic!("initial capacity must fit"));
     assert!(deque.try_push_back(7).is_ok());
     let blocker = arena
-        .try_allocate(request(48))
+        .try_allocate(request(48).exact())
         .unwrap_or_else(|_| panic!("the remaining region must fit the blocker"));
 
     let back_error = match deque.try_push_back(8) {
@@ -143,7 +143,7 @@ fn endpoint_push_failures_return_values_and_preserve_the_full_ring() {
 
     drop(deque);
     // SAFETY: The blocker is the unique allocation returned above for this exact request.
-    unsafe { arena.release(blocker, request(48)) };
+    unsafe { arena.release(blocker) };
     assert_eq!(arena.try_reset(), Ok(()));
 }
 

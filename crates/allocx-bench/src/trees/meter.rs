@@ -8,7 +8,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
 };
 
-use allocx_core::{AllocError, AllocRequest, Allocate, Release};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static DENY: AtomicBool = AtomicBool::new(false);
@@ -51,19 +51,25 @@ unsafe impl GlobalAlloc for Meter {
 // SAFETY: Successful requests pass directly through the System adapter;
 // injection fails without touching other live requests or the global heap.
 unsafe impl Allocate for Meter {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if DENY.load(Relaxed) {
             DENIED.fetch_add(1, Relaxed);
             return Err(AllocError::exhausted());
         }
         // SAFETY: AllocRequest contains a valid nonzero Layout.
-        NonNull::new(unsafe { self.alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)
+        let ptr = NonNull::new(unsafe { self.alloc(*request.layout()) })
+            .ok_or_else(AllocError::exhausted)?;
+        // SAFETY: One fresh allocation with exactly the requested layout.
+        Ok(unsafe { LiveBlock::issue(ptr, goal, request.layout().size()) })
     }
 }
 
 // SAFETY: All successful allocations use the metered System adapter with the unmodified request.
 unsafe impl Release for Meter {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let ptr = current.pointer();
+        let request = current.request();
         // SAFETY: The caller owns this live block and supplies its exact layout.
         unsafe { self.dealloc(ptr.as_ptr(), *request.layout()) }
     }

@@ -88,9 +88,9 @@ fn populated(size: usize) -> [Failure<'static>; 2] {
     .expect("bind");
     let req = Pool::request(size);
     let blocks = [0u8, 1, 2, 3].map(|marker| {
-        let ptr = buddy.try_allocate(req).expect("fill root");
+        let ptr = buddy.try_allocate(req.exact()).expect("fill root");
         // SAFETY: Each freshly allocated block owns at least one byte.
-        unsafe { ptr.write(marker) };
+        unsafe { ptr.pointer().write(marker) };
         ptr
     });
     let mut step = ROOTS;
@@ -106,7 +106,7 @@ fn populated(size: usize) -> [Failure<'static>; 2] {
     ]
     .map(|(cause, (operation, error))| {
         let before = buddy.live_blocks();
-        assert_eq!(buddy.try_allocate(operation), Err(error));
+        assert_eq!(buddy.try_allocate(operation.exact()).err(), Some(error));
         assert_eq!(buddy.root_count(), ROOTS);
         let after = buddy.live_blocks();
         assert_eq!((before, after), (ROOTS, ROOTS));
@@ -114,7 +114,7 @@ fn populated(size: usize) -> [Failure<'static>; 2] {
         for (i, ptr) in blocks.iter().enumerate() {
             // SAFETY: Failed requests transfer no ownership; all four original
             // requests and their initialized markers remain live.
-            let marker = unsafe { ptr.read() };
+            let marker = unsafe { ptr.pointer().read() };
             assert_eq!(marker as usize, i);
             digest = (digest << 8) | u64::from(marker);
         }
@@ -133,7 +133,7 @@ fn populated(size: usize) -> [Failure<'static>; 2] {
     });
     for ptr in blocks {
         // SAFETY: Exactly one release of each successful root-sized class.
-        unsafe { buddy.release(ptr, req) };
+        unsafe { buddy.release(ptr) };
     }
     Pool::close(buddy);
     results

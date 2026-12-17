@@ -6,12 +6,12 @@
     feature = "binary-heap",
 ))]
 
-use core::{cell::Cell, ptr::NonNull};
+use core::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use allocx::{
     binary_heap::BinaryHeap,
-    core::{AllocError, AllocRequest, Allocate, Release, TryFromIterIn},
+    core::{AllocError, AllocGoal, Allocate, LiveBlock, Release, TryFromIterIn},
     deque::{LinkedList, VecDeque},
     string::String,
     vec::Vec,
@@ -48,16 +48,16 @@ impl Default for Local {
 
 // SAFETY: The wrapped model returns a distinct block of the requested layout.
 unsafe impl Allocate for Local {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.0.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate(goal)
     }
 }
 
 // SAFETY: Each allocation and its original request go to the same model.
 unsafe impl Release for Local {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: The original pointer and exact request are forwarded unchanged.
-        unsafe { self.0.release(pointer, request) };
+        unsafe { self.0.release(current) };
     }
 }
 

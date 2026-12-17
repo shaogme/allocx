@@ -106,16 +106,16 @@ impl Trace {
 
 // SAFETY: The two handles must share a release domain.
 unsafe fn pair<A: Release>(allocate: &A, release: &A, req: AllocRequest, byte: u8) -> Result<u8> {
-    let ptr = allocate.try_allocate(req).map_err(Error::other)?;
+    let ptr = allocate.try_allocate(req.exact()).map_err(Error::other)?;
     // Keep the intermediate live state observable even for a local Cell whose
     // final balance after the pair is known to be zero. Same barrier on both arms.
     black_box(allocate);
     // SAFETY: This unique 64-byte block is writable. Only read its one initialized
     // byte; release once with the unchanged request in the caller-proven domain.
     unsafe {
-        ptr.as_ptr().write(byte);
-        let read = black_box(ptr).as_ptr().read();
-        release.release(ptr, req);
+        ptr.pointer().as_ptr().write(byte);
+        let read = black_box(ptr.pointer()).as_ptr().read();
+        release.release(ptr);
         Ok(read)
     }
 }

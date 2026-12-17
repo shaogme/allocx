@@ -263,6 +263,10 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-vec --all-features --test vec --test ranges
+      - name: Live grants across request, owner and budget boundaries
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx --features buddy,buffer,slab,vec,quota,diagnostic-events --test live_block_grant
       - name: Metered owners and modeled VM failures
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

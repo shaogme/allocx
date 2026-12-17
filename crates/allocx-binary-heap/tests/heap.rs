@@ -56,7 +56,7 @@ fn allocation_failure_returns_the_new_value_and_preserves_the_heap() {
         Err(_) => panic!("initial capacity must fit"),
     };
     assert!(heap.try_push(7).is_ok());
-    let blocker = match arena.try_allocate(request(48)) {
+    let blocker = match arena.try_allocate(request(48).exact()) {
         Ok(blocker) => blocker,
         Err(_) => panic!("remaining arena space must fit the blocker"),
     };
@@ -70,7 +70,7 @@ fn allocation_failure_returns_the_new_value_and_preserves_the_heap() {
     assert_eq!(heap.peek(), Some(&7));
     drop(heap);
     // SAFETY: The blocker is the unique allocation returned for this exact request.
-    unsafe { arena.release(blocker, request(48)) };
+    unsafe { arena.release(blocker) };
     assert_eq!(arena.try_reset(), Ok(()));
 }
 

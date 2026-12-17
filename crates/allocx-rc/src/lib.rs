@@ -21,7 +21,7 @@ use core::{
 };
 
 use allocx_core::{
-    AllocRequest, Release, ReserveError, TryClone, TryDowngrade, TryNewIn, TryUpgrade,
+    AllocRequest, ExactBase, Release, ReserveError, TryClone, TryDowngrade, TryNewIn, TryUpgrade,
 };
 
 #[cfg(test)]
@@ -57,7 +57,7 @@ pub enum MakeMutError<E> {
 struct ControlBlock<T, A> {
     strong: Cell<usize>,
     weak: Cell<usize>,
-    request: AllocRequest,
+    storage: ExactBase,
     allocator: ManuallyDrop<A>,
     payload: MaybeUninit<T>,
 }
@@ -146,15 +146,20 @@ impl<T, A: Release> Pending<T, A> {
         let Ok(request) = AllocRequest::try_new(Layout::new::<ControlBlock<T, A>>()) else {
             return Err((ReserveError::CapacityOverflow, allocator));
         };
-        let allocation = match allocator.try_allocate(request) {
+        let allocation = match allocator.try_allocate(request.exact()) {
             Ok(allocation) => allocation,
             Err(error) => return Err((ReserveError::Alloc(error), allocator)),
         };
-        let pointer = allocation.cast::<ControlBlock<T, A>>();
+        let (storage, witness) = allocation
+            .try_into_exact()
+            .expect("exact control block")
+            .into_parts();
+        debug_assert_eq!(witness, request);
+        let pointer = storage.pointer().cast::<ControlBlock<T, A>>();
         let control = ControlBlock {
             strong: Cell::new(0),
             weak: Cell::new(1),
-            request,
+            storage,
             allocator: ManuallyDrop::new(allocator),
             payload: MaybeUninit::uninit(),
         };
@@ -558,17 +563,17 @@ unsafe fn release_weak<T, A: Release>(pointer: NonNull<ControlBlock<T, A>>) {
     }
 }
 
-unsafe fn free_control_block<T, A: Release>(mut pointer: NonNull<ControlBlock<T, A>>) {
-    let (request, allocator) = {
-        // SAFETY: The caller established that the final weak count was consumed; no aliases remain.
-        let control = unsafe { pointer.as_mut() };
-        let request = control.request;
-        // SAFETY: The allocator is initialized and is taken only on the unique final release path.
-        let allocator = unsafe { ManuallyDrop::take(&mut control.allocator) };
-        (request, allocator)
-    };
-    // SAFETY: The allocator and exact request are the pair that created this live control block.
-    unsafe { allocator.release(pointer.cast(), request) };
+unsafe fn free_control_block<T, A: Release>(pointer: NonNull<ControlBlock<T, A>>) {
+    let request = AllocRequest::try_new(Layout::new::<ControlBlock<T, A>>())
+        .expect("control has nonzero counters");
+    // SAFETY: The final weak count owns both fields. Move them directly out of the
+    // header without borrowing the possibly uninitialized or already dropped payload.
+    let storage = unsafe { ptr::addr_of!((*pointer.as_ptr()).storage).read() };
+    let allocator =
+        ManuallyDrop::into_inner(unsafe { ptr::addr_of!((*pointer.as_ptr()).allocator).read() });
+    // SAFETY: Pending reserved this exact fixed layout. No handle remains; only
+    // the header held the token and neither field is accessed after release.
+    unsafe { allocator.release(storage.into_live(request)) };
     drop(allocator);
 }
 

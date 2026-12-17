@@ -59,8 +59,8 @@ fn binding(required: usize) -> [Failure<'static>; 3] {
     let window =
         WindowSlab::try_in_window(pool, start, CLASS, Inline::<1>::new()).expect("valid bounds");
     assert_eq!(
-        window.try_allocate(Pool::request(1, 1)),
-        Err(AllocError::unsupported_layout())
+        window.try_allocate(Pool::request(1, 1).exact()).err(),
+        Some(AllocError::unsupported_layout())
     );
     let after = Pool::live(&window, 0);
     assert_eq!(after, 0);
@@ -82,11 +82,11 @@ fn populated<const N: usize>(
         .expect("small valid table");
     assert_eq!(slab.slot_capacity_per_page(), 1);
     let req = Pool::request(size, CLASS.slot_align);
-    let ptr = slab.try_allocate(req).expect("pin one page");
+    let ptr = slab.try_allocate(req.exact()).expect("pin one page");
     // SAFETY: This request has at least two writable, distinct bytes.
     unsafe {
-        ptr.write(0x2a);
-        ptr.add(size - 1).write(0xb3);
+        ptr.pointer().write(0x2a);
+        ptr.pointer().add(size - 1).write(0xb3);
     }
     let before = Pool::live(&slab, PAGE);
     let next = if expected == AllocError::unsupported_layout() {
@@ -94,21 +94,22 @@ fn populated<const N: usize>(
     } else {
         req
     };
-    assert_eq!(slab.try_allocate(next), Err(expected));
+    assert_eq!(slab.try_allocate(next.exact()).err(), Some(expected));
     let after = Pool::live(&slab, PAGE);
     assert_eq!((before, after), (1, 1));
     // SAFETY: The failed request preserves ownership and the two initialized bytes.
+    let before_addr = ptr.pointer();
     let marker = unsafe {
-        let value = u16::from_be_bytes([ptr.read(), ptr.add(size - 1).read()]);
-        slab.release(ptr, req);
+        let value = u16::from_be_bytes([ptr.pointer().read(), ptr.pointer().add(size - 1).read()]);
+        slab.release(ptr);
         value
     };
     assert_eq!(marker, 0x2ab3);
     // Reuse the released slot without a lease or directory admission.
-    let again = slab.try_allocate(req).expect("reuse after refusal");
-    assert_eq!(again, ptr);
+    let again = slab.try_allocate(req.exact()).expect("reuse after refusal");
+    assert_eq!(again.pointer(), before_addr);
     // SAFETY: Fresh allocation returned once with its exact request.
-    unsafe { slab.release(again, req) };
+    unsafe { slab.release(again) };
     Pool::close(slab.try_into_parts());
     Failure {
         step: 1,

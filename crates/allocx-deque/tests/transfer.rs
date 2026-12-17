@@ -152,6 +152,39 @@ fn model() -> ModelAllocator {
 }
 
 #[test]
+fn singleton_edge_moves_between_occupied_gaps_then_into_a_drop_guard() {
+    let allocator = model();
+    let trace = TracingAllocator::new(&allocator, 10).expect("trace");
+    let root = Domain::new(&trace);
+    let mut src = LinkedList::new_in(root.handle());
+    let mut dst = LinkedList::new_in(root.handle());
+    for i in 0..3 {
+        src.try_push_back(i).expect("source");
+    }
+    dst.try_push_back(3).expect("left");
+    dst.try_push_back(4).expect("right");
+    let moved = from_ref(src.iter().nth(1).expect("middle"));
+    let before = trace.try_snapshot().expect("events");
+    dst.try_splice_range(1, &mut src, 1..2)
+        .expect("single interior node");
+    assert_eq!(trace.try_snapshot().expect("events"), before);
+    assert!(src.iter().copied().eq([0, 2]));
+    assert!(dst.iter().rev().copied().eq([4, 1, 3]));
+    let mut cursor = dst.cursor_at_mut(1).expect("before node");
+    assert_eq!(from_ref(cursor.peek_next().expect("moved")), moved);
+    assert_eq!(cursor.remove_next(), Some(1));
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(4));
+    drop(src);
+    let mut remaining = dst.into_iter();
+    assert_eq!(remaining.next_back(), Some(4));
+    drop(remaining);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+    let log = trace.try_snapshot().expect("events");
+    assert!(!log.overflowed);
+    assert_eq!(log.events.len(), 10);
+}
+
+#[test]
 fn seeded_bidirectional_edits_preserve_values_addresses_and_ownership_after_failure() {
     let allocator = model();
     let faults = FaultInjectingAllocator::new(&allocator, NonZeroUsize::new(4));
@@ -277,12 +310,16 @@ fn zst_drop_and_exact_nonzero_requests_remain_one_per_node() {
     assert!(!after.overflowed);
     assert_eq!(after.events.len(), 8);
     for (allocated, released) in before.events.iter().zip(&after.events[4..]) {
-        let TraceEvent::Allocate { request, .. } = allocated else {
+        let TraceEvent::Allocate {
+            request, granted, ..
+        } = allocated
+        else {
             panic!("allocation")
         };
         assert_eq!(request.layout().size(), 2 * size_of::<usize>());
+        assert_eq!(*granted, Some(request.layout().size()));
         assert!(
-            matches!(released, TraceEvent::Release { request: actual, .. } if actual == request)
+            matches!(released, TraceEvent::Release { request: actual, granted: returned, .. } if actual == request && returned == granted)
         );
     }
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));

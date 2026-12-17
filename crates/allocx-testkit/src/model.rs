@@ -5,8 +5,9 @@ use std::{
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
+    TrimReport, validate_resize_ranges,
 };
 
 use crate::conformance::AllocatorFactory;
@@ -196,7 +197,8 @@ impl Drop for ModelAllocator {
 // SAFETY: The fixed region, records, and counters are synchronized (C10). Returned pointers meet
 // request bounds and alignment, remain disjoint, and retain backing provenance (C1–C4, C7, C11).
 unsafe impl Allocate for ModelAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if !self.supports(*request.layout()) {
             return match self.locked_state() {
                 Ok(mut state) => Err(state.record_failure(AllocError::unsupported_layout())),
@@ -229,14 +231,17 @@ unsafe impl Allocate for ModelAllocator {
         state.live_bytes = state.live_bytes.saturating_add(request.layout().size());
         state.live_blocks = state.live_blocks.saturating_add(1);
         state.peak_live_bytes = state.peak_live_bytes.max(state.live_bytes);
-        Ok(allocation_ptr)
+        // SAFETY: The disjoint extent was registered with its exact request.
+        Ok(unsafe { LiveBlock::issue(allocation_ptr, goal, request.layout().size()) })
     }
 }
 
 // SAFETY: Release matches the tracked domain and exact request (C5), retires only one live record,
 // and never allocates, unwinds, or invalidates another block (C6, C10).
 unsafe impl Release for ModelAllocator {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let ptr = current.pointer();
+        let request = current.request();
         let Ok(mut state) = self.locked_state() else {
             return;
         };
@@ -253,11 +258,14 @@ unsafe impl Release for ModelAllocator {
 
     unsafe fn try_resize(
         &self,
-        allocation_ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, next, ranges)?;
+        let allocation_ptr = current.pointer();
+        let old = current.request();
+        let new = next.request();
         if !self.supports(*new.layout()) {
             return Err(AllocError::unsupported_layout());
         }
@@ -305,7 +313,9 @@ unsafe impl Release for ModelAllocator {
             request: new,
         });
         Self::update_live_after_resize(&mut state, old, new);
-        Ok(resized_ptr)
+        // SAFETY: The new record supersedes the original registration after copying.
+        *current = unsafe { LiveBlock::issue(resized_ptr, next, new.layout().size()) };
+        Ok(())
     }
 }
 
@@ -314,10 +324,12 @@ unsafe impl Release for ModelAllocator {
 unsafe impl InPlaceResize for ModelAllocator {
     unsafe fn try_resize_in_place(
         &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
+        let ptr = current.pointer();
+        let old = current.request();
+        let new = next.request();
         if !self.supports(*new.layout())
             || !(ptr.as_ptr() as usize).is_multiple_of(new.layout().align())
         {
@@ -358,6 +370,8 @@ unsafe impl InPlaceResize for ModelAllocator {
             request: new,
         });
         Self::update_live_after_resize(&mut state, old, new);
+        // SAFETY: New extent checked and registered above.
+        *current = unsafe { LiveBlock::issue(ptr, next, new.layout().size()) };
         Ok(())
     }
 }
@@ -463,30 +477,34 @@ mod tests {
         let old = request(8, 8);
         let blocker_request = request(248, 8);
         let oversized = request(128, 8);
-        let ptr = match allocator.try_allocate(old) {
+        let mut ptr = match allocator.try_allocate(old.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("allocation failed: {error}"),
         };
-        let blocker = match allocator.try_allocate(blocker_request) {
+        let blocker = match allocator.try_allocate(blocker_request.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("blocker allocation failed: {error}"),
         };
         // SAFETY: The allocator returned the exact writable range and the test owns it uniquely (C2, C5, C7, C11).
-        unsafe { ptr.as_ptr().write_bytes(0x5A, old.layout().size()) };
+        unsafe {
+            ptr.pointer()
+                .as_ptr()
+                .write_bytes(0x5A, old.layout().size())
+        };
         // SAFETY: The caller uniquely owns this live block and supplies its exact request (C5, C8).
         let ranges = [ResizeRange {
             source_offset: 0,
             destination_offset: 0,
             len: 8,
         }];
-        let result = unsafe { allocator.try_resize(ptr, old, oversized, &ranges) };
+        let result = unsafe { allocator.try_resize(&mut ptr, oversized.exact(), &ranges) };
         assert!(result.is_err());
         // SAFETY: A failed resize preserves the old initialized block and owner (C4, C7, C8).
-        assert_eq!(unsafe { ptr.as_ptr().read() }, 0x5A);
+        assert_eq!(unsafe { ptr.pointer().as_ptr().read() }, 0x5A);
         // SAFETY: The old allocation remains uniquely owned and is released exactly once (C5, C6).
-        unsafe { allocator.release(ptr, old) };
+        unsafe { allocator.release(ptr) };
         // SAFETY: The blocker remains a separate live allocation with its original request (C5, C6).
-        unsafe { allocator.release(blocker, blocker_request) };
+        unsafe { allocator.release(blocker) };
         assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
     }
 
@@ -496,33 +514,36 @@ mod tests {
         let old = request(8, 8);
         let blocker_request = request(8, 8);
         let new = request(24, 8);
-        let ptr = match allocator.try_allocate(old) {
+        let mut ptr = match allocator.try_allocate(old.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("allocation failed: {error}"),
         };
-        let blocker = match allocator.try_allocate(blocker_request) {
+        let blocker = match allocator.try_allocate(blocker_request.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("blocker allocation failed: {error}"),
         };
         // SAFETY: The allocation covers eight writable bytes and has unique ownership (C2, C5, C7, C11).
-        unsafe { ptr.as_ptr().write_bytes(0x3C, old.layout().size()) };
+        unsafe {
+            ptr.pointer()
+                .as_ptr()
+                .write_bytes(0x3C, old.layout().size())
+        };
         // SAFETY: The caller owns the exact old allocation and no references are live (C5, C8).
         let ranges = [ResizeRange {
             source_offset: 0,
             destination_offset: 0,
             len: 8,
         }];
-        let resized = match unsafe { allocator.try_resize(ptr, old, new, &ranges) } {
-            Ok(ptr) => ptr,
-            Err(error) => panic!("resize failed: {error}"),
-        };
-        assert_ne!(resized, ptr);
+        let previous = ptr.pointer();
+        // SAFETY: All values fit the validated transfer and no aliases remain.
+        unsafe { allocator.try_resize(&mut ptr, new.exact(), &ranges) }.expect("resize failed");
+        assert_ne!(previous, ptr.pointer());
         // SAFETY: Successful resize preserves the initialized prefix of the old request (C7, C8).
-        assert_eq!(unsafe { resized.as_ptr().read() }, 0x3C);
+        assert_eq!(unsafe { ptr.pointer().as_ptr().read() }, 0x3C);
         // SAFETY: The blocker remains a separate live allocation with its original request (C5, C6).
-        unsafe { allocator.release(blocker, blocker_request) };
+        unsafe { allocator.release(blocker) };
         // SAFETY: The resized pointer is the unique owner for the new exact request (C5, C6).
-        unsafe { allocator.release(resized, new) };
+        unsafe { allocator.release(ptr) };
     }
 
     #[test]
@@ -530,16 +551,20 @@ mod tests {
         let mut allocator = model();
         let old = request(8, 8);
         let new = request(16, 8);
-        let ptr = match allocator.try_allocate(old) {
+        let mut ptr = match allocator.try_allocate(old.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("allocation failed: {error}"),
         };
         // SAFETY: The allocation covers eight writable bytes and has unique ownership (C2, C5, C7, C11).
-        unsafe { ptr.as_ptr().write_bytes(0xC3, old.layout().size()) };
+        unsafe {
+            ptr.pointer()
+                .as_ptr()
+                .write_bytes(0xC3, old.layout().size())
+        };
         // SAFETY: The caller owns the exact block, and this capability promises address preservation (C5, C8, C11).
-        assert!(unsafe { allocator.try_resize_in_place(ptr, old, new) }.is_ok());
+        assert!(unsafe { allocator.try_resize_in_place(&mut ptr, new.exact()) }.is_ok());
         // SAFETY: The original initialized prefix remains valid after in-place growth (C7, C8).
-        assert_eq!(unsafe { ptr.as_ptr().read() }, 0xC3);
+        assert_eq!(unsafe { ptr.pointer().as_ptr().read() }, 0xC3);
         let before = allocator.inspect_stats();
         let report = allocator.try_trim(64);
         assert_eq!(report.map(TrimReport::bytes_released), Ok(0));
@@ -548,7 +573,7 @@ mod tests {
             before.live_blocks()
         );
         // SAFETY: The address is unchanged and now belongs to the new exact request (C5, C6, C11).
-        unsafe { allocator.release(ptr, new) };
+        unsafe { allocator.release(ptr) };
     }
 
     #[test]
@@ -562,18 +587,20 @@ mod tests {
             Err(error) => panic!("model fixture creation failed: {error}"),
         };
         let req = request(8, 8);
-        let ptr = match allocator.try_allocate(req) {
+        let ptr = match allocator.try_allocate(req.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("allocation failed: {error}"),
         };
         assert_eq!(
-            allocator.try_allocate(req),
-            Err(AllocError::metadata_exhausted())
+            allocator
+                .try_allocate(req.exact())
+                .expect_err("operation must reject this request"),
+            AllocError::metadata_exhausted()
         );
         // SAFETY: A failed allocation preserves this live initialized block (C4, C7).
-        unsafe { ptr.as_ptr().write(0xD7) };
+        unsafe { ptr.pointer().as_ptr().write(0xD7) };
         // SAFETY: The live block remains uniquely owned and uses its original request (C5, C6).
-        unsafe { allocator.release(ptr, req) };
+        unsafe { allocator.release(ptr) };
     }
 
     #[test]

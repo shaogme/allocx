@@ -125,7 +125,8 @@ fn run_workers(cpus: &[usize], run: impl Fn(usize) -> Worker + Sync) -> Result<T
 fn allocation<A: Release>(trace: &Trace<'_>, case: Case, count: usize, alloc: &A) -> Worker {
     let alloc = black_box(alloc);
     timed(trace, count, |entry| {
-        let mut ptr = black_box(alloc.try_allocate(entry.small)).expect("admitted small block");
+        let mut ptr =
+            black_box(alloc.try_allocate(entry.small.exact())).expect("admitted small block");
         let size = entry.small.layout().size() as u64;
         let mut value = size;
         if case == Case::Resize {
@@ -133,28 +134,28 @@ fn allocation<A: Release>(trace: &Trace<'_>, case: Case, count: usize, alloc: &A
             // resize preserves precisely that initialized byte, and the
             // subsequent call uses its new pointer and exact live layout.
             unsafe {
-                ptr.write(size as u8);
-                ptr = alloc
-                    .try_resize(ptr, entry.small, entry.large, &PRESERVE)
+                ptr.pointer().write(size as u8);
+                alloc
+                    .try_resize(&mut ptr, entry.large.exact(), &PRESERVE)
                     .expect("grow");
                 value += entry.large.layout().size() as u64;
-                ptr = alloc
-                    .try_resize(ptr, entry.large, entry.small, &PRESERVE)
+                alloc
+                    .try_resize(&mut ptr, entry.small.exact(), &PRESERVE)
                     .expect("shrink");
-                let observed = black_box(ptr).read();
+                let observed = black_box(ptr.pointer()).read();
                 assert_eq!(observed, size as u8);
                 value += u64::from(observed);
             }
         } else if case == Case::Sweep {
             let error = alloc
-                .try_allocate(trace.pressure)
+                .try_allocate(trace.pressure.exact())
                 .expect_err("live owner excludes full cap");
             assert_eq!(error, AllocError::quota_exceeded());
             value += trace.pressure.layout().size() as u64;
         }
         // SAFETY: This owner, including a successful shrink, has the
         // original small layout; no references or other owners remain.
-        unsafe { alloc.release(ptr, entry.small) };
+        unsafe { alloc.release(ptr) };
         value
     })
 }
@@ -176,13 +177,13 @@ fn logical(trace: &Trace<'_>, case: Case, count: usize) -> Result<Trial> {
     let blocks: Vec<_> = (0..trace.limits.max_live_blocks())
         .map(|_| {
             locked
-                .try_allocate(probe)
+                .try_allocate(probe.exact())
                 .expect("both dimensions fully restored")
         })
         .collect();
     for ptr in blocks {
         // SAFETY: Each probe came from this locked domain with layout 64/8.
-        unsafe { locked.release(ptr, probe) };
+        unsafe { locked.release(ptr) };
     }
     Ok(trial)
 }

@@ -1,8 +1,8 @@
 use std::{alloc::Layout, mem::size_of, num::NonZeroUsize, ptr::NonNull};
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Domain, DomainMember, DomainRef, InPlaceResize, Inspect,
-    Release, ResizeRange, prove_same_domain,
+    AllocError, AllocGoal, AllocRequest, Allocate, Domain, DomainMember, DomainRef, InPlaceResize,
+    Inspect, LiveBlock, Release, ResizeRange, prove_same_domain,
 };
 use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
 
@@ -35,14 +35,14 @@ impl Record<'_> {
 
 // SAFETY: This ZST returns no live allocations, even on identical copies.
 unsafe impl Allocate for Reject {
-    fn try_allocate(&self, _: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, _: AllocGoal) -> Result<LiveBlock, AllocError> {
         Err(AllocError::exhausted())
     }
 }
 
 // SAFETY: No live block exists in this domain.
 unsafe impl Release for Reject {
-    unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {}
+    unsafe fn release(&self, _: LiveBlock) {}
 }
 
 fn request(size: usize, align: usize) -> AllocRequest {
@@ -98,13 +98,13 @@ fn exercise<A: InPlaceResize + Inspect>(
     let old = request(8, 8);
     let grown = request(16, 8);
     let new = request(32, 16);
-    let p = src.try_allocate(old).expect("allocated");
+    let mut p = src.try_allocate(old.exact()).expect("allocated");
     // SAFETY: The live block contains eight writable bytes and has one owner.
-    unsafe { p.cast::<[u8; 8]>().as_ptr().write(*b"abcdefgh") };
+    unsafe { p.pointer().cast::<[u8; 8]>().as_ptr().write(*b"abcdefgh") };
     let before = Record {
         endpoint: &src,
         owner: Owner::Source,
-        pointer: p,
+        pointer: p.pointer(),
         request: old,
     };
     assert!(before.accepts(Record {
@@ -131,7 +131,7 @@ fn exercise<A: InPlaceResize + Inspect>(
     assert!(!live.accepts(before));
 
     // SAFETY: The destination accepted the unique live allocation, same root and request.
-    unsafe { handle.try_resize_in_place(p, old, grown) }.expect("prefix growth");
+    unsafe { handle.try_resize_in_place(&mut p, grown.exact()) }.expect("prefix growth");
     live.request = grown;
     assert!(!live.accepts(Record {
         request: old,
@@ -153,24 +153,30 @@ fn exercise<A: InPlaceResize + Inspect>(
     ];
     // SAFETY: The first eight initialized bytes are covered by two disjoint mappings
     // fitting both layouts. A failure must not change their values or ownership.
-    assert!(unsafe { dst.try_resize(p, grown, failing, &ranges) }.is_err());
+    assert!(unsafe { dst.try_resize(&mut p, failing.exact(), &ranges) }.is_err());
     assert!(live.accepts(Record {
         endpoint: &src,
-        pointer: p,
+        pointer: p.pointer(),
         request: grown,
         ..live
     }));
     assert_eq!(model.inspect_stats().live_requested_bytes(), Some(16));
     // SAFETY: The failed operation preserved the unique initialized prefix and exact request.
-    assert_eq!(unsafe { p.cast::<[u8; 8]>().as_ptr().read() }, *b"abcdefgh");
+    assert_eq!(
+        unsafe { p.pointer().cast::<[u8; 8]>().as_ptr().read() },
+        *b"abcdefgh"
+    );
     // SAFETY: Identical mappings on the same live block; no references escape the read.
-    let next = unsafe { dst.try_resize(p, grown, new, &ranges) }.expect("moving resize");
-    assert_ne!(next, p);
+    unsafe { dst.try_resize(&mut p, new.exact(), &ranges) }.expect("moving resize");
+    assert_ne!(p.pointer(), live.pointer);
     let retired = live;
-    live.pointer = next;
+    live.pointer = p.pointer();
     live.request = new;
     assert!(!live.accepts(retired));
-    assert!(!live.accepts(Record { pointer: p, ..live }));
+    assert!(!live.accepts(Record {
+        pointer: retired.pointer,
+        ..live
+    }));
     assert!(!live.accepts(Record {
         request: grown,
         ..live
@@ -178,7 +184,7 @@ fn exercise<A: InPlaceResize + Inspect>(
     assert_eq!(model.inspect_stats().live_requested_bytes(), Some(32));
     // SAFETY: Complete byte mappings initialized exactly the first eight bytes.
     assert_eq!(
-        unsafe { next.cast::<[u8; 8]>().as_ptr().read() },
+        unsafe { p.pointer().cast::<[u8; 8]>().as_ptr().read() },
         *b"efghabcd"
     );
     assert!(live.accepts(Record {
@@ -186,7 +192,7 @@ fn exercise<A: InPlaceResize + Inspect>(
         ..live
     }));
     // SAFETY: Both handles use the exact same endpoint; only the new record is live.
-    unsafe { src.release(next, new) };
+    unsafe { src.release(p) };
     assert_eq!(model.inspect_stats().live_blocks(), Some(0));
 }
 

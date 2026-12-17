@@ -5,12 +5,11 @@ use std::{
     hint::black_box,
     io::{Error, Result},
     mem::size_of,
-    ptr::NonNull,
 };
 
 use super::pool::{LIMIT, PAGE, Pool};
 use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload};
-use allocx_core::{AllocRequest, Inspect, Release, Trim, TrimReport};
+use allocx_core::{AllocRequest, Inspect, LiveBlock, Release, Trim, TrimReport};
 use allocx_slab::{Inline, PageLayout, Slab, SlabOptions, WindowSlab};
 
 #[cfg(feature = "diagnostics")]
@@ -34,7 +33,7 @@ struct Trace {
 struct Arm<A> {
     slab: A,
     base: usize,
-    slots: Vec<NonNull<u8>>,
+    slots: Vec<Option<LiveBlock>>,
 }
 
 // A descending capacity oracle, independent of PageLayout's binary search.
@@ -180,12 +179,17 @@ impl<A: Trim + Release + Inspect> Arm<A> {
     fn new(slab: A, base: usize, trace: &Trace) -> Self {
         let mut slots = Vec::with_capacity(trace.count().max(trace.targets.len()));
         for i in 0..trace.count() {
-            let ptr = slab.try_allocate(trace.req).expect("prefill");
-            assert_eq!(ptr.addr().get(), base + trace.offset(i));
-            assert!(ptr.addr().get().is_multiple_of(trace.shape.slot_align));
+            let ptr = slab.try_allocate(trace.req.exact()).expect("prefill");
+            assert_eq!(ptr.pointer().addr().get(), base + trace.offset(i));
+            assert!(
+                ptr.pointer()
+                    .addr()
+                    .get()
+                    .is_multiple_of(trace.shape.slot_align)
+            );
             // SAFETY: This slot uniquely owns at least one writable byte.
-            unsafe { ptr.write(i as u8) };
-            slots.push(ptr);
+            unsafe { ptr.pointer().write(i as u8) };
+            slots.push(Some(ptr));
         }
         Self { slab, base, slots }
     }
@@ -198,11 +202,17 @@ impl<A: Trim + Release + Inspect> Arm<A> {
                 let slot = &mut self.slots[i];
                 // SAFETY: Slots hold exactly one owner each, issued by slab
                 // for trace.req. We immediately replace the released pointer.
-                unsafe { self.slab.release(*slot, trace.req) };
-                *slot = black_box(self.slab.try_allocate(trace.req).expect("fill sole hole"));
+                unsafe { self.slab.release(slot.take().expect("occupied")) };
+                let next = black_box(
+                    self.slab
+                        .try_allocate(trace.req.exact())
+                        .expect("fill sole hole"),
+                );
+                let pointer = next.pointer();
+                *slot = Some(next);
                 // SAFETY: New nonempty allocation; restore its marker for teardown.
-                unsafe { slot.write(i as u8) };
-                digest = Pool::mix(digest, slot.addr().get() - self.base);
+                unsafe { pointer.write(i as u8) };
+                digest = Pool::mix(digest, pointer.addr().get() - self.base);
             }
             black_box(digest);
         }
@@ -217,15 +227,15 @@ impl<A: Trim + Release + Inspect> Arm<A> {
         for _ in 0..iterations {
             digest = 0;
             for _ in &trace.targets {
-                self.slots.push(black_box(
-                    self.slab.try_allocate(trace.req).expect("new page"),
-                ));
+                self.slots.push(Some(black_box(
+                    self.slab.try_allocate(trace.req.exact()).expect("new page"),
+                )));
             }
             for &i in &trace.targets {
-                let ptr = self.slots[i];
-                digest = Pool::mix(digest, ptr.addr().get() - self.base);
+                let ptr = self.slots[i].take().expect("occupied");
+                digest = Pool::mix(digest, ptr.pointer().addr().get() - self.base);
                 // SAFETY: This order permutes all distinct live one-slot pages.
-                unsafe { self.slab.release(ptr, trace.req) };
+                unsafe { self.slab.release(ptr) };
             }
             self.slots.clear();
             let trim = self.slab.try_trim(usize::MAX).expect("trim N empty pages");
@@ -252,12 +262,13 @@ impl<A: Trim + Release + Inspect> Arm<A> {
         assert_eq!(self.slots.len(), trace.count());
         assert_eq!(Pool::live(&self.slab, bytes), trace.count());
         for (i, ptr) in self.slots.drain(..).enumerate() {
-            assert_eq!(ptr.addr().get(), self.base + trace.offset(i));
+            let ptr = ptr.expect("occupied");
+            assert_eq!(ptr.pointer().addr().get(), self.base + trace.offset(i));
             // SAFETY: Every slot is still live with its marker, including
             // replacements. Draining consumes each exactly once.
             unsafe {
-                assert_eq!(ptr.read(), i as u8);
-                self.slab.release(ptr, trace.req);
+                assert_eq!(ptr.pointer().read(), i as u8);
+                self.slab.release(ptr);
             }
         }
         assert_eq!(Pool::live(&self.slab, bytes), 0);

@@ -1,9 +1,8 @@
-use core::ptr::NonNull;
 use std::{alloc::Layout, slice::from_raw_parts};
 
 use allocx_core::{
-    AllocError, AllocErrorKind, AllocRequest, Allocate, BackendDomain, ErrorFlags, InPlaceResize,
-    Inspect, InspectOutput, Release, ResizeRange,
+    AllocError, AllocErrorKind, AllocGoal, AllocRequest, Allocate, BackendDomain, ErrorFlags,
+    InPlaceResize, Inspect, InspectOutput, LiveBlock, Release, ResizeRange,
 };
 use allocx_quota::{Quota, QuotaLimits};
 use allocx_route::{ByLayout, Fallback, FallbackPolicy, LayoutBounds};
@@ -24,14 +23,14 @@ struct FailingAllocator {
 
 // SAFETY: This fixture never returns a pointer, so it cannot violate allocation guarantees.
 unsafe impl Allocate for FailingAllocator {
-    fn try_allocate(&self, _request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, _: AllocGoal) -> Result<LiveBlock, AllocError> {
         Err(self.error)
     }
 }
 
 // SAFETY: The fixture never creates a live block that could be released.
 unsafe impl Release for FailingAllocator {
-    unsafe fn release(&self, _pointer: NonNull<u8>, _request: AllocRequest) {}
+    unsafe fn release(&self, _: LiveBlock) {}
 }
 
 impl AllocatorFactory for ByLayoutFactory {
@@ -117,19 +116,24 @@ fn by_layout_resizes_across_routes_and_rejects_cross_route_in_place_changes() {
     let allocator = unsafe { ByLayout::new(model(64, 8), bounds, model(128, 16)) };
     let old = request(8, 8);
     let crossing = request(24, 8);
-    let pointer = allocator
-        .try_allocate(old)
+    let mut pointer = allocator
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("primary allocation failed: {error}"));
     // SAFETY: The live request covers the initialized prefix used below.
-    unsafe { pointer.as_ptr().write_bytes(0x91, old.layout().size()) };
+    unsafe {
+        pointer
+            .pointer()
+            .as_ptr()
+            .write_bytes(0x91, old.layout().size())
+    };
     // SAFETY: The owner and exact old request are unique; route crossing rejects before forwarding.
     assert_eq!(
-        unsafe { allocator.try_resize_in_place(pointer, old, crossing) },
+        unsafe { allocator.try_resize_in_place(&mut pointer, crossing.exact()) },
         Err(AllocError::unsupported_layout())
     );
     // SAFETY: A failed in-place route change preserves the original live block and bytes.
     assert!(
-        unsafe { from_raw_parts(pointer.as_ptr(), 8) }
+        unsafe { from_raw_parts(pointer.pointer().as_ptr(), 8) }
             .iter()
             .all(|byte| *byte == 0x91)
     );
@@ -139,18 +143,18 @@ fn by_layout_resizes_across_routes_and_rejects_cross_route_in_place_changes() {
         destination_offset: 0,
         len: 8,
     }];
-    let moved = unsafe { allocator.try_resize(pointer, old, crossing, &ranges) }
+    unsafe { allocator.try_resize(&mut pointer, crossing.exact(), &ranges) }
         .unwrap_or_else(|error| panic!("cross-route move must succeed: {error}"));
     // SAFETY: Resize guarantees preservation of the initialized prefix.
     assert!(
-        unsafe { from_raw_parts(moved.as_ptr(), 8) }
+        unsafe { from_raw_parts(pointer.pointer().as_ptr(), 8) }
             .iter()
             .all(|byte| *byte == 0x91)
     );
     assert_eq!(nested_live_blocks(&allocator, 2), Some(0));
     assert_eq!(nested_live_blocks(&allocator, 4), Some(1));
     // SAFETY: The moved pointer is now owned by the secondary route for `crossing`.
-    unsafe { allocator.release(moved, crossing) };
+    unsafe { allocator.release(pointer) };
 }
 
 #[test]
@@ -160,29 +164,29 @@ fn fallback_header_routes_release_and_resize_owners_exactly() {
         unsafe { Fallback::new(model(32, 8), model(128, 8), FallbackPolicy::default()) };
     let old = request(8, 8);
     let new = request(24, 8);
-    let pointer = allocator
-        .try_allocate(old)
+    let mut pointer = allocator
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("primary allocation must fit with owner header: {error}"));
     // SAFETY: The returned payload covers eight bytes and is uniquely owned.
-    unsafe { pointer.as_ptr().write_bytes(0x47, 8) };
+    unsafe { pointer.pointer().as_ptr().write_bytes(0x47, 8) };
     // SAFETY: Resize allocates a secondary owner before releasing the old primary block.
     let ranges = [ResizeRange {
         source_offset: 0,
         destination_offset: 0,
         len: 8,
     }];
-    let moved = unsafe { allocator.try_resize(pointer, old, new, &ranges) }
+    unsafe { allocator.try_resize(&mut pointer, new.exact(), &ranges) }
         .unwrap_or_else(|error| panic!("fallback resize must switch owners: {error}"));
     // SAFETY: The initialized prefix remains valid after the moving resize.
     assert!(
-        unsafe { from_raw_parts(moved.as_ptr(), 8) }
+        unsafe { from_raw_parts(pointer.pointer().as_ptr(), 8) }
             .iter()
             .all(|byte| *byte == 0x47)
     );
     assert_eq!(nested_live_blocks(&allocator, 2), Some(0));
     assert_eq!(nested_live_blocks(&allocator, 4), Some(1));
     // SAFETY: The embedded owner tag identifies the exact secondary backend and normalized request.
-    unsafe { allocator.release(moved, new) };
+    unsafe { allocator.release(pointer) };
     assert_eq!(nested_live_blocks(&allocator, 4), Some(0));
 }
 
@@ -193,27 +197,27 @@ fn failed_route_resize_preserves_old_pointer_contents_and_owner() {
     let allocator = unsafe { ByLayout::new(model(32, 8), bounds, model(32, 8)) };
     let old = request(8, 8);
     let too_large = request(40, 8);
-    let pointer = allocator
-        .try_allocate(old)
+    let mut pointer = allocator
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("old allocation must fit: {error}"));
     // SAFETY: The uniquely owned block covers the eight initialized bytes.
-    unsafe { pointer.as_ptr().write_bytes(0xE3, 8) };
+    unsafe { pointer.pointer().as_ptr().write_bytes(0xE3, 8) };
     // SAFETY: Both routes reject the replacement before the old owner is released.
     let ranges = [ResizeRange {
         source_offset: 0,
         destination_offset: 0,
         len: 8,
     }];
-    assert!(unsafe { allocator.try_resize(pointer, old, too_large, &ranges) }.is_err());
+    assert!(unsafe { allocator.try_resize(&mut pointer, too_large.exact(), &ranges) }.is_err());
     // SAFETY: Failed movement leaves the exact original pointer and payload live.
     assert!(
-        unsafe { from_raw_parts(pointer.as_ptr(), 8) }
+        unsafe { from_raw_parts(pointer.pointer().as_ptr(), 8) }
             .iter()
             .all(|byte| *byte == 0xE3)
     );
     assert_eq!(nested_live_blocks(&allocator, 2), Some(1));
     // SAFETY: The failed resize preserved this original owner and request.
-    unsafe { allocator.release(pointer, old) };
+    unsafe { allocator.release(pointer) };
 }
 
 #[test]
@@ -259,7 +263,7 @@ fn fallback_inspection_keeps_backend_nodes_when_counter_buffer_truncates() {
         unsafe { Fallback::new(model(16, 64), model(256, 64), FallbackPolicy::default()) };
     let request = request(8, 8);
     let pointer = allocator
-        .try_allocate(request)
+        .try_allocate(request.exact())
         .unwrap_or_else(|error| panic!("secondary allocation must succeed: {error}"));
 
     let mut nodes = [None; 5];
@@ -273,7 +277,7 @@ fn fallback_inspection_keeps_backend_nodes_when_counter_buffer_truncates() {
     assert!(report.counters_truncated());
     assert_eq!(allocator.diagnostics().secondary_recoveries(), 1);
     // SAFETY: The owner header identifies the secondary model and exact request.
-    unsafe { allocator.release(pointer, request) };
+    unsafe { allocator.release(pointer) };
 }
 
 #[test]
@@ -289,25 +293,25 @@ fn default_fallback_retries_exhaustion_and_unsupported_alignment() {
         unsafe { Fallback::new(model(16, 64), model(256, 64), FallbackPolicy::default()) };
     let small_request = request(8, 8);
     let pointer = exhausted_primary
-        .try_allocate(small_request)
+        .try_allocate(small_request.exact())
         .unwrap_or_else(|error| panic!("exhausted primary must fall back: {error}"));
     assert_eq!(nested_live_blocks(&exhausted_primary, 2), Some(0));
     assert_eq!(nested_live_blocks(&exhausted_primary, 4), Some(1));
     // SAFETY: The fallback header records the secondary backend and exact normalized request.
-    unsafe { exhausted_primary.release(pointer, small_request) };
+    unsafe { exhausted_primary.release(pointer) };
 
     // SAFETY: The two model allocators own independent host regions.
     let unsupported_primary =
         unsafe { Fallback::new(model(256, 8), model(512, 64), FallbackPolicy::default()) };
     let over_aligned = request(8, 64);
     let pointer = unsupported_primary
-        .try_allocate(over_aligned)
+        .try_allocate(over_aligned.exact())
         .unwrap_or_else(|error| panic!("unsupported primary alignment must fall back: {error}"));
-    assert_eq!(pointer.as_ptr().align_offset(64), 0);
+    assert_eq!(pointer.pointer().as_ptr().align_offset(64), 0);
     assert_eq!(nested_live_blocks(&unsupported_primary, 2), Some(0));
     assert_eq!(nested_live_blocks(&unsupported_primary, 4), Some(1));
     // SAFETY: The header retains the secondary owner and payload offset for the original request.
-    unsafe { unsupported_primary.release(pointer, over_aligned) };
+    unsafe { unsupported_primary.release(pointer) };
 }
 
 #[test]
@@ -317,8 +321,10 @@ fn fallback_preserves_retry_policy_errors_and_returns_the_last_attempt_error() {
     let no_retry = unsafe { Fallback::new(primary, model(256, 64), FallbackPolicy::default()) };
     let allocation = request(8, 8);
     assert_eq!(
-        no_retry.try_allocate(allocation),
-        Err(AllocError::quota_exceeded())
+        no_retry
+            .try_allocate(allocation.exact())
+            .expect_err("operation must reject this request"),
+        AllocError::quota_exceeded()
     );
     assert_eq!(nested_live_blocks(&no_retry, 5), Some(0));
 
@@ -332,13 +338,13 @@ fn fallback_preserves_retry_policy_errors_and_returns_the_last_attempt_error() {
         )
     };
     let pointer = retry_quota
-        .try_allocate(allocation)
+        .try_allocate(allocation.exact())
         .unwrap_or_else(|error| panic!("explicit quota retry must use secondary: {error}"));
     assert_eq!(retry_quota.diagnostics().retry_quota_exceeded(), 1);
     assert_eq!(retry_quota.diagnostics().secondary_recoveries(), 1);
     assert_eq!(nested_live_blocks(&retry_quota, 5), Some(1));
     // SAFETY: The fallback tag identifies the secondary owner for `allocation`.
-    unsafe { retry_quota.release(pointer, allocation) };
+    unsafe { retry_quota.release(pointer) };
     assert_eq!(nested_live_blocks(&retry_quota, 5), Some(0));
 
     // SAFETY: Both fixtures fail without creating allocations or overlapping live ranges.
@@ -353,7 +359,7 @@ fn fallback_preserves_retry_policy_errors_and_returns_the_last_attempt_error() {
             FallbackPolicy::new(true, true, true, false),
         )
     };
-    let summary = match quota_then_exhausted.try_allocate(allocation) {
+    let summary = match quota_then_exhausted.try_allocate(allocation.exact()) {
         Ok(_) => panic!("both backend attempts must fail"),
         Err(error) => error,
     };
@@ -375,7 +381,7 @@ fn fallback_preserves_retry_policy_errors_and_returns_the_last_attempt_error() {
             FallbackPolicy::default(),
         )
     };
-    let both_error = match both_fail.try_allocate(allocation) {
+    let both_error = match both_fail.try_allocate(allocation.exact()) {
         Ok(_) => panic!("both backends must fail"),
         Err(error) => error,
     };
@@ -408,7 +414,7 @@ fn fallback_preserves_backend_domain_in_a_two_failure_summary() {
             FallbackPolicy::default(),
         )
     };
-    let error = match allocator.try_allocate(request(8, 8)) {
+    let error = match allocator.try_allocate(request(8, 8).exact()) {
         Ok(_) => panic!("both backends must fail"),
         Err(error) => error,
     };
@@ -441,7 +447,12 @@ fn fallback_requires_every_primary_category_to_be_retryable() {
             FallbackPolicy::default(),
         )
     };
-    assert_eq!(allocator.try_allocate(request(8, 8)), Err(aggregate));
+    assert_eq!(
+        allocator
+            .try_allocate(request(8, 8).exact())
+            .expect_err("operation must reject this request"),
+        aggregate
+    );
     assert_eq!(allocator.diagnostics().retry_exhausted(), 0);
     assert_eq!(allocator.diagnostics().secondary_failures(), 0);
 
@@ -461,7 +472,12 @@ fn fallback_requires_every_primary_category_to_be_retryable() {
                 FallbackPolicy::new(true, true, true, true),
             )
         };
-        assert_eq!(denied.try_allocate(request(8, 8)), Err(error));
+        assert_eq!(
+            denied
+                .try_allocate(request(8, 8).exact())
+                .expect_err("operation must reject this request"),
+            error
+        );
         assert_eq!(denied.diagnostics().secondary_failures(), 0);
     }
 }
@@ -480,8 +496,10 @@ fn fallback_can_explicitly_retry_would_block_without_changing_primary_state() {
         )
     };
     assert_eq!(
-        no_retry.try_allocate(request),
-        Err(AllocError::would_block())
+        no_retry
+            .try_allocate(request.exact())
+            .expect_err("operation must reject this request"),
+        AllocError::would_block()
     );
     assert_eq!(no_retry.diagnostics().retry_would_block(), 0);
 
@@ -496,12 +514,12 @@ fn fallback_can_explicitly_retry_would_block_without_changing_primary_state() {
         )
     };
     let pointer = retry
-        .try_allocate(request)
+        .try_allocate(request.exact())
         .unwrap_or_else(|error| panic!("explicit WouldBlock retry must succeed: {error}"));
     assert_eq!(retry.diagnostics().retry_would_block(), 1);
     assert_eq!(retry.diagnostics().secondary_recoveries(), 1);
     // SAFETY: The owner tag identifies the secondary model for this exact request.
-    unsafe { retry.release(pointer, request) };
+    unsafe { retry.release(pointer) };
 }
 
 #[test]

@@ -1,11 +1,9 @@
 #![no_std]
 
-use core::ptr::NonNull;
-
 use allocx::{
     core::{
-        AllocError, AllocRequest, Allocate, Domain, DomainMember, DomainRef, Release, SameDomain,
-        prove_same_domain,
+        AllocError, AllocGoal, Allocate, Domain, DomainMember, DomainRef, LiveBlock, Release,
+        SameDomain, prove_same_domain,
     },
     deque::LinkedList,
     stats::Stats,
@@ -16,14 +14,14 @@ pub struct Leaf;
 
 // SAFETY: This endpoint never creates a live allocation.
 unsafe impl Allocate for Leaf {
-    fn try_allocate(&self, _: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, _: AllocGoal) -> Result<LiveBlock, AllocError> {
         Err(AllocError::exhausted())
     }
 }
 
 // SAFETY: No block is live in this endpoint.
 unsafe impl Release for Leaf {
-    unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {}
+    unsafe fn release(&self, _: LiveBlock) {}
 }
 
 fn needs_allocate<T: Allocate>() {}

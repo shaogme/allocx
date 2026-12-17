@@ -1,7 +1,6 @@
 //! Replay to the first refusal against an independent fixed-size slot model.
 //! Capacity and lock throughput are deliberately never divided by each other.
 
-use core::ptr::NonNull;
 use std::{
     collections::BTreeSet,
     io::{Error, Result},
@@ -15,11 +14,11 @@ use allocx_bench::{
     BenchConfig, Comparison, Datum, Failure, Observation, Output, Stage, Workload,
     pin_current_worker,
 };
-use allocx_core::{AllocError, AllocRequest};
+use allocx_core::{AllocError, AllocRequest, LiveBlock};
 use allocx_shard::ProbePolicy;
 
 struct Block {
-    ptr: NonNull<u8>,
+    ptr: LiveBlock,
     owner: usize,
     index: usize,
     offset: usize,
@@ -173,7 +172,7 @@ impl Pressure {
                 let ptr = driver
                     .grab(self.home(index), request)
                     .expect("premature refusal");
-                let address = ptr.addr().get();
+                let address = ptr.pointer().addr().get();
                 let owner = (address - base) / width;
                 assert!(
                     address >= base
@@ -184,7 +183,7 @@ impl Pressure {
                     addresses.insert(address) && address.is_multiple_of(request.layout().align())
                 );
                 // SAFETY: Successful nonempty allocation, uniquely held.
-                unsafe { ptr.as_ptr().write(self.tag(index)) };
+                unsafe { ptr.pointer().as_ptr().write(self.tag(index)) };
                 Block {
                     ptr,
                     owner,
@@ -196,18 +195,16 @@ impl Pressure {
     }
 
     fn release(&self, driver: &dyn Driver, live: &mut Vec<Block>, tenth: bool) {
-        live.retain(|b| {
-            if tenth && (b.index / self.slots() + b.index % self.slots()).is_multiple_of(10) {
-                return true;
-            }
-            // SAFETY: Retain removes the sole live handle on this call;
+        for b in live.extract_if(.., |b| {
+            !(tenth && (b.index / self.slots() + b.index % self.slots()).is_multiple_of(10))
+        }) {
+            // SAFETY: Extraction moves the sole live handle out of the trajectory;
             // fill wrote its first byte and used exactly this request.
             unsafe {
-                assert_eq!(b.ptr.as_ptr().read(), self.tag(b.index));
-                driver.give(b.ptr, self.request());
+                assert_eq!(b.ptr.pointer().as_ptr().read(), self.tag(b.index));
+                driver.give(b.ptr);
             }
-            false
-        });
+        }
     }
 
     fn snapshot(
@@ -274,7 +271,7 @@ impl Pressure {
         for b in live {
             // SAFETY: Every live prefix block is still uniquely held by this
             // vector across the failed grab, and fill initialized its byte.
-            let tag = unsafe { b.ptr.as_ptr().read() };
+            let tag = unsafe { b.ptr.pointer().as_ptr().read() };
             if tag != self.tag(b.index) {
                 return Err(Error::other("live prefix damaged after refusal"));
             }
@@ -394,13 +391,13 @@ impl Pressure {
             let mut live = self.fill(driver, info.base);
             let request = self.request();
             assert_eq!(
-                driver.grab(self.home(live.len()), request),
-                Err(self.rejection())
+                driver.grab(self.home(live.len()), request).err(),
+                Some(self.rejection())
             );
             let found = (0..self.slots()).any(|home| {
                 if let Ok(ptr) = driver.grab(home, request) {
                     // SAFETY: New, unique successful grab of this exact request.
-                    unsafe { driver.give(ptr, request) };
+                    unsafe { driver.give(ptr) };
                     true
                 } else {
                     false

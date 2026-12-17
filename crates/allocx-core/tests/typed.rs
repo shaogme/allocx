@@ -5,8 +5,9 @@ use std::{
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Release, ReserveError, ResizeRange,
+    AllocError, AllocGoal, AllocRequest, Allocate, LiveBlock, Release, ReserveError, ResizeRange,
     typed::{OwnedPrefix, Remainder, Tail},
+    validate_resize_ranges,
 };
 
 // One 128-byte physical slot. Exact logical requests, not the slot size,
@@ -32,7 +33,8 @@ impl Slot {
 
 // SAFETY: the physical slot is allocated once per lease, never shared.
 unsafe impl Allocate for Slot {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         self.calls.set(self.calls.get() + 1);
         if self.request.get().is_some() || !fits(request) {
             return Err(AllocError::exhausted());
@@ -42,14 +44,20 @@ unsafe impl Allocate for Slot {
             NonNull::new(unsafe { alloc(Self::layout()) }).ok_or_else(AllocError::exhausted)?;
         self.base.set(Some(base));
         self.request.set(Some(request));
-        Ok(base)
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(base, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 // SAFETY: no resize moves a value, requests change only on success and
 // release always uses the original physical allocation layout.
 unsafe impl Release for Slot {
-    unsafe fn release(&self, base: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let base = current.pointer();
+
         if self.request.take() != Some(request) || self.base.take() != Some(base) {
             self.bad.set(true);
         }
@@ -60,11 +68,15 @@ unsafe impl Release for Slot {
 
     unsafe fn try_resize(
         &self,
-        base: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, goal, ranges)?;
+        let old = current.request();
+        let new = goal.request();
+        let base = current.pointer();
+
         if self.request.get() != Some(old) || self.base.get() != Some(base) {
             return Err(AllocError::corrupt_state());
         }
@@ -76,7 +88,9 @@ unsafe impl Release for Slot {
             return Err(AllocError::exhausted());
         }
         self.request.set(Some(new));
-        Ok(base)
+        // SAFETY: The unique slot now belongs to the new exact layout.
+        *current = unsafe { LiveBlock::issue(base, goal, new.layout().size()) };
+        Ok(())
     }
 }
 

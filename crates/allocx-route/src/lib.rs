@@ -6,12 +6,14 @@ use core::{
     alloc::Layout,
     cell::Cell,
     mem::{align_of, size_of},
+    num::NonZeroUsize,
     ptr::{self, NonNull},
 };
 
 use allocx_core::{
-    AllocError, AllocErrorKind, AllocRequest, Allocate, ErrorFlags, InPlaceResize, Inspect,
-    InspectNodeIndex, InspectOutput, MemoryStats, MemoryStatsParts, Release, ResizeRange,
+    AllocError, AllocErrorKind, AllocGoal, AllocRequest, Allocate, ErrorFlags, InPlaceResize,
+    Inspect, InspectNodeIndex, InspectOutput, LiveBlock, LiveSlot, MemoryStats, MemoryStatsParts,
+    Release, ResizeRange, replace_via_copy,
 };
 
 /// Why a fixed layout route cannot be configured.
@@ -243,6 +245,7 @@ impl<A: Release, B: Release> ByLayout<A, B> {
     /// Creates a route whose immutable bounds select the primary backend.
     ///
     /// # Safety
+    /// Disjointness covers full accessible spans, including grants if enabled.
     /// While the route is in use, every pair of simultaneously live allocations returned by its
     /// primary and secondary backends must cover disjoint byte ranges. This includes the old and
     /// replacement blocks that coexist during a moving resize.
@@ -355,58 +358,6 @@ impl<A: Release, B: Release> Fallback<A, B> {
         // SAFETY: Successful allocation places an initialized header in this reserved prefix.
         unsafe { ptr::read_unaligned(header_pointer.cast::<OwnerHeader>()) }
     }
-
-    fn allocation_base(pointer: NonNull<u8>, payload_offset: usize) -> Option<NonNull<u8>> {
-        // SAFETY: The offset is validated against the request and points back inside this block.
-        NonNull::new(unsafe { pointer.as_ptr().sub(payload_offset) })
-    }
-}
-
-// SAFETY: The immutable layout rule selects one backend for allocation and reconstructs the same
-// backend from the original request during release.
-unsafe impl<A: Release, B: Release> Allocate for ByLayout<A, B> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        if self.selects_primary(request) {
-            self.primary.try_allocate(request)
-        } else {
-            self.secondary.try_allocate(request)
-        }
-    }
-}
-
-// SAFETY: The request deterministically identifies the backend that created the live allocation.
-unsafe impl<A: Release, B: Release> Release for ByLayout<A, B> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        if self.selects_primary(request) {
-            // SAFETY: The caller's exact owner and request are forwarded to the selected backend.
-            unsafe { self.primary.release(pointer, request) };
-        } else {
-            // SAFETY: The caller's exact owner and request are forwarded to the selected backend.
-            unsafe { self.secondary.release(pointer, request) };
-        }
-    }
-
-    unsafe fn try_resize(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        let old_primary = self.selects_primary(old);
-        let new_primary = self.selects_primary(new);
-        if old_primary != new_primary {
-            // SAFETY: The wrapper helper allocates via the new route and releases via the old one.
-            return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
-        }
-        if old_primary {
-            // SAFETY: The same backend owns the old block and receives the complete range mapping.
-            unsafe { self.primary.try_resize(pointer, old, new, ranges) }
-        } else {
-            // SAFETY: The same backend owns the old block and receives the complete range mapping.
-            unsafe { self.secondary.try_resize(pointer, old, new, ranges) }
-        }
-    }
 }
 
 // SAFETY: Each route's in-place capability is forwarded only when both candidates implement it;
@@ -414,20 +365,19 @@ unsafe impl<A: Release, B: Release> Release for ByLayout<A, B> {
 unsafe impl<A: InPlaceResize, B: InPlaceResize> InPlaceResize for ByLayout<A, B> {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
-        let old_primary = self.selects_primary(old);
-        if old_primary != self.selects_primary(new) {
+        let old_primary = self.selects_primary(current.request());
+        if old_primary != self.selects_primary(next.request()) {
             return Err(AllocError::unsupported_layout());
         }
         if old_primary {
             // SAFETY: The selected backend owns the old block and receives the exact requests.
-            unsafe { self.primary.try_resize_in_place(pointer, old, new) }
+            unsafe { self.primary.try_resize_in_place(current, next) }
         } else {
             // SAFETY: The selected backend owns the old block and receives the exact requests.
-            unsafe { self.secondary.try_resize_in_place(pointer, old, new) }
+            unsafe { self.secondary.try_resize_in_place(current, next) }
         }
     }
 }
@@ -466,13 +416,14 @@ impl<A: Inspect + Release, B: Inspect + Release> Inspect for ByLayout<A, B> {
 // SAFETY: Header arithmetic is validated before either backend is called. The header records the
 // actual owner, and the returned payload is derived from that backend's live allocation.
 unsafe impl<A: Release, B: Release> Allocate for Fallback<A, B> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         let (backend_request, payload_offset) = Self::backend_request(request)?;
-        let (base, backend) = match self.primary.try_allocate(backend_request) {
+        let (base, backend) = match self.primary.try_allocate(backend_request.exact()) {
             Ok(base) => (base, 0),
             Err(error) if self.should_retry(error) => {
                 self.record_retry(error.kind());
-                match self.secondary.try_allocate(backend_request) {
+                match self.secondary.try_allocate(backend_request.exact()) {
                     Ok(base) => {
                         self.record_recovery();
                         (base, 1)
@@ -485,8 +436,13 @@ unsafe impl<A: Release, B: Release> Allocate for Fallback<A, B> {
             }
             Err(error) => return Err(error),
         };
-        // SAFETY: The checked offset and original request place the complete payload inside base.
-        let payload = unsafe { NonNull::new_unchecked(base.as_ptr().add(payload_offset)) };
+        let (base, _) = base
+            .try_into_exact()
+            .expect("exact upstream goal")
+            .into_parts();
+        // SAFETY: The immutable header and the exact outer request recover the
+        // original address and layout; no inner token remains accessible.
+        let payload = unsafe { base.offset(payload_offset as isize) };
         let header = OwnerHeader {
             backend,
             payload_offset,
@@ -495,20 +451,24 @@ unsafe impl<A: Release, B: Release> Allocate for Fallback<A, B> {
         unsafe {
             ptr::write_unaligned(
                 payload
+                    .pointer()
                     .as_ptr()
                     .sub(size_of::<OwnerHeader>())
                     .cast::<OwnerHeader>(),
                 header,
             )
         };
-        Ok(payload)
+        // SAFETY: The one payload fits the exact backend allocation.
+        Ok(unsafe { payload.into_live(request) })
     }
 }
 
 // SAFETY: The live header identifies the backend and payload offset; release reconstructs the
 // exact backend base and request without inferring ownership from an address range.
 unsafe impl<A: Release, B: Release> Release for Fallback<A, B> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
         let Ok((backend_request, expected_offset)) = Self::backend_request(request) else {
             return;
         };
@@ -516,31 +476,27 @@ unsafe impl<A: Release, B: Release> Release for Fallback<A, B> {
         if header.payload_offset != expected_offset {
             return;
         }
-        let Some(base) = Self::allocation_base(pointer, header.payload_offset) else {
+        let Ok(exact) = current.try_into_exact() else {
             return;
+        };
+        let (token, _) = exact.into_parts();
+        // SAFETY: This is the inverse of the proved unique payload translation.
+        let base = unsafe {
+            token
+                .offset(-(expected_offset as isize))
+                .into_live(backend_request)
         };
         match header.backend {
             0 => {
                 // SAFETY: Header tag 0 and the exact request identify the primary allocation.
-                unsafe { self.primary.release(base, backend_request) };
+                unsafe { self.primary.release(base) };
             }
             1 => {
                 // SAFETY: Header tag 1 and the exact request identify the secondary allocation.
-                unsafe { self.secondary.release(base, backend_request) };
+                unsafe { self.secondary.release(base) };
             }
             _ => {}
         }
-    }
-
-    unsafe fn try_resize(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        // SAFETY: The wrapper helper allocates a new owner/header before releasing the old owner.
-        unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) }
     }
 }
 
@@ -627,4 +583,84 @@ fn route_counters_saturate_without_wrapping() {
     assert_eq!(stats.secondary_recoveries(), 1);
     assert!(!stats.secondary_recoveries_saturated());
     assert!(stats.counters_saturated());
+}
+
+// SAFETY: The immutable predicate is a request rule, not an access budget.
+// A cross-route move must hold both grants until copying has completed.
+unsafe impl<A: Release, B: Release> Allocate for ByLayout<A, B> {
+    #[inline(always)]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        if self.selects_primary(goal.request()) {
+            self.primary.try_allocate(goal)
+        } else {
+            self.secondary.try_allocate(goal)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        // SAFETY: Same slot and authorized goal, with the same exact predicate.
+        unsafe {
+            if self.selects_primary(request) {
+                self.primary.try_allocate_into(request, ceiling, slot)
+            } else {
+                self.secondary.try_allocate_into(request, ceiling, slot)
+            }
+        }
+    }
+}
+
+// SAFETY: The original endpoint consumes the same unique record for
+// every operation, independently of whether excess was issued.
+unsafe impl<A: Release, B: Release> Release for ByLayout<A, B> {
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
+        // SAFETY: R, not g, selects the exact issuing endpoint.
+        unsafe {
+            if self.selects_primary(current.request()) {
+                self.primary.release(current)
+            } else {
+                self.secondary.release(current)
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: Only the current exact layout selects the same issuer.
+        unsafe {
+            let request = slot.as_record().unwrap_unchecked().request();
+            if self.selects_primary(request) {
+                self.primary.release_from(slot)
+            } else {
+                self.secondary.release_from(slot)
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn try_resize(
+        &self,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        let old = self.selects_primary(current.request());
+        // SAFETY: Delegate the complete mapping only for the same endpoint,
+        // or perform full replacement through the wrapper on a route change.
+        unsafe {
+            if old != self.selects_primary(goal.request()) {
+                replace_via_copy(self, current, goal, ranges)
+            } else if old {
+                self.primary.try_resize(current, goal, ranges)
+            } else {
+                self.secondary.try_resize(current, goal, ranges)
+            }
+        }
+    }
 }

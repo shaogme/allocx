@@ -15,7 +15,7 @@ use allocx_cache::{
     CacheBudget, CacheConfig, CachePolicy, ContextError, OwnerRegistry, ThreadCacheClass,
     ThreadCacheInitError, ThreadCacheStorage, ThreadCacheTableError, WorkBudget,
 };
-use allocx_core::{AllocError, AllocRequest, Allocate, Release, ResizeRange};
+use allocx_core::{AllocError, AllocGoal, AllocRequest, Allocate, LiveBlock, Release, ResizeRange};
 
 #[cfg(feature = "managed-retire")]
 use allocx_cache::ReapBudget;
@@ -66,7 +66,8 @@ impl Tracker {
 
 // SAFETY: The system allocator receives the exact layout; failures do not create ownership.
 unsafe impl Allocate for Tracker {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         let nth = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
         if self.fail.load(Ordering::Relaxed) == nth {
             return Err(AllocError::exhausted());
@@ -81,13 +82,16 @@ unsafe impl Allocate for Tracker {
         let pointer =
             NonNull::new(unsafe { alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)?;
         *entry = Some((pointer.addr().get(), *request.layout()));
-        Ok(pointer)
+        // SAFETY: The exact exclusive heap block is independently tracked.
+        Ok(unsafe { LiveBlock::issue(pointer, goal, request.layout().size()) })
     }
 }
 
 // SAFETY: Each record is consumed once, and the exact original pointer and layout are used.
 unsafe impl Release for Tracker {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
+        let request = block.request();
+        let pointer = block.pointer();
         if self.slow.swap(false, Ordering::SeqCst) {
             self.wait.wait();
             self.wait.wait();
@@ -122,12 +126,16 @@ fn budget<const C: usize>(total: usize) -> CacheBudget<C> {
 }
 
 fn pair(cache: &impl Release, req: AllocRequest) {
-    let pointer = cache.try_allocate(req).expect("client allocation");
+    let pointer = cache.try_allocate(req.exact()).expect("client allocation");
     // SAFETY: Uniquely owned non-zero allocation, including its last byte.
     unsafe {
-        pointer.as_ptr().write(1);
-        pointer.as_ptr().add(req.layout().size() - 1).write(2);
-        cache.release(pointer, req);
+        pointer.pointer().as_ptr().write(1);
+        pointer
+            .pointer()
+            .as_ptr()
+            .add(req.layout().size() - 1)
+            .write(2);
+        cache.release(pointer);
     }
 }
 
@@ -304,19 +312,19 @@ fn bounded_registration_falls_back_and_old_tags_do_not_revive() {
             },
         )
         .expect("cache");
-    let untagged = cache.try_allocate(req).expect("bypass");
+    let untagged = cache.try_allocate(req.exact()).expect("bypass");
     let first = cache.try_register_current_thread().expect("register");
     assert!(first.created);
     let duplicate = cache.try_register_current_thread().expect("repeat");
     assert!(!duplicate.created);
     assert_eq!(duplicate.tag, first.tag);
     // SAFETY: This bypass allocation predates the first registration.
-    unsafe { cache.release(untagged, req) };
+    unsafe { cache.release(untagged) };
     assert_eq!(cache.cached_blocks_current_thread(), 0);
-    let old = cache.try_allocate(req).expect("live");
+    let old = cache.try_allocate(req.exact()).expect("live");
     // SAFETY: The last initialized byte belongs to a live, uniquely held allocation.
     unsafe {
-        old.as_ptr().add(48).write(99);
+        old.pointer().as_ptr().add(48).write(99);
     }
     thread::spawn(move || {
         assert_eq!(cache.try_register_current_thread(), Err(ContextError::Full));
@@ -339,8 +347,8 @@ fn bounded_registration_falls_back_and_old_tags_do_not_revive() {
     );
     // SAFETY: Neither retirement nor reuse can take the live customer's ownership.
     unsafe {
-        assert_eq!(old.as_ptr().add(48).read(), 99);
-        cache.release(old, req);
+        assert_eq!(old.pointer().as_ptr().add(48).read(), 99);
+        cache.release(old);
     }
     assert_eq!(cache.cached_blocks_current_thread(), 0);
     assert_eq!(cache.snapshot().foreign_returns, 2);
@@ -368,7 +376,7 @@ fn resize_failure_and_late_success_use_the_original_normalizations() {
         .expect("cache");
     cache.try_register_current_thread().expect("active");
     let [old, new] = classes.map(|c| c.request());
-    let from = cache.try_allocate(old).expect("original");
+    let mut from = cache.try_allocate(old.exact()).expect("original");
     let ranges = [ResizeRange {
         source_offset: 15,
         destination_offset: 63,
@@ -377,18 +385,21 @@ fn resize_failure_and_late_success_use_the_original_normalizations() {
     A.fail.store(2, Ordering::Relaxed);
     // SAFETY: Initialized source and checked offsets. Failure preserves the old owner.
     unsafe {
-        from.as_ptr().add(15).write(27);
-        assert!(cache.try_resize(from, old, new, &ranges).is_err());
-        assert_eq!(from.as_ptr().add(15).read(), 27);
+        from.pointer().as_ptr().add(15).write(27);
+        assert!(cache.try_resize(&mut from, new.exact(), &ranges).is_err());
+        assert_eq!(from.pointer().as_ptr().add(15).read(), 27);
     }
     cache.retire_current_thread().expect("old");
     cache.try_register_current_thread().expect("new");
     // SAFETY: Same live block and copied initialized range. On success only to is owned.
     unsafe {
-        let to = cache.try_resize(from, old, new, &ranges).expect("retry");
-        assert_eq!(to.as_ptr().add(63).read(), 27);
-        assert_eq!(to.addr().get() % 64, 0);
-        cache.release(to, new);
+        cache
+            .try_resize(&mut from, new.exact(), &ranges)
+            .expect("retry");
+        let to = from;
+        assert_eq!(to.pointer().as_ptr().add(63).read(), 27);
+        assert_eq!(to.pointer().addr().get() % 64, 0);
+        cache.release(to);
     }
     assert_eq!(cache.snapshot().cached_blocks, [0, 1]);
     assert_eq!(
@@ -419,16 +430,16 @@ fn failed_and_panicking_speculation_do_not_consume_the_customer_or_extra_credit(
     cache.try_register_current_thread().expect("active");
     A.fail.store(3, Ordering::Relaxed);
     let customer = cache
-        .try_allocate(c.request())
+        .try_allocate(c.request().exact())
         .expect("main survives partial refill");
     assert_eq!(cache.snapshot().charged_bytes, Some(size));
     assert_eq!(cache.snapshot().refilled, 1);
     // SAFETY: Only the customer block escaped the allocation.
-    unsafe { cache.release(customer, c.request()) };
+    unsafe { cache.release(customer) };
     assert_eq!(cache.flush_current_thread(), 2);
     A.verify(0);
     A.unwind.store(6, Ordering::Relaxed);
-    assert!(catch_unwind(AssertUnwindSafe(|| cache.try_allocate(c.request()))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| cache.try_allocate(c.request().exact()))).is_err());
     // Calls 4/5/6 = main, extra committed, unwind. BlockGuard returns main;
     // the failed reservation rolls back but does not invalidate the first extra.
     A.verify(1);
@@ -710,17 +721,17 @@ fn upstream_reentry_cannot_retire_or_mutate_a_live_table() {
     }
     // SAFETY: Probes do not change the domain or request.
     unsafe impl Allocate for Reenter {
-        fn try_allocate(&self, r: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
             probe();
-            A.try_allocate(r)
+            A.try_allocate(goal)
         }
     }
     // SAFETY: The tracker remains the sole upstream and probes do not allocate.
     unsafe impl Release for Reenter {
-        unsafe fn release(&self, p: NonNull<u8>, r: AllocRequest) {
+        unsafe fn release(&self, p: LiveBlock) {
             probe();
             // SAFETY: Exact forwarding of the caller's unique ownership.
-            unsafe { A.release(p, r) };
+            unsafe { A.release(p) };
         }
     }
     let c = class(8, 8);

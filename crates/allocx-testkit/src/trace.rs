@@ -1,31 +1,42 @@
 use std::{
-    ptr::NonNull,
     sync::{Mutex, MutexGuard},
     vec::Vec,
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    MemoryStats, Release, ResizeRange, Trim, TrimError, TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, MemoryStats, Release, ResizeRange, Trim, TrimError, TrimReport,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TraceData {
     Allocate {
         request: AllocRequest,
+        /// Issued length, absent on failure.
+        granted: Option<usize>,
         result: Result<(), AllocError>,
     },
     Release {
         request: AllocRequest,
+        /// Issued length, absent on failure.
+        granted: Option<usize>,
     },
     Resize {
         old: AllocRequest,
+        /// Old accessible length.
+        old_granted: usize,
+        /// Current accessible length after the operation, unchanged on error.
+        granted: usize,
         new: AllocRequest,
         range_count: usize,
         result: Result<(), AllocError>,
     },
     InPlaceResize {
         old: AllocRequest,
+        /// Old accessible length.
+        old_granted: usize,
+        /// Current accessible length after the operation, unchanged on error.
+        granted: usize,
         new: AllocRequest,
         result: Result<(), AllocError>,
     },
@@ -44,6 +55,8 @@ pub enum TraceEvent {
         sequence: u64,
         /// Exact byte request.
         request: AllocRequest,
+        /// Issued length, absent on failure.
+        granted: Option<usize>,
         /// Allocation result without the returned address.
         result: Result<(), AllocError>,
     },
@@ -53,6 +66,8 @@ pub enum TraceEvent {
         sequence: u64,
         /// Exact byte request.
         request: AllocRequest,
+        /// Issued length, absent on failure.
+        granted: Option<usize>,
     },
     /// A resize attempt and its result.
     Resize {
@@ -60,6 +75,10 @@ pub enum TraceEvent {
         sequence: u64,
         /// Original request.
         old: AllocRequest,
+        /// Old accessible length.
+        old_granted: usize,
+        /// Current accessible length after the operation, unchanged on error.
+        granted: usize,
         /// New request.
         new: AllocRequest,
         /// Number of mapped byte ranges.
@@ -73,6 +92,10 @@ pub enum TraceEvent {
         sequence: u64,
         /// Original request.
         old: AllocRequest,
+        /// Old accessible length.
+        old_granted: usize,
+        /// Current accessible length after the operation, unchanged on error.
+        granted: usize,
         /// New request.
         new: AllocRequest,
         /// Resize result.
@@ -117,27 +140,48 @@ impl TraceState {
         let sequence = self.next_sequence;
         self.next_sequence = self.next_sequence.saturating_add(1);
         let event = match data {
-            TraceData::Allocate { request, result } => TraceEvent::Allocate {
+            TraceData::Allocate {
+                request,
+                granted,
+                result,
+            } => TraceEvent::Allocate {
                 sequence,
                 request,
+                granted,
                 result,
             },
-            TraceData::Release { request } => TraceEvent::Release { sequence, request },
+            TraceData::Release { request, granted } => TraceEvent::Release {
+                sequence,
+                request,
+                granted,
+            },
             TraceData::Resize {
                 old,
+                old_granted,
+                granted,
                 new,
                 range_count,
                 result,
             } => TraceEvent::Resize {
                 sequence,
                 old,
+                old_granted,
+                granted,
                 new,
                 range_count,
                 result,
             },
-            TraceData::InPlaceResize { old, new, result } => TraceEvent::InPlaceResize {
+            TraceData::InPlaceResize {
+                old,
+                old_granted,
+                granted,
+                new,
+                result,
+            } => TraceEvent::InPlaceResize {
                 sequence,
                 old,
+                old_granted,
+                granted,
                 new,
                 result,
             },
@@ -220,11 +264,12 @@ impl<A> TracingAllocator<A> {
 // SAFETY: The wrapped allocator enforces request, live-block, failure, initialization, and provenance
 // contracts (C1–C4, C7, C11); the bounded trace storage is synchronized (C10).
 unsafe impl<A: Allocate> Allocate for TracingAllocator<A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
         let result = self.inner.try_allocate(request);
         self.record(TraceData::Allocate {
-            request,
-            result: result.map(|_| ()),
+            request: request.request(),
+            granted: result.as_ref().ok().map(LiveBlock::granted_len),
+            result: result.as_ref().map(|_| ()).map_err(|e| *e),
         });
         result
     }
@@ -233,23 +278,29 @@ unsafe impl<A: Allocate> Allocate for TracingAllocator<A> {
 // SAFETY: Release preserves the exact allocation domain and request (C5), while bounded trace
 // writes neither allocate nor unwind and do not affect other live blocks (C6, C10).
 unsafe impl<A: Release> Release for TracingAllocator<A> {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let granted = Some(current.granted_len());
         // SAFETY: Caller preconditions and exact domain/request are unchanged (C5, C6).
-        unsafe { self.inner.release(ptr, request) };
-        self.record(TraceData::Release { request });
+        unsafe { self.inner.release(current) };
+        self.record(TraceData::Release { request, granted });
     }
 
     unsafe fn try_resize(
         &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<(), AllocError> {
+        let old = current.request();
+        let old_granted = current.granted_len();
+        let new = next.request();
         // SAFETY: Caller preconditions and the complete range mapping pass unchanged to the inner.
-        let result = unsafe { self.inner.try_resize(ptr, old, new, ranges) };
+        let result = unsafe { self.inner.try_resize(current, next, ranges) };
         self.record(TraceData::Resize {
             old,
+            old_granted,
+            granted: current.granted_len(),
             new,
             range_count: ranges.len(),
             result: result.map(|_| ()),
@@ -263,13 +314,21 @@ unsafe impl<A: Release> Release for TracingAllocator<A> {
 unsafe impl<A: InPlaceResize> InPlaceResize for TracingAllocator<A> {
     unsafe fn try_resize_in_place(
         &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
+        let old = current.request();
+        let old_granted = current.granted_len();
+        let new = next.request();
         // SAFETY: Caller preconditions are unchanged by this transparent wrapper (C5, C8, C11).
-        let result = unsafe { self.inner.try_resize_in_place(ptr, old, new) };
-        self.record(TraceData::InPlaceResize { old, new, result });
+        let result = unsafe { self.inner.try_resize_in_place(current, next) };
+        self.record(TraceData::InPlaceResize {
+            old,
+            old_granted,
+            granted: current.granted_len(),
+            new,
+            result,
+        });
         result
     }
 }
@@ -357,18 +416,18 @@ mod tests {
             Err(error) => panic!("trace fixture creation failed: {error}"),
         };
         let req = request();
-        let first = match allocator.try_allocate(req) {
+        let first = match allocator.try_allocate(req.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("allocation failed: {error}"),
         };
-        let second = match allocator.try_allocate(req) {
+        let second = match allocator.try_allocate(req.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("second allocation failed: {error}"),
         };
         // SAFETY: Both allocations are uniquely owned and released with their exact requests (C5, C6).
         unsafe {
-            allocator.release(first, req);
-            allocator.release(second, req);
+            allocator.release(first);
+            allocator.release(second);
         }
         let snapshot = match allocator.try_snapshot() {
             Ok(snapshot) => snapshot,
@@ -389,12 +448,12 @@ mod tests {
             Err(error) => panic!("trace fixture creation failed: {error}"),
         };
         let req = request();
-        let ptr = match allocator.try_allocate(req) {
+        let ptr = match allocator.try_allocate(req.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("allocation failed: {error}"),
         };
         // SAFETY: The allocation is uniquely owned and released with its original request (C5, C6).
-        unsafe { allocator.release(ptr, req) };
+        unsafe { allocator.release(ptr) };
         let snapshot = match allocator.try_snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => panic!("trace snapshot failed: {error}"),
@@ -415,12 +474,12 @@ mod tests {
             Err(error) => panic!("trace fixture creation failed: {error}"),
         };
         let req = request();
-        let ptr = match allocator.try_allocate(req) {
+        let ptr = match allocator.try_allocate(req.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("allocation failed: {error}"),
         };
         // SAFETY: The pointer is released through the exact nested wrapper domain that allocated it (C5, C6).
-        unsafe { allocator.release(ptr, req) };
+        unsafe { allocator.release(ptr) };
         let model = allocator.into_inner().into_inner();
         assert_eq!(model.inspect_stats().live_blocks(), Some(0));
     }

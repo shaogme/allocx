@@ -8,12 +8,7 @@
     feature = "bplus",
 ))]
 
-use core::{
-    cell::Cell,
-    cmp::Ordering,
-    num::NonZeroUsize,
-    ptr::{self, NonNull},
-};
+use core::{cell::Cell, cmp::Ordering, num::NonZeroUsize, ptr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use allocx::{
@@ -22,8 +17,8 @@ use allocx::{
     bplus::{BPlusTreeMap, BPlusTreeSet},
     btree::{BTreeMap, BTreeSet},
     core::{
-        AllocError, AllocRequest, Allocate, AllocatorAware, CloneBuildError, Release, ReserveError,
-        TryClone, TryCloneIn,
+        AllocError, AllocGoal, Allocate, AllocatorAware, CloneBuildError, LiveBlock, Release,
+        ReserveError, TryClone, TryCloneIn,
     },
     deque::{LinkedList, VecDeque},
     string::String,
@@ -332,16 +327,16 @@ impl Clone for Switch<'_> {
 
 // SAFETY: Each handle delegates to one fixed domain. Cloning only changes the new handle.
 unsafe impl Allocate for Switch<'_> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.current.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.current.try_allocate(goal)
     }
 }
 
 // SAFETY: Live storage is always released through the handle that allocated it.
 unsafe impl Release for Switch<'_> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: Both arguments are forwarded unchanged to the original domain.
-        unsafe { self.current.release(pointer, request) }
+        unsafe { self.current.release(current) }
     }
 }
 

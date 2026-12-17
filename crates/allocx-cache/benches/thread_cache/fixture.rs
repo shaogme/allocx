@@ -5,7 +5,6 @@ use std::{
     alloc::Layout,
     io::{Error, Result as IoResult},
     process::abort,
-    ptr::NonNull,
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
@@ -14,7 +13,7 @@ use allocx_cache::{
     CacheBudget, CacheConfig, CachePolicy, CacheSnapshot, OwnerRegistry, ThreadCache,
     ThreadCacheClass, ThreadCacheStorage,
 };
-use allocx_core::{AllocError, AllocRequest, Allocate, Release};
+use allocx_core::{AllocError, AllocGoal, AllocRequest, Allocate, LiveBlock, Release};
 
 pub(super) const OWNERS: usize = 16;
 pub(super) const SLOTS: usize = 16;
@@ -83,11 +82,12 @@ impl<const AUDIT: bool> Host<AUDIT> {
 // SAFETY: Return the original System pointer for the unmodified request.
 // Ledger addresses identify live entries only and are never used to form pointers.
 unsafe impl<const AUDIT: bool> Allocate for Host<AUDIT> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        let ptr = HostSystem.try_allocate(request)?;
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
+        let ptr = HostSystem.try_allocate(goal)?;
         if AUDIT {
             let mut ledger = self.ledger();
-            ledger.live.push((ptr.addr().get(), request));
+            ledger.live.push((ptr.pointer().addr().get(), request));
             ledger.allocations += 1;
         }
         Ok(ptr)
@@ -97,10 +97,11 @@ unsafe impl<const AUDIT: bool> Allocate for Host<AUDIT> {
 // SAFETY: All releases forward the original live base and exact request. The
 // audit never grows storage or unwinds on release, including in the TLS callback.
 unsafe impl<const AUDIT: bool> Release for Host<AUDIT> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, pointer: LiveBlock) {
+        let request = pointer.request();
         if AUDIT {
             let mut ledger = self.ledger();
-            let entry = (pointer.addr().get(), request);
+            let entry = (pointer.pointer().addr().get(), request);
             let Some(index) = ledger.live.iter().position(|row| *row == entry) else {
                 abort(); // Wrong domain, base, size, alignment, or double return.
             };
@@ -108,7 +109,7 @@ unsafe impl<const AUDIT: bool> Release for Host<AUDIT> {
             ledger.releases = ledger.releases.wrapping_add(1);
         }
         // SAFETY: Unique ownership from the same ThreadCache and System endpoint.
-        unsafe { HostSystem.release(pointer, request) }
+        unsafe { HostSystem.release(pointer) }
     }
 }
 

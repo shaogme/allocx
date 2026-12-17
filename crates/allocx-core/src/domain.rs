@@ -1,8 +1,8 @@
-use core::ptr::{NonNull, eq};
+use core::{num::NonZeroUsize, ptr::eq};
 
 use crate::{
-    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    Release, ResizeRange,
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, LiveSlot, Release, ResizeRange,
 };
 
 // These types are not re-exported; requiring a key also hides the method
@@ -130,29 +130,47 @@ impl<'a, D: DomainMember + ?Sized, S: DomainMember + ?Sized> SameDomain<'a, D, S
 // SAFETY: Each copy forwards the unmodified request to the very same
 // borrowed, immovable endpoint, preserving C1–C4, C7, C10 and C11.
 unsafe impl<A: Release> Allocate for DomainRef<'_, A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    #[inline(always)]
+    fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.root.endpoint.try_allocate(request)
+    }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        // SAFETY: The same validated goal and vacant slot reach the anchored endpoint.
+        unsafe { self.root.endpoint.try_allocate_into(request, ceiling, slot) }
     }
 }
 
 // SAFETY: All handles sharing a stamp use the identical outer endpoint for
 // the complete lifetime of each borrow, preserving C5, C6 and C8.
 unsafe impl<A: Release> Release for DomainRef<'_, A> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: The caller supplies unique ownership and the exact live request.
-        unsafe { self.root.endpoint.release(pointer, request) }
+        unsafe { self.root.endpoint.release(current) }
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: This is the same original issuer for every handle from the anchor.
+        unsafe { self.root.endpoint.release_from(slot) }
     }
 
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        new: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<(), AllocError> {
         // SAFETY: Owner and ranges are unchanged. Forward the entire operation
         // so optimizations and net-growth accounting stay at the same layer.
-        unsafe { self.root.endpoint.try_resize(pointer, old, new, ranges) }
+        unsafe { self.root.endpoint.try_resize(current, new, ranges) }
     }
 }
 
@@ -160,12 +178,11 @@ unsafe impl<A: Release> Release for DomainRef<'_, A> {
 unsafe impl<A: InPlaceResize> InPlaceResize for DomainRef<'_, A> {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        new: AllocGoal,
     ) -> Result<(), AllocError> {
         // SAFETY: The caller's original request and ownership apply unchanged.
-        unsafe { self.root.endpoint.try_resize_in_place(pointer, old, new) }
+        unsafe { self.root.endpoint.try_resize_in_place(current, new) }
     }
 }
 

@@ -154,7 +154,7 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
                 return report;
             }
         };
-        let ptr = match allocator.try_allocate(old) {
+        let mut ptr = match allocator.try_allocate(old.exact()) {
             Ok(ptr) => ptr,
             Err(error) => {
                 let skippable_failure = Self::is_skippable_allocation_failure(error);
@@ -171,13 +171,13 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
                 return report;
             }
         };
-        self.initialize(ptr, old, 0x69);
+        self.initialize(ptr.pointer(), old, 0x69);
         // SAFETY: The fixture returned this exact live allocation and the runner has unique ownership (C5, C8).
-        let result = unsafe { allocator.try_resize_in_place(ptr, old, new) };
+        let result = unsafe { allocator.try_resize_in_place(&mut ptr, new.exact()) };
         let new_supported = self.factory.supports(*new.layout());
-        let outcome = match result {
+        let mut outcome = match result {
             Ok(()) => {
-                let prefix_ok = self.prefix_matches(ptr, old.layout().size(), 0x69);
+                let prefix_ok = self.prefix_matches(ptr.pointer(), old.layout().size(), 0x69);
                 InPlaceResizeOutcome {
                     passed: new_supported && prefix_ok,
                     skipped: false,
@@ -188,7 +188,7 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
                 }
             }
             Err(error) => {
-                let prefix_ok = self.prefix_matches(ptr, old.layout().size(), 0x69);
+                let prefix_ok = self.prefix_matches(ptr.pointer(), old.layout().size(), 0x69);
                 let expected = if new_supported {
                     Self::is_resource_failure(error) || Self::is_backend_error(error)
                 } else {
@@ -212,8 +212,9 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
                 }
             }
         };
+        outcome.passed &= ptr.request() == outcome.release_request;
         // SAFETY: Success preserves the same address under `new`; failure preserves the original owner under `old` (C5, C6, C8, C11).
-        unsafe { allocator.release(ptr, outcome.release_request) };
+        unsafe { allocator.release(ptr) };
         self.record(
             &mut report,
             CaseCheck {
@@ -275,7 +276,7 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
                 return report;
             }
         };
-        let ptr = match allocator.try_allocate(request) {
+        let ptr = match allocator.try_allocate(request.exact()) {
             Ok(ptr) => ptr,
             Err(error) => {
                 self.record(
@@ -291,7 +292,7 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
                 return report;
             }
         };
-        self.initialize(ptr, request, 0xB4);
+        self.initialize(ptr.pointer(), request, 0xB4);
         let zero_result = allocator.try_trim(0);
         let zero_ok = matches!(zero_result, Ok(value) if value.bytes_released() == 0 && value.blocks_released() == 0);
         self.record(
@@ -306,9 +307,9 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
         );
         let trim_result = allocator.try_trim(request.layout().size());
         report.trim_result = Some(trim_result);
-        let live_ok = self.prefix_matches(ptr, request.layout().size(), 0xB4);
+        let live_ok = self.prefix_matches(ptr.pointer(), request.layout().size(), 0xB4);
         // SAFETY: The live block remains the exact allocation returned by this allocator and no references are active (C5, C6, C9, C10).
-        unsafe { allocator.release(ptr, request) };
+        unsafe { allocator.release(ptr) };
         self.record(
             &mut report,
             CaseCheck {
@@ -371,7 +372,7 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
             }
         };
         let before = allocator.inspect_stats();
-        let ptr = match allocator.try_allocate(request) {
+        let ptr = match allocator.try_allocate(request.exact()) {
             Ok(ptr) => ptr,
             Err(error) => {
                 self.record(
@@ -391,7 +392,7 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
         let before_exact = Self::stats_match(before, 0, 0);
         let live_exact = Self::stats_match(live, request.layout().size(), 1);
         // SAFETY: The pointer is the unique live allocation returned for this request (C2, C5, C7, C11).
-        unsafe { allocator.release(ptr, request) };
+        unsafe { allocator.release(ptr) };
         let after = allocator.inspect_stats();
         let after_exact = Self::stats_match(after, 0, 0);
         self.record(
@@ -456,7 +457,7 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
                 return;
             }
         };
-        let ptr = match allocator.try_allocate(old) {
+        let mut ptr = match allocator.try_allocate(old.exact()) {
             Ok(ptr) => ptr,
             Err(error) => {
                 self.record(
@@ -472,7 +473,7 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
                 return;
             }
         };
-        self.initialize(ptr, old, 0x7B);
+        self.initialize(ptr.pointer(), old, 0x7B);
         // SAFETY: The old pointer is uniquely owned in this factory's domain with its exact request (C5, C8).
         let prefix_size = old.layout().size().min(new.layout().size());
         let ranges = [ResizeRange {
@@ -480,10 +481,11 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
             destination_offset: 0,
             len: prefix_size,
         }];
-        let result = unsafe { allocator.try_resize(ptr, old, new, &ranges) };
+        let result = unsafe { allocator.try_resize(&mut ptr, new.exact(), &ranges) };
         let new_supported = self.factory.supports(*new.layout());
-        let outcome = match result {
-            Ok(resized) => {
+        let mut outcome = match result {
+            Ok(()) => {
+                let resized = ptr.pointer();
                 let aligned = (resized.as_ptr() as usize).is_multiple_of(new.layout().align());
                 let prefix_ok = self.prefix_matches(resized, prefix_size, 0x7B);
                 ResizeOutcome {
@@ -495,7 +497,7 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
                 }
             }
             Err(error) => {
-                let prefix_ok = self.prefix_matches(ptr, old.layout().size(), 0x7B);
+                let prefix_ok = self.prefix_matches(ptr.pointer(), old.layout().size(), 0x7B);
                 let expected = if new_supported {
                     Self::is_resource_failure(error) || Self::is_backend_error(error)
                 } else {
@@ -515,13 +517,15 @@ impl<F: AllocatorFactory> CapabilityConformanceRunner<F> {
                         "failed resize must retain the exact old allocation and initialized prefix"
                             .to_owned()
                     },
-                    release_ptr: ptr,
+                    release_ptr: ptr.pointer(),
                     release_request: old,
                 }
             }
         };
+        outcome.passed &=
+            ptr.request() == outcome.release_request && ptr.pointer() == outcome.release_ptr;
         // SAFETY: Resize success returns the new owner; failure preserves the old owner (C5, C6, C8, C11).
-        unsafe { allocator.release(outcome.release_ptr, outcome.release_request) };
+        unsafe { allocator.release(ptr) };
         self.record(
             report,
             CaseCheck {
@@ -630,7 +634,7 @@ mod tests {
         ptr::NonNull,
     };
 
-    use allocx_core::{AllocError, AllocRequest, Allocate, Release, TrimReport};
+    use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release, TrimReport};
 
     use crate::{AllocatorFactory, CapabilityConformanceRunner, ModelConfig, ModelFactory};
 
@@ -652,15 +656,21 @@ mod tests {
 
     // SAFETY: Each successful request gets a distinct system allocation with its exact layout.
     unsafe impl Allocate for ReleaseOnlyAllocator {
-        fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+            let request = goal.request();
             // SAFETY: The request contains a valid non-zero layout; its matching Release impl deallocates it.
-            NonNull::new(unsafe { alloc(*request.layout()) }).ok_or(AllocError::exhausted())
+            let ptr =
+                NonNull::new(unsafe { alloc(*request.layout()) }).ok_or(AllocError::exhausted())?;
+            // SAFETY: One fresh allocation with exactly the requested layout.
+            Ok(unsafe { LiveBlock::issue(ptr, goal, request.layout().size()) })
         }
     }
 
     // SAFETY: Every live block is returned by this allocator and released with its exact Layout.
     unsafe impl Release for ReleaseOnlyAllocator {
-        unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        unsafe fn release(&self, current: LiveBlock) {
+            let pointer = current.pointer();
+            let request = current.request();
             // SAFETY: The caller supplies the exact uniquely-owned request returned above.
             unsafe { dealloc(pointer.as_ptr(), *request.layout()) };
         }

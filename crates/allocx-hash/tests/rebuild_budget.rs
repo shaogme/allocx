@@ -2,12 +2,12 @@ use std::{
     cell::Cell,
     hash::{BuildHasherDefault, DefaultHasher, Hasher},
     num::NonZeroUsize,
-    ptr::{self, NonNull},
+    ptr,
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BudgetAxis, BudgetCharge, BudgetCut, BudgetError,
-    BudgetPort, Rebuild, Release, ReserveError,
+    AllocError, AllocGoal, AllocRequest, Allocate, BudgetAxis, BudgetCharge, BudgetCut,
+    BudgetError, BudgetPort, LiveBlock, Rebuild, Release, ReserveError,
 };
 use allocx_hash::{Backend, Entry, HashMap, HashSet, InsertOutcome, RebuildError, Swiss};
 use allocx_quota::{Book, BudgetLimits};
@@ -77,18 +77,18 @@ impl Audit<'_> {
 // SAFETY: Only the accounting snapshot and fixed-size log precede the
 // unchanged request to a single model domain.
 unsafe impl Allocate for Audit<'_> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.record(true, request);
-        self.inner.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.record(true, goal.request());
+        self.inner.try_allocate(goal)
     }
 }
 
 // SAFETY: Recording does not allocate, panic or touch the caller's storage.
 unsafe impl Release for Audit<'_> {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
-        self.record(false, request);
+    unsafe fn release(&self, block: LiveBlock) {
+        self.record(false, block.request());
         // SAFETY: Same live request, domain and ownership.
-        unsafe { self.inner.release(ptr, request) };
+        unsafe { self.inner.release(block) };
     }
 }
 

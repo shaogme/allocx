@@ -23,8 +23,8 @@ use std::{
 
 use allocx::{
     core::{
-        AllocError, AllocRequest, Allocate, ErrorFlags, Inspect, InspectNodeIndex, InspectOutput,
-        MemoryStats, Release,
+        AllocError, AllocGoal, AllocRequest, Allocate, ErrorFlags, Inspect, InspectNodeIndex,
+        InspectOutput, LiveBlock, MemoryStats, Release,
     },
     quota::{QuotaLimits, ShardedQuota, Watermarks},
     stats::{AtomicStats, PeakMode, SnapshotError},
@@ -32,7 +32,7 @@ use allocx::{
 
 struct Heap;
 
-struct Transfer(NonNull<u8>);
+struct Transfer(LiveBlock);
 
 struct Pause {
     started: AtomicBool,
@@ -50,10 +50,11 @@ unsafe impl Send for Transfer {}
 
 impl Transfer {
     unsafe fn finish(self, allocator: &impl Release, spec: AllocRequest) -> u8 {
+        assert_eq!(self.0.request(), spec);
         // SAFETY: The caller transfers the sole initialized byte and exact owner.
         unsafe {
-            let byte = self.0.read();
-            allocator.release(self.0, spec);
+            let byte = self.0.pointer().read();
+            allocator.release(self.0);
             byte
         }
     }
@@ -61,15 +62,24 @@ impl Transfer {
 
 // SAFETY: This test delegates all valid nonempty requests to System.
 unsafe impl Allocate for Heap {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         // SAFETY: Core request is a valid nonzero layout.
-        NonNull::new(unsafe { System.alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)
+        let pointer = NonNull::new(unsafe { System.alloc(*request.layout()) })
+            .ok_or_else(AllocError::exhausted)?;
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 // SAFETY: The exact original request is passed to System.
 unsafe impl Release for Heap {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
+
         // SAFETY: Sole owner allocated with this exact System layout.
         unsafe { System.dealloc(pointer.as_ptr(), *request.layout()) };
     }
@@ -88,19 +98,19 @@ impl Pause {
 
 // SAFETY: Gate does not touch payload; Heap provides storage.
 unsafe impl Allocate for PausedHeap<'_> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         if !self.pause_release {
             self.gate.suspend();
         }
-        Heap.try_allocate(request)
+        Heap.try_allocate(goal)
     }
 }
 
 // SAFETY: The gate pauses only after returning the unique owner to Heap.
 unsafe impl Release for PausedHeap<'_> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: Same unique owner and exact request.
-        unsafe { Heap.release(pointer, request) };
+        unsafe { Heap.release(current) };
         if self.pause_release {
             self.gate.suspend();
         }
@@ -130,10 +140,10 @@ fn worker_handoff_moves_payload_and_both_ledgers_return_to_zero() {
     let ptr = combined
         .quota_lane(1)
         .expect("producer")
-        .try_allocate(spec)
+        .try_allocate(spec.exact())
         .expect("block");
     // SAFETY: First byte of the new exclusive allocation.
-    unsafe { ptr.write(0xBA) };
+    unsafe { ptr.pointer().write(0xBA) };
     let owned = Transfer(ptr);
     let worker = combined.quota_lane(0).expect("consumer");
     let byte = thread::scope(|scope| {
@@ -150,17 +160,19 @@ fn worker_handoff_moves_payload_and_both_ledgers_return_to_zero() {
     );
     let all =
         AllocRequest::try_new(Layout::from_size_align(128, 16).expect("layout")).expect("request");
-    let ptr = combined.try_allocate(all).expect("sweep");
+    let ptr = combined.try_allocate(all.exact()).expect("sweep");
     assert_eq!(
-        combined.try_allocate(spec),
-        Err(AllocError::quota_exceeded())
+        combined
+            .try_allocate(spec.exact())
+            .expect_err("operation must reject this request"),
+        AllocError::quota_exceeded()
     );
     let sample = combined.try_snapshot().expect("live");
     assert_eq!(sample.failed_category(ErrorFlags::QUOTA_EXCEEDED), Some(1));
     assert_eq!(sample.stats().live_blocks(), Some(1));
     assert_eq!(sample.stats().peak_live_bytes(), Some(128));
     // SAFETY: Full allocation owned here, with original request.
-    unsafe { combined.release(ptr, all) };
+    unsafe { combined.release(ptr) };
 }
 
 #[test]
@@ -182,15 +194,15 @@ fn in_flight_debit_and_paused_release_exclude_readers_and_keep_the_budget_charge
         thread::scope(|scope| {
             let lane = stats.quota_lane(1).expect("lane");
             let writer = scope.spawn(move || {
-                let ptr = lane.try_allocate(spec).expect("first");
+                let ptr = lane.try_allocate(spec.exact()).expect("first");
                 // SAFETY: Only this worker owns the live block.
-                unsafe { lane.release(ptr, spec) };
+                unsafe { lane.release(ptr) };
             });
             while !gate.started.load(SeqCst) {
                 thread::yield_now();
             }
             let conflict = stats.try_snapshot();
-            let second = stats.try_allocate(spec);
+            let second = stats.try_allocate(spec.exact());
             let mut nodes = [None; 3];
             let mut counters = [None; 8];
             let mut output = InspectOutput::new(&mut nodes, &mut counters).expect("buffers");
@@ -198,7 +210,10 @@ fn in_flight_debit_and_paused_release_exclude_readers_and_keep_the_budget_charge
             gate.resume.store(true, SeqCst);
             writer.join().expect("writer");
             assert_eq!(conflict, Err(SnapshotError::Busy));
-            assert_eq!(second, Err(AllocError::quota_exceeded()));
+            assert_eq!(
+                second.expect_err("operation must reject this request"),
+                AllocError::quota_exceeded()
+            );
             assert_eq!(report.nodes_written(), 3);
             for node in output.nodes().iter().take(2).flatten() {
                 assert_eq!(node.stats().live_blocks(), None);
@@ -235,12 +250,12 @@ fn parallel_pressure_and_shared_lanes_never_report_a_mixed_or_oversubscribed_sam
             scope.spawn(move || {
                 barrier.wait();
                 for _ in 0..count {
-                    match out.try_allocate(spec) {
+                    match out.try_allocate(spec.exact()) {
                         Ok(ptr) => {
                             // SAFETY: This unique owner remains in the same root and keeps the exact request.
                             unsafe {
-                                ptr.write(0xAB);
-                                back.release(ptr, spec)
+                                ptr.pointer().write(0xAB);
+                                back.release(ptr)
                             };
                         }
                         Err(error) => assert_eq!(error, AllocError::quota_exceeded()),
@@ -282,7 +297,7 @@ fn both_roots_can_be_checked_and_initialized_in_static_storage() {
         }
     };
     let spec = request();
-    let pointer = DOMAIN.try_allocate(spec).expect("full allowance");
+    let pointer = DOMAIN.try_allocate(spec.exact()).expect("full allowance");
     assert_eq!(
         DOMAIN
             .try_snapshot()
@@ -292,7 +307,7 @@ fn both_roots_can_be_checked_and_initialized_in_static_storage() {
         Some(1)
     );
     // SAFETY: This same static root owns the only live allocation.
-    unsafe { DOMAIN.quota_lane(1).expect("other").release(pointer, spec) };
+    unsafe { DOMAIN.quota_lane(1).expect("other").release(pointer) };
     assert_eq!(
         DOMAIN.try_snapshot().expect("empty").stats().live_blocks(),
         Some(0)

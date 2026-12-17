@@ -9,9 +9,9 @@ use core::{
 };
 
 use allocx_core::{
-    AllocRequest, AllocatorAware, BlockGuard, CollectError, DomainMember, NewIn, PushError,
-    Release, ReserveError, SameDomain, TryClone, TryCloneIn, TryExtend, TryFromIterIn, TryPushBack,
-    TryPushFront, prove_same_domain,
+    AllocRequest, AllocatorAware, BlockGuard, CollectError, DomainMember, ExactBase, NewIn,
+    PushError, Release, ReserveError, SameDomain, TryClone, TryCloneIn, TryExtend, TryFromIterIn,
+    TryPushBack, TryPushFront, prove_same_domain,
 };
 
 #[cfg(test)]
@@ -34,7 +34,7 @@ use {
 
 struct Node<T> {
     prev: Option<NonNull<Node<T>>>,
-    next: Option<NonNull<Node<T>>>,
+    next: Option<ExactBase>,
     value: T,
 }
 
@@ -55,6 +55,12 @@ pub enum TransferError {
 
 type Link<T> = Option<NonNull<Node<T>>>;
 
+impl<T> Node<T> {
+    fn view(edge: &Option<ExactBase>) -> Link<T> {
+        edge.as_ref().map(|owner| owner.pointer().cast())
+    }
+}
+
 struct Header<'a, A> {
     allocator: &'a A,
     request: AllocRequest,
@@ -68,7 +74,7 @@ struct Checked<'a, A, B> {
 }
 
 struct Ends<'a, T> {
-    head: &'a mut Link<T>,
+    head: &'a mut Option<ExactBase>,
     tail: &'a mut Link<T>,
     len: &'a mut usize,
 }
@@ -95,12 +101,14 @@ struct LinkAccess {
     #[cfg(test)]
     reads: usize,
     #[cfg(test)]
+    moved_links: usize,
+    #[cfg(test)]
     writes: usize,
 }
 
 struct NodeReleaseGuard<'a, A: Release> {
     allocator: &'a A,
-    pointer: NonNull<u8>,
+    edge: Option<ExactBase>,
     request: AllocRequest,
 }
 
@@ -108,7 +116,7 @@ struct NodeReleaseGuard<'a, A: Release> {
 pub struct LinkedList<T, A: Release> {
     allocator: A,
     request: AllocRequest,
-    head: Option<NonNull<Node<T>>>,
+    head: Option<ExactBase>,
     tail: Option<NonNull<Node<T>>>,
     len: usize,
 }
@@ -215,42 +223,66 @@ impl LinkAccess {
             if backwards {
                 (*node.as_ptr()).prev
             } else {
-                (*node.as_ptr()).next
+                Node::view(&(*node.as_ptr()).next)
             }
         }
     }
 
-    unsafe fn connect<T>(&mut self, ends: &mut Ends<'_, T>, gap: Gap<T>) {
-        if let Some(left) = gap.left {
-            #[cfg(test)]
-            {
-                self.writes = self.writes.saturating_add(1);
-            }
-            // SAFETY: The caller owns both chains and selected the unique
-            // successor field on the left boundary before starting the commit.
-            unsafe { (*left.as_ptr()).next = gap.right };
-        } else {
-            *ends.head = gap.right;
+    unsafe fn rotate<T, A, B>(&mut self, transfer: &mut Transfer<'_, T, A, B>) {
+        #[cfg(test)]
+        {
+            // Count ownership moves separately from traversal reads. Each
+            // participating successor field is moved out and written once.
+            let count = 1
+                + usize::from(transfer.close.left.is_some())
+                + usize::from(transfer.insert.left.is_some());
+            self.moved_links = self.moved_links.saturating_add(count);
+            self.writes = self.writes.saturating_add(count);
         }
-        if let Some(right) = gap.right {
+        // SAFETY: The two predecessor slots belong to disjoint lists. The
+        // last transferred node is distinct from either predecessor, even
+        // for a singleton. No callback or failure can observe a half-move.
+        unsafe {
+            let src = transfer.src.slot(transfer.close.left);
+            let dst = transfer.dst.slot(transfer.insert.left);
+            let end = &raw mut (*transfer.last.as_ptr()).next;
+            let first = src.replace(end.read());
+            let suffix = dst.replace(first);
+            end.write(suffix);
+        }
+    }
+
+    unsafe fn reconnect_back<T>(&mut self, ends: &mut Ends<'_, T>, left: Link<T>, right: Link<T>) {
+        if let Some(right) = right {
             #[cfg(test)]
             {
                 self.writes = self.writes.saturating_add(1);
             }
-            // SAFETY: As above, now for the distinct predecessor field.
-            unsafe { (*right.as_ptr()).prev = gap.left };
+            // SAFETY: The live right neighbor belongs to this exclusive chain.
+            unsafe { (*right.as_ptr()).prev = left };
         } else {
-            *ends.tail = gap.left;
+            *ends.tail = left;
         }
     }
 }
 
 impl<T> Ends<'_, T> {
+    // The caller holds the chain exclusively and selects a live predecessor,
+    // or None for the owning head. Views never become release credentials.
+    unsafe fn slot(&mut self, left: Link<T>) -> *mut Option<ExactBase> {
+        if let Some(left) = left {
+            // SAFETY: Only the successor field of this live node is projected.
+            unsafe { &raw mut (*left.as_ptr()).next }
+        } else {
+            self.head
+        }
+    }
+
     fn gap(&self, at: usize, links: &mut LinkAccess) -> Gap<T> {
         if at == 0 {
             return Gap {
                 left: None,
-                right: *self.head,
+                right: Node::view(self.head),
             };
         }
         if at == *self.len {
@@ -263,7 +295,7 @@ impl<T> Ends<'_, T> {
         let (mut cursor, steps) = if backwards {
             (*self.tail, *self.len - at)
         } else {
-            (*self.head, at)
+            (Node::view(self.head), at)
         };
         let mut previous = None;
         for _ in 0..steps {
@@ -296,21 +328,10 @@ impl<T, A, B> Transfer<'_, T, A, B> {
         // destination boundaries. For a singleton first == last but the writes
         // are to distinct fields. No user code or fallible work after the cut.
         unsafe {
-            links.connect(&mut self.src, self.close);
-            links.connect(
-                &mut self.dst,
-                Gap {
-                    left: self.insert.left,
-                    right: Some(self.first),
-                },
-            );
-            links.connect(
-                &mut self.dst,
-                Gap {
-                    left: Some(self.last),
-                    right: self.insert.right,
-                },
-            );
+            links.rotate(&mut self);
+            links.reconnect_back(&mut self.src, self.close.left, self.close.right);
+            links.reconnect_back(&mut self.dst, self.insert.left, Some(self.first));
+            links.reconnect_back(&mut self.dst, Some(self.last), self.insert.right);
         }
         *self.src.len = self.checked.src_len;
         *self.dst.len = self.checked.dst_len;
@@ -390,10 +411,10 @@ impl<T, A: DomainMember> LinkedList<T, A> {
 }
 
 impl<'a, A: Release> NodeReleaseGuard<'a, A> {
-    fn new<T>(allocator: &'a A, node: NonNull<Node<T>>, request: AllocRequest) -> Self {
+    fn new(allocator: &'a A, edge: ExactBase, request: AllocRequest) -> Self {
         Self {
             allocator,
-            pointer: node.cast(),
+            edge: Some(edge),
             request,
         }
     }
@@ -401,9 +422,12 @@ impl<'a, A: Release> NodeReleaseGuard<'a, A> {
 
 impl<A: Release> Drop for NodeReleaseGuard<'_, A> {
     fn drop(&mut self) {
-        // SAFETY: This guard owns the detached node's exact request. The payload has been moved or
-        // its destructor is unwinding, so releasing this block cannot invalidate a live reference.
-        unsafe { self.allocator.release(self.pointer, self.request) };
+        if let Some(edge) = self.edge.take() {
+            // SAFETY: Only a detached forward edge enters the guard. The list
+            // stores the fixed Node<T> request; splices verify it and the domain.
+            // The payload has moved or its destructor is unwinding.
+            unsafe { self.allocator.release(edge.into_live(self.request)) };
+        }
     }
 }
 
@@ -609,14 +633,14 @@ impl<T, A: Release> LinkedList<T, A> {
 
     /// Returns a shared reference to the front value.
     pub fn front(&self) -> Option<&T> {
-        let node = self.head?;
+        let node = Node::view(&self.head)?;
         // SAFETY: A shared borrow keeps every linked node alive and prevents structural mutation.
         Some(unsafe { &(*node.as_ptr()).value })
     }
 
     /// Returns an exclusive reference to the front value.
     pub fn front_mut(&mut self) -> Option<&mut T> {
-        let node = self.head?;
+        let node = Node::view(&self.head)?;
         // SAFETY: The exclusive list borrow prevents all other access to its uniquely owned nodes.
         Some(unsafe { &mut (*node.as_ptr()).value })
     }
@@ -638,7 +662,7 @@ impl<T, A: Release> LinkedList<T, A> {
     /// Returns a double-ended iterator over shared references to the values.
     pub fn iter(&self) -> LinkedListIter<'_, T, A> {
         LinkedListIter {
-            front: self.head,
+            front: Node::view(&self.head),
             back: self.tail,
             remaining: self.len,
             marker: PhantomData,
@@ -648,7 +672,7 @@ impl<T, A: Release> LinkedList<T, A> {
     /// Returns a double-ended iterator over exclusive references to the values.
     pub fn iter_mut(&mut self) -> LinkedListIterMut<'_, T, A> {
         LinkedListIterMut {
-            front: self.head,
+            front: Node::view(&self.head),
             back: self.tail,
             remaining: self.len,
             marker: PhantomData,
@@ -692,8 +716,9 @@ impl<T, A: Release> LinkedList<T, A> {
         }
     }
 
-    fn drop_detached_node(&self, node: NonNull<Node<T>>) {
-        let guard = NodeReleaseGuard::new(&self.allocator, node, self.request);
+    fn drop_detached_node(&self, edge: ExactBase) {
+        let node = edge.pointer().cast::<Node<T>>();
+        let guard = NodeReleaseGuard::new(&self.allocator, edge, self.request);
         // SAFETY: The guard releases this detached allocation even if user Drop unwinds. No list
         // link owns the node now, and this is its sole initialized payload (C3, C5–C7, C11).
         unsafe { drop_in_place(&raw mut (*node.as_ptr()).value) };
@@ -721,7 +746,7 @@ impl<'a, T, A: Release> CursorMut<'a, T, A> {
         self.gap.left = Some(node);
         // SAFETY: The exclusive list borrow keeps the right neighbor and its
         // initialized links live. No peek borrow can survive this step (C3, C7).
-        self.gap.right = unsafe { (*node.as_ptr()).next };
+        self.gap.right = unsafe { Node::view(&(*node.as_ptr()).next) };
         self.index += 1;
         true
     }
@@ -779,19 +804,27 @@ impl<'a, T, A: Release> CursorMut<'a, T, A> {
             Ok(allocation) => allocation,
             Err(error) => return Err(PushError::new(ReserveError::Alloc(error), value)),
         };
-        let node = allocation.pointer().cast::<Node<T>>();
+        let (_, block) = allocation.into_raw_parts();
+        let (edge, witness) = block
+            .try_into_exact()
+            .expect("exact node allocation")
+            .into_parts();
+        debug_assert_eq!(witness, self.list.request);
+        let node = edge.pointer().cast::<Node<T>>();
         let prev = self.gap.left;
         let next = self.gap.right;
-        // SAFETY: The guard owns a disjoint block aligned for exactly Node<T>.
-        // Initialize all fields before making either boundary point at the
-        // new node. From here to publication no callback can run (C1–C3, C7).
-        unsafe { node.as_ptr().write(Node { prev, next, value }) };
-        let _allocation_owner = allocation.into_raw_parts();
-        if let Some(left) = prev {
-            // SAFETY: The left boundary is live and exclusively borrowed.
-            unsafe { (*left.as_ptr()).next = Some(node) };
-        } else {
-            self.list.head = Some(node);
+        let (_, mut ends) = self.list.split();
+        // SAFETY: The cursor has exclusive access to a live predecessor or
+        // the list head. Move the old successor edge into the new disjoint
+        // Node<T> before publishing its token, without calls that may unwind.
+        unsafe {
+            let slot = ends.slot(prev);
+            node.as_ptr().write(Node {
+                prev,
+                next: slot.read(),
+                value,
+            });
+            slot.write(Some(edge));
         }
         if let Some(right) = next {
             // SAFETY: The distinct right boundary is also exclusively borrowed.
@@ -810,9 +843,9 @@ impl<'a, T, A: Release> CursorMut<'a, T, A> {
         let node = self.gap.right?;
         // SAFETY: The gap follows live reciprocal links of an exclusively
         // borrowed list. The removed payload has no outstanding peek borrow.
-        self.gap.right = unsafe { (*node.as_ptr()).next };
-        self.close_gap();
-        Some(self.take_detached(node))
+        self.gap.right = unsafe { Node::view(&(*node.as_ptr()).next) };
+        let edge = self.close_gap(node);
+        Some(self.take_detached(edge))
     }
 
     /// Removes the element before the gap and decrements the index on success.
@@ -821,33 +854,30 @@ impl<'a, T, A: Release> CursorMut<'a, T, A> {
         Some(self.take_detached(node))
     }
 
-    fn detach_prev(&mut self) -> Link<T> {
+    fn detach_prev(&mut self) -> Option<ExactBase> {
         let node = self.gap.left?;
         // SAFETY: The left node is still initialized and exclusively owned.
         self.gap.left = unsafe { (*node.as_ptr()).prev };
         self.index -= 1;
-        self.close_gap();
-        Some(node)
+        Some(self.close_gap(node))
     }
 
-    fn close_gap(&mut self) {
+    fn close_gap(&mut self, node: NonNull<Node<T>>) -> ExactBase {
         let (_, mut ends) = self.list.split();
         *ends.len -= 1;
         // SAFETY: The gap spans exactly one removed node; these are its
         // distinct, exclusively owned neighbors, or the matching list ends.
         unsafe {
-            LinkAccess::default().connect(
-                &mut ends,
-                Gap {
-                    left: self.gap.left,
-                    right: self.gap.right,
-                },
-            );
+            let slot = ends.slot(self.gap.left);
+            let edge = slot.replace((*node.as_ptr()).next.take());
+            LinkAccess::default().reconnect_back(&mut ends, self.gap.left, self.gap.right);
+            edge.expect("removed node has one owning predecessor")
         }
     }
 
-    fn take_detached(&self, node: NonNull<Node<T>>) -> T {
-        let guard = NodeReleaseGuard::new(&self.list.allocator, node, self.list.request);
+    fn take_detached(&self, edge: ExactBase) -> T {
+        let node = edge.pointer().cast::<Node<T>>();
+        let guard = NodeReleaseGuard::new(&self.list.allocator, edge, self.list.request);
         // SAFETY: The detached node's payload is initialized and no longer
         // reachable. Move it out exactly once before guard releases its
         // allocation using the original domain and request (C3, C5–C7).
@@ -891,7 +921,7 @@ impl<T, A: DomainMember> CursorMut<'_, T, A> {
             return Ok(());
         };
         let new_index = self.index + count; // <= checked.dst_len
-        let first = src.head.expect("checked nonempty source");
+        let first = Node::view(src.head).expect("checked nonempty source");
         let last = src.tail.expect("checked nonempty source");
         Transfer {
             checked,
@@ -984,7 +1014,7 @@ impl<'a, T, A: Release> Iterator for LinkedListIter<'a, T, A> {
         };
         // SAFETY: The cursor points to a live node covered by the list borrow; advancing it before
         // returning the shared reference preserves the iterator's double-ended ownership bound.
-        self.front = unsafe { read(&raw const (*node.as_ptr()).next) };
+        self.front = unsafe { Node::view(&(*node.as_ptr()).next) };
         self.remaining -= 1;
         // SAFETY: The node remains alive for `'a` because the borrowed list cannot be mutated.
         Some(unsafe { &(*node.as_ptr()).value })
@@ -1030,7 +1060,7 @@ impl<'a, T, A: Release> Iterator for LinkedListIterMut<'a, T, A> {
         };
         // SAFETY: The cursor points to a live node exclusively borrowed for `'a`; advancing it
         // before creating a mutable reference prevents this node from being yielded again.
-        self.front = unsafe { read(&raw const (*node.as_ptr()).next) };
+        self.front = unsafe { Node::view(&(*node.as_ptr()).next) };
         self.remaining -= 1;
         // SAFETY: Each call consumes one distinct node from the front/back cursor range, including
         // when both ends are mixed; the marker keeps the list exclusively borrowed for `'a`.
@@ -1092,7 +1122,7 @@ unsafe impl<T: Sync, A: Release + Sync> Sync for LinkedListIterMut<'_, T, A> {}
 #[cfg(test)]
 fn snapshot<A: Release>(list: &LinkedList<usize, A>) -> Vec<(NonNull<Node<usize>>, usize)> {
     let mut entries = Vec::new();
-    let mut cursor = list.head;
+    let mut cursor = Node::view(&list.head);
     let mut previous = None;
     for _ in 0..list.len {
         let node = cursor.expect("chain shorter than length");
@@ -1102,7 +1132,7 @@ fn snapshot<A: Release>(list: &LinkedList<usize, A>) -> Vec<(NonNull<Node<usize>
             assert_eq!((*node.as_ptr()).prev, previous);
             entries.push((node, (*node.as_ptr()).value));
             previous = cursor;
-            cursor = (*node.as_ptr()).next;
+            cursor = Node::view(&(*node.as_ptr()).next);
         }
     }
     assert!(cursor.is_none(), "cycle or overlong chain");
@@ -1222,6 +1252,7 @@ fn rejected_transfers_never_read_or_write_a_link_or_touch_the_endpoint() {
         Err(TransferError::RequestMismatch)
     ));
     assert_eq!((links.reads, links.writes), (0, 0));
+    assert_eq!(links.moved_links, 0);
     assert_eq!((snapshot(&dst), snapshot(&src)), before);
     assert!(empty.is_empty());
     assert_eq!(trace.try_snapshot().expect("events"), events);
@@ -1257,11 +1288,13 @@ fn whole_list_work_is_constant_and_only_interior_gap_traversal_scales() {
             .splice_counted(0, &mut src, 0..len, &mut into_empty)
             .expect("empty");
         assert_eq!((into_empty.reads, into_empty.writes), (0, 2));
+        assert_eq!(into_empty.moved_links, 1);
         src.try_append(&mut empty).expect("restore");
         let mut append = LinkAccess::default();
         dst.splice_counted(len, &mut src, 0..len, &mut append)
             .expect("append");
         assert_eq!((append.reads, append.writes), (0, 3));
+        assert_eq!(append.moved_links, 2);
         src.try_splice_range(0, &mut dst, len..2 * len)
             .expect("restore");
         let mut cached = LinkAccess::default();
@@ -1414,6 +1447,7 @@ fn failed_and_empty_transfers_do_not_disturb_a_cached_gap_or_touch_links() {
     assert_eq!(snapshot(cursor.list), original);
     assert_eq!(snapshot(&src), source);
     assert_eq!((links.reads, links.writes), (0, 0));
+    assert_eq!(links.moved_links, 0);
     assert_eq!(trace.try_snapshot().expect("trace"), before);
     let mut same = LinkedList::new_in(root.handle());
     same.try_push_back(2).expect("same domain");

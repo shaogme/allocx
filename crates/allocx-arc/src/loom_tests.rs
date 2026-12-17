@@ -1,7 +1,7 @@
 //! These run the actual owner operations with Loom's atomics and leak tracking.
 use core::ptr::NonNull;
 
-use allocx_core::{AllocError, AllocRequest, Allocate, Release, TryClone};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release, TryClone};
 use loom::{
     alloc::{alloc, dealloc},
     sync::mpsc,
@@ -14,17 +14,22 @@ struct Heap;
 
 // SAFETY: Valid nonempty requests use Loom's tracked global allocation domain.
 unsafe impl Allocate for Heap {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         // SAFETY: AllocRequest guarantees a nonzero layout.
-        NonNull::new(unsafe { alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)
+        let pointer =
+            NonNull::new(unsafe { alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)?;
+        // SAFETY: This allocator grants only the fresh allocation's exact layout.
+        Ok(unsafe { LiveBlock::issue(pointer, goal, request.layout().size()) })
     }
 }
 
 // SAFETY: The same global domain releases the exact original allocation.
 unsafe impl Release for Heap {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
+        let request = block.request();
         // SAFETY: Our caller owns this live pointer with the original layout.
-        unsafe { dealloc(ptr.as_ptr(), *request.layout()) };
+        unsafe { dealloc(block.pointer().as_ptr(), *request.layout()) };
     }
 }
 

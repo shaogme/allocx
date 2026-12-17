@@ -11,8 +11,8 @@ use std::{
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BlockGuard, RawBuffer, Release, ReserveError, ResizeRange,
-    typed::OwnedPrefix,
+    AllocError, AllocGoal, AllocRequest, Allocate, BlockGuard, LiveBlock, RawBuffer, Release,
+    ReserveError, ResizeRange, typed::OwnedPrefix,
 };
 
 static ZERO_SIZED_DROPS: AtomicUsize = AtomicUsize::new(0);
@@ -60,7 +60,8 @@ impl TrackingAllocator {
 }
 
 unsafe impl Allocate for TrackingAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if self.fail_next.replace(false) {
             return Err(AllocError::exhausted());
         }
@@ -72,12 +73,18 @@ unsafe impl Allocate for TrackingAllocator {
         };
         self.allocation_count
             .set(self.allocation_count.get().saturating_add(1));
-        Ok(pointer)
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 unsafe impl Release for TrackingAllocator {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
+
         self.last_release
             .set(Some(ReleaseEvent { pointer, request }));
         self.release_count
@@ -162,11 +169,12 @@ fn block_guard_releases_exact_request_once_and_transfer_disarms_it() {
         Ok(guard) => guard,
         Err(_) => panic!("test allocation must succeed"),
     };
-    let (pointer, transferred_request) = guard.into_raw_parts();
+    let (_, pointer) = guard.into_raw_parts();
+    let transferred_request = pointer.request();
     assert_eq!(allocator.release_count(), 1);
     assert_eq!(transferred_request, original_request);
     // SAFETY: `into_raw_parts` transferred this unique live block and its exact request.
-    unsafe { allocator.release(pointer, transferred_request) };
+    unsafe { allocator.release(pointer) };
     assert_eq!(allocator.release_count(), 2);
 }
 
@@ -306,16 +314,16 @@ fn release_resize_helper_preserves_multiple_ranges_and_accepts_empty_ranges() {
     let allocator = TrackingAllocator::new(11);
     let old = request(layout(8, 8));
     let new = request(layout(10, 8));
-    let pointer = allocator
-        .try_allocate(old)
+    let mut pointer = allocator
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("old allocation failed: {error}"));
     // SAFETY: The allocation covers eight uniquely owned writable bytes.
     unsafe {
-        pointer.as_ptr().write_bytes(0xEE, 8);
-        pointer.as_ptr().add(1).write(0x21);
-        pointer.as_ptr().add(2).write(0x22);
-        pointer.as_ptr().add(5).write(0x25);
-        pointer.as_ptr().add(6).write(0x26);
+        pointer.pointer().as_ptr().write_bytes(0xEE, 8);
+        pointer.pointer().as_ptr().add(1).write(0x21);
+        pointer.pointer().as_ptr().add(2).write(0x22);
+        pointer.pointer().as_ptr().add(5).write(0x25);
+        pointer.pointer().as_ptr().add(6).write(0x26);
     }
     let ranges = [
         ResizeRange {
@@ -336,19 +344,22 @@ fn release_resize_helper_preserves_multiple_ranges_and_accepts_empty_ranges() {
     ];
     // SAFETY: The two ranges contain the complete initialized values to preserve, and the empty
     // range points at the ends of the exact old and new requests.
-    let resized = unsafe { allocator.try_resize(pointer, old, new, &ranges) }
+    let previous = pointer.pointer();
+    // SAFETY: The owner and complete checked mapping are unique.
+    unsafe { allocator.try_resize(&mut pointer, new.exact(), &ranges) }
         .unwrap_or_else(|error| panic!("range resize failed: {error}"));
-    assert_ne!(resized, pointer);
+    let resized = pointer;
+    assert_ne!(resized.pointer(), previous);
     // SAFETY: The successful mapping initialized these four destination bytes.
     unsafe {
-        assert_eq!(resized.as_ptr().read(), 0x21);
-        assert_eq!(resized.as_ptr().add(1).read(), 0x22);
-        assert_eq!(resized.as_ptr().add(4).read(), 0x25);
-        assert_eq!(resized.as_ptr().add(5).read(), 0x26);
+        assert_eq!(resized.pointer().as_ptr().read(), 0x21);
+        assert_eq!(resized.pointer().as_ptr().add(1).read(), 0x22);
+        assert_eq!(resized.pointer().as_ptr().add(4).read(), 0x25);
+        assert_eq!(resized.pointer().as_ptr().add(5).read(), 0x26);
     }
     assert_eq!(allocator.release_count(), 1);
     // SAFETY: Resize returned the unique new owner with its exact request.
-    unsafe { allocator.release(resized, new) };
+    unsafe { allocator.release(resized) };
 }
 
 #[test]
@@ -356,11 +367,11 @@ fn release_resize_helper_rejects_invalid_ranges_before_allocating() {
     let allocator = TrackingAllocator::new(12);
     let old = request(layout(8, 8));
     let new = request(layout(8, 8));
-    let pointer = allocator
-        .try_allocate(old)
+    let mut pointer = allocator
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("old allocation failed: {error}"));
     // SAFETY: The allocation covers eight uniquely owned writable bytes.
-    unsafe { pointer.as_ptr().write_bytes(0x6D, 8) };
+    unsafe { pointer.pointer().as_ptr().write_bytes(0x6D, 8) };
     let invalid_ranges = [
         [
             ResizeRange {
@@ -415,16 +426,16 @@ fn release_resize_helper_rejects_invalid_ranges_before_allocating() {
         // SAFETY: Invalid metadata is rejected before the helper accesses either allocation; the
         // old allocation remains the unique owner for the following cases.
         assert_eq!(
-            unsafe { allocator.try_resize(pointer, old, new, ranges) },
+            unsafe { allocator.try_resize(&mut pointer, new.exact(), ranges) },
             Err(AllocError::corrupt_state())
         );
     }
     assert_eq!(allocator.allocation_count(), 1);
     assert_eq!(allocator.release_count(), 0);
     // SAFETY: Range validation failures preserve the original allocation and initialized byte.
-    assert_eq!(unsafe { pointer.as_ptr().read() }, 0x6D);
+    assert_eq!(unsafe { pointer.pointer().as_ptr().read() }, 0x6D);
     // SAFETY: This is still the unique old owner.
-    unsafe { allocator.release(pointer, old) };
+    unsafe { allocator.release(pointer) };
 }
 
 #[test]

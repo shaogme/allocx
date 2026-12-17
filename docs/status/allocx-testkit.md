@@ -10,6 +10,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GRANT01 | `GrantRecorder / GrantFault` | 宿主 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：固定记录核对指针、请求与长度，另外观察输入 ceiling 和成功代次；在移交前注入拒绝或回调。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-CONFORMANCE | SAFE-TESTKIT |
 | T01 | `AllocatorFactory::{create,supports}` | 宿主，Allocator 实现 Release | 新建干净实例或返回 AllocError；supports 描述布局支持域，不判断当前容量 | present | exported | unspecified | T-CONF,T-RUN | CORE-CONFORMANCE | SAFE-TESTKIT |
 | T02 | `ConformanceOptions`、`ConformanceRunner::{new,run}`、`CaseFailure`、`ConformanceReport` | 宿主，F: AllocatorFactory | 先检操作数、并发活块数上限、大小和对齐，非法不创建。支持域内可资源耗尽或因 Backend 跳过；域外须报 UnsupportedLayout | present | exported | unspecified | T-CONF,T-RUN | CORE-CONFORMANCE,CORE-ERROR | SAFE-TESTKIT |
 | T03 | `CapabilityConformanceRunner::{new,run_resize}`、`CapabilityReport` | 宿主，F: AllocatorFactory | 固定增长、收缩、提高对齐，核对前缀和出错后旧块；不覆盖任意多段重排 | present | exported | unspecified | T-CAP,T-RUN | CORE-RESIZE,CORE-CONFORMANCE | SAFE-TESTKIT |
@@ -61,6 +62,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | T-ROOT | crates/allocx-testkit/src/lib.rs:1-37 | source-only | std | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | T-CONF | crates/allocx-testkit/src/conformance.rs:6-59,105-217,298-373 | source-only | std | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | T-CAP | crates/allocx-testkit/src/capabilities.rs:15-27,62-537,562-621 | source-only | std | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

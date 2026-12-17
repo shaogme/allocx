@@ -45,22 +45,25 @@ pub use policy::{BuildError, ConfigError, FixedHome, HomeHint, ProbePolicy};
 pub use windows::{Window, Windows};
 
 #[cfg(feature = "pools")]
+pub use windows::GrantWindows;
+
+#[cfg(feature = "pools")]
 pub use pools::{BuddyPool, FixedPools, PoolError, SlabPool};
 
 #[cfg(feature = "owner-table")]
 pub use table::{Bucket, BudgetedOwnerTable, OwnerTable};
 
-use core::ptr::NonNull;
-
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BlockGuard, ErrorFlags, Inspect, InspectNodeIndex,
-    InspectOutput, MemoryStats, Release, Trim, TrimError, TrimReport,
+    AllocError, AllocGoal, Allocate, BlockGuard, ErrorFlags, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, MemoryStats, Release, Trim, TrimError, TrimReport,
 };
 
 use windows::{RegistrationError, Routing};
 
 #[cfg(feature = "owner-table")]
 use allocx_core::{BudgetPort, Metadata};
+#[cfg(feature = "owner-table")]
+use core::mem::forget;
 
 /// Independent endpoints with fixed ownership metadata. No global lock is
 /// added; sharing requires the actual endpoints and placement hint to be Sync.
@@ -119,22 +122,6 @@ impl<A: Release, const N: usize, H: HomeHint> ShardedAllocator<A, N, H> {
             // supplies domain continuity and cross-endpoint separation.
             Ok(owners) => Ok(unsafe { Self::bind_windows(shards, home, owners, policy) }),
             Err(cause) => Err(BuildError::new(cause, shards, home)),
-        }
-    }
-
-    // SAFETY: Corresponding windows, disjoint storage and domain continuity
-    // as in try_windows, and a probe policy checked for this nonzero N.
-    pub(crate) unsafe fn bind_windows(
-        shards: [A; N],
-        home: H,
-        owners: Windows<N>,
-        policy: ProbePolicy,
-    ) -> Self {
-        Self {
-            shards,
-            home,
-            owners,
-            policy,
         }
     }
 
@@ -230,6 +217,22 @@ impl<'a, A: Release, const N: usize, H: HomeHint, const K: usize, P: BudgetPort<
 }
 
 impl<A, const N: usize, H, M> ShardedAllocator<A, N, H, M> {
+    // SAFETY: As for try_windows. Only a controlled factory may supply a
+    // GrantWindows proof covering the entire payload of each issued grant.
+    pub(crate) unsafe fn bind_windows(
+        shards: [A; N],
+        home: H,
+        owners: M,
+        policy: ProbePolicy,
+    ) -> Self {
+        ShardedAllocator {
+            shards,
+            home,
+            owners,
+            policy,
+        }
+    }
+
     /// Overrides the first candidate for new allocations. An invalid index
     /// fails, rather than silently selecting a different shard.
     pub fn lane(&self, id: usize) -> Option<ShardLane<'_, A, N, H, M>> {
@@ -254,17 +257,14 @@ impl<A, const N: usize, H, M> ShardedAllocator<A, N, H, M> {
 }
 
 impl<A: Release, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
-    #[inline]
-    fn allocate_from(
-        &self,
-        index: usize,
-        request: AllocRequest,
-    ) -> Result<NonNull<u8>, AllocError> {
+    #[inline(always)]
+    fn allocate_from(&self, index: usize, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let goal = self.owners.bound_goal(goal);
         // A successful home allocation need not consult the probe policy
         // or carry the (comparatively large) aggregate error through a loop.
-        match BlockGuard::try_new(&self.shards[index], request) {
+        match BlockGuard::try_new_in(goal, &self.shards[index]) {
             Ok(guard) => self.publish(index, guard),
-            Err(error) => self.retry(index, request, error),
+            Err((error, _)) => self.retry(index, goal, error),
         }
     }
 
@@ -272,28 +272,31 @@ impl<A: Release, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
     fn retry(
         &self,
         mut index: usize,
-        request: AllocRequest,
+        goal: AllocGoal,
         mut prior: AllocError,
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<LiveBlock, AllocError> {
         for _ in 1..self.policy.attempts() {
             if prior.flags() != ErrorFlags::EXHAUSTED {
                 break;
             }
             index = if index == N - 1 { 0 } else { index + 1 };
-            match BlockGuard::try_new(&self.shards[index], request) {
+            match BlockGuard::try_new_in(goal, &self.shards[index]) {
                 Ok(guard) => return self.publish(index, guard).map_err(|e| e.with_prior(prior)),
-                Err(error) => prior = error.with_prior(prior),
+                Err((error, _)) => prior = error.with_prior(prior),
             }
         }
         Err(prior)
     }
 
-    #[inline]
-    fn publish(&self, index: usize, guard: BlockGuard<'_, A>) -> Result<NonNull<u8>, AllocError> {
+    #[inline(always)]
+    fn publish(&self, index: usize, guard: BlockGuard<'_, A>) -> Result<LiveBlock, AllocError> {
         // Never probe on registration failure. The endpoint lock has been
         // released and record drops its lock before the guard rolls back.
-        match self.owners.record(index, guard.pointer(), guard.request()) {
-            Ok(()) => Ok(guard.into_raw_parts().0),
+        match self
+            .owners
+            .record_span(index, guard.pointer(), guard.request(), guard.granted_len())
+        {
+            Ok(()) => Ok(guard.into_raw_parts().1),
             Err(RegistrationError::Outside) => Err(AllocError::corrupt_state()),
             #[cfg(feature = "owner-table")]
             Err(RegistrationError::Full) => Err(AllocError::metadata_exhausted()),
@@ -301,19 +304,24 @@ impl<A: Release, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
             Err(RegistrationError::Duplicate) => {
                 // A broken endpoint may have returned a live address.
                 // Never free the earlier owner's block.
-                let _ = guard.into_raw_parts();
+                forget(guard);
                 Err(AllocError::corrupt_state())
             }
         }
     }
 
-    #[inline]
-    unsafe fn release_owned(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    #[inline(always)]
+    unsafe fn release_owned(&self, current: LiveBlock) {
         // Remove a dynamic record *before* the allocator can reuse the
         // address. Never return later to erase a new generation's record.
         let Some(owner) = self
             .owners
-            .take(ptr, request, N)
+            .take_span(
+                current.pointer(),
+                current.request(),
+                current.granted_len(),
+                N,
+            )
             .and_then(|id| self.shards.get(id))
         else {
             // Broken invariant: leaking is safer than guessing an owner.
@@ -322,7 +330,7 @@ impl<A: Release, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
         // SAFETY: C5-C6 supply the unique live allocation and exact request.
         // The immutable windows or exact registration identify the only
         // endpoint which published it. No callback or other lock is held.
-        unsafe { owner.release(ptr, request) };
+        unsafe { owner.release(current) };
     }
 }
 
@@ -333,9 +341,9 @@ impl<A: Release, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
 unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Allocate
     for ShardedAllocator<A, N, H, M>
 {
-    #[inline]
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.allocate_from(self.home.hint(request) % N, request)
+    #[inline(always)]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.allocate_from(self.home.hint(goal.request()) % N, goal)
     }
 }
 
@@ -345,10 +353,10 @@ unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Allocate
 unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Release
     for ShardedAllocator<A, N, H, M>
 {
-    #[inline]
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: The caller satisfies C5-C6 for this root.
-        unsafe { self.release_owned(ptr, request) };
+        unsafe { self.release_owned(current) };
     }
 }
 
@@ -357,9 +365,9 @@ unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Release
 unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Allocate
     for ShardLane<'_, A, N, H, M>
 {
-    #[inline]
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.root.allocate_from(self.id, request)
+    #[inline(always)]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.root.allocate_from(self.id, goal)
     }
 }
 
@@ -368,10 +376,18 @@ unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Allocate
 unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Release
     for ShardLane<'_, A, N, H, M>
 {
-    #[inline]
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: All lanes share the root's exact C5-C6 obligations.
-        unsafe { self.root.release_owned(ptr, request) };
+        unsafe { self.root.release_owned(current) };
+    }
+}
+
+#[cfg(feature = "pools")]
+impl<A, const N: usize, H> ShardedAllocator<A, N, H, GrantWindows<N>> {
+    /// Immutable complete backing interval for a fixed-pool shard.
+    pub fn window(&self, id: usize) -> Option<Window> {
+        self.owners.window(id)
     }
 }
 
@@ -428,8 +444,8 @@ mod tests {
         };
         let req = AllocRequest::try_new(Layout::new::<[u64; 3]>()).expect("nonzero");
         assert_eq!(
-            fixture.allocate_from(0, req),
-            Err(AllocError::corrupt_state())
+            fixture.allocate_from(0, req.exact()).err(),
+            Some(AllocError::corrupt_state())
         );
         let events = trace.try_snapshot().expect("trace").events;
         assert!(matches!(events.as_slice(), [

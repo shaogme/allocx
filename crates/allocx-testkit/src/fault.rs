@@ -1,12 +1,9 @@
 use core::num::NonZeroUsize;
-use std::{
-    ptr::NonNull,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    MemoryStats, Release, Trim, TrimError, TrimReport,
+    AllocError, AllocGoal, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
+    LiveBlock, MemoryStats, Release, Trim, TrimError, TrimReport,
 };
 
 /// A non-production wrapper that fails one selected allocation before forwarding it.
@@ -58,7 +55,7 @@ impl<A> FaultInjectingAllocator<A> {
 // SAFETY: Successful requests preserve the inner request and pointer guarantees (C1–C3, C7, C11).
 // Injected errors happen before forwarding, so prior live blocks stay valid and no owner is lost (C4, C10).
 unsafe impl<A: Allocate> Allocate for FaultInjectingAllocator<A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
         let request_number = self.next_request_number();
         if self.fail_on_request == NonZeroUsize::new(request_number) {
             return Err(AllocError::exhausted());
@@ -69,10 +66,11 @@ unsafe impl<A: Allocate> Allocate for FaultInjectingAllocator<A> {
 
 // SAFETY: The wrapper delegates the exact pointer and request to the same allocation domain (C5).
 // Release introduces no allocation or callback and cannot invalidate other blocks (C6, C10).
+// The default resize deliberately re-enters the fault injector once.
 unsafe impl<A: Release> Release for FaultInjectingAllocator<A> {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: The wrapper receives the caller's exact allocation-domain pointer and request (C5, C6).
-        unsafe { self.inner.release(ptr, request) };
+        unsafe { self.inner.release(current) };
     }
 }
 
@@ -81,12 +79,11 @@ unsafe impl<A: Release> Release for FaultInjectingAllocator<A> {
 unsafe impl<A: InPlaceResize> InPlaceResize for FaultInjectingAllocator<A> {
     unsafe fn try_resize_in_place(
         &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
         // SAFETY: Caller preconditions are unchanged by the transparent wrapper (C5, C8, C11).
-        unsafe { self.inner.try_resize_in_place(ptr, old, new) }
+        unsafe { self.inner.try_resize_in_place(current, next) }
     }
 }
 
@@ -146,21 +143,27 @@ mod tests {
             Ok(request) => request,
             Err(_) => panic!("test request must be non-zero"),
         };
-        let live = match allocator.try_allocate(request) {
+        let live = match allocator.try_allocate(request.exact()) {
             Ok(ptr) => ptr,
             Err(error) => panic!("first allocation failed: {error}"),
         };
         // SAFETY: The exact request covers eight writable bytes uniquely owned by this test (C2, C5, C7, C11).
-        unsafe { live.as_ptr().write_bytes(0x4D, request.layout().size()) };
+        unsafe {
+            live.pointer()
+                .as_ptr()
+                .write_bytes(0x4D, request.layout().size())
+        };
         assert_eq!(
-            allocator.try_allocate(request),
-            Err(AllocError::exhausted())
+            allocator
+                .try_allocate(request.exact())
+                .expect_err("operation must reject this request"),
+            AllocError::exhausted()
         );
         assert_eq!(allocator.inner.inspect_stats().live_blocks(), Some(1));
         // SAFETY: The injected failure was not forwarded and the initialized block remains live (C4, C7).
-        assert_eq!(unsafe { live.as_ptr().read() }, 0x4D);
+        assert_eq!(unsafe { live.pointer().as_ptr().read() }, 0x4D);
         // SAFETY: This is the unique live allocation returned by the wrapped domain with this request (C5, C6).
-        unsafe { allocator.release(live, request) };
+        unsafe { allocator.release(live) };
         assert_eq!(allocator.inner.inspect_stats().live_blocks(), Some(0));
         assert_eq!(allocator.requests_seen(), 2);
     }
