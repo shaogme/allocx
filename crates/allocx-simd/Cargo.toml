@@ -33,60 +33,102 @@ schema = 1
 target = "simd_ops"
 variant = "baseline"
 features = []
-parts = ["fixed", "scan", "compare", "transform", "dispatch"]
+parts = ["fixed", "scan", "compare", "transform", "dispatch", "same-leaf", "rotate"]
 lanes = ["timing"]
-policy = "simd-v1"
-identity_capability = "dispatch-v1"
+policy = "simd-v2"
+identity_capability = "dispatch-v2"
 placement = "single"
 cases = [
-    "fixed.match3",
-    "find.none.15", "find.none.16", "find.none.17", "find.none.31", "find.none.32", "find.none.33",
-    "find.none.63", "find.none.64", "find.none.65",
-    "find.none.256", "find.none.1024", "find.none.4096", "find.none.65536",
-    "find.first", "find.last", "find.none", "find.word", "count.dense", "count.sparse",
-    "equal.same", "equal.first", "equal.last", "equal.slice",
-    "xor.restore",
-    "count.portable", "count.bound", "count.current", "count.mixed",
+    "fixed.match1", "fixed.match2", "fixed.match3", "find.none.15",
+    "find.none.16", "find.none.17", "find.none.31", "find.none.32",
+    "find.none.33", "find.none.63", "find.none.64", "find.none.65",
+    "find.none.127", "find.none.128", "find.none.129", "find.none.255",
+    "find.none.256", "find.none.257", "find.none.1024", "find.none.4096",
+    "find.none.65536", "find.none", "find.last", "find.middle",
+    "find.first", "count.sparse", "count.dense", "count.none",
+    "count.full", "word.none", "word.first", "word.middle",
+    "find.word", "equal.same", "equal.first", "equal.last",
+    "equal.middle", "equal.slice", "equal.slice.first", "equal.slice.middle",
+    "equal.slice.last", "xor.restore", "xor.narrow", "count.portable",
+    "count.bound", "count.current", "count.mixed", "find.bound.auto.15",
+    "find.cached.current.15", "find.bound.auto.17", "find.cached.current.17", "find.bound.auto.31",
+    "find.cached.current.31", "find.bound.auto.63", "find.cached.current.63", "find.bound.auto.4096",
+    "find.cached.current.4096", "xor.rotate",
 ]
+
 [package.metadata.allocx-bench.runs.part_cases]
-fixed = ["fixed.match3"]
+fixed = ["fixed.match1", "fixed.match2", "fixed.match3"]
 scan = [
-    "find.none.15", "find.none.16", "find.none.17", "find.none.31", "find.none.32", "find.none.33",
-    "find.none.63", "find.none.64", "find.none.65",
-    "find.none.256", "find.none.1024", "find.none.4096", "find.none.65536",
-    "find.first", "find.last", "find.none", "find.word", "count.dense", "count.sparse",
+    "find.none.15", "find.none.16", "find.none.17", "find.none.31",
+    "find.none.32", "find.none.33", "find.none.63", "find.none.64",
+    "find.none.65", "find.none.127", "find.none.128", "find.none.129",
+    "find.none.255", "find.none.256", "find.none.257", "find.none.1024",
+    "find.none.4096", "find.none.65536", "find.none", "find.last",
+    "find.middle", "find.first", "count.sparse", "count.dense",
+    "count.none", "count.full", "word.none", "word.first",
+    "word.middle", "find.word",
 ]
-compare = ["equal.same", "equal.first", "equal.last", "equal.slice"]
-transform = ["xor.restore"]
+compare = [
+    "equal.same", "equal.first", "equal.last", "equal.middle",
+    "equal.slice", "equal.slice.first", "equal.slice.middle", "equal.slice.last",
+]
+transform = ["xor.restore", "xor.narrow"]
 dispatch = ["count.portable", "count.bound", "count.current", "count.mixed"]
+same-leaf = [
+    "find.bound.auto.15", "find.cached.current.15", "find.bound.auto.17", "find.cached.current.17",
+    "find.bound.auto.31", "find.cached.current.31", "find.bound.auto.63", "find.cached.current.63",
+    "find.bound.auto.4096", "find.cached.current.4096",
+]
+rotate = ["xor.rotate"]
 
 [[package.metadata.allocx-bench.runs]]
 target = "simd_ops"
 variant = "runtime"
 features = ["runtime-dispatch"]
-parts = ["fixed", "scan", "compare", "transform", "dispatch"]
+parts = ["fixed", "scan", "compare", "transform", "dispatch", "same-leaf", "rotate"]
 lanes = ["timing"]
-policy = "simd-v1"
-identity_capability = "dispatch-v1"
+policy = "simd-v2"
+identity_capability = "dispatch-v2"
 placement = "single"
 cases = [
-    "fixed.match3",
-    "find.none.15", "find.none.16", "find.none.17", "find.none.31", "find.none.32", "find.none.33",
-    "find.none.63", "find.none.64", "find.none.65",
-    "find.none.256", "find.none.1024", "find.none.4096", "find.none.65536",
-    "find.first", "find.last", "find.none", "find.word", "count.dense", "count.sparse",
-    "equal.same", "equal.first", "equal.last", "equal.slice",
-    "xor.restore",
-    "count.portable", "count.bound", "count.current", "count.mixed",
+    "fixed.match1", "fixed.match2", "fixed.match3", "find.none.15",
+    "find.none.16", "find.none.17", "find.none.31", "find.none.32",
+    "find.none.33", "find.none.63", "find.none.64", "find.none.65",
+    "find.none.127", "find.none.128", "find.none.129", "find.none.255",
+    "find.none.256", "find.none.257", "find.none.1024", "find.none.4096",
+    "find.none.65536", "find.none", "find.last", "find.middle",
+    "find.first", "count.sparse", "count.dense", "count.none",
+    "count.full", "word.none", "word.first", "word.middle",
+    "find.word", "equal.same", "equal.first", "equal.last",
+    "equal.middle", "equal.slice", "equal.slice.first", "equal.slice.middle",
+    "equal.slice.last", "xor.restore", "xor.narrow", "count.portable",
+    "count.bound", "count.current", "count.mixed", "find.bound.auto.15",
+    "find.cached.current.15", "find.bound.auto.17", "find.cached.current.17", "find.bound.auto.31",
+    "find.cached.current.31", "find.bound.auto.63", "find.cached.current.63", "find.bound.auto.4096",
+    "find.cached.current.4096", "xor.rotate",
 ]
+
 [package.metadata.allocx-bench.runs.part_cases]
-fixed = ["fixed.match3"]
+fixed = ["fixed.match1", "fixed.match2", "fixed.match3"]
 scan = [
-    "find.none.15", "find.none.16", "find.none.17", "find.none.31", "find.none.32", "find.none.33",
-    "find.none.63", "find.none.64", "find.none.65",
-    "find.none.256", "find.none.1024", "find.none.4096", "find.none.65536",
-    "find.first", "find.last", "find.none", "find.word", "count.dense", "count.sparse",
+    "find.none.15", "find.none.16", "find.none.17", "find.none.31",
+    "find.none.32", "find.none.33", "find.none.63", "find.none.64",
+    "find.none.65", "find.none.127", "find.none.128", "find.none.129",
+    "find.none.255", "find.none.256", "find.none.257", "find.none.1024",
+    "find.none.4096", "find.none.65536", "find.none", "find.last",
+    "find.middle", "find.first", "count.sparse", "count.dense",
+    "count.none", "count.full", "word.none", "word.first",
+    "word.middle", "find.word",
 ]
-compare = ["equal.same", "equal.first", "equal.last", "equal.slice"]
-transform = ["xor.restore"]
+compare = [
+    "equal.same", "equal.first", "equal.last", "equal.middle",
+    "equal.slice", "equal.slice.first", "equal.slice.middle", "equal.slice.last",
+]
+transform = ["xor.restore", "xor.narrow"]
 dispatch = ["count.portable", "count.bound", "count.current", "count.mixed"]
+same-leaf = [
+    "find.bound.auto.15", "find.cached.current.15", "find.bound.auto.17", "find.cached.current.17",
+    "find.bound.auto.31", "find.cached.current.31", "find.bound.auto.63", "find.cached.current.63",
+    "find.bound.auto.4096", "find.cached.current.4096",
+]
+rotate = ["xor.rotate"]

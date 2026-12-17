@@ -28,7 +28,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo test --workspace --all-features
-      - run: cargo test -p allocx-simd --all-features --release
+      - run: cargo test -p allocx-simd -p allocx-hash --all-features --release
+      - run: cargo test -p allocx-hash --no-default-features --features simd
       - run: cargo check -p allocx-simd --all-features --target thumbv6m-none-eabi
       - run: cargo check --workspace --no-default-features
       - run: cargo check -p allocx-vec --features panic-api
@@ -87,8 +88,10 @@ jobs:
         run: |
           cargo package -p allocx-simd --locked --offline --target-dir "$RUNNER_TEMP/simd-package"
           for variant in baseline runtime; do
-            python3 scripts/bench.py run -p allocx-simd --bench simd_ops --variant "$variant" --part scan --size smoke --lanes verify --out "$RUNNER_TEMP/simd-$variant"
-            python3 scripts/bench.py verify --input "$RUNNER_TEMP/simd-$variant"
+            for part in fixed scan compare transform dispatch same-leaf rotate; do
+              python3 scripts/bench.py run -p allocx-simd --bench simd_ops --variant "$variant" --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/simd-$variant-$part"
+              python3 scripts/bench.py verify --input "$RUNNER_TEMP/simd-$variant-$part"
+            done
           done
       - name: Verify benchmark protocol and offline reduction
         run: |

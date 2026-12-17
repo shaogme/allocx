@@ -19,7 +19,7 @@ mod neon;
 mod x86;
 
 pub use engine::{
-    Backend, CountByte, Engine, EqualBytes, FindByte, FindU32, InitError, LengthMismatch,
-    Operation, Policy, Reason, Selection, Unavailable, Unit, XorInto,
+    Backend, CountByte, Engine, EqualBytes, FindByte, FindU32, InitError, LengthMismatch, Mode,
+    Operation, Policy, Reason, Selection, Skipped, Unavailable, Unit, XorInto,
 };
 pub use lanes::{Block16, Mask4, Mask16, Masks3, Needles3, U8x16, U32x4};

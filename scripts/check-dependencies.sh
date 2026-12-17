@@ -29,6 +29,22 @@ for feature in sharded-allocator sharded-pools shard-owner-table; do
 done
 cargo check -p allocx --target thumbv6m-none-eabi --no-default-features --features sharded-allocator
 
+# Fixed Swiss groups are an opt-in edge, not permission to probe the CPU.
+plain=$(cargo tree --no-default-features --target all -e normal,build --prefix none -p allocx-hash)
+fixed=$(cargo tree --no-default-features --features simd --target all -e normal,build --prefix none -p allocx-hash)
+if printf '%s\n' "$plain" | rg -q '^allocx-simd v' ||
+    ! printf '%s\n' "$fixed" | rg -q '^allocx-simd v' ||
+    [ "$(printf '%s\n' "$fixed" | grep -v '^allocx-simd v')" != "$plain" ]; then
+    echo "unexpected change in the Hash SIMD dependency boundary" >&2
+    exit 1
+fi
+if cargo tree --no-default-features --features simd -p allocx-hash -e normal,features | rg -q 'allocx-simd feature "runtime-dispatch"'; then
+    echo "fixed groups must not enable runtime CPU probes" >&2
+    exit 1
+fi
+cargo check -p allocx --no-default-features --features hash-simd
+cargo check -p allocx-hash --target thumbv6m-none-eabi --no-default-features --features simd
+
 hash_tree=$(cargo tree --all-features -e normal,features -p allocx-hash)
 if printf '%s\n' "$hash_tree" | rg -q '(^| )(allocx-testkit|loom|std|alloc) v'; then
     echo "a forbidden dependency appeared in the allocx-hash normal dependency graph" >&2

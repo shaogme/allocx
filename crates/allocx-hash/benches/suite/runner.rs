@@ -4,8 +4,11 @@ use std::{
     io::{Error, Result},
 };
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(miri)))]
-use std::is_x86_feature_detected;
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+use {
+    allocx_simd::{Backend, Block16},
+    std::is_x86_feature_detected,
+};
 
 fn backend() -> Result<(&'static str, &'static str)> {
     if cfg!(any(
@@ -17,9 +20,9 @@ fn backend() -> Result<(&'static str, &'static str)> {
         return Err(Error::other("unregistered mixed hash features"));
     }
     if cfg!(feature = "simd") {
-        // Keep this guard in sync with Swiss::Group::read, including Miri exclusion.
-        #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(miri)))]
-        if is_x86_feature_detected!("sse2") {
+        // Require the fixed matcher actually used by Hash, not the slice engine.
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if Block16::BACKEND == Backend::Sse2 && is_x86_feature_detected!("sse2") {
             return Ok(("simd", "swiss-sse2"));
         }
         return Err(Error::other(

@@ -3,13 +3,7 @@ use core::{
     ops::{BitAnd, BitOr, BitXor, Not},
 };
 
-#[cfg(all(
-    not(miri),
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_feature = "neon"
-))]
-use crate::neon::Neon;
+use crate::engine::Backend;
 
 #[cfg(all(
     not(miri),
@@ -17,6 +11,14 @@ use crate::neon::Neon;
     target_feature = "sse2"
 ))]
 use crate::x86::Sse2;
+
+#[cfg(all(
+    not(miri),
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+use crate::neon::Neon;
 
 macro_rules! vector {
     ($ty:ident, $mask:ident, $n:literal, $elem:ty, $bits:ty, $valid:expr) => {
@@ -185,42 +187,57 @@ pub struct Needles3(pub [u8; 3]);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Masks3(pub [Mask16; 3]);
 
+cfg_select! {
+    all(not(miri), any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2") => {
+        type Fixed = Sse2;
+    }
+    all(not(miri), target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+        type Fixed = Neon;
+    }
+    _ => {
+        type Fixed = U8x16;
+
+        impl U8x16 {
+            const BACKEND: Backend = Backend::Scalar;
+
+            #[inline]
+            fn masks<const N: usize>(bytes: &[u8; 16], needles: [u8; N]) -> [u16; N] {
+                needles.map(|v| Self(*bytes).eq_mask(Self::splat(v)).bits())
+            }
+        }
+    }
+}
+
 /// Fixed-size byte operations, without dynamic dispatch.
+///
+/// # Exactness guarantee
+///
+/// Unsafe consumers may rely on the following invariant of these concrete
+/// functions: for each needle, bit `i` of its result is set **if and only if**
+/// `bytes[i]` equals that needle, for all 16 lanes. Repeated needles give
+/// equal masks. This is not an approximate candidate filter. Neither a
+/// caller-supplied matcher nor process initialization can affect this path.
 pub struct Block16;
 
 impl Block16 {
+    /// Compiled implementation of fixed masks; independent of slice policies.
+    pub const BACKEND: Backend = Fixed::BACKEND;
+
+    /// Exact byte equality. Bit zero names the first input byte.
+    #[inline]
+    pub fn match1(bytes: &[u8; 16], needle: u8) -> Mask16 {
+        Mask16::from_bits(Fixed::masks(bytes, [needle])[0])
+    }
+
+    /// Two independent masks in needle order, including equal needles.
+    #[inline]
+    pub fn match2(bytes: &[u8; 16], needles: [u8; 2]) -> [Mask16; 2] {
+        Fixed::masks(bytes, needles).map(Mask16::from_bits)
+    }
+
     /// Compare precisely the given sixteen bytes with each needle.
     #[inline]
     pub fn match3(bytes: &[u8; 16], needles: Needles3) -> Masks3 {
-        #[cfg(all(
-            not(miri),
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "sse2"
-        ))]
-        let masks = Sse2::match3(bytes, needles.0);
-        #[cfg(all(
-            not(miri),
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        ))]
-        let masks = Neon::match3(bytes, needles.0);
-        #[cfg(not(any(
-            all(
-                not(miri),
-                any(target_arch = "x86", target_arch = "x86_64"),
-                target_feature = "sse2"
-            ),
-            all(
-                not(miri),
-                target_arch = "aarch64",
-                target_endian = "little",
-                target_feature = "neon"
-            )
-        )))]
-        let masks = needles
-            .0
-            .map(|v| U8x16(*bytes).eq_mask(U8x16::splat(v)).bits());
-        Masks3(masks.map(Mask16::from_bits))
+        Masks3(Fixed::masks(bytes, needles.0).map(Mask16::from_bits))
     }
 }

@@ -1,7 +1,7 @@
 use std::{array, sync::OnceLock};
 
 use allocx_simd::{
-    Backend, Block16, Engine, InitError, LengthMismatch, Mask4, Mask16, Needles3, Operation,
+    Backend, Block16, Engine, InitError, LengthMismatch, Mask4, Mask16, Mode, Needles3, Operation,
     Policy, Reason, U8x16, U32x4, Unit,
 };
 
@@ -54,6 +54,8 @@ fn mask_bit_order_and_duplicate_needles() {
         let masks = Block16::match3(&bytes, Needles3([0xff, 0xc0, 0xff]));
         let m = Mask16::from_bits(pattern);
         assert_eq!(masks.0, [m, !m, m]);
+        assert_eq!(Block16::match1(&bytes, 0xff), m);
+        assert_eq!(Block16::match2(&bytes, [0xc0, 0xff]), [!m, m]);
         assert_eq!(m.first(), bytes.iter().position(|b| *b == 0xff));
         assert_eq!(
             m.count() as usize,
@@ -109,6 +111,7 @@ fn wrapping_and_unsigned_words() {
 
 #[test]
 fn qualified_rows_have_independent_cutoffs() {
+    assert_eq!(size_of::<Engine>(), 2 * size_of::<usize>());
     let engine = qualify();
     let e = engine.with_candidates();
     let narrow = e.restrict(Policy::NoAvx512);
@@ -117,7 +120,10 @@ fn qualified_rows_have_independent_cutoffs() {
         .restrict(Policy::NoAvx512)
         .with_candidates();
     assert!(narrow.bind_find(Backend::Avx512Bw).is_err());
+    assert!(narrow.bind_equal(Backend::Avx512Bw).is_err());
+    assert!(narrow.bind_count(Backend::Avx512Bw).is_err());
     assert!(narrow.bind_find_u32(Backend::Avx512F).is_err());
+    assert!(narrow.bind_xor(Backend::Avx512F).is_err());
     assert!(e.bind_find(Backend::Avx512F).is_err());
     assert!(e.bind_find_u32(Backend::Avx512Bw).is_err());
     assert!(e.bind_xor(Backend::Avx512Bw).is_err());
@@ -149,7 +155,7 @@ fn qualified_rows_have_independent_cutoffs() {
         );
         assert_eq!(e.explain(Operation::CountByte, 65).tail, 1);
         assert_eq!(e.explain(Operation::FindU32, 16).backend, Backend::Avx512F);
-        assert_eq!(e.explain(Operation::XorInto, 64).backend, Backend::Avx2);
+        assert_eq!(e.explain(Operation::XorInto, 64).backend, Backend::Avx512F);
         assert_eq!(
             narrow.explain(Operation::FindByte, 64).backend,
             Backend::Avx2
@@ -190,49 +196,52 @@ fn compare_bytes(a: &[u8], offset: usize) {
     let start = 1 + (offset * 17 + 11) % 64;
     let mut dst = vec![33; n + 66];
     dst[start..start + n].copy_from_slice(a);
-    let e = qualify().with_candidates();
-    assert!(e.bytes_equal(a, a));
-    assert!(!e.bytes_equal(a, &dst));
-    let original = dst.clone();
-    assert_eq!(e.xor_into(&mut dst, a), Err(LengthMismatch));
-    assert_eq!(dst, original);
-    for key in [0, 128, 192, 255] {
-        let first = a.iter().position(|x| *x == key);
-        let total = a.iter().filter(|x| **x == key).count();
-        assert_eq!(e.find_byte(a, key), first);
-        assert_eq!(e.count_byte(a, key), total);
-        for b in ALL {
-            if let Ok(find) = e.bind_find(b) {
-                assert_eq!(find.run(a, key), first);
-                assert_eq!(e.bind_count(b).expect("paired count").run(a, key), total);
-            }
-        }
-    }
-    let mut expected = dst.clone();
-    expected[start..start + n].fill(0);
-    let mut output = dst.clone();
-    e.xor_into(&mut output[start..start + n], a).expect("valid");
-    assert_eq!(output, expected);
-    for b in ALL {
-        if let Ok(equal) = e.bind_equal(b) {
-            assert!(equal.run(a, &dst[start..start + n]));
-            assert!(!equal.run(a, &dst));
-            if n > 0 {
-                for i in [0, n - 1] {
-                    dst[start + i] ^= 1;
-                    assert!(!equal.run(a, &dst[start..start + n]));
-                    dst[start + i] ^= 1;
+    for e in [qualify(), qualify().with_candidates()] {
+        assert!(e.bytes_equal(a, a));
+        assert!(!e.bytes_equal(a, &dst));
+        let original = dst.clone();
+        assert_eq!(e.xor_into(&mut dst, a), Err(LengthMismatch));
+        assert_eq!(dst, original);
+        for key in [0, 128, 192, 255] {
+            let first = a.iter().position(|x| *x == key);
+            let total = a.iter().filter(|x| **x == key).count();
+            assert_eq!(e.find_byte(a, key), first);
+            assert_eq!(e.count_byte(a, key), total);
+            for b in ALL {
+                if let Ok(find) = e.bind_find(b) {
+                    assert_eq!(find.run(a, key), first);
+                }
+                if let Ok(count) = e.bind_count(b) {
+                    assert_eq!(count.run(a, key), total);
                 }
             }
         }
-        if let Ok(xor) = e.bind_xor(b) {
-            let mut output = dst.clone();
-            assert_eq!(xor.run(&mut output, a), Err(LengthMismatch));
-            assert_eq!(output, dst);
-            xor.run(&mut output[start..start + n], a).expect("valid");
-            assert_eq!(output, expected);
-            xor.run(&mut output[start..start + n], a).expect("valid");
-            assert_eq!(output, dst);
+        let mut expected = dst.clone();
+        expected[start..start + n].fill(0);
+        let mut output = dst.clone();
+        e.xor_into(&mut output[start..start + n], a).expect("valid");
+        assert_eq!(output, expected);
+        for b in ALL {
+            if let Ok(equal) = e.bind_equal(b) {
+                assert!(equal.run(a, &dst[start..start + n]));
+                assert!(!equal.run(a, &dst));
+                if n > 0 {
+                    for i in [0, n - 1] {
+                        dst[start + i] ^= 1;
+                        assert!(!equal.run(a, &dst[start..start + n]));
+                        dst[start + i] ^= 1;
+                    }
+                }
+            }
+            if let Ok(xor) = e.bind_xor(b) {
+                let mut output = dst.clone();
+                assert_eq!(xor.run(&mut output, a), Err(LengthMismatch));
+                assert_eq!(output, dst);
+                xor.run(&mut output[start..start + n], a).expect("valid");
+                assert_eq!(output, expected);
+                xor.run(&mut output[start..start + n], a).expect("valid");
+                assert_eq!(output, dst);
+            }
         }
     }
 }
@@ -243,7 +252,6 @@ fn check_length(n: usize, offset: usize) {
         bytes[offset + n - 1] = 255;
     }
     compare_bytes(&bytes[offset..], offset);
-    let e = qualify().with_candidates();
     let mut words = vec![1_u32; offset + n];
     if n > 0 {
         words[offset + n - 1] = 0x8000_0000;
@@ -251,10 +259,12 @@ fn check_length(n: usize, offset: usize) {
     let a = &words[offset..];
     for key in [1, 0x8000_0000, u32::MAX] {
         let first = a.iter().position(|v| *v == key);
-        assert_eq!(e.find_u32(a, key), first);
-        for b in ALL {
-            if let Ok(find) = e.bind_find_u32(b) {
-                assert_eq!(find.run(a, key), first);
+        for e in [qualify(), qualify().with_candidates()] {
+            assert_eq!(e.find_u32(a, key), first);
+            for b in ALL {
+                if let Ok(find) = e.bind_find_u32(b) {
+                    assert_eq!(find.run(a, key), first);
+                }
             }
         }
     }
@@ -268,12 +278,169 @@ fn differential_all_available_rows_and_tails() {
         }
     } else {
         for offset in 0..64 {
-            for n in 0..=129 {
+            for n in 0..=257 {
                 check_length(n, offset);
             }
         }
-        for n in [255, 256, 257, 1023, 1024, 1025, 4095, 4096, 4097, 65536] {
+        for n in [511, 512, 513, 1023, 1024, 1025, 4095, 4096, 4097, 65536] {
             check_length(n, 17);
+        }
+    }
+}
+
+#[test]
+fn restrictions_intersect_and_bindings_keep_their_original_permission() {
+    let full = qualify().with_candidates();
+    let left = full.restrict(Policy::ScalarOnly).restrict(Policy::NoAvx512);
+    let right = full
+        .restrict(Policy::NoAvx512)
+        .restrict(Policy::ScalarOnly)
+        .with_candidates();
+    for engine in [left, right] {
+        for b in ALL {
+            let permitted = b == Backend::Scalar;
+            assert_eq!(engine.bind_find(b).is_ok(), permitted);
+            assert_eq!(engine.bind_count(b).is_ok(), permitted);
+            assert_eq!(engine.bind_equal(b).is_ok(), permitted);
+            assert_eq!(engine.bind_find_u32(b).is_ok(), permitted);
+            assert_eq!(engine.bind_xor(b).is_ok(), permitted);
+        }
+    }
+    for op in [
+        Operation::FindByte,
+        Operation::CountByte,
+        Operation::BytesEqual,
+        Operation::FindU32,
+        Operation::XorInto,
+    ] {
+        let smaller = full.restrict(Policy::NoAvx512);
+        for n in [0, 3, 4, 15, 16, 31, 32, 63, 64, 65, usize::MAX] {
+            assert_eq!(left.explain(op, n), right.explain(op, n));
+            assert_eq!(
+                smaller.explain(op, n),
+                smaller.restrict(Policy::NoAvx512).explain(op, n)
+            );
+            let plan = full.explain(op, n);
+            assert_eq!(plan.mode, Mode::Candidates);
+            assert_eq!(plan.tail, n % plan.width);
+            let automatic = qualify().explain(op, n);
+            assert_eq!(automatic.mode, Mode::Automatic);
+            assert_eq!(
+                automatic.threshold,
+                Some(if automatic.backend == Backend::Scalar {
+                    0
+                } else {
+                    automatic.width
+                })
+            );
+        }
+    }
+    if let Ok(xor) = full.bind_xor(Backend::Avx512F) {
+        let short = xor.explain(63);
+        assert_eq!(short.mode, Mode::Bound);
+        let skipped = short.skipped.expect("short");
+        assert_eq!(skipped.width, 64);
+        assert_eq!(skipped.reason, Reason::Short);
+        assert_eq!(skipped.backend, Backend::Avx512F);
+        let mut buf = [0; 64];
+        xor.run(&mut buf, &[255; 64]).expect("existing binding");
+        assert_eq!(buf, [255; 64]);
+    }
+}
+
+#[test]
+#[cfg(not(miri))]
+fn all_offsets_tags_and_sentinels_have_exact_masks() {
+    let mut input = [0u8; 31];
+    for offset in 0..16 {
+        let bytes: &mut [u8; 16] = (&mut input[offset..offset + 16]).try_into().expect("group");
+        for tag in 0..128 {
+            for slot in 0..16 {
+                for (i, v) in bytes.iter_mut().enumerate() {
+                    *v = match (i + slot) % 3 {
+                        0 => 0xff,
+                        1 => 0x80,
+                        _ => tag ^ 1,
+                    };
+                }
+                bytes[slot] = tag;
+                let keys = [tag, 0xff, 0x80];
+                let expected = keys.map(|key| {
+                    let mut bits = 0;
+                    for (i, v) in bytes.iter().enumerate() {
+                        if *v == key {
+                            bits |= 1 << i;
+                        }
+                    }
+                    Mask16::from_bits(bits)
+                });
+                assert_eq!(Block16::match1(bytes, 0xff), expected[1]);
+                assert_eq!(
+                    Block16::match2(bytes, [tag, 0xff]),
+                    [expected[0], expected[1]]
+                );
+                assert_eq!(Block16::match3(bytes, Needles3(keys)).0, expected);
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(not(miri))]
+fn independent_counts_flush_before_a_byte_wraps() {
+    let candidate = qualify().with_candidates();
+    for backend in ALL {
+        let Ok(count) = candidate.bind_count(backend) else {
+            continue;
+        };
+        let width = count.explain(1024).width;
+        for steps in [254, 255, 256, 509, 510, 511] {
+            let center = steps * width * 4;
+            for n in [center - 1, center, center + 1] {
+                let mut data = vec![0xff; n];
+                assert_eq!(count.run(&data, 0xff), n);
+                assert_eq!(count.run(&data, 0), 0);
+                for v in data.iter_mut().step_by(2) {
+                    *v = 0;
+                }
+                assert_eq!(count.run(&data, 0), n.div_ceil(2));
+                assert_eq!(count.run(&data, 0xff), n / 2);
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(not(miri))]
+fn earliest_block_beats_earliest_lane_and_differences_do_not_cancel() {
+    let e = qualify().with_candidates();
+    for b in ALL {
+        if let Ok(f) = e.bind_find(b) {
+            let w = f.explain(1024).width;
+            for block in 2..=9 {
+                let mut a = vec![0; 12 * w + 1];
+                a[block * w - 1] = 0xff;
+                a[block * w] = 0xff;
+                assert_eq!(f.run(&a, 0xff), Some(block * w - 1));
+            }
+        }
+        if let Ok(f) = e.bind_find_u32(b) {
+            let w = f.explain(1024).width;
+            for block in 2..=9 {
+                let mut a = vec![0; 12 * w + 1];
+                a[block * w - 1] = u32::MAX;
+                a[block * w] = u32::MAX;
+                assert_eq!(f.run(&a, u32::MAX), Some(block * w - 1));
+            }
+        }
+        if let Ok(eq) = e.bind_equal(b) {
+            let w = eq.explain(1024).width;
+            let a = vec![9; 12 * w + 2];
+            assert!(eq.run(&a[..a.len() - 1], &a[1..]));
+            let mut c = a.clone();
+            c[w] ^= 0x20;
+            c[w * 2] ^= 0x20;
+            assert!(!eq.run(&a, &c));
         }
     }
 }
