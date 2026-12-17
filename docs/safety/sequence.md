@@ -22,12 +22,14 @@
 
 [字符串表示](../../crates/allocx-string/src/lib.rs)的安全投影依赖私有字节前缀始终是有效 UTF-8。增长先预留再写入完整字符或切片；截断要停在字符边界。不得从剩余容量构造字符串引用。[格式化](../../crates/allocx-string/src/write_fmt.rs)只借用目标并记录初始字节数；每次接纳一个完整 `str`，失败时不接纳该片段。写入器锁存首个预留错误，后续片段继续拒绝，即使回调吞掉 `fmt::Error` 也优先报告该原因；没有预留错误时才按回调返回值判断格式化错误。
 
-`appended_bytes` 是已追加字节数，不是重试位置。回调 panic 不重放也不撤销前缀；回调在内部吞掉且未对外报告的纯格式错误不能凭空识别。核查[错误来源与多字节前缀](../../crates/allocx-string/tests/write_fmt.rs)。该保证依赖底层 Vec 的失败边界，不扩展到回调自己的输出。
+`appended_bytes` 是已追加字节数，不是重试位置。回调 panic 不重放也不撤销前缀；回调在内部吞掉且未对外报告的纯格式错误不能凭空识别。单次格式化携带本次签发策略；借入片段本身属于调用者，拒绝不会留下半个标量。核查[错误来源与多字节前缀](../../crates/allocx-string/tests/write_fmt.rs)。该保证依赖底层 Vec 的失败边界，不扩展到回调自己的输出。
 
 <a id="SAFE-DEQUE"></a>
 ## VecDeque 与 LinkedList：移动逻辑槽和转交节点不是一回事
 
 [环形序列](../../crates/allocx-deque/src/vec_deque.rs)只拥有从 head 开始的 len 个逻辑槽，映射为至多两个不相交活区。改容成功才采用新头；容量不变不意味着已经连续。[连续化](../../crates/allocx-deque/src/vec_deque.rs)按间隙与两段长度决定移动顺序，路径若覆盖空隙，只能把整个范围当成 `MaybeUninit`，不能借出全容量的 `T` 切片。最后归一 head，只在活前缀建引用。取出、双端迭代和析构逐次退役；空、满、ZST 不靠相同的物理下标区分。
+
+`try_extend_from_slice_with` 先检查整个 `len + count`。需要续签时把旧 g 中的两段完整活槽映射至新 r；拒绝保原序、原头与原票。已有容量则保持 head，从逻辑尾至多两段复制，复制间无回调或可失败操作，全部写完才提交 len；ZST 只核验逻辑总数。核查[绕回与拒绝重试](../../crates/allocx-deque/tests/grant_policy.rs)。
 
 [链表转接](../../crates/allocx-deque/src/linked_list.rs)直接改变节点归属，要求两表独占且节点分离。按以下链条复核：
 
@@ -42,6 +44,6 @@
 
 [批量并入](../../crates/allocx-binary-heap/src/lib.rs)依赖两个独占向量。检查总数和工作区，空批不触碰数据；非空先用有效索引初始化工作区，在只读元素上比较、交换索引，得到一个置换。即使比较不一致，索引仍来自原集合。比较展开或最后一次预留失败时两边仍各自拥有原值，工作区及用户内部可变副作用不回滚。
 
-成功后经向量尾部拼接移交值，[按置换环搬动](../../crates/allocx-binary-heap/src/lib.rs)，不再比较；已处理位置还原为自身。单项操作和逐项扩展的提交单位更小，不能据批量路径承诺容量始终不变。验证 [batch](../../crates/allocx-binary-heap/tests/batch.rs) 与 [heap](../../crates/allocx-binary-heap/tests/heap.rs)；不以堆序正确性代替前缀初始化或析构安全。
+成功后经向量尾部拼接移交值，[按置换环搬动](../../crates/allocx-binary-heap/src/lib.rs)，不再比较；已处理位置还原为自身。单项操作先按本次策略预留，再比较上浮路径；之后只提交到已有空槽，不另外决定策略。逐项扩展的提交单位更小，不能据批量路径承诺容量始终不变。验证 [batch](../../crates/allocx-binary-heap/tests/batch.rs) 与 [heap](../../crates/allocx-binary-heap/tests/heap.rs)；不以堆序正确性代替前缀初始化或析构安全。
 
 固定布局链表节点只在拥有节点的边保留精确令牌；遍历中的地址与反向链接没有第二次归还权。弹出和跨表交接要先取走唯一责任再移交。析构展开不承诺余链全析构。

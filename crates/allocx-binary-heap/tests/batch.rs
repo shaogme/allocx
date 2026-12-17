@@ -13,7 +13,10 @@ use std::{
 use allocx_arena::{Arena, Bump};
 use allocx_binary_heap::{BatchError, BinaryHeap};
 use allocx_buffer::BufferSource;
-use allocx_core::{AllocError, AllocRequest, Release, ReserveError};
+use allocx_core::{
+    AllocError, AllocRequest, Release, ReserveError,
+    typed::{GrantPolicy, Growth, ReservePolicy},
+};
 use allocx_vec::{ExchangeError, ExchangeSide, Vec};
 
 fn arena(storage: &mut [MaybeUninit<u8>]) -> Arena<BufferSource<'_>> {
@@ -42,7 +45,7 @@ fn compare_with_std(initial: &[i32], incoming: &[i32]) {
     let mut heap = BinaryHeap::from_vec(input);
     assert_eq!(a.used(), used);
     assert_eq!(heap.iter().as_slice().as_ptr(), base);
-    assert_eq!(heap.capacity(), initial.len());
+    assert_eq!(heap.usable_capacity(), initial.len());
     let mut batch = values(&b as &dyn Release, incoming);
     let batch_base = batch.as_ptr();
     let mut scratch = [usize::MAX; 130];
@@ -124,7 +127,7 @@ fn empty_scratch_and_failed_resize_leave_the_heap_and_batch_intact() {
     assert_eq!(batch.as_slice(), [10, 2, 6]);
     assert_eq!(heap.iter().as_slice().as_ptr(), heap_base);
     assert_eq!(batch.as_ptr(), batch_base);
-    assert_eq!(heap.capacity(), 4);
+    assert_eq!(heap.usable_capacity(), 4);
     assert_eq!(batch.usable_capacity(), 4);
     drop(heap);
     drop(batch);
@@ -140,7 +143,7 @@ fn combined_zst_length_overflow_precedes_scratch_or_comparison() {
     assert!(heap.try_push(()).is_ok());
     let mut batch = Vec::new_in(&a);
     assert_eq!(batch.try_extend_from_slice(&[(); usize::MAX]), Ok(()));
-    let outcome = heap.try_append_batch(&mut batch, &mut []);
+    let outcome = heap.try_append_batch_with(&mut batch, &mut [], ReservePolicy::KNOWN);
     let batch_len = batch.len();
     forget(batch);
     assert_eq!(outcome, Err(BatchError::CapacityOverflow));
@@ -244,7 +247,7 @@ fn every_batch_comparison_precedes_reservation_and_any_move() {
         audit.comparisons.set(0);
         audit.fail.set(Some(fail));
         let attempt = catch_unwind(AssertUnwindSafe(|| {
-            heap.try_append_batch(&mut batch, &mut order)
+            heap.try_append_batch_with(&mut batch, &mut order, ReservePolicy::KNOWN)
         }));
         if let Ok(outcome) = attempt {
             assert_eq!(outcome, Ok(()));
@@ -253,7 +256,7 @@ fn every_batch_comparison_precedes_reservation_and_any_move() {
         }
         assert_eq!(audit.comparisons.get(), fail + 1);
         assert_eq!(a.used(), used);
-        assert_eq!(heap.capacity(), 4);
+        assert_eq!(heap.usable_capacity(), 4);
         assert_eq!(batch.usable_capacity(), 6);
         assert!(heap.iter().map(|v| v.id).eq([5, 3, 2, 0]));
         assert!(batch.iter().map(|v| v.id).eq([1, 8, 4, 7, 9, 6]));
@@ -287,4 +290,46 @@ fn invalid_order_cannot_break_the_permutation_or_lose_values() {
     drop(batch);
     assert!(audit.drops.iter().all(|count| count.get() == 1));
     assert_eq!(a.try_reset(), Ok(()));
+}
+
+#[test]
+fn single_refusal_does_not_compare_but_reservation_survives_each_comparison_unwind() {
+    let mut pool = [MaybeUninit::uninit(); 4096];
+    let mut a = arena(&mut pool);
+    for fail in 0..=2 {
+        let audit = Audit::default();
+        let mut heap = BinaryHeap::from_vec(probes(&a, &audit, &[5, 3, 2, 0]));
+        audit.comparisons.set(0);
+        let rejected = heap
+            .try_push_with(
+                Probe {
+                    id: 9,
+                    audit: &audit,
+                },
+                ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes: 0 }),
+            )
+            .expect_err("preflight must refuse");
+        let value = rejected.into_value();
+        assert_eq!(value.id, 9);
+        assert_eq!(audit.comparisons.get(), 0);
+        assert_eq!(heap.usable_capacity(), 4);
+        audit.fail.set(Some(fail));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            heap.try_push_with(value, ReservePolicy::EXACT)
+        }));
+        assert_eq!(heap.usable_capacity(), 5);
+        if fail < 2 {
+            assert!(result.is_err());
+            assert!(heap.iter().map(|v| v.id).eq([5, 3, 2, 0]));
+            assert_eq!(audit.drops[9].get(), 1);
+        } else {
+            assert!(result.expect("expected comparison outcome").is_ok());
+            assert_eq!(heap.peek().expect("expected comparison outcome").id, 9);
+        }
+        drop(heap);
+        for id in [5, 3, 2, 0, 9] {
+            assert_eq!(audit.drops[id].get(), 1);
+        }
+        assert_eq!(a.try_reset(), Ok(()));
+    }
 }

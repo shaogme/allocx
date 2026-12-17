@@ -621,7 +621,7 @@ fn string_growth_preserves_utf8_but_wrapped_deque_needs_a_disjoint_replacement()
     deque.try_push_back(4).expect("wrap");
     deque.try_push_back(5).expect("linearize");
     assert!(deque.iter().copied().eq(1..=5));
-    assert_eq!(arena.used(), 16 + deque.capacity() * 4);
+    assert_eq!(arena.used(), 16 + deque.requested_bytes());
     drop(deque);
     assert_eq!(arena.used(), 16);
 }

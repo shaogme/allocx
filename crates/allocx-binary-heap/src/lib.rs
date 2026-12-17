@@ -14,8 +14,7 @@ use core::{
 
 use allocx_core::{
     AllocRequest, AllocatorAware, CollectError, NewIn, Release, ReserveError, TryClone, TryCloneIn,
-    TryExtend, TryFromIterIn, TryPush, TryWithCapacityIn,
-    typed::{GrantPolicy, Growth, ReservePolicy},
+    TryExtend, TryFromIterIn, TryPush, TryReserve, TryWithCapacityIn, typed::ReservePolicy,
 };
 use allocx_vec::{ExchangeError, IntoIter, Vec};
 
@@ -78,6 +77,12 @@ impl<T, A: Release> TryWithCapacityIn for BinaryHeap<T, A> {
     }
 }
 
+impl<T, A: Release> TryReserve for BinaryHeap<T, A> {
+    fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
+        self.try_reserve(additional)
+    }
+}
+
 impl<T: Ord, A: Release> TryPush<T> for BinaryHeap<T, A> {
     fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
         self.try_push(value)
@@ -118,8 +123,22 @@ impl<T, A: Release> BinaryHeap<T, A> {
     }
 
     /// Returns the number of elements that fit without another allocation.
-    pub const fn capacity(&self) -> usize {
+    pub const fn usable_capacity(&self) -> usize {
         self.values.usable_capacity()
+    }
+
+    /// Reserves slots without comparing values; new requests use geometric growth with exact authorization.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
+        self.try_reserve_with(additional, ReservePolicy::GROW_EXACT)
+    }
+
+    /// Reserves additional element slots with the supplied one-call policy.
+    pub fn try_reserve_with(
+        &mut self,
+        additional: usize,
+        policy: ReservePolicy,
+    ) -> Result<(), ReserveError> {
+        self.values.try_reserve_with(additional, policy)
     }
 
     /// Original exact allocation request.
@@ -144,7 +163,7 @@ impl<T, A: Release> BinaryHeap<T, A> {
 
     /// Capacity not yet occupied by values.
     pub const fn spare_capacity(&self) -> usize {
-        self.capacity() - self.len()
+        self.usable_capacity() - self.len()
     }
 
     /// Returns the allocator handle held by the backing vector.
@@ -248,8 +267,17 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
     /// Pushes items in input order, restoring heap order after every push.
     /// The prefix remains committed; `input` is just past the returned item.
     pub fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
+        self.try_extend_with(input, ReservePolicy::GROW_EXACT)
+    }
+
+    /// As [Self::try_extend], using the same policy for each push in this call.
+    pub fn try_extend_with<I: Iterator<Item = T>>(
+        &mut self,
+        input: &mut I,
+        policy: ReservePolicy,
+    ) -> Result<(), PushError<T>> {
         for item in input {
-            self.try_push(item)?;
+            self.try_push_with(item, policy)?;
         }
         Ok(())
     }
@@ -267,15 +295,6 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
         Self { values }
     }
 
-    /// Reserves additional element slots with the supplied one-call policy.
-    pub fn try_reserve_with(
-        &mut self,
-        additional: usize,
-        policy: ReservePolicy,
-    ) -> Result<(), ReserveError> {
-        self.values.try_reserve_with(additional, policy)
-    }
-
     /// Appends all values atomically, leaving `batch` empty with its capacity intact.
     ///
     /// For a nonempty batch, `order` must contain at least `self.len() + batch.len()`
@@ -290,6 +309,17 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
         &mut self,
         batch: &mut Vec<T, B>,
         order: &mut [usize],
+    ) -> Result<(), BatchError> {
+        self.try_append_batch_with(batch, order, ReservePolicy::GROW_EXACT)
+    }
+
+    /// As [Self::try_append_batch], applying the policy only at the single reservation point,
+    /// after every comparison and before any ownership transfer.
+    pub fn try_append_batch_with<B: Release>(
+        &mut self,
+        batch: &mut Vec<T, B>,
+        order: &mut [usize],
+        policy: ReservePolicy,
     ) -> Result<(), BatchError> {
         if batch.is_empty() {
             return Ok(());
@@ -316,11 +346,7 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
         heapify_by(order, |&a, &b| at(a).cmp(at(b)));
 
         self.values
-            .try_exchange_range_with(
-                old_len..old_len,
-                batch,
-                ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact),
-            )
+            .try_exchange_range_with(old_len..old_len, batch, policy)
             .map_err(BatchError::Exchange)?;
         apply_permutation(self.values.as_mut_slice(), order);
         Ok(())
@@ -328,9 +354,13 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
 
     /// Inserts a value after calculating its complete sift-up path.
     pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
-        if let Err(error) =
-            self.try_reserve_with(1, ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact))
-        {
+        self.try_push_with(value, ReservePolicy::GROW_EXACT)
+    }
+
+    /// Reserves with this policy before comparing. Comparison panic keeps the old order
+    /// and length, but does not undo an already successful reservation.
+    pub fn try_push_with(&mut self, value: T, policy: ReservePolicy) -> Result<(), PushError<T>> {
+        if let Err(error) = self.try_reserve_with(1, policy) {
             return Err(PushError::new(error, value));
         }
         let mut destination = self.len();
@@ -344,8 +374,17 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
             }
             destination = parent;
         }
+        self.commit_push(value, destination);
+        Ok(())
+    }
+
+    #[inline]
+    fn commit_push(&mut self, value: T, destination: usize) {
         let original_len = self.len();
-        self.values.try_push(value)?;
+        assert!(
+            self.values.try_push_reserved(value).is_ok(),
+            "reserved heap slot missing"
+        );
         let values = self.values.as_mut_slice();
         let mut current = original_len;
         while current > destination {
@@ -353,7 +392,6 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
             values.swap(current, parent);
             current = parent;
         }
-        Ok(())
     }
 
     /// Removes and returns the greatest element after calculating the full sift-down path.

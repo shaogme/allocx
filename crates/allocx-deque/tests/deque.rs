@@ -102,7 +102,7 @@ fn wraparound_growth_moves_values_in_logical_order() {
         deque.try_reserve(1000),
         Err(ReserveError::Alloc(AllocError::exhausted()))
     );
-    assert_eq!(deque.capacity(), 5);
+    assert_eq!(deque.usable_capacity(), 5);
     assert_eq!(deque.get(0), Some(&2));
     assert_eq!(deque.make_contiguous(), &[2, 3, 4, 5, 6]);
     assert_eq!(deque.pop_front(), Some(2));
@@ -225,7 +225,7 @@ fn wrapped_insert_and_remove_shift_the_shorter_side() {
     for value in 7..11 {
         assert!(deque.try_push_back(value).is_ok());
     }
-    assert_eq!(deque.capacity(), 10);
+    assert_eq!(deque.usable_capacity(), 10);
     assert!(deque.try_insert(1, 40).is_ok());
     assert_eq!(deque.remove(6), Some(9));
     assert_eq!(deque.remove(0), Some(4));
@@ -275,7 +275,7 @@ fn front_back_operations_and_zero_sized_drop_are_exact() {
 
     let initial = DEQUE_ZST_DROPS.load(Ordering::SeqCst);
     let mut zeroes = VecDeque::new_in(&arena);
-    assert_eq!(zeroes.capacity(), usize::MAX);
+    assert_eq!(zeroes.usable_capacity(), usize::MAX);
     assert!(zeroes.try_push_front(DequeZst).is_ok());
     assert!(zeroes.try_push_back(DequeZst).is_ok());
     drop(zeroes.pop_back());

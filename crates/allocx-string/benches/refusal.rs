@@ -201,13 +201,15 @@ impl Reject {
             }
             after = meter.live();
             Run::ensure(
-                text.as_bytes() == expected && text.capacity() == capacity && text.as_ptr() == ptr,
+                text.as_bytes() == expected
+                    && text.usable_capacity() == capacity
+                    && text.as_ptr() == ptr,
                 "error changed contents or owner unexpectedly",
             )?;
             digest = run.trace("returned", text.as_bytes());
             text.truncate(run.text().len()).expect("original boundary");
             Run::ensure(
-                text.as_str() == run.text() && text.capacity() == capacity,
+                text.as_str() == run.text() && text.usable_capacity() == capacity,
                 "partial rollback",
             )?;
         }

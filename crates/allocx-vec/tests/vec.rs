@@ -642,3 +642,30 @@ fn understated_hint_does_not_authorize_a_write_past_capacity() {
         Vec::try_from_iter_in(from_fn(|| input.next()), &a).unwrap_or_else(|_| panic!("fits"));
     assert_eq!(values.as_slice(), &(0..20).collect::<StdVec<_>>());
 }
+
+#[test]
+fn reserved_push_never_issues_or_consumes_a_full_slot() {
+    struct Token(u32);
+    let mut memory = [MaybeUninit::uninit(); 256];
+    let a = arena(&mut memory);
+    let mut v = Vec::new_in(&a as &dyn Release);
+    let original = v
+        .try_push_reserved(Token(7))
+        .expect_err("empty vector has no slot");
+    assert_eq!(a.used(), 0);
+    v.try_reserve_with(1, ReservePolicy::EXACT)
+        .expect("one exact slot");
+    let receipt = v.allocation_request();
+    let used = a.used(); // May include leading alignment padding in the arena.
+    let ptr = v.as_ptr();
+    assert!(v.try_push_reserved(original).is_ok());
+    let refused = v
+        .try_push_reserved(Token(8))
+        .expect_err("full without issuance");
+    assert_eq!(refused.0, 8);
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].0, 7);
+    assert_eq!(v.as_ptr(), ptr);
+    assert_eq!(v.allocation_request(), receipt);
+    assert_eq!(a.used(), used);
+}

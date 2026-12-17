@@ -135,7 +135,7 @@ impl Writer for String {
 
 impl<A: Release> Writer for Text<A> {
     fn capacity(&self) -> usize {
-        self.capacity()
+        self.usable_capacity()
     }
 
     fn reserve(&mut self, bytes: usize) {
@@ -264,7 +264,7 @@ impl Build<'_> {
             actual.as_str() == self.model && reference == self.model,
             "space replay content",
         )?;
-        meter.check(&x, actual.capacity())?;
+        meter.check(&x, actual.requested_bytes())?;
         if matches!(self.op, Growth::Reserve | Growth::Format) {
             Run::ensure(
                 x.reserved_for(n) && a.reserved_for(n),

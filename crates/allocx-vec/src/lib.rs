@@ -364,6 +364,13 @@ impl<T, A: Release> Vec<T, A> {
         }
     }
 
+    /// Commits a value only to an already authorized slot. Returns it without any issuance
+    /// when full, including at the logical ZST length limit.
+    #[inline]
+    pub fn try_push_reserved(&mut self, value: T) -> Result<(), T> {
+        self.owner.try_push_reserved(value)
+    }
+
     /// Appends a copied slice after reserving once, leaving the vector unchanged on failure.
     pub fn try_extend_from_slice(&mut self, values: &[T]) -> Result<(), ReserveError>
     where

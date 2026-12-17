@@ -16,7 +16,7 @@ use ax::vec::Vec;
 #[cfg(all(feature = "string", feature = "panic-api"))]
 use ax::string::String;
 
-#[cfg(all(feature = "binary-heap", feature = "panic-api"))]
+#[cfg(feature = "binary-heap")]
 use ax::binary_heap::BinaryHeap;
 
 #[cfg(all(feature = "btree", feature = "panic-api"))]
@@ -225,4 +225,18 @@ pub fn append_in<A: Release>(a: &A) {
         BPlusTreeMap::new_in(a).extend([(1, 1)]);
         BPlusTreeSet::new_in(a).extend([1]);
     }
+}
+
+#[cfg(feature = "binary-heap")]
+pub fn reserve_unordered<T>(heap: &mut BinaryHeap<T, &dyn Release>) -> Result<(), ReserveError> {
+    heap.try_reserve_with(1, kernel::typed::ReservePolicy::GROW)?;
+    kernel::TryReserve::try_reserve(heap, 1)
+}
+
+#[cfg(feature = "deque")]
+pub fn push_without_clone<T>(
+    ring: &mut VecDeque<T, &dyn Release>,
+    v: T,
+) -> Result<(), kernel::PushError<T>> {
+    ring.try_push_front_with(v, kernel::typed::ReservePolicy::KNOWN)
 }

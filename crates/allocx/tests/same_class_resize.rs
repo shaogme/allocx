@@ -197,13 +197,13 @@ fn queue<const N: usize>(wrap: bool) {
             result,
             Err(ReserveError::Alloc(AllocError::metadata_exhausted()))
         );
-        assert_eq!(deque.capacity(), 8);
+        assert_eq!(deque.usable_capacity(), 8);
         for (i, p) in old.iter().enumerate() {
             assert_eq!(deque.get(i).map(|v| from_ref(v).addr()), *p);
         }
     } else {
         result.expect("spare page");
-        assert_eq!(deque.capacity(), 16);
+        assert_eq!(deque.usable_capacity(), 16);
         let base = from_ref(deque.get(0).expect("nonempty queue")).addr();
         assert_ne!(Some(base), old[0]);
         for (i, v) in deque.iter().enumerate() {

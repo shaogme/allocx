@@ -6,7 +6,10 @@ use core::{
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use allocx_core::{AllocError, ReserveError};
+use allocx_core::{
+    AllocError, ReserveError,
+    typed::{GrantPolicy, Growth, ReservePolicy},
+};
 use allocx_string::{String, WriteFmtCause};
 use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
 
@@ -33,7 +36,7 @@ fn empty_literal_and_nested_formatting_append_complete_utf8() {
     let model = model();
     let mut text = String::new_in(&model);
     assert_eq!(text.try_write_fmt(format_args!("")), Ok(()));
-    assert_eq!(text.capacity(), 0);
+    assert_eq!(text.usable_capacity(), 0);
     assert_eq!(text.try_write_fmt(format_args!("你")), Ok(()));
     assert_eq!(
         text.try_write_fmt(format_args!(" {Nested} {Nested}")),
@@ -58,18 +61,18 @@ fn format_error_reports_only_new_bytes_and_allows_explicit_rollback() {
     let mut text = String::try_from_str_in("🦀", model()).expect("prefix");
     for fragment in ["", "你好"] {
         let error = text
-            .try_write_fmt(format_args!("{}", Reject(fragment)))
+            .try_write_fmt_with(format_args!("{}", Reject(fragment)), ReservePolicy::KNOWN)
             .expect_err("rejected");
         assert_eq!(error.cause(), WriteFmtCause::Format);
         assert!(error.source().is_none());
         assert_eq!(error.original_len(), 4);
         assert_eq!(error.appended_bytes(), fragment.len());
         assert_eq!(&text[4..], fragment);
-        let capacity = text.capacity();
+        let capacity = text.usable_capacity();
         text.truncate(error.original_len())
             .expect("original boundary");
         assert_eq!(text.as_str(), "🦀");
-        assert_eq!(text.capacity(), capacity);
+        assert_eq!(text.usable_capacity(), capacity);
     }
 }
 
@@ -155,10 +158,38 @@ fn callback_unwind_preserves_committed_fragments() {
     let mut text = String::try_from_str_in("start", model()).expect("prefix");
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let callback = PanicAfterPrefix(|| panic!("formatter panic"));
-        let _ = text.try_write_fmt(format_args!("{callback}"));
+        let _ = text.try_write_fmt_with(format_args!("{callback}"), ReservePolicy::GROW);
     }));
     assert!(outcome.is_err());
     assert_eq!(text.as_str(), "start€");
     text.try_push('!').expect("still usable");
     assert_eq!(text.as_str(), "start€!");
+}
+
+#[test]
+fn bounded_formatter_latches_the_first_geometric_refusal_even_on_callback_ok() {
+    let allocator = FaultInjectingAllocator::new(model(), None);
+    let mut text = String::try_with_capacity_in(7, &allocator).expect("complete format");
+    text.try_push_str("abc").expect("complete format");
+    let callback = IgnoreFailure::default();
+    let policy = ReservePolicy::new(Growth::Doubling, GrantPolicy::Bounded { max_bytes: 10 });
+    let e = text
+        .try_write_fmt_with(format_args!("{callback}"), policy)
+        .expect_err("operation must be refused");
+    assert_eq!(
+        e.cause(),
+        WriteFmtCause::Reserve(ReserveError::GrantCeilingTooSmall {
+            requested_bytes: 14,
+            max_bytes: 10
+        })
+    );
+    assert_eq!((e.original_len(), e.appended_bytes()), (3, 3));
+    assert_eq!(text.as_str(), "abc你");
+    assert_eq!(callback.calls.get(), 1);
+    assert_eq!(callback.rejected.get(), [true; 4]);
+    assert_eq!(allocator.requests_seen(), 1);
+    text.try_write_fmt_with(format_args!("🦀"), ReservePolicy::EXACT)
+        .expect("complete format");
+    assert_eq!(text.as_str(), "abc你🦀");
+    assert_eq!((text.requested_bytes(), text.granted_bytes()), (10, 10));
 }

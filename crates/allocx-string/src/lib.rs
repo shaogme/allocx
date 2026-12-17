@@ -246,8 +246,8 @@ impl<A: Release> String<A> {
         self.bytes.len()
     }
 
-    /// Returns the byte capacity.
-    pub const fn capacity(&self) -> usize {
+    /// Returns the number of authorized UTF-8 bytes that fit without growing.
+    pub const fn usable_capacity(&self) -> usize {
         self.bytes.usable_capacity()
     }
 
@@ -273,7 +273,7 @@ impl<A: Release> String<A> {
 
     /// Capacity not yet occupied by values.
     pub const fn spare_capacity(&self) -> usize {
-        self.capacity() - self.len()
+        self.usable_capacity() - self.len()
     }
 
     /// Reports whether the string contains no bytes.
@@ -349,10 +349,7 @@ impl<A: Release> String<A> {
 
     /// Reserves enough byte capacity for `additional` bytes.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(
-            additional,
-            ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact),
-        )
+        self.try_reserve_with(additional, ReservePolicy::GROW_EXACT)
     }
 
     /// Reserves additional bytes with the supplied one-call policy.
@@ -366,10 +363,22 @@ impl<A: Release> String<A> {
 
     /// Appends a UTF-8 string, reserving all required bytes before changing the contents.
     pub fn try_push_str(&mut self, text: &str) -> Result<(), ReserveError> {
-        self.bytes.try_extend_from_slice_with(
-            text.as_bytes(),
+        // Construct GROW_EXACT here: an address-promoted policy constant can force a
+        // generic call per fragment instead of specializing this default short-write path.
+        self.try_push_str_with(
+            text,
             ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact),
         )
+    }
+
+    /// Appends the complete fragment or nothing, using `policy` only if new storage is needed.
+    pub fn try_push_str_with(
+        &mut self,
+        text: &str,
+        policy: ReservePolicy,
+    ) -> Result<(), ReserveError> {
+        self.bytes
+            .try_extend_from_slice_with(text.as_bytes(), policy)
     }
 
     /// Appends formatted text in a single pass, committing complete UTF-8 fragments.
@@ -383,13 +392,31 @@ impl<A: Release> String<A> {
     /// [`WriteFmtError::original_len`] to undo the append without shrinking capacity.
     /// If a formatter panics the panic propagates; committed fragments remain valid.
     pub fn try_write_fmt(&mut self, args: fmt::Arguments<'_>) -> Result<(), WriteFmtError> {
-        FmtSink::append(self, args)
+        self.try_write_fmt_with(args, ReservePolicy::GROW_EXACT)
+    }
+
+    /// As [Self::try_write_fmt], with a policy for every issuance in this one formatting call.
+    pub fn try_write_fmt_with(
+        &mut self,
+        args: fmt::Arguments<'_>,
+        policy: ReservePolicy,
+    ) -> Result<(), WriteFmtError> {
+        FmtSink::append(self, args, policy)
     }
 
     /// Appends one Unicode scalar value, returning it on failure.
     pub fn try_push(&mut self, ch: char) -> Result<(), StringPushError> {
+        self.try_push_with(ch, ReservePolicy::GROW_EXACT)
+    }
+
+    /// As [Self::try_push], choosing the policy for the entire scalar's encoding.
+    pub fn try_push_with(
+        &mut self,
+        ch: char,
+        policy: ReservePolicy,
+    ) -> Result<(), StringPushError> {
         let mut encoded = [0; 4];
-        self.try_push_str(ch.encode_utf8(&mut encoded))
+        self.try_push_str_with(ch.encode_utf8(&mut encoded), policy)
             .map_err(|error| PushError::new(error, ch))
     }
 
@@ -398,8 +425,18 @@ impl<A: Release> String<A> {
         &mut self,
         input: &mut I,
     ) -> Result<(), StringPushError> {
-        for character in input.by_ref() {
-            self.try_push(character)?;
+        self.try_extend_with(input, ReservePolicy::GROW_EXACT)
+    }
+
+    /// Commits one scalar at a time with this policy. On refusal `input` is past the returned
+    /// scalar; no size hint, callback replay or whole-iterator rollback is required.
+    pub fn try_extend_with<I: Iterator<Item = char>>(
+        &mut self,
+        input: &mut I,
+        policy: ReservePolicy,
+    ) -> Result<(), StringPushError> {
+        for character in input {
+            self.try_push_with(character, policy)?;
         }
         Ok(())
     }
@@ -445,14 +482,20 @@ impl<A: Release> String<A> {
 
     /// Inserts a UTF-8 string at a valid byte boundary.
     pub fn try_insert_str(&mut self, byte_index: usize, text: &str) -> Result<(), StringEditError> {
+        self.try_insert_str_with(byte_index, text, ReservePolicy::GROW_EXACT)
+    }
+
+    /// Validates the byte index before reserving for the whole insertion, even for empty text.
+    pub fn try_insert_str_with(
+        &mut self,
+        byte_index: usize,
+        text: &str,
+        policy: ReservePolicy,
+    ) -> Result<(), StringEditError> {
         self.check_boundary(byte_index, true)
             .map_err(StringEditError::Index)?;
         self.bytes
-            .try_insert_from_slice_with(
-                byte_index,
-                text.as_bytes(),
-                ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact),
-            )
+            .try_insert_from_slice_with(byte_index, text.as_bytes(), policy)
             .map_err(|error| match error {
                 InsertErrorKind::OutOfBounds { index, len } => {
                     StringEditError::Index(StringIndexError::OutOfBounds { index, len })

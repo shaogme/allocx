@@ -11,7 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| string.new | `new_in / NewIn, len, capacity, is_empty, allocator / AllocatorAware` | 基础 | 空构造不申请，持有 A。 | present | exported | unspecified | NEW | COLL-HANDLE | SAFE-STRING |
+| string.new | `new_in / NewIn, len, usable_capacity, is_empty, allocator / AllocatorAware` | 基础 | 空构造不申请，持有 A。 | present | exported | unspecified | NEW,APPEND | COLL-HANDLE | SAFE-STRING |
 | string.capacity | `try_with_capacity_in / TryWithCapacityIn` | 基础 | 构造失败给 ReserveError，不返 A。 | present | exported | unspecified | NEW | SEQ-UTF8 | SAFE-STRING |
 | string.policy | `try_with_capacity_with_policy_in, try_reserve_with` | 基础 | 传入的两项策略只作用于新的票；可用容量已足时不重签。 | present | exported | unspecified | GRANT | SEQ-UTF8 | SAFE-STRING |
 | string.grant | `allocation_request, requested_bytes, requested_capacity, granted_bytes, spare_capacity` | 基础 | 分开观察原布局、授权及字节容量；不暴露未初始化值。 | present | exported | unspecified | GRANT | SEQ-UTF8 | SAFE-STRING |
@@ -21,15 +21,15 @@
 | string.borrowed | `TryFromBorrowedIn<str, &A> for String<&A>` | 基础 | A 可 ?Sized；按文本长度预建，错误带回借用句柄。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-STRING |
 | string.utf8 | `try_from_utf8, StringFromUtf8Error` | 基础 | 验证后接管 Vec；错误上用 utf8_error、valid_up_to、error_len、into_bytes 定位并取回原向量。 | present | exported | unspecified | UTF,RUN,GRANT,GRANT-MIRI | SEQ-UTF8 | SAFE-STRING |
 | string.reserve | `try_reserve / TryReserve` | 基础 | 预留额外字节，失败保原串。 | present | exported | unspecified | UTF | SEQ-UTF8 | SAFE-STRING |
-| string.fragment | `try_push_str` | 基础 | 单个借入片段全部写入或返回 ReserveError。 | present | exported | unspecified | UTF | SEQ-UTF8 | SAFE-STRING |
-| string.char | `try_push / TryPush, StringPushError, pop` | 基础 | 加入失败交回整个 char；弹出末标量或 None。 | present | exported | unspecified | EDIT | SEQ-UTF8 | SAFE-STRING |
+| string.fragment | `try_push_str, try_push_str_with` | 基础 | 单个借入片段全部写入或返回 ReserveError。 | present | exported | unspecified | UTF,APPEND | SEQ-UTF8 | SAFE-STRING |
+| string.char | `try_push, try_push_with / TryPush, StringPushError, pop` | 基础 | 加入失败交回整个 char；弹出末标量或 None。 | present | exported | unspecified | EDIT,APPEND | SEQ-UTF8 | SAFE-STRING |
 | string.index | `remove, truncate, StringIndexError` | 基础 | 越界与非边界分开报错；只允许 truncate 位于末尾。 | present | exported | unspecified | EDIT | SEQ-UTF8 | SAFE-STRING |
-| string.insert | `try_insert_str, StringEditError` | 基础 | 可插至末尾，先判位置再预留，两类错误均保原内容。 | present | exported | unspecified | EDIT | SEQ-UTF8 | SAFE-STRING |
+| string.insert | `try_insert_str, try_insert_str_with, StringEditError` | 基础 | 可插至末尾，先判位置再预留，两类错误均保原内容。 | present | exported | unspecified | EDIT,APPEND | SEQ-UTF8 | SAFE-STRING |
 | string.clear | `clear` | 基础 | 移除内容，不缩容。 | present | exported | unspecified | EDIT | COLL-HANDLE | SAFE-STRING |
-| string.format | `try_write_fmt, WriteFmtError, WriteFmtCause` | 基础 | 一次格式化，Reserve 优先于 Format。用 cause、original_len、appended_bytes 取原因和进度。 | present | exported | unspecified | FMT,RUN | SEQ-FORMAT | SAFE-STRING |
+| string.format | `try_write_fmt, try_write_fmt_with, WriteFmtError, WriteFmtCause` | 基础 | 一次格式化，Reserve 优先于 Format。用 cause、original_len、appended_bytes 取原因和进度。 | present | exported | unspecified | FMT,RUN,APPEND | SEQ-FORMAT | SAFE-STRING |
 | string.build | `try_from_iter_in / TryFromIterIn, StringFromIterError, StringFromIterParts` | 基础 | 按字符数下界预留字节。初错无失败项，途中错有完整 char，均返部分串和尾流。 | present | exported | unspecified | STREAM,RUN | COLL-STREAM,SEQ-UTF8 | SAFE-STRING |
 | string.default | `TryFromIterIn::try_from_iter` | 基础 | A: Default，仍返回可恢复错误。 | present | exported | unspecified | STREAM | COLL-ADAPTER | SAFE-STRING |
-| string.extend | `try_extend / TryExtend<char>` | 基础 | 逐字符借用迭代器，失败返回 PushError，成功内容保留。 | present | exported | unspecified | STREAM | COLL-STREAM | SAFE-STRING |
+| string.extend | `try_extend, try_extend_with / TryExtend<char>` | 基础 | 逐字符借用迭代器，失败返回 PushError，成功内容保留。 | present | exported | unspecified | STREAM,APPEND | COLL-STREAM | SAFE-STRING |
 | string.clone-in | `try_clone_in / TryCloneIn` | 基础 | 在 B 复制有效字节，失败只返 ReserveError。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-STRING |
 | string.clone | `try_clone / TryClone` | 基础 | A: Clone；用复制出的句柄。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-STRING |
 | string.collect | `FromIterator<char>` | panic-api | A: Default；错误 panic。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-STRING |
@@ -44,7 +44,7 @@
 ## 证据
 
 String 按字节观察请求与授权。普通构造、增长和克隆仍为精确签发；显式策略只作用于新的票。UTF-8 成功转换接管原票，失败退还原向量。
-本组件沿用 `capacity()` 表示可用容量，不额外提供 `usable_capacity()` 别名；单独的 Vec 接口已切换到 `usable_capacity()`。性能对照未在本页签收。新增证据对应所列实现提交；原有行仍为历史快照。
+本组件用 `usable_capacity()` 表示可用容量，不保留 `capacity()` 别名。它描述当代授权，不是已初始化长度、归还布局或底层占用。策略类型可经 `allocx_core::typed::ReservePolicy` 或门面 `allocx::core::typed::ReservePolicy` 使用。
 
 源码行号按 `344263e`。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 15 项通过（含文档测试）。
 `RUN` 只记录该测试集的运行结果，不代表每个泛型、功能组合、析构路径都实测。
@@ -63,5 +63,6 @@ String 按字节观察请求与授权。普通构造、增长和克隆仍为精�
 | RUN | `crates/allocx-string/tests/string.rs`；`crates/allocx-string/tests/write_fmt.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-string --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | GRANT | `crates/allocx-string/tests/grant_policy.rs` | native | x86_64-unknown-linux-gnu | `cargo test -p allocx-string --all-features --test grant_policy` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | GRANT-MIRI | `crates/allocx-string/tests/grant_policy.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test -p allocx-string --all-features --test grant_policy` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
+| APPEND | `crates/allocx-string/tests/grant_policy.rs`；`crates/allocx-string/tests/write_fmt.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --all-features -p allocx-string --test grant_policy --test write_fmt` | a9319b993faabfdb745874b642167a0227fbb387 | pass |
 
 本页安全列如列出 `SAFE-STRING`，指[组件论证与缺口](../safety/sequence.md#SAFE-STRING)，不是单项安全签收。

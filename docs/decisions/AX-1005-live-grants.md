@@ -117,3 +117,9 @@ Box 采用单值 `typed::OwnedValue`，以 T 的静态布局为见证，仅存�
 [同步](../safety/synchronization.md#SAFE-SYNC) 与 [Vec](../safety/sequence.md#SAFE-VEC)。
 [回归入口](../../crates/allocx/tests/live_block_grant.rs) 和
 [基准说明](../../crates/allocx/benches/README.md) 分别回答“能否正确使用”和“哪些轨迹有益”。
+
+## 序列追加：默认请求与显式授权
+
+String、VecDeque 与 BinaryHeap 的普通流式增长采用 `ReservePolicy::GROW_EXACT`（Doubling + Exact），普通容量构造采用 `EXACT`（Minimum + Exact）。这不改变 Vec 的 `GROW` 默认。各容器的 `*_with` 追加方法仅为本次新签发选择策略；即使本次要求 Exact 或 Bounded(0)，也不会收窄已足够的旧票。三个容器移除 `capacity()`；原调用观察可写字节或完整元素数时改为 `usable_capacity()`，计算精确账务/归还布局时查 `requested_bytes()` / `allocation_request()`。不要用任意一种容量推断物理保留。
+
+[字符串](../status/allocx-string.md)逐片段提交 UTF-8；[环形队列](../status/allocx-deque.md)只按旧授权内的完整槽取模，一次预留后可分两段写整片；[堆](../status/allocx-binary-heap.md)单推先预留后比较，整批先完成比较，再在唯一可能签发的交换点使用策略。三者不增加对象字段、不重放迭代器或比较。非恒等环映射、header 后的载荷与固定 Hash 布局仍分别受 [C8](../../crates/allocx-core/src/invariants.md#C8) 和各自边界约束。
