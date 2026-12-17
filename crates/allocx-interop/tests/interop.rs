@@ -1,10 +1,11 @@
 use std::{
-    alloc::{AllocError as StdError, Allocator, GlobalAlloc, Layout, System},
-    cell::Cell,
+    alloc::{AllocError as StdError, Allocator, GlobalAlloc, Layout},
+    cell::{Cell, UnsafeCell},
     mem::MaybeUninit,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::{NonNull, null_mut},
     slice::from_raw_parts,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline4K};
@@ -16,13 +17,29 @@ use allocx_interop::{FromAllocator, FromGlobalAlloc, LocalStdBridge, RUST_BACKEN
 use allocx_quota::{Quota, QuotaLimits, QuotaStats};
 use allocx_vec::Vec as AxVec;
 
-struct Surplus {
-    inner_layout: Layout,
+const SLOTS: usize = 4;
+
+#[repr(C, align(64))]
+struct Chunk([MaybeUninit<u8>; 128]);
+
+struct StandardStorage(UnsafeCell<[Chunk; SLOTS]>);
+
+struct Surplus<'a> {
+    storage: &'a StandardStorage,
+    in_use: Cell<[bool; SLOTS]>,
     reject: Cell<bool>,
     last_allocation: Cell<Option<Layout>>,
     last_release: Cell<Option<Layout>>,
     calls: Cell<usize>,
     releases: Cell<usize>,
+}
+
+#[repr(C, align(4096))]
+struct LegacyChunk([MaybeUninit<u8>; 4096]);
+
+struct LegacyStorage {
+    storage: UnsafeCell<[LegacyChunk; SLOTS]>,
+    in_use: [AtomicBool; SLOTS],
 }
 
 struct RejectLegacy;
@@ -43,13 +60,22 @@ thread_local! {
     static ZST_DROPS: Cell<usize> = const { Cell::new(0) };
 }
 
-static LEGACY: System = System;
+static LEGACY: LegacyStorage = LegacyStorage::new();
 static REJECT: RejectLegacy = RejectLegacy;
 
-impl Surplus {
+impl StandardStorage {
     fn new() -> Self {
+        Self(UnsafeCell::new(
+            [const { Chunk([MaybeUninit::uninit(); 128]) }; SLOTS],
+        ))
+    }
+}
+
+impl<'a> Surplus<'a> {
+    fn new(storage: &'a mut StandardStorage) -> Self {
         Self {
-            inner_layout: layout(128, 64),
+            storage,
+            in_use: Cell::new([false; SLOTS]),
             reject: Cell::new(false),
             last_allocation: Cell::new(None),
             last_release: Cell::new(None),
@@ -59,27 +85,88 @@ impl Surplus {
     }
 }
 
-// SAFETY: Each request is a distinct System allocation of a single fixed
-// layout; every advertised fitting layout maps back to that same layout.
-// Shared access only updates logs and refusal does not touch live blocks.
-unsafe impl Allocator for Surplus {
+// SAFETY: Exclusive storage stays borrowed even if the allocator is moved.
+// Each slot is disjoint and kept occupied until valid retirement. A fitting
+// layout does not change the address-based identification of the owned slot.
+unsafe impl Allocator for Surplus<'_> {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, StdError> {
         self.calls.set(self.calls.get().saturating_add(1));
         self.last_allocation.set(Some(layout));
-        if self.reject.get()
-            || layout.size() > self.inner_layout.size()
-            || layout.align() > self.inner_layout.align()
-        {
+        if self.reject.get() || layout.size() > 128 || layout.align() > 64 {
             return Err(StdError);
         }
-        System.allocate(self.inner_layout)
+        let mut used = self.in_use.get();
+        let (index, slot) = used
+            .iter_mut()
+            .enumerate()
+            .find(|(_, occupied)| !**occupied)
+            .ok_or(StdError)?;
+        // SAFETY: index is within the exclusive, stable backing array. Raw
+        // derivation does not borrow other live regions as references.
+        let ptr = unsafe { self.storage.0.get().cast::<Chunk>().add(index) };
+        let block = NonNull::new(ptr.cast()).ok_or(StdError)?;
+        *slot = true;
+        self.in_use.set(used);
+        Ok(NonNull::slice_from_raw_parts(block, 128))
     }
 
     unsafe fn deallocate(&self, pointer: NonNull<u8>, layout: Layout) {
         self.releases.set(self.releases.get().saturating_add(1));
         self.last_release.set(Some(layout));
-        // SAFETY: All successful calls obtained the same fixed layout.
-        unsafe { System.deallocate(pointer, self.inner_layout) };
+        let mut used = self.in_use.get();
+        for (index, slot) in used.iter_mut().enumerate() {
+            // SAFETY: Enumerated over the exact number of backing slots.
+            let base = unsafe { self.storage.0.get().cast::<Chunk>().add(index) };
+            if pointer.as_ptr() == base.cast() {
+                *slot = false;
+                self.in_use.set(used);
+                return;
+            }
+        }
+    }
+}
+
+impl LegacyStorage {
+    const fn new() -> Self {
+        Self {
+            storage: UnsafeCell::new([const { LegacyChunk([MaybeUninit::uninit(); 4096]) }; SLOTS]),
+            in_use: [const { AtomicBool::new(false) }; SLOTS],
+        }
+    }
+}
+
+// SAFETY: Each slot is handed out through an exclusive atomic claim and
+// retirement publishes availability. Calls never touch allocated payloads.
+unsafe impl Sync for LegacyStorage {}
+
+// SAFETY: The static backing covers all supported layouts. The original
+// base identifies a unique slot claimed until valid retirement.
+unsafe impl GlobalAlloc for LegacyStorage {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout.size() > 4096 || layout.align() > 4096 {
+            return null_mut();
+        }
+        for (index, slot) in self.in_use.iter().enumerate() {
+            if slot
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                // SAFETY: The index is within the fixed backing and now exclusive.
+                return unsafe { self.storage.get().cast::<LegacyChunk>().add(index).cast() };
+            }
+        }
+        null_mut()
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, _: Layout) {
+        for (index, slot) in self.in_use.iter().enumerate() {
+            // SAFETY: The index is within the fixed backing; compare raw bases.
+            let base = unsafe { self.storage.get().cast::<LegacyChunk>().add(index) };
+            if base.cast::<u8>() == pointer {
+                slot.store(false, Ordering::Release);
+                return;
+            }
+        }
     }
 }
 
@@ -127,9 +214,10 @@ fn check_declined(e: AllocError) {
 
 #[test]
 fn std_import_clamps_excess_zeroes_only_grant_and_retires_exact() {
-    let standard = Surplus::new();
+    let mut storage = StandardStorage::new();
+    let standard = Surplus::new(&mut storage);
     let erased: &dyn Allocator = &standard;
-    // SAFETY: Surplus deallocates a fixed System layout and only writes Cells.
+    // SAFETY: The test allocator retires preallocated storage and only writes Cells.
     let ax = unsafe { FromAllocator::with_release(erased) };
     let exact = ax.try_allocate(request(17, 8).exact()).expect("exact");
     let bounded = ax
@@ -161,8 +249,9 @@ fn std_import_clamps_excess_zeroes_only_grant_and_retires_exact() {
 
 #[test]
 fn imports_keep_copy_resize_and_original_request() {
-    let standard = Surplus::new();
-    // SAFETY: Direct System retirement and fixed instrumentation satisfy C6.
+    let mut storage = StandardStorage::new();
+    let standard = Surplus::new(&mut storage);
+    // SAFETY: Retirement only clears one slot of fixed storage and updates logs.
     let ax = unsafe { FromAllocator::with_release(&standard) };
     let mut block = ax
         .try_allocate(request(17, 8).with_ceiling(24).expect("grant"))
@@ -213,7 +302,7 @@ fn imports_keep_copy_resize_and_original_request() {
 #[test]
 fn legacy_direct_instance_and_real_allocx_vec() {
     let direct: &dyn GlobalAlloc = &LEGACY;
-    // SAFETY: System directly retires its nonzero block with its original layout.
+    // SAFETY: LegacyStorage returns its own statically provisioned slot with no allocation.
     let ax = unsafe { FromGlobalAlloc::with_release(direct) };
     let block = ax
         .try_allocate(request(1, 4096).with_ceiling(8192).expect("goal"))
@@ -237,8 +326,9 @@ fn legacy_direct_instance_and_real_allocx_vec() {
 
 #[test]
 fn bounded_fitting_is_not_a_quota_request() {
-    let standard = Surplus::new();
-    // SAFETY: The fixed System path and Cell-only logs obey retirement rules.
+    let mut storage = StandardStorage::new();
+    let standard = Surplus::new(&mut storage);
+    // SAFETY: The fixed slot and Cell-only logs obey retirement rules.
     let inner = unsafe { FromAllocator::with_release(&standard) };
     let quota = Quota::with_access_limit(inner, QuotaLimits::new(22, 1), 24);
     let domain = Domain::new(&quota);
@@ -340,10 +430,11 @@ fn buddy_renews_at_the_same_address_and_uses_a_new_record() {
 
 #[test]
 fn cap_table_and_unbind_keep_the_original_live_slot() {
-    let standard = Surplus::new();
-    // SAFETY: The tested System path and logs are allocation-free on valid retirement.
+    let mut storage = StandardStorage::new();
+    let standard = Surplus::new(&mut storage);
+    // SAFETY: The tested fixed backing and logs are allocation-free on valid retirement.
     let inner = unsafe { FromAllocator::with_release(&standard) };
-    // SAFETY: Only direct System calls and non-panicking private metadata.
+    // SAFETY: Only fixed storage and non-panicking private metadata.
     let bridge = LocalStdBridge::<_, 1>::bounded(unsafe { StdOps::certify(inner) }, 31);
     assert!(bridge.allocator().allocate(layout(32, 1)).is_err());
     assert_eq!(standard.calls.get(), 0);
@@ -367,7 +458,8 @@ fn cap_table_and_unbind_keep_the_original_live_slot() {
 
 #[test]
 fn zero_length_transitions_and_alignment_do_not_use_a_slot() {
-    let standard = Surplus::new();
+    let mut storage = StandardStorage::new();
+    let standard = Surplus::new(&mut storage);
     // SAFETY: The external paired calls and private logs meet C6.
     let ax = unsafe { FromAllocator::with_release(&standard) };
     // SAFETY: This statically checked path makes no unwinding calls.
@@ -405,10 +497,11 @@ fn zero_length_transitions_and_alignment_do_not_use_a_slot() {
 
 #[test]
 fn standard_vec_box_reborrows_and_drops_using_the_same_root() {
-    let standard = Surplus::new();
+    let mut storage = StandardStorage::new();
+    let standard = Surplus::new(&mut storage);
     // SAFETY: The external paired calls and private logs meet C6.
     let ax = unsafe { FromAllocator::with_release(&standard) };
-    // SAFETY: These certified imports use direct, non-unwinding operations.
+    // SAFETY: This import uses fixed storage and non-unwinding operations.
     let root = LocalStdBridge::<_, 3>::exact(unsafe { StdOps::certify(ax) });
     let mut vec = Vec::new_in(root.allocator());
     vec.try_reserve_exact(3).expect("first reserve");
@@ -440,8 +533,9 @@ fn standard_vec_box_reborrows_and_drops_using_the_same_root() {
 
 #[test]
 fn equal_fitting_layouts_redeem_different_original_requests() {
-    let standard = Surplus::new();
-    // SAFETY: System retirement and fixed, allocation-free instrumentation.
+    let mut storage = StandardStorage::new();
+    let standard = Surplus::new(&mut storage);
+    // SAFETY: Retirement updates only a slot flag and fixed instrumentation.
     let ax = unsafe { FromAllocator::with_release(&standard) };
     // SAFETY: The certified Standard import contains no unwinding operation.
     let root = LocalStdBridge::<_, 2>::bounded(unsafe { StdOps::certify(ax) }, 24);
@@ -462,8 +556,9 @@ fn equal_fitting_layouts_redeem_different_original_requests() {
 
 #[test]
 fn an_element_unwinds_outside_the_allocating_and_retiring_methods() {
-    let standard = Surplus::new();
-    // SAFETY: Fixed instrumentation and direct System calls meet C6.
+    let mut storage = StandardStorage::new();
+    let standard = Surplus::new(&mut storage);
+    // SAFETY: Fixed backing and bookkeeping meet C6.
     let ax = unsafe { FromAllocator::with_release(&standard) };
     // SAFETY: This path contains no user destructors and does not unwind.
     let root = LocalStdBridge::<_, 1>::exact(unsafe { StdOps::certify(ax) });

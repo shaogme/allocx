@@ -86,6 +86,8 @@ jobs:
           cargo package -p allocx-core --list --locked --offline > "$RUNNER_TEMP/core-files"
           grep -Fx 'src/invariants.md' "$RUNNER_TEMP/core-files"
           cargo package -p allocx-core --locked --offline --target-dir "$RUNNER_TEMP/core-package"
+      - name: Check the packaged standard allocator bridge and Core offline
+        run: cargo package -p allocx-core -p allocx-interop --locked --offline --target-dir "$RUNNER_TEMP/interop-package"
       - name: Check the extractable SIMD package offline
         run: |
           cargo package -p allocx-simd --locked --offline --target-dir "$RUNNER_TEMP/simd-package"
