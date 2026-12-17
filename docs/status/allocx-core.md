@@ -42,6 +42,8 @@
 
 ## 存储和值
 
+[AX-1004](../decisions/AX-1004-typed-prefix.md) 为提案，以下记录该分支的实现差异。独立的借用槽不再通过 InitGuard 管理。
+
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | K16 | `BlockGuard::{try_new,pointer,request}`、Drop | `A: Release + ?Sized` | 借用 A，失败无新 owner；查阅不转交，armed 时析构归还一次 | present | exported | unspecified | K-RAW,K-OWNTEST | CORE-OWNERSHIP,C6 | SAFE-CORE |
@@ -53,9 +55,16 @@
 | K22 | `RawBuffer::try_set_capacity_circular` | `A: Release` | unsafe，提供真实头部与全部活值；有实际搬移时按逻辑序映射至多两段。同容量返回成功不线性化 | present | exported | unspecified | K-MOVE,K-OWNTEST | CORE-RESIZE,CORE-OWNERSHIP,C8 | SAFE-CORE |
 | K23 | `RawBuffer<T,A>: Send` | `T: Send, A: Release + Send` | 指针和端点一起移动，元素须可转送 | present | exported | unspecified | K-RAW | CORE-OWNERSHIP,C10 | SAFE-CORE |
 | K24 | `RawBuffer<T,A>: Sync` | `T: Sync, A: Release + Sync` | 共享访问不授予写入裸存储的权限 | present | exported | unspecified | K-RAW | CORE-OWNERSHIP,C10 | SAFE-CORE |
-| K25 | `InitGuard::new` | 基础 | unsafe；调用者保证所有槽对齐、独占、可写且活期足够；容量为零不访问槽 | present | exported | unspecified | K-INIT,K-OWNTEST | CORE-OWNERSHIP,C7 | SAFE-CORE |
-| K26 | `InitGuard::{try_push,initialized}`、Drop | 基础 | 满时退回原值。按逻辑计数，析构先减计数，不重试 panic 项，余项可能泄漏 | present | exported | unspecified | K-INIT,K-OWNTEST | CORE-OWNERSHIP,C7 | SAFE-CORE |
-| K27 | `InitGuard::disarm` | 基础 | 消耗守卫并返回计数，初始化前缀移交；不转交后备块 | present | exported | unspecified | K-INIT,K-OWNTEST | CORE-OWNERSHIP | SAFE-CORE |
+| K25 | `InitGuard::new` | 基础 | 旧版接口，见 AX-1004 迁移说明 | removed | not-exported | n/a | K-INIT,K-PREFIX | CORE-OWNERSHIP | n/a |
+| K26 | `InitGuard::{try_push,initialized}`、Drop | 基础 | 旧版接口，见 AX-1004 迁移说明 | removed | not-exported | n/a | K-INIT,K-PREFIX | CORE-OWNERSHIP | n/a |
+| K27 | `InitGuard::disarm` | 基础 | 旧版接口，见 AX-1004 迁移说明 | removed | not-exported | n/a | K-INIT,K-PREFIX | CORE-OWNERSHIP | n/a |
+| K-P1 | `typed::OwnedPrefix::{new,try_with_capacity_recovering_allocator,try_one_in}` | 基础 | 从空、精确预留或一个值开始；申请失败恢复句柄及未写值 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
+| K-P2 | `len,is_empty,capacity,allocator,as_slice,as_mut_slice` | 基础 | 只借已初始化前缀，不能从外部设长度 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
+| K-P3 | `try_set_capacity` | 基础 | 容量不能小于长度；失败保留旧请求；成功只保留新请求 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
+| K-P4 | `try_push_reserved,insert_reserved,insert_copy_reserved,exchange_reserved` | 基础 | 不扩容，拒绝时不改双方；交换值，不交换块 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
+| K-P5 | `pop,remove,swap_remove,truncate,Drop` | 基础 | 移出不留第二份所有权；本体逆序清理，先退休再析构 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
+| K-P6 | `take_tail,typed::Tail` | 基础 | 独占借块；交接前先缩短父前缀；遗忘后父仍可复用 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
+| K-P7 | `into_remainder,typed::Remainder` | 基础 | 消费整个 owner，包括精确请求和端点；与 Tail 一样双端可取，未取部分正序清理 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
 
 ## 域证明
 
@@ -137,12 +146,14 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| K77 | `allocx_core` 的包内编译输入 | 独立归档，宿主默认 | `src/invariants.md` 随包，实际打包并通过 Cargo 解包编译验证。未声明其他包或其他目标可发布 | present | exported | unspecified | K-DOC,K-PKG | CORE-CAPABILITY | SAFE-CORE |
+| K77 | `allocx_core` 的包内编译输入 | 独立归档，宿主默认 | `src/invariants.md` 随包，实际打包并通过 Cargo 解包编译验证。未声明其他包或其他目标可发布 | present | exported | unspecified | K-DOC,K-PKG,K-TPKG | CORE-CAPABILITY | SAFE-CORE |
 
 实现和测试分开记录。`344263e` 的旧文档入口依赖包外文件，打包后的验证失败；
 证据 K-DOC-OLD 保留上述失败记录。`0b31a08` 的独立归档含 18 个文件，实际验证通过。此差异只涉及编译输入，不将历史失败改为通过。
-本机 Core 默认 23 项、全特性 32 项（均含文档用例），两次有重叠，不能相加。
-单独启用 I、E 也分别运行；裸机只交叉编译。证据列指向相关用例或源码，不代表所有分支均被触发。
+历史基线 `0b31a08` 的 Core 默认 23 项、全特性 32 项（均含文档用例），两次有重叠，不能相加。
+当时单独启用 I、E 也分别运行；裸机只交叉编译。证据列指向相关用例或源码，不代表所有分支均被触发。
+
+候选实现 `8e6781e`：宿主 rustc 1.100.1，Core 独立打包 20 文件并通过验证。严格来源 Miri 0.1.0（995a63205e）在不忽略泄漏的设置下通过 16 项；未宣称其他平台运行通过。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -154,6 +165,9 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 | K-OPT | crates/allocx-core/src/contracts.rs:228-433 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-RAW | crates/allocx-core/src/ownership.rs:12-164,327-338 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-MOVE | crates/allocx-core/src/ownership.rs:166-325 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| K-PREFIX | crates/allocx-core/src/lib.rs:40-50; crates/allocx-core/src/prefix.rs:71-428 | source-only | 基础 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| K-TPKG | crates/allocx-core/src/prefix.rs; crates/allocx-core/src/invariants.md | packaged | x86_64-unknown-linux-gnu | cargo package -p allocx-core --locked --offline | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | pass |
+| K-PT | crates/allocx-core/tests/typed.rs; crates/allocx-core/tests/ownership.rs | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-core --test ownership --test typed` | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | pass |
 | K-INIT | crates/allocx-core/src/ownership.rs:340-403 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-DOMAIN | crates/allocx-core/src/domain.rs:10-176; crates/allocx-core/src/lib.rs:143-148 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-CLONE | crates/allocx-core/src/capabilities.rs:13-89 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

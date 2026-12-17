@@ -10,6 +10,7 @@ mod inspect;
 #[cfg(feature = "inspect-ext")]
 mod metrics;
 mod ownership;
+mod prefix;
 mod recovery;
 
 pub use budget::{
@@ -36,12 +37,17 @@ pub use inspect::{
     InspectOutputError, InspectReport,
 };
 
-pub use ownership::{BlockGuard, InitGuard, RawBuffer};
+pub use ownership::{BlockGuard, RawBuffer};
 
 pub use recovery::{
     BuildError, BuildInError, BuildParts, CloneBuildError, CollectError, CollectParts, InsertError,
     InsertErrorKind, PushError, RecoverBuild, RefCountError,
 };
+
+/// Owners of a contiguous initialized prefix and its detached ranges.
+pub mod typed {
+    pub use crate::prefix::{OwnedPrefix, Remainder, Tail};
+}
 
 /// Optional diagnostics sidecar. Coordinates are local to this capture;
 /// measurements are never ownership evidence or budget authority.

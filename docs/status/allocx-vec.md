@@ -24,7 +24,7 @@
 | vec.drain | `try_drain, Drain, RangeError` | 基础 | 非法区间报 InvalidBounds；成功独占借块，双端移出，不申请；遗忘可能漏余项。 | present | exported | unspecified | RANGE,RUN | SEQ-RANGE,COLL-UNWIND | SAFE-VEC |
 | vec.splice | `try_splice, SpliceError` | 基础 | 用整只 `Vec<T,B>` 交换；区分 Range、Reserve、ExchangeReserve，出错双方不变。 | present | exported | unspecified | RANGE,RUN | SEQ-RANGE | SAFE-VEC |
 | vec.trim | `truncate, clear` | 基础 | 从尾先减长度，后析构；不增长度，不释放缓冲。 | present | exported | unspecified | CLEAN | COLL-UNWIND | SAFE-VEC |
-| vec.drop | `Drop for Vec, Drop for IntoIter` | 基础 | 元素析构展开仍有缓冲区清理；不保证余项全析构。 | present | exported | unspecified | CLEAN,RUN,MIRI-OLD | COLL-UNWIND | SAFE-VEC |
+| vec.drop | `Vec, IntoIter, Drain` 字段析构 | 基础 | 不再显式实现 Drop。前两者展开仍有块清理，Drain 只借块；不保证余项全析构。 | present | exported | unspecified | CLEAN,RUN,MIRI-OLD,PT | COLL-UNWIND | SAFE-VEC |
 | vec.build | `try_from_iter_in / TryFromIterIn, TryFromIterError, TryFromIterParts` | 基础 | 先按下界预留，初错 failed=None；途中为 Some(T)，保留部分 Vec 和尾流。 | present | exported | unspecified | STREAM,RUN | COLL-STREAM | SAFE-VEC |
 | vec.default | `TryFromIterIn::try_from_iter` | 基础 | A: Default；同样可恢复。 | present | exported | unspecified | STREAM | COLL-ADAPTER | SAFE-VEC |
 | vec.extend | `try_extend / TryExtend` | 基础 | 借迭代器，保留成功前缀，首错以 PushError 还值。 | present | exported | unspecified | STREAM | COLL-STREAM | SAFE-VEC |
@@ -45,24 +45,25 @@
 
 ## 证据
 
-源码行号按 `344263e`。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 29 项通过（含文档测试）。
+源码行号按 `8e6781e`。[AX-1004](../decisions/AX-1004-typed-prefix.md) 候选版本本机严格来源 Miri 0.1.0（995a63205e）通过 30 项，含泄漏检测。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 29 项通过（含文档测试）。
 `RUN` 只记录该测试集的运行结果，不代表每个泛型、功能组合、析构路径都实测。
 
-旧实测 `da24e65` 的 `MIRI-OLD` 中，两例刻意触发析构 panic，断言通过但各有 24 B 的共享测试资源未回收，进程退出失败。不能据此前推为缓冲区未归还或已证 UB，也不能用原生回归覆盖该记录。切换使用借用标志的探针，并在 CI 加入同一严格来源命令；本次严格重跑 18 项均通过，未使用忽略泄漏的配置。见 [COLLECTION-PANIC](../governance/open-issues.md)。
+旧实测 `da24e65` 的 `MIRI-OLD` 中，两例刻意触发析构 panic，断言通过但各有 24 B 的共享测试资源未回收，进程退出失败。不能据此前推为缓冲区未归还或已证 UB，也不能用原生回归覆盖该记录。切换使用借用标志的探针，并在 CI 加入同一严格来源命令；当时严格重跑 18 项均通过，未使用忽略泄漏的配置。见 [COLLECTION-PANIC](../governance/open-issues.md)。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
-| BASE | `crates/allocx-vec/src/lib.rs:64,87,196,204` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| VIEW | `crates/allocx-vec/src/lib.rs:242,729,817` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| CAP | `crates/allocx-vec/src/lib.rs:46,278,291,606` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| EDIT | `crates/allocx-vec/src/lib.rs:26,331,353,390,420,458,485` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| RANGE | `crates/allocx-vec/src/lib.rs:516,543`；`crates/allocx-vec/src/range.rs:8,28,80` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| CLEAN | `crates/allocx-vec/src/lib.rs:591,718,878` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| STREAM | `crates/allocx-vec/src/lib.rs:70,141,166,614`；`crates/allocx-core/src/capabilities.rs:144,157` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| COPY | `crates/allocx-vec/src/lib.rs:95,188,622,642` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| ITER | `crates/allocx-vec/src/lib.rs:697,843,890,907` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| PAN | `crates/allocx-vec/src/lib.rs:173,181,531,703` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
-| SER | `crates/allocx-vec/src/lib.rs:76,744,755,800` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| BASE | crates/allocx-vec/src/lib.rs:55,77,193,200 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| VIEW | crates/allocx-vec/src/lib.rs:239,569,671 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| CAP | crates/allocx-vec/src/lib.rs:43,271,284,466 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| EDIT | crates/allocx-vec/src/lib.rs:322,335,351,369,390,395 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| RANGE | crates/allocx-vec/src/lib.rs:405,433; crates/allocx-vec/src/range.rs:10,31,56 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| CLEAN | crates/allocx-vec/src/lib.rs:456; crates/allocx-core/src/prefix.rs:200,346,381,420 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| STREAM | crates/allocx-vec/src/lib.rs:60,135,157,474 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| COPY | crates/allocx-vec/src/lib.rs:88,178,482,502,527 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| ITER | crates/allocx-vec/src/lib.rs:548,687,696,705; crates/allocx-vec/src/range.rs:89 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| PAN | crates/allocx-vec/src/lib.rs:164,171,421,554,562 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| SER | crates/allocx-vec/src/lib.rs:66,584,595,640 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| PT | crates/allocx-vec/tests/vec.rs; crates/allocx-vec/tests/ranges.rs | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-vec --all-features --test vec --test ranges` | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | pass |
 | RUN | `crates/allocx-vec/tests/ranges.rs`；`crates/allocx-vec/tests/vec.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-vec --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | MIRI-OLD | `crates/allocx-vec/tests/vec.rs:479,533` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --offline --locked -p allocx-vec --all-features --test vec` | da24e653068566af1e054639124b410814bfefe0 | fail |
 

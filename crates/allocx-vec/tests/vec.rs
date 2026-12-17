@@ -8,13 +8,14 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     sync::atomic::{AtomicUsize, Ordering},
+    vec::Vec as StdVec,
 };
 
 use allocx_arena::{Arena, ArenaResetError, Bump};
 use allocx_buffer::BufferSource;
 use allocx_core::{AllocError, AllocRequest, Allocate, Release, ReserveError};
 use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
-use allocx_vec::{InsertErrorKind, Vec};
+use allocx_vec::{CloneBuildError, InsertErrorKind, Vec};
 
 #[cfg(feature = "serde")]
 use allocx_vec::VecDeserializeSeed;
@@ -561,4 +562,83 @@ fn extending_a_borrowed_vector_commits_the_fitting_prefix_before_panicking() {
     assert!(catch_unwind(AssertUnwindSafe(|| values.extend(&mut input))).is_err());
     assert_eq!(values.as_slice(), [0, 1, 2, 3]);
     assert_eq!(input.next(), Some(5));
+}
+
+struct CloneStep<'a> {
+    index: usize,
+    drops: &'a Cell<usize>,
+}
+
+impl Drop for CloneStep<'_> {
+    fn drop(&mut self) {
+        self.drops.set(10 * self.drops.get() + self.index + 1);
+    }
+}
+
+#[test]
+fn every_clone_failure_retires_only_the_written_prefix_in_reverse() {
+    let mut storage = [const { MaybeUninit::uninit() }; 1024];
+    let a = arena(&mut storage);
+    let target = ModelAllocator::new(ModelConfig {
+        region_bytes: 512,
+        max_alignment: 64,
+        max_metadata_records: 8,
+    })
+    .unwrap_or_else(|_| panic!("target"));
+    let originals = Cell::new(0);
+    let copies = Cell::new(0);
+    let mut source = Vec::new_in(&a);
+    for index in 0..4 {
+        assert!(
+            source
+                .try_push(CloneStep {
+                    index,
+                    drops: &originals
+                })
+                .is_ok()
+        );
+    }
+    for (fail, expected) in [0, 1, 21, 321].into_iter().enumerate() {
+        for unwind in [false, true] {
+            let calls = Cell::new(0);
+            copies.set(0);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                source.try_clone_with_in(&target, |item| {
+                    calls.set(calls.get() + 1);
+                    if item.index == fail {
+                        assert!(!unwind);
+                        return Err(fail);
+                    }
+                    Ok(CloneStep {
+                        index: item.index,
+                        drops: &copies,
+                    })
+                })
+            }));
+            if unwind {
+                assert!(result.is_err());
+            } else {
+                assert!(
+                    matches!(result,Ok(Err(CloneBuildError::Element{index,cause})) if index==fail && cause==fail)
+                );
+            }
+            assert_eq!(calls.get(), fail + 1);
+            assert_eq!(copies.get(), expected);
+            assert_eq!(target.inspect_stats().live_blocks(), Some(0));
+            assert_eq!(source[fail].index, fail);
+            assert_eq!(originals.get(), 0);
+        }
+    }
+    drop(source);
+    assert_eq!(originals.get(), 4321);
+}
+
+#[test]
+fn understated_hint_does_not_authorize_a_write_past_capacity() {
+    let mut storage = [const { MaybeUninit::uninit() }; 1024];
+    let a = arena(&mut storage);
+    let mut input = 0..20;
+    let values =
+        Vec::try_from_iter_in(from_fn(|| input.next()), &a).unwrap_or_else(|_| panic!("fits"));
+    assert_eq!(values.as_slice(), &(0..20).collect::<StdVec<_>>());
 }

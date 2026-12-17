@@ -241,11 +241,16 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@miri
       - run: cargo miri setup
-      - run: cargo miri test -p allocx-core --test ownership
+      - name: Typed owners and raw storage
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: |
+          cargo miri test --locked -p allocx-core --test ownership --test typed
+          cargo miri test --locked -p allocx-box --test box
       - name: Vec panic-drop with strict provenance and leak checking
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
-        run: cargo miri test --locked -p allocx-vec --all-features --test vec
+        run: cargo miri test --locked -p allocx-vec --all-features --test vec --test ranges
       - name: Metered owners and modeled VM failures
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

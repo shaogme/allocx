@@ -1,7 +1,6 @@
 use core::{
     alloc::Layout,
     cell::Cell,
-    mem::MaybeUninit,
     ptr::{NonNull, drop_in_place},
 };
 use std::{
@@ -12,8 +11,8 @@ use std::{
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BlockGuard, InitGuard, RawBuffer, Release, ReserveError,
-    ResizeRange,
+    AllocError, AllocRequest, Allocate, BlockGuard, RawBuffer, Release, ReserveError, ResizeRange,
+    typed::OwnedPrefix,
 };
 
 static ZERO_SIZED_DROPS: AtomicUsize = AtomicUsize::new(0);
@@ -456,22 +455,22 @@ fn circular_resize_linearizes_the_complete_initialized_range() {
 }
 
 #[test]
-fn init_guard_drops_only_its_prefix_and_returns_full_capacity_input() {
+fn owned_prefix_drops_only_its_prefix_and_returns_full_capacity_input() {
     let drops = Rc::new(Cell::new(0));
-    let mut slots = [const { MaybeUninit::<DropProbe>::uninit() }; 1];
-    let Some(pointer) = NonNull::new(slots.as_mut_ptr().cast::<DropProbe>()) else {
-        panic!("stack storage pointer must be non-null");
-    };
-    // SAFETY: `slots` contains one aligned, live, uninitialized slot exclusively borrowed until
-    // the guard is dropped.
-    let mut guard = unsafe { InitGuard::new(pointer, 1) };
-    assert_eq!(guard.initialized(), 0);
-    assert!(guard.try_push(DropProbe(Rc::clone(&drops))).is_ok());
-    let returned = match guard.try_push(DropProbe(Rc::clone(&drops))) {
+    let mut guard =
+        OwnedPrefix::try_with_capacity_recovering_allocator(1, TrackingAllocator::new(1))
+            .unwrap_or_else(|_| panic!("allocation must succeed"));
+    assert_eq!(guard.len(), 0);
+    assert!(
+        guard
+            .try_push_reserved(DropProbe(Rc::clone(&drops)))
+            .is_ok()
+    );
+    let returned = match guard.try_push_reserved(DropProbe(Rc::clone(&drops))) {
         Ok(()) => panic!("a full guard must return the input value"),
         Err(value) => value,
     };
-    assert_eq!(guard.initialized(), 1);
+    assert_eq!(guard.len(), 1);
     assert_eq!(drops.get(), 0);
     drop(returned);
     assert_eq!(drops.get(), 1);
@@ -480,48 +479,48 @@ fn init_guard_drops_only_its_prefix_and_returns_full_capacity_input() {
 }
 
 #[test]
-fn init_guard_disarm_transfers_the_prefix_and_zst_values_are_counted_logically() {
+fn owned_prefix_consumption_transfers_the_prefix_and_zst_values_are_counted_logically() {
     let drops = Rc::new(Cell::new(0));
-    let mut slots = [const { MaybeUninit::<DropProbe>::uninit() }; 2];
-    let Some(pointer) = NonNull::new(slots.as_mut_ptr().cast::<DropProbe>()) else {
-        panic!("stack storage pointer must be non-null");
-    };
-    // SAFETY: `slots` contains two aligned, live, uninitialized slots exclusively borrowed until
-    // the initialized values are manually dropped below.
-    let mut guard = unsafe { InitGuard::new(pointer, 2) };
-    assert!(guard.try_push(DropProbe(Rc::clone(&drops))).is_ok());
-    assert!(guard.try_push(DropProbe(Rc::clone(&drops))).is_ok());
-    assert_eq!(guard.disarm(), 2);
+    let mut guard =
+        OwnedPrefix::try_with_capacity_recovering_allocator(2, TrackingAllocator::new(2))
+            .unwrap_or_else(|_| panic!("allocation must succeed"));
+    assert!(
+        guard
+            .try_push_reserved(DropProbe(Rc::clone(&drops)))
+            .is_ok()
+    );
+    assert!(
+        guard
+            .try_push_reserved(DropProbe(Rc::clone(&drops)))
+            .is_ok()
+    );
+    let values = guard.into_remainder();
+    assert_eq!(values.len(), 2);
     assert_eq!(drops.get(), 0);
-    // SAFETY: `disarm` transferred the two initialized slots to this test, which drops each once.
-    unsafe {
-        drop_in_place(pointer.as_ptr());
-        drop_in_place(pointer.as_ptr().add(1));
-    }
+    drop(values);
     assert_eq!(drops.get(), 2);
 
     ZERO_SIZED_DROPS.store(0, Ordering::SeqCst);
-    // SAFETY: The aligned non-null dangling pointer is valid for zero-sized logical slots; each
-    // push creates a distinct owned value and the guard is the sole owner of those values.
-    let mut zero_sized = unsafe { InitGuard::new(NonNull::dangling(), 3) };
-    assert!(zero_sized.try_push(ZeroSizedProbe).is_ok());
-    assert!(zero_sized.try_push(ZeroSizedProbe).is_ok());
-    assert!(zero_sized.try_push(ZeroSizedProbe).is_ok());
-    assert_eq!(zero_sized.initialized(), 3);
+    let mut zero_sized = OwnedPrefix::new(TrackingAllocator::new(3));
+    assert!(zero_sized.try_push_reserved(ZeroSizedProbe).is_ok());
+    assert!(zero_sized.try_push_reserved(ZeroSizedProbe).is_ok());
+    assert!(zero_sized.try_push_reserved(ZeroSizedProbe).is_ok());
+    assert_eq!(zero_sized.len(), 3);
     drop(zero_sized);
     assert_eq!(ZERO_SIZED_DROPS.load(Ordering::SeqCst), 3);
 }
 
 #[test]
-fn init_guard_uses_the_initialized_count_before_running_a_panicking_drop() {
+fn owned_prefix_uses_the_initialized_count_before_running_a_panicking_drop() {
     let drops = Rc::new(Cell::new(0));
-    let mut slot = MaybeUninit::<PanicDropProbe>::uninit();
-    let Some(pointer) = NonNull::new((&mut slot as *mut MaybeUninit<PanicDropProbe>).cast()) else {
-        panic!("stack storage pointer must be non-null");
-    };
-    // SAFETY: The slot is aligned, live, uninitialized storage exclusively borrowed by the guard.
-    let mut guard = unsafe { InitGuard::new(pointer, 1) };
-    assert!(guard.try_push(PanicDropProbe(Rc::clone(&drops))).is_ok());
+    let mut guard =
+        OwnedPrefix::try_with_capacity_recovering_allocator(1, TrackingAllocator::new(4))
+            .unwrap_or_else(|_| panic!("allocation must succeed"));
+    assert!(
+        guard
+            .try_push_reserved(PanicDropProbe(Rc::clone(&drops)))
+            .is_ok()
+    );
     let result = catch_unwind(AssertUnwindSafe(|| drop(guard)));
     assert!(result.is_err());
     assert_eq!(drops.get(), 1);
