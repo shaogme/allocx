@@ -587,13 +587,12 @@ fn route_counters_saturate_without_wrapping() {
 // SAFETY: The immutable predicate is a request rule, not an access budget.
 // A cross-route move must hold both grants until copying has completed.
 unsafe impl<A: Release, B: Release> Allocate for ByLayout<A, B> {
+    #[inline(always)]
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
-        {
-            if self.selects_primary(goal.request()) {
-                self.primary.try_allocate(goal)
-            } else {
-                self.secondary.try_allocate(goal)
-            }
+        if self.selects_primary(goal.request()) {
+            self.primary.try_allocate(goal)
+        } else {
+            self.secondary.try_allocate(goal)
         }
     }
 }
@@ -601,6 +600,7 @@ unsafe impl<A: Release, B: Release> Allocate for ByLayout<A, B> {
 // SAFETY: The original endpoint consumes the same unique record for
 // every operation, independently of whether excess was issued.
 unsafe impl<A: Release, B: Release> Release for ByLayout<A, B> {
+    #[inline(always)]
     unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: R, not g, selects the exact issuing endpoint.
         unsafe {
@@ -612,6 +612,7 @@ unsafe impl<A: Release, B: Release> Release for ByLayout<A, B> {
         }
     }
 
+    #[inline(always)]
     unsafe fn try_resize(
         &self,
         current: &mut LiveBlock,

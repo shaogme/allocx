@@ -343,12 +343,14 @@ impl<C: Links> View<'_, C> {
         let start = base.addr().get();
         let root = 1usize << max;
         let block = 1usize << order;
-        let offset = address.checked_sub(start)?;
+        // The root comparison below proves offset == address - start.
+        // It is smaller than root and a multiple of block, which divides
+        // root, so offset + block <= root without two checked operations.
+        let offset = address & (root - 1);
         if self.tables.live[i] == 0
             || start != address & !(root - 1)
             || extent.len() < root
             || !offset.is_multiple_of(block)
-            || offset.checked_add(block)? > root
         {
             return None;
         }

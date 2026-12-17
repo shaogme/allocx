@@ -257,7 +257,7 @@ impl<A, const N: usize, H, M> ShardedAllocator<A, N, H, M> {
 }
 
 impl<A: Release, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
-    #[inline]
+    #[inline(always)]
     fn allocate_from(&self, index: usize, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         let goal = self.owners.bound_goal(goal);
         // A successful home allocation need not consult the probe policy
@@ -288,7 +288,7 @@ impl<A: Release, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
         Err(prior)
     }
 
-    #[inline]
+    #[inline(always)]
     fn publish(&self, index: usize, guard: BlockGuard<'_, A>) -> Result<LiveBlock, AllocError> {
         // Never probe on registration failure. The endpoint lock has been
         // released and record drops its lock before the guard rolls back.
@@ -310,7 +310,7 @@ impl<A: Release, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     unsafe fn release_owned(&self, current: LiveBlock) {
         // Remove a dynamic record *before* the allocator can reuse the
         // address. Never return later to erase a new generation's record.
@@ -341,7 +341,7 @@ impl<A: Release, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
 unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Allocate
     for ShardedAllocator<A, N, H, M>
 {
-    #[inline]
+    #[inline(always)]
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.allocate_from(self.home.hint(goal.request()) % N, goal)
     }
@@ -353,7 +353,7 @@ unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Allocate
 unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Release
     for ShardedAllocator<A, N, H, M>
 {
-    #[inline]
+    #[inline(always)]
     unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: The caller satisfies C5-C6 for this root.
         unsafe { self.release_owned(current) };
@@ -365,7 +365,7 @@ unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Release
 unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Allocate
     for ShardLane<'_, A, N, H, M>
 {
-    #[inline]
+    #[inline(always)]
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.root.allocate_from(self.id, goal)
     }
@@ -376,7 +376,7 @@ unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Allocate
 unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Release
     for ShardLane<'_, A, N, H, M>
 {
-    #[inline]
+    #[inline(always)]
     unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: All lanes share the root's exact C5-C6 obligations.
         unsafe { self.root.release_owned(current) };

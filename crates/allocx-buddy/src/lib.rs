@@ -44,6 +44,7 @@ use core::{
     fmt::{self, Debug, Display, Formatter},
     mem::size_of,
     ptr::NonNull,
+    slice::from_ref,
 };
 
 use allocx_core::{
@@ -260,6 +261,8 @@ impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
         }
     }
 
+    // Do not duplicate directory validation in every inlined caller.
+    #[inline(never)]
     fn renew(&self, address: usize, order: u32) -> Result<NonNull<u8>, AllocError> {
         // Reject acquisition/return reentry just like allocation. No source
         // callback is needed and all surviving bytes stay in place (C8).
@@ -278,6 +281,18 @@ impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
             .ok_or(AllocError::corrupt_state())
     }
 
+    #[inline(never)]
+    unsafe fn replace_moved(
+        &self,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        // SAFETY: The caller still holds the exact current allocation.
+        unsafe { replace_via_copy(self, current, goal, ranges) }
+    }
+
+    #[inline(always)]
     fn stationary_order(
         &self,
         address: usize,
@@ -285,8 +300,18 @@ impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
         new: AllocRequest,
         ranges: &[ResizeRange],
     ) -> Result<Option<u32>, AllocError> {
-        let order = self.order(old).map_err(|_| AllocError::corrupt_state())?;
-        if self.order(new) != Ok(order)
+        let old_size = old.layout().size().max(old.layout().align());
+        if old_size > self.geometry.request().layout().size() {
+            return Err(AllocError::corrupt_state());
+        }
+        let Ok(order) = self.order(new) else {
+            return Ok(None);
+        };
+        // For t > min, precisely (2^(t-1), 2^t] maps to t. At the
+        // minimum order all smaller positive requests belong to it too.
+        let block = 1usize << order;
+        if old_size > block
+            || (order != self.geometry.options().min_order && old_size <= block / 2)
             || !address.is_multiple_of(new.layout().align())
             || ranges
                 .iter()
@@ -475,6 +500,7 @@ unsafe impl<S: ExtentSource, M: Metadata> Release for Buddy<S, M> {
         self.return_block(current.pointer(), current.request());
     }
 
+    #[inline(always)]
     unsafe fn try_resize(
         &self,
         current: &mut LiveBlock,
@@ -486,13 +512,24 @@ unsafe impl<S: ExtentSource, M: Metadata> Release for Buddy<S, M> {
         let new = goal.request();
         let Some(order) = self.stationary_order(address, old, new, ranges)? else {
             // SAFETY: No mutation yet. Transfer the same record and mapping.
-            return unsafe { replace_via_copy(self, current, goal, ranges) };
+            return unsafe { self.replace_moved(current, goal, ranges) };
         };
-        validate_resize_ranges(current, goal, ranges)?;
+        // The same Core predicate, with a statically single segment when
+        // there cannot be pairwise intersections.
+        match ranges {
+            [one] => validate_resize_ranges(current, goal, from_ref(one))?,
+            _ => validate_resize_ranges(current, goal, ranges)?,
+        }
         let pointer = self.renew(address, order)?;
+        let minimum = new.layout().size();
+        let granted = if goal.ceiling() == minimum {
+            minimum
+        } else {
+            goal.ceiling().min(1usize << order)
+        };
         // SAFETY: Every preserved byte remains stationary, and renewal
         // derived this fresh base from the full backing allocation.
-        *current = unsafe { LiveBlock::issue(pointer, goal, goal.ceiling().min(1usize << order)) };
+        *current = unsafe { LiveBlock::issue(pointer, goal, granted) };
         Ok(())
     }
 }

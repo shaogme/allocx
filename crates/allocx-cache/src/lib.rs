@@ -269,6 +269,7 @@ unsafe impl<A: Release + Send, const C: usize, const B: usize> Send for Cache<A,
 // SAFETY: Each miss obtains the normalized class request and every hit returns a cached block with
 // capacity and alignment sufficient for the original request.
 unsafe impl<A: Release, const C: usize, const B: usize> Allocate for Cache<A, C, B> {
+    #[inline(always)]
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         let request = goal.request();
         let (class, upstream_request) = self.upstream_request(request);
@@ -304,6 +305,7 @@ unsafe impl<A: Release, const C: usize, const B: usize> Allocate for Cache<A, C,
 // SAFETY: Class selection reconstructs the unique upstream request. No
 // cached block is exposed again until the sole token is removed from its slot.
 unsafe impl<A: Release, const C: usize, const B: usize> Release for Cache<A, C, B> {
+    #[inline(always)]
     unsafe fn release(&self, block: LiveBlock) {
         let (class, upstream_request) = self.upstream_request(block.request());
         let Some(index) = class else {
