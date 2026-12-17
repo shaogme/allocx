@@ -7,8 +7,11 @@
 
 mod range;
 
-pub use allocx_core::{CloneBuildError, InsertError, InsertErrorKind, PushError};
-pub use range::{Drain, IntoIter, RangeError, SpliceError};
+pub use allocx_core::{
+    CloneBuildError, ExactOnly, InsertError, InsertErrorKind, PushError,
+    typed::{GrantPolicy, Growth, ReservePolicy},
+};
+pub use range::{Drain, ExchangeError, ExchangeSide, IntoIter, RangeError};
 
 use core::{
     borrow::{Borrow, BorrowMut},
@@ -22,8 +25,7 @@ use core::{
 use allocx_core::{
     AllocRequest, AllocatorAware, BuildInError, CollectError, CollectParts, NewIn, Release,
     ReserveError, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryFromIterIn, TryInsertAt,
-    TryPush, TryReserve, TryWithCapacityIn,
-    typed::{Exact, Granted, Mode, PrefixImpl},
+    TryPush, TryReserve, TryWithCapacityIn, typed::Prefix,
 };
 
 #[cfg(feature = "serde")]
@@ -39,35 +41,17 @@ use serde::{
     ser::SerializeSeq,
 };
 
-/// The capacity preference for one call to [`Vec::try_reserve_with`].
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum Growth {
-    /// Use the normal geometric preference (currently doubling).
-    #[default]
-    Default,
-    /// Request only the required capacity. Frequent small growth may copy quadratically.
-    Exact,
-    /// Prefer the current capacity plus half of it, rounded up.
-    ThreeHalves,
+/// A single contiguous initialized prefix. Capacity comes from the current authorization,
+/// not from allocator slack; the original request remains the sole layout for repayment.
+/// Geometric growth and permitted excess can be selected independently on each issuance.
+pub struct Vec<T, A: Release> {
+    owner: Prefix<T, A>,
 }
-
-/// A fallible contiguous collection that owns its allocator handle.
-pub struct VecImpl<T, A: Release, M: Mode<A>> {
-    owner: PrefixImpl<T, A, M>,
-}
-
-/// A vector using only its exact request, even on grant-capable allocators.
-pub type Vec<T, A> = VecImpl<T, A, Exact>;
-
-/// An opt-in vector. Capacity counts complete authorized elements, but
-/// routing and repayment use the original request. No size probing occurs.
-pub type GrantedVec<T, A> = VecImpl<T, A, Granted>;
 
 /// A failed iterator construction retaining the prefix, rejected item and tail.
-pub type TryFromIterError<T, A, I, M = Exact> = CollectError<VecImpl<T, A, M>, Option<T>, I>;
+pub type TryFromIterError<T, A, I> = CollectError<Vec<T, A>, Option<T>, I>;
 /// Named resources recovered from a failed iterator construction.
-pub type TryFromIterParts<T, A, I, M = Exact> = CollectParts<VecImpl<T, A, M>, Option<T>, I>;
+pub type TryFromIterParts<T, A, I> = CollectParts<Vec<T, A>, Option<T>, I>;
 
 /// A seed that deserializes a sequence into an allocator-aware vector.
 #[cfg(feature = "serde")]
@@ -82,7 +66,7 @@ struct VecVisitor<T, A: Release> {
     marker: PhantomData<fn() -> T>,
 }
 
-impl<T, A: Release, M: Mode<A>> AllocatorAware for VecImpl<T, A, M> {
+impl<T, A: Release> AllocatorAware for Vec<T, A> {
     type Allocator = A;
 
     fn allocator(&self) -> &A {
@@ -90,55 +74,59 @@ impl<T, A: Release, M: Mode<A>> AllocatorAware for VecImpl<T, A, M> {
     }
 }
 
-impl<T: Clone, A: Release, M: Mode<A>> TryCloneIn for VecImpl<T, A, M> {
+impl<T: Clone, A: Release> TryCloneIn for Vec<T, A> {
     type Cloned<B: Release> = Vec<T, B>;
 
     fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
-        Vec::clone_slice_in(self.as_slice(), allocator)
+        Vec::clone_slice_in(self.as_slice(), allocator, ReservePolicy::KNOWN)
     }
 }
 
-impl<T: Clone, A: Release + Clone, M: Mode<A>> TryClone for VecImpl<T, A, M> {
+impl<T: Clone, A: Release + Clone> TryClone for Vec<T, A> {
     type Error = ReserveError;
 
     fn try_clone(&self) -> Result<Self, Self::Error> {
-        Self::clone_slice_in(self.as_slice(), self.allocator().clone())
+        Self::clone_slice_in(
+            self.as_slice(),
+            self.allocator().clone(),
+            ReservePolicy::KNOWN,
+        )
     }
 }
 
-impl<T, A: Release, M: Mode<A>> NewIn for VecImpl<T, A, M> {
+impl<T, A: Release> NewIn for Vec<T, A> {
     fn new_in(allocator: A) -> Self {
         Self::new_in(allocator)
     }
 }
 
-impl<T, A: Release, M: Mode<A>> TryWithCapacityIn for VecImpl<T, A, M> {
+impl<T, A: Release> TryWithCapacityIn for Vec<T, A> {
     fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
         Self::try_with_capacity_in(capacity, allocator)
     }
 }
 
-impl<T, A: Release, M: Mode<A>> TryReserve for VecImpl<T, A, M> {
+impl<T, A: Release> TryReserve for Vec<T, A> {
     fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
         self.try_reserve(additional)
     }
 }
 
-impl<T, A: Release, M: Mode<A>> TryInsertAt<T> for VecImpl<T, A, M> {
+impl<T, A: Release> TryInsertAt<T> for Vec<T, A> {
     fn try_insert_at(&mut self, index: usize, value: T) -> Result<(), InsertError<T>> {
         self.try_insert(index, value)
     }
 }
 
-impl<T, A: Release, M: Mode<A>> TryPush<T> for VecImpl<T, A, M> {
+impl<T, A: Release> TryPush<T> for Vec<T, A> {
     fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
         self.try_push(value)
     }
 }
 
-impl<T, A: Release, M: Mode<A>> TryFromIterIn for VecImpl<T, A, M> {
+impl<T, A: Release> TryFromIterIn for Vec<T, A> {
     type Item = T;
-    type Error<I: Iterator<Item = Self::Item>> = TryFromIterError<T, A, I, M>;
+    type Error<I: Iterator<Item = Self::Item>> = TryFromIterError<T, A, I>;
 
     fn try_from_iter_in<I: IntoIterator<Item = Self::Item>>(
         input: I,
@@ -161,14 +149,14 @@ impl<T, A: Release, M: Mode<A>> TryFromIterIn for VecImpl<T, A, M> {
     }
 }
 
-impl<T, A: Release, M: Mode<A>> TryExtend<T> for VecImpl<T, A, M> {
+impl<T, A: Release> TryExtend<T> for Vec<T, A> {
     fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
         self.try_extend(input)
     }
 }
 
 #[cfg(feature = "panic-api")]
-impl<T, A: Release + Default, M: Mode<A>> FromIterator<T> for VecImpl<T, A, M> {
+impl<T, A: Release + Default> FromIterator<T> for Vec<T, A> {
     fn from_iter<I: IntoIterator<Item = T>>(input: I) -> Self {
         <Self as TryFromIterIn>::try_from_iter(input)
             .unwrap_or_else(|_| panic!("allocx: Vec::from_iter failed"))
@@ -176,7 +164,7 @@ impl<T, A: Release + Default, M: Mode<A>> FromIterator<T> for VecImpl<T, A, M> {
 }
 
 #[cfg(feature = "panic-api")]
-impl<T, A: Release, M: Mode<A>> Extend<T> for VecImpl<T, A, M> {
+impl<T, A: Release> Extend<T> for Vec<T, A> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, input: I) {
         TryExtend::try_extend(self, &mut input.into_iter())
             .unwrap_or_else(|_| panic!("allocx: Vec::extend failed"));
@@ -185,7 +173,8 @@ impl<T, A: Release, M: Mode<A>> Extend<T> for VecImpl<T, A, M> {
 
 impl<'a, T: Clone, A: Release + ?Sized> TryFromBorrowedIn<[T], &'a A> for Vec<T, &'a A> {
     fn try_from_borrowed_in(value: &[T], allocator: &'a A) -> Result<Self, BuildInError<&'a A>> {
-        Self::clone_slice_in(value, allocator).map_err(|error| BuildInError::new(error, allocator))
+        Self::clone_slice_in(value, allocator, ReservePolicy::KNOWN)
+            .map_err(|error| BuildInError::new(error, allocator))
     }
 }
 
@@ -196,26 +185,55 @@ fn require_reserved(committed: bool) {
     assert!(committed, "invalid reserved vector operation");
 }
 
-impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
+impl<T, A: Release> Vec<T, A> {
     /// Creates an empty collection without requesting storage.
     pub fn new_in(allocator: A) -> Self {
         Self {
-            owner: PrefixImpl::new(allocator),
+            owner: Prefix::new(allocator),
         }
     }
 
     /// Creates an empty collection with at least `capacity` element slots.
     pub fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        let owner = PrefixImpl::try_with_capacity_recovering_allocator(capacity, allocator)
-            .map_err(|(error, _)| error)?;
+        let owner = Prefix::try_with_grant(capacity, allocator, GrantPolicy::AllowExcess)?;
         Ok(Self { owner })
+    }
+
+    /// Constructs an empty vector using only this issuance's growth and grant preferences.
+    pub fn try_with_capacity_with_policy_in(
+        capacity: usize,
+        allocator: A,
+        policy: ReservePolicy,
+    ) -> Result<Self, ReserveError> {
+        let target = policy.target::<T>(capacity, 0)?;
+        let owner = Prefix::try_with_grant(target, allocator, policy.grant())?;
+        Ok(Self { owner })
+    }
+
+    /// Transfers the complete endpoint, generation and initialized prefix together.
+    pub fn into_prefix(self) -> Prefix<T, A> {
+        self.owner
+    }
+
+    /// Takes ownership without reconstructing a ticket from a pointer or length.
+    pub fn from_prefix(owner: Prefix<T, A>) -> Self {
+        Self { owner }
+    }
+
+    /// Opts into persistent exact issuance without dropping access already granted.
+    /// A record with any excess returns the original vector unchanged.
+    pub fn try_into_exact_only(self) -> Result<Vec<T, ExactOnly<A>>, Self> {
+        match self.owner.try_into_exact_only() {
+            Ok(owner) => Ok(Vec::from_prefix(owner)),
+            Err(owner) => Err(Self::from_prefix(owner)),
+        }
     }
 
     /// Builds a vector from an iterator while retaining its prefix and remainder on failure.
     pub fn try_from_iter_in<I>(
         input: I,
         allocator: A,
-    ) -> Result<Self, TryFromIterError<T, A, I::IntoIter, M>>
+    ) -> Result<Self, TryFromIterError<T, A, I::IntoIter>>
     where
         I: IntoIterator<Item = T>,
     {
@@ -227,39 +245,34 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
         self.owner.len()
     }
 
-    /// Returns the number of elements that fit without another allocation.
-    pub const fn capacity(&self) -> usize {
-        self.owner.capacity()
+    /// Complete usable slots, or usize::MAX logical slots when T is zero-sized.
+    pub const fn usable_capacity(&self) -> usize {
+        self.owner.usable_capacity()
     }
 
-    /// The active exact byte request, absent for empty storage and ZSTs.
-    pub const fn request(&self) -> Option<AllocRequest> {
-        self.owner.request()
+    /// Authorized whole slots beyond the initialized prefix, not a byte or initialization count.
+    pub const fn spare_capacity(&self) -> usize {
+        self.owner.spare_capacity()
     }
 
-    /// Accessible storage in bytes, not an initialized byte count.
-    pub const fn granted_len(&self) -> usize {
-        self.owner.granted_len()
+    /// Current request including alignment; absent for unallocated storage and ZSTs.
+    pub const fn allocation_request(&self) -> Option<AllocRequest> {
+        self.owner.allocation_request()
     }
 
-    /// Element count represented by the exact request before optional excess.
+    /// Byte length of the original request used for release and request accounting.
+    pub const fn requested_bytes(&self) -> usize {
+        self.owner.requested_bytes()
+    }
+
+    /// Element count in the actual request; zero for unallocated storage and ZSTs.
     pub const fn requested_capacity(&self) -> usize {
-        match self.request() {
-            Some(request) => request.layout().size() / size_of::<T>(),
-            None => self.capacity(),
-        }
+        self.owner.requested_capacity()
     }
 
-    /// Explicitly opts the destination into excess capacity.
-    /// By contrast, TryCloneIn always constructs an ordinary exact vector.
-    pub fn try_clone_granted_in<B: Release>(
-        &self,
-        allocator: B,
-    ) -> Result<GrantedVec<T, B>, ReserveError>
-    where
-        T: Clone,
-    {
-        GrantedVec::clone_slice_in(self.as_slice(), allocator)
+    /// Accessible bytes including any partial final element. Not all are initialized.
+    pub const fn granted_bytes(&self) -> usize {
+        self.owner.granted_bytes()
     }
 
     /// Reports whether the collection contains no elements.
@@ -307,51 +320,27 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
 
     /// Reserves enough space for `additional` elements using geometric growth.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(additional, Growth::Default)
+        self.try_reserve_with(additional, ReservePolicy::GROW)
     }
 
-    /// Reserves exactly the minimum additional capacity required by the request.
-    pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(additional, Growth::Exact)
-    }
-
-    /// Reserves space using a preference that applies only to this request.
-    ///
-    /// Geometric preferences start at four elements, subject to layout limits.
-    /// A failed request is final: no fallback allocation or change in capacity.
+    /// Reserves space for this operation. Existing authority is never revoked by a no-op.
+    /// Growth is based on the requested count, even if initialized values exceed that count.
+    /// A selected layout that exceeds a bounded ceiling is refused without invoking the endpoint.
+    #[inline]
     pub fn try_reserve_with(
         &mut self,
         additional: usize,
-        growth: Growth,
+        policy: ReservePolicy,
     ) -> Result<(), ReserveError> {
         let required = self
             .len()
             .checked_add(additional)
             .ok_or(ReserveError::CapacityOverflow)?;
-        let capacity = self.capacity();
-        if required <= capacity || size_of::<T>() == 0 {
+        if required <= self.usable_capacity() {
             return Ok(());
         }
-        let maximum = isize::MAX as usize / size_of::<T>();
-        if required > maximum {
-            return Err(ReserveError::CapacityOverflow);
-        }
-        // Optional excess is not a geometric growth base. In particular,
-        // a 128-element request granted 170 slots grows to 256, not 340.
-        let capacity = self.requested_capacity();
-        let preferred = match growth {
-            Growth::Exact => return self.resize_storage(required),
-            Growth::Default => capacity.saturating_mul(2),
-            Growth::ThreeHalves => capacity.saturating_add(capacity.div_ceil(2)),
-        };
-        self.owner.try_set_capacity_with_ceiling(
-            preferred.max(4).min(maximum).max(required),
-            isize::MAX as usize,
-        )
-    }
-
-    fn resize_storage(&mut self, capacity: usize) -> Result<(), ReserveError> {
-        self.owner.try_set_capacity(capacity)
+        let target = policy.target::<T>(required, self.requested_capacity())?;
+        self.owner.try_set_capacity_with(target, policy.grant())
     }
 
     // Keep growth and recovery of the input off the successful push path.
@@ -380,7 +369,19 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
     where
         T: Copy,
     {
-        self.try_reserve(values.len())?;
+        self.try_extend_from_slice_with(values, ReservePolicy::GROW)
+    }
+
+    /// Reserves once with the selected issuance policy before copying the complete slice.
+    pub fn try_extend_from_slice_with(
+        &mut self,
+        values: &[T],
+        policy: ReservePolicy,
+    ) -> Result<(), ReserveError>
+    where
+        T: Copy,
+    {
+        self.try_reserve_with(values.len(), policy)?;
         require_reserved(self.owner.insert_copy_reserved(self.len(), values));
         Ok(())
     }
@@ -418,13 +419,26 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
     where
         T: Copy,
     {
+        self.try_insert_from_slice_with(index, values, ReservePolicy::GROW)
+    }
+
+    /// Validates the index and reserves the full copied insertion before moving any value.
+    pub fn try_insert_from_slice_with(
+        &mut self,
+        index: usize,
+        values: &[T],
+        policy: ReservePolicy,
+    ) -> Result<(), InsertErrorKind>
+    where
+        T: Copy,
+    {
         if index > self.len() {
             return Err(InsertErrorKind::OutOfBounds {
                 index,
                 len: self.len(),
             });
         }
-        self.try_reserve(values.len())
+        self.try_reserve_with(values.len(), policy)
             .map_err(InsertErrorKind::Reserve)?;
         require_reserved(self.owner.insert_copy_reserved(index, values));
         Ok(())
@@ -446,7 +460,7 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
     /// rotation takes linear time in the suffix starting at `range.start`. The
     /// survivors are contiguous before the drain escapes, even if it is forgotten
     /// or a destructor unwinds while dropping it.
-    pub fn try_drain(&mut self, range: Range<usize>) -> Result<Drain<'_, T, A, M>, RangeError> {
+    pub fn try_drain(&mut self, range: Range<usize>) -> Result<Drain<'_, T, A>, RangeError> {
         let old_len = self.len();
         let removed = RangeError::checked_len(&range, old_len)?;
         if removed != 0 && range.end != old_len && size_of::<T>() != 0 {
@@ -462,7 +476,7 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
 
     /// Drains a half-open range, panicking on invalid bounds.
     #[cfg(feature = "panic-api")]
-    pub fn drain(&mut self, range: Range<usize>) -> Drain<'_, T, A, M> {
+    pub fn drain(&mut self, range: Range<usize>) -> Drain<'_, T, A> {
         match self.try_drain(range) {
             Ok(drain) => drain,
             Err(_) => panic!("allocx: Vec::drain invalid bounds"),
@@ -474,20 +488,36 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
     /// On success, `exchange` contains the removed values in their original order.
     /// Only the growing side may allocate; on error both vectors are unchanged.
     /// Elements move between domains, but each buffer stays with its own allocator.
-    pub fn try_splice<B: Release, N: Mode<B>>(
+    pub fn try_exchange_range<B: Release>(
         &mut self,
         range: Range<usize>,
-        exchange: &mut VecImpl<T, B, N>,
-    ) -> Result<(), SpliceError> {
-        let removed = RangeError::checked_len(&range, self.len()).map_err(SpliceError::Range)?;
+        exchange: &mut Vec<T, B>,
+    ) -> Result<(), ExchangeError> {
+        self.try_exchange_range_with(range, exchange, ReservePolicy::GROW)
+    }
+
+    /// As [Self::try_exchange_range], selecting the issuance policy for the only side that may grow.
+    pub fn try_exchange_range_with<B: Release>(
+        &mut self,
+        range: Range<usize>,
+        exchange: &mut Vec<T, B>,
+        policy: ReservePolicy,
+    ) -> Result<(), ExchangeError> {
+        let removed = RangeError::checked_len(&range, self.len()).map_err(ExchangeError::Range)?;
         let added = exchange.len();
         if added > removed {
-            self.try_reserve(added - removed)
-                .map_err(SpliceError::Reserve)?;
+            self.try_reserve_with(added - removed, policy)
+                .map_err(|cause| ExchangeError::Reserve {
+                    side: ExchangeSide::Destination,
+                    cause,
+                })?;
         } else if removed > added {
             exchange
-                .try_reserve(removed - added)
-                .map_err(SpliceError::ExchangeReserve)?;
+                .try_reserve_with(removed - added, policy)
+                .map_err(|cause| ExchangeError::Reserve {
+                    side: ExchangeSide::Exchange,
+                    cause,
+                })?;
         }
 
         // A rejection here would violate the reservation invariant, not
@@ -506,12 +536,29 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
         self.truncate(0);
     }
 
-    /// Releases excess capacity, preserving the collection if a smaller block cannot be allocated.
-    pub fn try_shrink_to_fit(&mut self) -> Result<(), ReserveError> {
-        if size_of::<T>() == 0 || self.len() == self.capacity() {
+    /// Lowers the requested layout when all live values fit a smaller request. The old byte
+    /// authorization caps the new one; the endpoint need not reduce its actual grant.
+    pub fn try_shrink_request(&mut self) -> Result<(), ReserveError> {
+        if self.len() >= self.requested_capacity() {
             return Ok(());
         }
-        self.resize_storage(self.len())
+        self.owner.try_set_capacity_with(
+            self.len(),
+            GrantPolicy::Bounded {
+                max_bytes: self.granted_bytes(),
+            },
+        )
+    }
+
+    /// Reissues exactly the initialized prefix with no authorized tail. This may **increase**
+    /// the requested bytes when the prefix occupies previously granted excess. Failure is atomic.
+    pub fn try_shrink_exact(&mut self) -> Result<(), ReserveError> {
+        // A live prefix fits the grant (at most isize::MAX); ZSTs have zero bytes.
+        let bytes = self.len() * size_of::<T>();
+        if self.requested_bytes() == bytes && self.granted_bytes() == bytes {
+            return Ok(());
+        }
+        self.owner.try_set_capacity(self.len())
     }
 
     /// Extends from an iterator, preserving committed elements and returning the failed value.
@@ -539,27 +586,44 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
         <Self as TryCloneIn>::try_clone_in(self, allocator)
     }
 
+    /// Plans a fresh destination from the source length, never its request or grant.
+    pub fn try_clone_with_policy_in<B: Release>(
+        &self,
+        allocator: B,
+        policy: ReservePolicy,
+    ) -> Result<Vec<T, B>, ReserveError>
+    where
+        T: Clone,
+    {
+        Vec::clone_slice_in(self.as_slice(), allocator, policy)
+    }
+
     /// Copies each element with a fallible callback, reserving the outer storage once.
     ///
     /// An outer reserve failure invokes no callbacks. On element failure or unwind only
     /// the initialized destination prefix is dropped; the source is still owned by the caller.
-    pub fn try_clone_with_in<B, F, E>(
+    pub fn try_clone_by_in<B, F, E>(
         &self,
         allocator: B,
+        policy: ReservePolicy,
         copy: F,
     ) -> Result<Vec<T, B>, CloneBuildError<E>>
     where
         B: Release,
         F: FnMut(&T) -> Result<T, E>,
     {
-        Vec::clone_slice_with(self.as_slice(), allocator, copy)
+        Vec::clone_slice_with(self.as_slice(), allocator, policy, copy)
     }
 
-    fn clone_slice_in(source: &[T], allocator: A) -> Result<Self, ReserveError>
+    fn clone_slice_in(
+        source: &[T],
+        allocator: A,
+        policy: ReservePolicy,
+    ) -> Result<Self, ReserveError>
     where
         T: Clone,
     {
-        Self::clone_slice_with(source, allocator, |value| {
+        Self::clone_slice_with(source, allocator, policy, |value| {
             Ok::<T, Infallible>(value.clone())
         })
         .map_err(|error| match error {
@@ -571,12 +635,13 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
     fn clone_slice_with<F, E>(
         source: &[T],
         allocator: A,
+        policy: ReservePolicy,
         mut copy: F,
     ) -> Result<Self, CloneBuildError<E>>
     where
         F: FnMut(&T) -> Result<T, E>,
     {
-        let mut clone = Self::try_with_capacity_in(source.len(), allocator)
+        let mut clone = Self::try_with_capacity_with_policy_in(source.len(), allocator, policy)
             .map_err(CloneBuildError::Reserve)?;
         for (index, value) in source.iter().enumerate() {
             let value = copy(value).map_err(|cause| CloneBuildError::Element { index, cause })?;
@@ -610,7 +675,14 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
     }
 }
 
-impl<T, A: Release, M: Mode<A>> Deref for VecImpl<T, A, M> {
+impl<T, A: Release> Vec<T, ExactOnly<A>> {
+    /// Removes the persistent cap without an allocation or change to the live record.
+    pub fn into_unrestricted(self) -> Vec<T, A> {
+        Vec::from_prefix(self.owner.into_unrestricted())
+    }
+}
+
+impl<T, A: Release> Deref for Vec<T, A> {
     type Target = [T];
 
     fn deref(&self) -> &Self::Target {
@@ -618,7 +690,7 @@ impl<T, A: Release, M: Mode<A>> Deref for VecImpl<T, A, M> {
     }
 }
 
-impl<T, A: Release, M: Mode<A>> DerefMut for VecImpl<T, A, M> {
+impl<T, A: Release> DerefMut for Vec<T, A> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.as_mut_slice()
     }
@@ -698,44 +770,42 @@ where
     }
 }
 
-impl<T: PartialEq, A: Release, B: Release, M: Mode<A>, N: Mode<B>> PartialEq<VecImpl<T, B, N>>
-    for VecImpl<T, A, M>
-{
-    fn eq(&self, other: &VecImpl<T, B, N>) -> bool {
+impl<T: PartialEq, A: Release, B: Release> PartialEq<Vec<T, B>> for Vec<T, A> {
+    fn eq(&self, other: &Vec<T, B>) -> bool {
         self.as_slice() == other.as_slice()
     }
 }
 
-impl<T: Eq, A: Release, M: Mode<A>> Eq for VecImpl<T, A, M> {}
+impl<T: Eq, A: Release> Eq for Vec<T, A> {}
 
-impl<T: Hash, A: Release, M: Mode<A>> Hash for VecImpl<T, A, M> {
+impl<T: Hash, A: Release> Hash for Vec<T, A> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_slice().hash(state);
     }
 }
 
-impl<T, A: Release, M: Mode<A>> Borrow<[T]> for VecImpl<T, A, M> {
+impl<T, A: Release> Borrow<[T]> for Vec<T, A> {
     fn borrow(&self) -> &[T] {
         self.as_slice()
     }
 }
 
-impl<T, A: Release, M: Mode<A>> BorrowMut<[T]> for VecImpl<T, A, M> {
+impl<T, A: Release> BorrowMut<[T]> for Vec<T, A> {
     fn borrow_mut(&mut self) -> &mut [T] {
         self.as_mut_slice()
     }
 }
 
-impl<T, A: Release, M: Mode<A>> IntoIterator for VecImpl<T, A, M> {
+impl<T, A: Release> IntoIterator for Vec<T, A> {
     type Item = T;
-    type IntoIter = IntoIter<T, A, M>;
+    type IntoIter = IntoIter<T, A>;
 
     fn into_iter(self) -> Self::IntoIter {
         IntoIter::new(self.owner.into_remainder())
     }
 }
 
-impl<'a, T, A: Release, M: Mode<A>> IntoIterator for &'a VecImpl<T, A, M> {
+impl<'a, T, A: Release> IntoIterator for &'a Vec<T, A> {
     type Item = &'a T;
     type IntoIter = slice::Iter<'a, T>;
 
@@ -744,25 +814,11 @@ impl<'a, T, A: Release, M: Mode<A>> IntoIterator for &'a VecImpl<T, A, M> {
     }
 }
 
-impl<'a, T, A: Release, M: Mode<A>> IntoIterator for &'a mut VecImpl<T, A, M> {
+impl<'a, T, A: Release> IntoIterator for &'a mut Vec<T, A> {
     type Item = &'a mut T;
     type IntoIter = slice::IterMut<'a, T>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.as_mut_slice().iter_mut()
-    }
-}
-
-impl<T, A: Release> VecImpl<T, A, Granted> {
-    /// Sets a byte ceiling for this initial acquisition only. No implicit
-    /// access beyond the request is taken by the ordinary vector.
-    pub fn try_with_capacity_limit_in(
-        capacity: usize,
-        ceiling: usize,
-        allocator: A,
-    ) -> Result<Self, ReserveError> {
-        let mut owner = PrefixImpl::new(allocator);
-        owner.try_set_capacity_with_ceiling(capacity, ceiling)?;
-        Ok(Self { owner })
     }
 }

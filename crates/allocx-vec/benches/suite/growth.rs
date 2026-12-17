@@ -6,7 +6,7 @@ use std::{hint::black_box, io::Result};
 
 use allocx_bench::{Comparison, Datum, Observation, Output, Stage, Workload};
 use allocx_core::Release;
-use allocx_vec::{Growth, Vec as AxVec};
+use allocx_vec::{GrantPolicy, Growth, ReservePolicy, Vec as AxVec};
 
 use super::Run;
 use crate::meter::Meter;
@@ -45,25 +45,29 @@ impl Build {
     ) -> AxVec<u32, A> {
         let mut v = AxVec::new_in(allocator);
         if self == Self::Reserved {
-            v.try_reserve_exact(data.len()).expect("preallocate");
-            inspect(0, v.capacity());
+            v.try_reserve_with(data.len(), ReservePolicy::EXACT)
+                .expect("preallocate");
+            inspect(0, v.usable_capacity());
         }
         if matches!(self, Self::Push | Self::Reserved) {
             for &item in data {
                 v.try_push(item).expect("push");
-                inspect(v.len(), v.capacity());
+                inspect(v.len(), v.usable_capacity());
             }
         } else {
             for chunk in data.chunks(32) {
                 if self == Self::Exact {
-                    v.try_reserve_with(chunk.len(), Growth::Exact)
+                    v.try_reserve_with(chunk.len(), ReservePolicy::EXACT)
                         .expect("exact");
                 } else if self == Self::ThreeHalves {
-                    v.try_reserve_with(chunk.len(), Growth::ThreeHalves)
-                        .expect("three halves");
+                    v.try_reserve_with(
+                        chunk.len(),
+                        ReservePolicy::new(Growth::ThreeHalves, GrantPolicy::Exact),
+                    )
+                    .expect("three halves");
                 }
                 v.try_extend_from_slice(chunk).expect("append");
-                inspect(v.len(), v.capacity());
+                inspect(v.len(), v.usable_capacity());
             }
         }
         v
@@ -111,7 +115,7 @@ impl Build {
             "growth contents",
         )?;
         Run::ensure(
-            meter.live() == allocx.capacity() * size_of::<u32>(),
+            meter.live() == allocx.requested_bytes(),
             "live bytes != capacity",
         )?;
         if matches!(self, Self::ThreeHalves | Self::Exact | Self::Reserved) {

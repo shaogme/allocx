@@ -2,7 +2,7 @@ use core::{iter::FusedIterator, ops::Range};
 
 use allocx_core::{
     Release, ReserveError,
-    typed::{Exact, Mode, Remainder, Tail},
+    typed::{Remainder, Tail},
 };
 
 /// An invalid half-open vector range.
@@ -25,16 +25,28 @@ impl RangeError {
     }
 }
 
-/// The reason a vector exchange left both inputs unchanged.
+/// Which owner needed a larger buffer for an immediate range exchange.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExchangeSide {
+    /// The vector whose range is replaced.
+    Destination,
+    /// The vector that receives the removed values.
+    Exchange,
+}
+
+/// An invalid range or the unique growing side's precommit failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub enum SpliceError {
-    /// The requested range is invalid for the destination.
+pub enum ExchangeError {
+    /// The half-open range is invalid for the destination.
     Range(RangeError),
-    /// The destination could not grow to receive the replacements.
-    Reserve(ReserveError),
-    /// The exchange vector could not grow to receive the removed values.
-    ExchangeReserve(ReserveError),
+    /// The final element count, selected policy, or endpoint refused the exchange.
+    Reserve {
+        /// Only this side needed additional capacity.
+        side: ExchangeSide,
+        /// The original reservation error, not a replacement allocation diagnosis.
+        cause: ReserveError,
+    },
 }
 
 /// An exclusive drain over values already moved out of the parent's logical prefix.
@@ -53,17 +65,17 @@ pub enum SpliceError {
 ///     let _ = drain.next();
 /// }
 /// ```
-pub struct Drain<'a, T, A: Release, M: Mode<A> = Exact> {
-    inner: Tail<'a, T, A, M>,
+pub struct Drain<'a, T, A: Release> {
+    inner: Tail<'a, T, A>,
 }
 
-impl<'a, T, A: Release, M: Mode<A>> Drain<'a, T, A, M> {
-    pub(super) fn new(inner: Tail<'a, T, A, M>) -> Self {
+impl<'a, T, A: Release> Drain<'a, T, A> {
+    pub(super) fn new(inner: Tail<'a, T, A>) -> Self {
         Self { inner }
     }
 }
 
-impl<T, A: Release, M: Mode<A>> Iterator for Drain<'_, T, A, M> {
+impl<T, A: Release> Iterator for Drain<'_, T, A> {
     type Item = T;
 
     fn next(&mut self) -> Option<T> {
@@ -75,28 +87,28 @@ impl<T, A: Release, M: Mode<A>> Iterator for Drain<'_, T, A, M> {
     }
 }
 
-impl<T, A: Release, M: Mode<A>> DoubleEndedIterator for Drain<'_, T, A, M> {
+impl<T, A: Release> DoubleEndedIterator for Drain<'_, T, A> {
     fn next_back(&mut self) -> Option<T> {
         self.inner.next_back()
     }
 }
 
-impl<T, A: Release, M: Mode<A>> ExactSizeIterator for Drain<'_, T, A, M> {}
+impl<T, A: Release> ExactSizeIterator for Drain<'_, T, A> {}
 
-impl<T, A: Release, M: Mode<A>> FusedIterator for Drain<'_, T, A, M> {}
+impl<T, A: Release> FusedIterator for Drain<'_, T, A> {}
 
 /// An owning, double-ended iterator that releases its backing block on drop.
-pub struct IntoIter<T, A: Release, M: Mode<A> = Exact> {
-    inner: Remainder<T, A, M>,
+pub struct IntoIter<T, A: Release> {
+    inner: Remainder<T, A>,
 }
 
-impl<T, A: Release, M: Mode<A>> IntoIter<T, A, M> {
-    pub(super) fn new(inner: Remainder<T, A, M>) -> Self {
+impl<T, A: Release> IntoIter<T, A> {
+    pub(super) fn new(inner: Remainder<T, A>) -> Self {
         Self { inner }
     }
 }
 
-impl<T, A: Release, M: Mode<A>> Iterator for IntoIter<T, A, M> {
+impl<T, A: Release> Iterator for IntoIter<T, A> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -108,12 +120,12 @@ impl<T, A: Release, M: Mode<A>> Iterator for IntoIter<T, A, M> {
     }
 }
 
-impl<T, A: Release, M: Mode<A>> DoubleEndedIterator for IntoIter<T, A, M> {
+impl<T, A: Release> DoubleEndedIterator for IntoIter<T, A> {
     fn next_back(&mut self) -> Option<Self::Item> {
         self.inner.next_back()
     }
 }
 
-impl<T, A: Release, M: Mode<A>> ExactSizeIterator for IntoIter<T, A, M> {}
+impl<T, A: Release> ExactSizeIterator for IntoIter<T, A> {}
 
-impl<T, A: Release, M: Mode<A>> FusedIterator for IntoIter<T, A, M> {}
+impl<T, A: Release> FusedIterator for IntoIter<T, A> {}

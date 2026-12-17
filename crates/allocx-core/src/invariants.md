@@ -77,7 +77,8 @@ address with the original provenance. A newly grown tail is uninitialized.
   pointer or request transfers nothing. [`BlockGuard::into_raw_parts`] consumes
   the guard and passes the release obligation to the recipient.
 * [`RawBuffer`] owns the allocator handle and backing block. It neither tracks
-  nor drops elements. Its raw pointers alone grant no access. At zero capacity
+  nor drops elements. A single [`LiveSlot`] holds its current record; acquisition and release use
+  the slot entries, including their by-value fallback. Its raw pointers alone grant no access. At zero capacity
   it needs no block; for a zero-sized type its logical capacity is `usize::MAX`
   without a byte allocation. Recoverable construction failure returns the
   original handle. A failed capacity change preserves the pointer, request,
@@ -85,12 +86,13 @@ address with the original provenance. A newly grown tail is uninitialized.
 * When changing buffer capacity, identify **all** live values as one prefix
   or circular range. Own them uniquely, leave no live value outside that
   range and do not access the storage during the move. A circular move checks
-  the head and maps up to two source spans into the logical prefix. Requesting
-  the same capacity does not linearize the buffer.
+  the head and maps up to two source spans into the logical prefix. An ordinary sufficient
+  reserve does not linearize the buffer. Explicit circular remapping must move a nonidentity
+  range even when the requested layout did not change.
 * [`typed::OwnedValue`] owns one initialized value. Its exact storage
   token uses the type’s fixed layout as its witness. If initialization or
   destruction unwinds, the storage field retires the original token.
-* [`typed::OwnedPrefix`] owns both the buffer and its live prefix. Write
+* [`typed::Prefix`] owns both the buffer and its live prefix. Write
   before publishing each value; count zero-sized values individually. A
   full reserved push returns the input unchanged. Consumption transfers
   the block and values to [`typed::Remainder`]; [`typed::Tail`] borrows
@@ -131,12 +133,18 @@ excess counts as neither a second layout nor initialized data. An owner
 may access only the authorized prefix. Never reconstruct a ticket from a
 pointer, class size, or current address lookup.
 
-[`OwnedBlock`] lends possibly uninitialized bytes. [`typed::PrefixImpl`]
+[`OwnedBlock`] lends possibly uninitialized bytes. [`typed::Prefix`]
 tracks live values independently of capacity. A move accepts sources within
 the old accessible bytes; every destination must fit the new **requested**
 bytes before excess is known. Even when the address does not change, derive
 new views from the renewed record. Release consumes the current record and
 the issuing domain routes by its exact request, never the ceiling.
+
+[`typed::ReservePolicy`] separates minimum layout selection from permission for extra bytes.
+Ordinary Vec growth accepts excess; [`ExactOnly`] restricts a complete issuing endpoint without
+modifying a record at release. Converting an existing typed owner into that wrapper consumes both
+the exact record (or vacant storage) and the *actual* handle; an extended owner is returned intact.
+This special conversion does not imply general cross-domain compatibility.
 
 ```
 use allocx_core::{AllocError, AllocRequest, Release};

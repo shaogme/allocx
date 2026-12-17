@@ -26,7 +26,10 @@ use allocx::{
     },
     quota::{Book, BudgetLimits, Overlap, Quota, QuotaLimits, QuotaStats},
     slab::{Inline, Slab, SlabOptions},
-    vec::{GrantedVec, Vec},
+    vec::{
+        CloneBuildError, ExactOnly, ExchangeError, ExchangeSide, GrantPolicy, Growth,
+        ReservePolicy, Vec,
+    },
 };
 use allocx_testkit::{GrantFault, GrantRecorder};
 
@@ -123,8 +126,15 @@ fn goal_and_authority_boundaries() {
     assert!(AllocGoal::try_new(request(17), usize::MAX).is_err());
     let mut memory = Storage::new();
     let buddy = memory.buddy();
-    assert!(GrantedVec::<u64, _>::try_with_capacity_in(usize::MAX, &buddy).is_err());
-    assert!(GrantedVec::<u64, _>::try_with_capacity_limit_in(2, 15, &buddy).is_err());
+    assert!(Vec::<u64, _>::try_with_capacity_in(usize::MAX, &buddy).is_err());
+    assert!(
+        Vec::<u64, _>::try_with_capacity_with_policy_in(
+            2,
+            &buddy,
+            ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes: 15 })
+        )
+        .is_err()
+    );
     let aligned =
         AllocRequest::try_new(Layout::from_size_align(2, 2048).expect("aligned")).expect("tiny");
     let mut high = OwnedBlock::try_new_in(AllocGoal::try_new(aligned, 4096).expect("goal"), &buddy)
@@ -197,10 +207,10 @@ fn full_root_fits_170_values_without_a_resize_then_refuses_without_truncation() 
         *p = Some(buddy.try_allocate(request(4096).exact()).expect("pressure"));
     }
     let trace = GrantRecorder::<_, 2>::new(&buddy);
-    let mut v = GrantedVec::try_with_capacity_in(128, &trace).expect("last block");
+    let mut v = Vec::try_with_capacity_in(128, &trace).expect("last block");
     assert_eq!(v.requested_capacity(), 128);
-    assert_eq!(v.request(), Some(request(3072)));
-    assert_eq!((v.granted_len(), v.capacity()), (4096, 170));
+    assert_eq!(v.allocation_request(), Some(request(3072)));
+    assert_eq!((v.granted_bytes(), v.usable_capacity()), (4096, 170));
     for n in 0..170u64 {
         v.try_push([n; 3]).expect("fits");
     }
@@ -211,7 +221,7 @@ fn full_root_fits_170_values_without_a_resize_then_refuses_without_truncation() 
     assert_eq!(e.into_value(), [170; 3]);
     assert_eq!(trace.resizes(), 1);
     assert_eq!(address, v.as_ptr());
-    assert_eq!(v.request(), Some(request(3072)));
+    assert_eq!(v.allocation_request(), Some(request(3072)));
     assert!(v.iter().copied().eq((0..170u64).map(|n| [n; 3])));
     v[169] = [999; 3];
     drop(v);
@@ -228,21 +238,22 @@ fn all_4080_live_bytes_survive_exact_and_geometric_cross_order_growth() {
     let mut memory = Storage::new();
     let buddy = memory.buddy();
     for exact in [true, false] {
-        let mut v = GrantedVec::try_with_capacity_in(128, &buddy).expect("start");
+        let mut v = Vec::try_with_capacity_in(128, &buddy).expect("start");
         for n in 0..170u64 {
             v.try_push([n; 3]).expect("push");
         }
         let old = v.as_ptr();
         if exact {
-            v.try_reserve_exact(1).expect("171 exact");
+            v.try_reserve_with(1, ReservePolicy::EXACT)
+                .expect("171 exact");
         }
         v.try_push([170; 3]).expect("cross order");
         assert_ne!(v.as_ptr(), old);
         assert_eq!(v.requested_capacity(), if exact { 171 } else { 256 });
-        assert_eq!(v.granted_len(), if exact { 4104 } else { 8192 });
+        assert_eq!(v.granted_bytes(), if exact { 4104 } else { 8192 });
         assert!(v.iter().copied().eq((0..171u64).map(|n| [n; 3])));
-        v.try_shrink_to_fit().expect("shrink");
-        assert_eq!((v.granted_len(), v.capacity()), (4104, 171));
+        v.try_shrink_exact().expect("shrink");
+        assert_eq!((v.granted_bytes(), v.usable_capacity()), (4104, 171));
     }
     assert_eq!(buddy.live_blocks(), 0);
     assert_eq!(
@@ -585,7 +596,7 @@ fn typed_transfer_never_destroys_slack_or_retries_a_panicking_value() {
     let buddy = memory.buddy();
     let drops = Cell::new(0);
     let domain = Domain::new(&buddy);
-    let mut v = GrantedVec::try_with_capacity_in(5, domain.handle()).expect("8 slots");
+    let mut v = Vec::try_with_capacity_in(5, domain.handle()).expect("8 slots");
     for _ in 0..9 {
         v.try_push(Count(&drops, false)).expect("move across order");
     }
@@ -594,19 +605,21 @@ fn typed_transfer_never_destroys_slack_or_retries_a_panicking_value() {
     drop(it.next_back());
     drop(it);
     assert_eq!(drops.get(), 9);
-    let mut v = GrantedVec::new_in(domain.handle());
+    let mut v = Vec::new_in(domain.handle());
     v.try_push(Count(&drops, true)).expect("one value");
     assert!(catch_unwind(AssertUnwindSafe(|| drop(v))).is_err());
     assert_eq!(drops.get(), 10);
     assert_eq!(buddy.live_blocks(), 0);
-    let mut v = GrantedVec::try_from_iter_in(0u8..20, &buddy).unwrap_or_else(|_| panic!("build"));
+    let mut v = Vec::try_from_iter_in(0u8..20, &buddy).unwrap_or_else(|_| panic!("build"));
     forget(v.try_drain(2..5).expect("retired tail"));
     assert_eq!(v.len(), 17);
-    let mut exact = v.try_clone_in(&buddy).expect("ordinary");
-    assert_eq!(exact.capacity(), 17);
-    let copy = v.try_clone_granted_in(&buddy).expect("grant");
-    assert_eq!(copy.capacity(), 32);
-    v.try_splice(2..5, &mut exact)
+    let mut exact = v
+        .try_clone_in(ExactOnly::new(&buddy))
+        .expect("exact target");
+    assert_eq!(exact.usable_capacity(), 17);
+    let copy = v.try_clone_in(&buddy).expect("grant");
+    assert_eq!(copy.usable_capacity(), 32);
+    v.try_exchange_range(2..5, &mut exact)
         .expect("exchange values only");
     assert_eq!((v.len(), exact.len()), (31, 3));
 }
@@ -625,17 +638,20 @@ fn zero_size_and_failed_stream_keep_ownership() {
     }
     let mut memory = Storage::new();
     let buddy = memory.buddy();
-    let mut z = GrantedVec::new_in(&buddy);
+    let mut z = Vec::new_in(&buddy);
     for _ in 0..5 {
         z.try_push(Zst).expect("logical only");
     }
-    assert_eq!(z.capacity(), usize::MAX);
-    assert_eq!(z.granted_len(), 0);
+    assert_eq!(z.allocation_request(), None);
+    assert_eq!((z.requested_capacity(), z.requested_bytes()), (0, 0));
+    assert_eq!(z.spare_capacity(), usize::MAX - 5);
+    assert_eq!(z.usable_capacity(), usize::MAX);
+    assert_eq!(z.granted_bytes(), 0);
     assert_eq!(buddy.live_blocks(), 0);
     drop(z);
     assert_eq!(DROPS.load(Relaxed), 5);
     let q = Quota::with_access_limit(&buddy, QuotaLimits::new(4, 1), 5);
-    let error = GrantedVec::try_from_iter_in((0u8..8).filter(|_| true), &q)
+    let error = Vec::try_from_iter_in((0u8..8).filter(|_| true), &q)
         .err()
         .expect("quota");
     let mut parts = error.into_parts();
@@ -680,7 +696,7 @@ fn granted_vec_through_quota_and_locked_shards_uses_the_actual_owner() {
     .expect("pools");
     let home_block = issue(&root, 65536, 65536);
     let q = Quota::with_access_limit(&root, QuotaLimits::new(3072, 1), 4096);
-    let mut v = GrantedVec::try_with_capacity_in(128, &q).expect("shard one");
+    let mut v = Vec::try_with_capacity_in(128, &q).expect("shard one");
     for n in 0..170u64 {
         v.try_push([n; 3]).expect("tail");
     }
@@ -689,7 +705,7 @@ fn granted_vec_through_quota_and_locked_shards_uses_the_actual_owner() {
     assert_eq!(q.stats().live_accessible_bytes(), 4096);
     assert_eq!(q.stats().live_requested_bytes(), 3072);
     assert_eq!(
-        v.try_reserve_exact(1),
+        v.try_reserve_with(1, ReservePolicy::EXACT),
         Err(ReserveError::Alloc(AllocError::quota_exceeded()))
     );
     drop(v);
@@ -968,18 +984,18 @@ fn dyn_endpoints_issue_one_record_and_zero_all_authorized_bytes() {
 }
 
 #[test]
-fn vec_uses_only_exact_issuance_on_every_growth() {
+fn exact_only_vec_uses_only_exact_issuance_on_every_growth() {
     let mut storage = Storage::new();
     let buddy = storage.buddy();
     let ledger = GrantRecorder::<_, 1>::new(&buddy);
-    let mut v = Vec::<[u64; 3], _>::new_in(&ledger);
+    let mut v = Vec::<[u64; 3], _>::new_in(ExactOnly::new(&ledger));
     let mut generation = 0;
     for i in 0..257 {
         v.try_push([i; 3]).expect("growth");
         let issued = ledger.last_goal().expect("issued");
         assert_eq!(issued, issued.request().exact());
-        assert_eq!(issued.ceiling(), v.capacity() * 24);
-        assert_eq!(v.granted_len(), issued.ceiling());
+        assert_eq!(issued.ceiling(), v.usable_capacity() * 24);
+        assert_eq!(v.granted_bytes(), issued.ceiling());
         assert!(ledger.recognizes(
             NonNull::new(v.as_ptr().cast_mut().cast::<u8>()).expect("live"),
             issued.request(),
@@ -1083,4 +1099,233 @@ fn old_access_charge_is_not_refunded_early_and_nested_success_survives_refusal()
     assert_eq!(q.stats().live_requested_bytes(), 17);
     drop(owner);
     assert_eq!(q.stats(), QuotaStats::default());
+}
+
+#[test]
+fn reserve_preflights_geometry_then_the_ceiling_and_never_revokes_a_fitting_grant() {
+    let mut memory = Storage::new();
+    let buddy = memory.buddy();
+    let trace = GrantRecorder::<_, 1>::new(&buddy);
+    let mut v = Vec::<u64, _>::try_with_capacity_in(8, &trace).expect("eight slots");
+    v.try_extend_from_slice(&[3; 8]).expect("fill");
+    let bounded = GrantPolicy::Bounded { max_bytes: 96 };
+    let ptr = v.as_ptr();
+    let generation = trace.generation();
+    trace.inject(GrantFault::Refuse(AllocError::would_block()));
+    assert_eq!(
+        v.try_reserve_with(1, ReservePolicy::new(Growth::Doubling, bounded)),
+        Err(ReserveError::GrantCeilingTooSmall {
+            requested_bytes: 128,
+            max_bytes: 96
+        })
+    );
+    assert_eq!(trace.resizes(), 0);
+    assert_eq!(trace.generation(), generation);
+    assert_eq!(v.as_ptr(), ptr);
+    let minimal = ReservePolicy::new(Growth::Minimum, bounded);
+    // The pending failure survived local preflight and is consumed by just one real operation.
+    assert_eq!(
+        v.try_reserve_with(1, minimal),
+        Err(ReserveError::Alloc(AllocError::would_block()))
+    );
+    assert_eq!(v.as_slice(), &[3; 8]);
+    v.try_reserve_with(1, minimal)
+        .expect("nine requested, twelve usable");
+    assert_eq!((v.requested_capacity(), v.usable_capacity()), (9, 12));
+    assert_eq!(v.spare_capacity(), 4);
+    let generation = trace.generation();
+    v.try_reserve_with(4, ReservePolicy::EXACT)
+        .expect("already fits");
+    v.try_reserve_with(
+        4,
+        ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes: 0 }),
+    )
+    .expect("an existing grant isn't re-issued");
+    assert_eq!(trace.generation(), generation);
+    assert_eq!(v.granted_bytes(), 96);
+    assert_eq!(
+        v.try_reserve_with(usize::MAX, minimal),
+        Err(ReserveError::CapacityOverflow)
+    );
+    assert_eq!(trace.resizes(), 2);
+    drop(v);
+    assert_eq!((trace.live(), trace.mismatches()), (0, 0));
+}
+
+#[test]
+fn exact_shrink_can_grow_the_request_while_reducing_the_grant() {
+    for request_limit in [3072, 4080] {
+        let mut memory = Storage::new();
+        let buddy = memory.buddy();
+        let q = Quota::with_access_limit(&buddy, QuotaLimits::new(request_limit, 1), 4096);
+        let trace = GrantRecorder::<_, 1>::new(&q);
+        let mut v = Vec::try_with_capacity_in(128, &trace).expect("4096-byte grant");
+        for i in 0..170u64 {
+            v.try_push([i; 3]).expect("use the full grant");
+        }
+        let old_pointer = v.as_ptr();
+        assert_eq!(v.spare_capacity(), 0); // Sixteen trailing bytes are not an element.
+        v.try_shrink_request().expect("does not increase r");
+        assert_eq!(trace.resizes(), 0);
+        let result = v.try_shrink_exact();
+        if request_limit == 3072 {
+            assert_eq!(
+                result,
+                Err(ReserveError::Alloc(AllocError::quota_exceeded()))
+            );
+            assert_eq!(v.as_ptr(), old_pointer);
+            assert_eq!((v.requested_bytes(), v.granted_bytes()), (3072, 4096));
+        } else {
+            result.expect("Q can now cover 170 full values");
+            assert_eq!((v.requested_bytes(), v.granted_bytes()), (4080, 4080));
+            v.try_shrink_exact().expect("entire receipt already exact");
+        }
+        assert_eq!(trace.resizes(), 1);
+        assert_eq!(q.stats().live_requested_bytes(), v.requested_bytes());
+        assert_eq!(q.stats().live_accessible_bytes(), v.granted_bytes());
+        assert!(v.iter().copied().eq((0..170).map(|i| [i; 3])));
+        drop(v);
+        assert_eq!(q.stats(), QuotaStats::default());
+        assert_eq!((trace.live(), trace.mismatches()), (0, 0));
+    }
+}
+
+#[test]
+fn smaller_request_keeps_excess_capped_and_empty_shrink_retires_it() {
+    let mut memory = Storage::new();
+    let buddy = memory.buddy();
+    let trace = GrantRecorder::<_, 1>::new(&buddy);
+    let mut v = Vec::<[u64; 3], _>::try_with_capacity_with_policy_in(
+        128,
+        &trace,
+        ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes: 3851 }),
+    )
+    .expect("odd authorization");
+    v.try_extend_from_slice(&[[41; 3]; 100])
+        .expect("one prefix");
+    let pointer = v.as_ptr();
+    trace.inject(GrantFault::Callback(|| panic!("before renewal")));
+    assert!(catch_unwind(AssertUnwindSafe(|| v.try_shrink_request())).is_err());
+    assert_eq!(v.as_ptr(), pointer);
+    assert_eq!((v.requested_bytes(), v.granted_bytes()), (3072, 3851));
+    v.try_shrink_request()
+        .expect("smaller request with the original ceiling");
+    assert_eq!(trace.last_goal(), Some(goal(2400, 3851)));
+    assert_eq!((v.requested_bytes(), v.granted_bytes()), (2400, 3851));
+    assert_eq!(v.as_slice(), &[[41; 3]; 100]);
+    v.clear();
+    assert_eq!(v.allocation_request(), Some(request(2400)));
+    v.try_shrink_request()
+        .expect("retire original request and grant");
+    assert_eq!(v.allocation_request(), None);
+    assert_eq!((v.usable_capacity(), v.spare_capacity()), (0, 0));
+    assert_eq!((trace.live(), trace.mismatches()), (0, 0));
+}
+
+#[test]
+fn whole_owner_conversion_requires_an_exact_record_not_an_exact_live_prefix() {
+    let mut memory = Storage::new();
+    let buddy = memory.buddy();
+    let trace = GrantRecorder::<_, 2>::new(&buddy);
+    let v = Vec::<u64, _>::try_with_capacity_in(3, &trace).expect("four usable");
+    let address = v.as_ptr();
+    let mut v = match v.try_into_exact_only() {
+        Err(v) => v,
+        Ok(_) => panic!("empty prefix still has excess"),
+    };
+    v.try_push(91).expect("one initialized");
+    let mut v = match v.try_into_exact_only() {
+        Err(v) => v,
+        Ok(_) => panic!("unused excess cannot be erased"),
+    };
+    assert_eq!(v.as_ptr(), address);
+    assert_eq!(trace.generation(), 1);
+    v.try_shrink_exact()
+        .expect("reissue before changing the owner");
+    let address = v.as_ptr();
+    let generation = trace.generation();
+    let v = v
+        .try_into_exact_only()
+        .unwrap_or_else(|_| panic!("exact receipt"));
+    let v = Vec::from_prefix(v.into_prefix());
+    let mut v = v.into_unrestricted();
+    assert_eq!(v.as_ptr(), address);
+    assert_eq!(v.as_slice(), &[91]);
+    assert_eq!(trace.generation(), generation);
+    v.try_shrink_exact().expect("exact already");
+    assert_eq!(trace.generation(), generation);
+    drop(v);
+    let empty = Vec::<u64, _>::new_in(&trace);
+    drop(
+        empty
+            .try_into_exact_only()
+            .unwrap_or_else(|_| panic!("vacant")),
+    );
+    assert_eq!((trace.live(), trace.mismatches()), (0, 0));
+}
+
+#[test]
+fn mixed_policy_exchange_failure_keeps_both_records_and_callback_clone_reserves_first() {
+    let mut first = Storage::new();
+    let mut second = Storage::new();
+    let a = GrantRecorder::<_, 2>::new(first.buddy());
+    let b = GrantRecorder::<_, 2>::new(second.buddy());
+    let mut left = Vec::<u8, _>::try_with_capacity_with_policy_in(5, &a, ReservePolicy::EXACT)
+        .expect("five exact");
+    let mut right = Vec::<u8, _>::try_with_capacity_in(6, &b).expect("six requested, more granted");
+    left.try_extend_from_slice(b"abcde").expect("five");
+    right.try_extend_from_slice(b"123456").expect("six");
+    let pointers = (left.as_ptr(), right.as_ptr());
+    let deny = ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes: 7 });
+    assert_eq!(
+        left.try_exchange_range_with(1..2, &mut right, deny),
+        Err(ExchangeError::Reserve {
+            side: ExchangeSide::Destination,
+            cause: ReserveError::GrantCeilingTooSmall {
+                requested_bytes: 10,
+                max_bytes: 7
+            }
+        })
+    );
+    assert_eq!(pointers, (left.as_ptr(), right.as_ptr()));
+    assert_eq!(
+        (left.as_slice(), right.as_slice()),
+        (&b"abcde"[..], &b"123456"[..])
+    );
+    assert_eq!((a.resizes(), b.resizes()), (0, 0));
+    let calls = Cell::new(0);
+    let clone = left.try_clone_by_in(
+        &b,
+        ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes: 4 }),
+        |value| {
+            calls.set(calls.get() + 1);
+            Ok::<_, ()>(*value)
+        },
+    );
+    assert!(matches!(
+        clone,
+        Err(CloneBuildError::Reserve(
+            ReserveError::GrantCeilingTooSmall {
+                requested_bytes: 5,
+                max_bytes: 4
+            }
+        ))
+    ));
+    assert_eq!(calls.get(), 0);
+    left.try_exchange_range(1..2, &mut right)
+        .expect("one issuer may grow");
+    assert_eq!(
+        (left.as_slice(), right.as_slice()),
+        (&b"a123456cde"[..], &b"b"[..])
+    );
+    assert_eq!((a.resizes(), b.resizes()), (1, 0));
+    let fresh = right
+        .try_clone_with_policy_in(&a, ReservePolicy::GROW)
+        .expect("fresh from len=1");
+    assert_eq!(fresh.requested_capacity(), 4);
+    assert_eq!(fresh.as_slice(), b"b");
+    drop((left, right));
+    drop(fresh);
+    assert_eq!((a.live(), b.live()), (0, 0));
+    assert_eq!((a.mismatches(), b.mismatches()), (0, 0));
 }

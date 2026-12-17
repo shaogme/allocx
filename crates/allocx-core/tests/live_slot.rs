@@ -5,8 +5,9 @@ use std::{
 };
 
 use allocx_core::{
-    AllocError, AllocGoal, AllocRequest, Allocate, Domain, LiveBlock, LiveSlot, OwnedBlock,
-    Release, prove_same_domain,
+    AllocError, AllocGoal, AllocRequest, Allocate, Domain, ExactOnly, LiveBlock, LiveSlot,
+    OwnedBlock, Release, prove_same_domain,
+    typed::{GrantPolicy, Prefix},
 };
 
 #[derive(Clone, Copy)]
@@ -215,4 +216,21 @@ fn scoped_views_and_value_storage_preserve_one_generation() {
         (1, 1)
     );
     assert_eq!((host.value_issues.get(), host.value_returns.get()), (2, 2));
+}
+
+#[test]
+fn typed_owner_uses_slot_issuance_and_exact_only_preserves_direct_retirement() {
+    let host = Host::new();
+    let endpoint: &dyn Release = &host;
+    let owner =
+        Prefix::<u64, _>::try_with_grant(7, ExactOnly::new(endpoint), GrantPolicy::AllowExcess)
+            .expect("exactly seven");
+    assert_eq!(owner.requested_bytes(), 56);
+    assert_eq!(owner.granted_bytes(), 56);
+    assert_eq!(host.staged_attempts.get(), 1);
+    assert_eq!(host.value_issues.get(), 0);
+    drop(owner.into_remainder());
+    assert_eq!(host.slot_returns.get(), 1);
+    assert_eq!(host.value_returns.get(), 0);
+    assert_eq!(host.last_request.get(), Some(request(56, 8)));
 }

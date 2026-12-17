@@ -81,8 +81,10 @@ version = "0.3.0"
 dependencies = [
  "allocx-arena",
  "allocx-bench",
+ "allocx-buddy",
  "allocx-buffer",
  "allocx-core",
+ "allocx-testkit",
  "allocx-vec",
 ]
 
@@ -163,6 +165,8 @@ name = "allocx-cow"
 version = "0.3.0"
 dependencies = [
  "allocx-bench",
+ "allocx-buddy",
+ "allocx-buffer",
  "allocx-core",
  "allocx-string",
  "allocx-testkit",
@@ -175,6 +179,7 @@ version = "0.3.0"
 dependencies = [
  "allocx-arena",
  "allocx-bench",
+ "allocx-buddy",
  "allocx-buffer",
  "allocx-core",
  "allocx-testkit",
@@ -320,6 +325,7 @@ version = "0.3.0"
 dependencies = [
  "allocx-arena",
  "allocx-bench",
+ "allocx-buddy",
  "allocx-buffer",
  "allocx-core",
  "allocx-testkit",

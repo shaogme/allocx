@@ -6,7 +6,7 @@ use std::{
 
 use allocx_core::{
     AllocError, AllocGoal, AllocRequest, Allocate, LiveBlock, Release, ReserveError, ResizeRange,
-    typed::{OwnedPrefix, Remainder, Tail},
+    typed::{GrantPolicy, Growth, Prefix, Remainder, ReservePolicy, Tail},
     validate_resize_ranges,
 };
 
@@ -102,7 +102,7 @@ fn fits(request: AllocRequest) -> bool {
 #[test]
 fn request_follows_same_address_resize_even_after_refusal() {
     let a = Slot::default();
-    let mut p = OwnedPrefix::new(&a);
+    let mut p = Prefix::new(&a);
     assert!(p.is_empty());
     assert_eq!(p.try_push_reserved(1u32), Err(1));
     p.try_set_capacity(2).expect("two slots");
@@ -115,7 +115,7 @@ fn request_follows_same_address_resize_even_after_refusal() {
         p.try_set_capacity(33),
         Err(ReserveError::Alloc(AllocError::exhausted()))
     );
-    assert_eq!(p.capacity(), 4);
+    assert_eq!(p.usable_capacity(), 4);
     assert_eq!(p.as_slice(), [2, 4]);
     assert_eq!(a.request.get().map(|r| r.layout().size()), Some(16));
     p.truncate(0);
@@ -130,18 +130,18 @@ fn request_follows_same_address_resize_even_after_refusal() {
 fn ownership_survives_layout_and_backend_rejection() {
     let a = Slot::default();
     let Err((error, a)) =
-        OwnedPrefix::<Aligned, _>::try_with_capacity_recovering_allocator(usize::MAX, a)
+        Prefix::<Aligned, _>::try_with_capacity_recovering_allocator(usize::MAX, a)
     else {
         panic!("overflow")
     };
     assert_eq!(error, ReserveError::CapacityOverflow);
     assert_eq!(a.calls.get(), 0);
-    let Err(error) = OwnedPrefix::try_one_in([Aligned(5), Aligned(6)], a) else {
+    let Err(error) = Prefix::try_one_in([Aligned(5), Aligned(6)], a) else {
         panic!("too large")
     };
     let parts = error.into_parts();
     assert_eq!(parts.value, [Aligned(5), Aligned(6)]);
-    let p = OwnedPrefix::try_one_in(Aligned(7), &parts.allocator)
+    let p = Prefix::try_one_in(Aligned(7), &parts.allocator)
         .unwrap_or_else(|_| panic!("aligned value fits"));
     assert_eq!(p.as_slice().as_ptr().addr() % 128, 0);
     assert_eq!(p.as_slice(), [Aligned(7)]);
@@ -154,8 +154,8 @@ fn ownership_survives_layout_and_backend_rejection() {
 fn bad_ranges_and_either_capacity_shortfall_are_atomic() {
     let a = Slot::default();
     let b = Slot::default();
-    let mut x = OwnedPrefix::new(&a);
-    let mut y = OwnedPrefix::new(&b);
+    let mut x = Prefix::new(&a);
+    let mut y = Prefix::new(&b);
     x.try_set_capacity(3).expect("left");
     y.try_set_capacity(2).expect("right");
     assert!(x.insert_copy_reserved(0, &[1u64, 2, 3]));
@@ -183,7 +183,7 @@ fn bad_ranges_and_either_capacity_shortfall_are_atomic() {
 #[test]
 fn cursors_transfer_only_live_slots_without_allocating() {
     let a = Slot::default();
-    let mut p = OwnedPrefix::new(&a);
+    let mut p = Prefix::new(&a);
     p.try_set_capacity(5).expect("five");
     assert!(p.insert_copy_reserved(0, &[1, 2, 3, 4, 5]));
     let base = p.as_slice().as_ptr();
@@ -222,7 +222,7 @@ impl Drop for Record<'_> {
 fn truncate_unwind_keeps_only_the_unprocessed_prefix() {
     let order = Cell::new(0);
     let a = Slot::default();
-    let mut p = OwnedPrefix::new(&a);
+    let mut p = Prefix::new(&a);
     p.try_set_capacity(3).expect("fit");
     for id in 1..=3 {
         assert!(p.try_push_reserved(Record { order: &order, id }).is_ok());
@@ -241,7 +241,22 @@ fn truncate_unwind_keeps_only_the_unprocessed_prefix() {
 fn owners_and_cursors_follow_their_endpoint() {
     type Endpoint = &'static (dyn Release + Send + Sync);
     fn check<T: Send + Sync + Unpin>() {}
-    check::<OwnedPrefix<u32, Endpoint>>();
+    check::<Prefix<u32, Endpoint>>();
     check::<Remainder<u32, Endpoint>>();
     check::<Tail<'static, u32, Endpoint>>();
+}
+
+#[test]
+fn largest_legal_request_saturates_the_preference_not_the_need() {
+    let max = isize::MAX as usize / size_of::<[u64; 3]>();
+    for growth in [Growth::Minimum, Growth::Doubling, Growth::ThreeHalves] {
+        let policy = ReservePolicy::new(growth, GrantPolicy::Exact);
+        assert_eq!(policy.target::<[u64; 3]>(max, max - 1), Ok(max));
+        assert_eq!(
+            policy.target::<[u64; 3]>(max + 1, max),
+            Err(ReserveError::CapacityOverflow)
+        );
+        assert_eq!(policy.target::<()>(usize::MAX, 0), Ok(usize::MAX));
+        assert_eq!(policy.target::<u64>(0, 0), Ok(0));
+    }
 }

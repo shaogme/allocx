@@ -214,7 +214,7 @@ impl<const N: usize> Buffer<N> for AxVec<Item<N>, HostSystem> {
     }
 
     fn exchange(&mut self, range: Range<usize>, rhs: &mut Self) {
-        self.try_splice(range, rhs).expect("exchange");
+        self.try_exchange_range(range, rhs).expect("exchange");
     }
 }
 

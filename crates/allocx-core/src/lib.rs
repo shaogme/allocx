@@ -12,8 +12,8 @@ mod live;
 mod metrics;
 mod ownership;
 mod prefix;
-mod prefix_storage;
 mod recovery;
+mod reserve;
 mod value;
 
 pub use budget::{
@@ -32,6 +32,8 @@ pub use contracts::{
     BackendError, ErrorCause, ErrorFlags, InPlaceResize, MemoryStats, MemoryStatsParts, Release,
     ReserveError, ResizeRange, Trim, TrimError, TrimReport, Zeroed,
 };
+
+pub use reserve::ExactOnly;
 
 pub use domain::{Domain, DomainMember, DomainRef, SameDomain};
 
@@ -60,8 +62,8 @@ use core::{
 /// Owners of a contiguous initialized prefix and its detached ranges.
 pub mod typed {
     pub use crate::{
-        prefix::{OwnedPrefix, PrefixImpl, Remainder, Tail},
-        prefix_storage::{Exact, Granted, Mode},
+        prefix::{Prefix, Remainder, Tail},
+        reserve::{GrantPolicy, Growth, ReservePolicy},
         value::OwnedValue,
     };
 }

@@ -17,9 +17,10 @@ use core::{
 };
 
 use allocx_core::{
-    AllocatorAware, BuildInError, CollectError, CollectParts, InsertErrorKind, NewIn, PushError,
-    Release, ReserveError, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryFromIterIn,
-    TryPush, TryReserve, TryWithCapacityIn,
+    AllocRequest, AllocatorAware, BuildInError, CollectError, CollectParts, InsertErrorKind, NewIn,
+    PushError, Release, ReserveError, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn,
+    TryFromIterIn, TryPush, TryReserve, TryWithCapacityIn,
+    typed::{GrantPolicy, Growth, ReservePolicy},
 };
 use allocx_vec::Vec;
 use write_fmt::FmtSink;
@@ -227,7 +228,16 @@ impl<A: Release> String<A> {
 
     /// Creates an empty string with at least the requested byte capacity.
     pub fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        let bytes = Vec::try_with_capacity_in(capacity, allocator)?;
+        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::EXACT)
+    }
+
+    /// Creates empty storage with a policy for the initial request only.
+    pub fn try_with_capacity_with_policy_in(
+        capacity: usize,
+        allocator: A,
+        policy: ReservePolicy,
+    ) -> Result<Self, ReserveError> {
+        let bytes = Vec::try_with_capacity_with_policy_in(capacity, allocator, policy)?;
         Ok(Self { bytes })
     }
 
@@ -238,7 +248,32 @@ impl<A: Release> String<A> {
 
     /// Returns the byte capacity.
     pub const fn capacity(&self) -> usize {
-        self.bytes.capacity()
+        self.bytes.usable_capacity()
+    }
+
+    /// Original exact allocation request.
+    pub const fn allocation_request(&self) -> Option<AllocRequest> {
+        self.bytes.allocation_request()
+    }
+
+    /// Requested bytes, or zero without an allocation.
+    pub const fn requested_bytes(&self) -> usize {
+        self.bytes.requested_bytes()
+    }
+
+    /// Authorized bytes, including any non-element tail.
+    pub const fn granted_bytes(&self) -> usize {
+        self.bytes.granted_bytes()
+    }
+
+    /// Capacity represented by the exact request.
+    pub const fn requested_capacity(&self) -> usize {
+        self.bytes.requested_capacity()
+    }
+
+    /// Capacity not yet occupied by values.
+    pub const fn spare_capacity(&self) -> usize {
+        self.capacity() - self.len()
     }
 
     /// Reports whether the string contains no bytes.
@@ -272,7 +307,9 @@ impl<A: Release> String<A> {
 
     fn clone_storage_in<B: Release>(&self, allocator: B) -> Result<String<B>, ReserveError> {
         Ok(String {
-            bytes: self.bytes.try_clone_in(allocator)?,
+            bytes: self
+                .bytes
+                .try_clone_with_policy_in(allocator, ReservePolicy::EXACT)?,
         })
     }
 
@@ -312,12 +349,27 @@ impl<A: Release> String<A> {
 
     /// Reserves enough byte capacity for `additional` bytes.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.bytes.try_reserve(additional)
+        self.try_reserve_with(
+            additional,
+            ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact),
+        )
+    }
+
+    /// Reserves additional bytes with the supplied one-call policy.
+    pub fn try_reserve_with(
+        &mut self,
+        additional: usize,
+        policy: ReservePolicy,
+    ) -> Result<(), ReserveError> {
+        self.bytes.try_reserve_with(additional, policy)
     }
 
     /// Appends a UTF-8 string, reserving all required bytes before changing the contents.
     pub fn try_push_str(&mut self, text: &str) -> Result<(), ReserveError> {
-        self.bytes.try_extend_from_slice(text.as_bytes())
+        self.bytes.try_extend_from_slice_with(
+            text.as_bytes(),
+            ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact),
+        )
     }
 
     /// Appends formatted text in a single pass, committing complete UTF-8 fragments.
@@ -396,7 +448,11 @@ impl<A: Release> String<A> {
         self.check_boundary(byte_index, true)
             .map_err(StringEditError::Index)?;
         self.bytes
-            .try_insert_from_slice(byte_index, text.as_bytes())
+            .try_insert_from_slice_with(
+                byte_index,
+                text.as_bytes(),
+                ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact),
+            )
             .map_err(|error| match error {
                 InsertErrorKind::OutOfBounds { index, len } => {
                     StringEditError::Index(StringIndexError::OutOfBounds { index, len })

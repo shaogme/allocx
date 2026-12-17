@@ -322,7 +322,7 @@ impl<'a> Case<'a> {
                 })
                 .map_err(|_| Error::other("batch failed"))?;
                 Fixture::ensure(
-                    batch.is_empty() && batch.as_ptr() == ptr && batch.capacity() == n - old,
+                    batch.is_empty() && batch.as_ptr() == ptr && batch.usable_capacity() == n - old,
                     "batch lost its allocation",
                 )?;
                 heap

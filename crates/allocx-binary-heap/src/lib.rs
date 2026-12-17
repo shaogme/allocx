@@ -13,10 +13,11 @@ use core::{
 };
 
 use allocx_core::{
-    AllocatorAware, CollectError, NewIn, Release, ReserveError, TryClone, TryCloneIn, TryExtend,
-    TryFromIterIn, TryPush, TryWithCapacityIn,
+    AllocRequest, AllocatorAware, CollectError, NewIn, Release, ReserveError, TryClone, TryCloneIn,
+    TryExtend, TryFromIterIn, TryPush, TryWithCapacityIn,
+    typed::{GrantPolicy, Growth, ReservePolicy},
 };
-use allocx_vec::{IntoIter, SpliceError, Vec};
+use allocx_vec::{ExchangeError, IntoIter, Vec};
 
 /// A failure before any values have moved from a batch into the heap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,7 +31,7 @@ pub enum BatchError {
         required: usize,
     },
     /// The vector exchange failed, preserving the underlying reservation error.
-    Splice(SpliceError),
+    Exchange(ExchangeError),
 }
 
 /// A max binary heap backed by `allocx_vec::Vec`.
@@ -93,7 +94,16 @@ impl<T, A: Release> BinaryHeap<T, A> {
 
     /// Creates an empty heap with at least the requested capacity.
     pub fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        let values = Vec::try_with_capacity_in(capacity, allocator)?;
+        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::EXACT)
+    }
+
+    /// Creates empty storage with a policy for the initial request only.
+    pub fn try_with_capacity_with_policy_in(
+        capacity: usize,
+        allocator: A,
+        policy: ReservePolicy,
+    ) -> Result<Self, ReserveError> {
+        let values = Vec::try_with_capacity_with_policy_in(capacity, allocator, policy)?;
         Ok(Self { values })
     }
 
@@ -109,7 +119,32 @@ impl<T, A: Release> BinaryHeap<T, A> {
 
     /// Returns the number of elements that fit without another allocation.
     pub const fn capacity(&self) -> usize {
-        self.values.capacity()
+        self.values.usable_capacity()
+    }
+
+    /// Original exact allocation request.
+    pub const fn allocation_request(&self) -> Option<AllocRequest> {
+        self.values.allocation_request()
+    }
+
+    /// Requested bytes, or zero without an allocation.
+    pub const fn requested_bytes(&self) -> usize {
+        self.values.requested_bytes()
+    }
+
+    /// Authorized bytes, including any non-element tail.
+    pub const fn granted_bytes(&self) -> usize {
+        self.values.granted_bytes()
+    }
+
+    /// Capacity represented by the exact request.
+    pub const fn requested_capacity(&self) -> usize {
+        self.values.requested_capacity()
+    }
+
+    /// Capacity not yet occupied by values.
+    pub const fn spare_capacity(&self) -> usize {
+        self.capacity() - self.len()
     }
 
     /// Returns the allocator handle held by the backing vector.
@@ -135,7 +170,9 @@ impl<T, A: Release> BinaryHeap<T, A> {
         T: Clone,
     {
         Ok(BinaryHeap {
-            values: self.values.try_clone_in(allocator)?,
+            values: self
+                .values
+                .try_clone_with_policy_in(allocator, ReservePolicy::EXACT)?,
         })
     }
 
@@ -230,6 +267,15 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
         Self { values }
     }
 
+    /// Reserves additional element slots with the supplied one-call policy.
+    pub fn try_reserve_with(
+        &mut self,
+        additional: usize,
+        policy: ReservePolicy,
+    ) -> Result<(), ReserveError> {
+        self.values.try_reserve_with(additional, policy)
+    }
+
     /// Appends all values atomically, leaving `batch` empty with its capacity intact.
     ///
     /// For a nonempty batch, `order` must contain at least `self.len() + batch.len()`
@@ -270,15 +316,21 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
         heapify_by(order, |&a, &b| at(a).cmp(at(b)));
 
         self.values
-            .try_splice(old_len..old_len, batch)
-            .map_err(BatchError::Splice)?;
+            .try_exchange_range_with(
+                old_len..old_len,
+                batch,
+                ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact),
+            )
+            .map_err(BatchError::Exchange)?;
         apply_permutation(self.values.as_mut_slice(), order);
         Ok(())
     }
 
     /// Inserts a value after calculating its complete sift-up path.
     pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
-        if let Err(error) = self.values.try_reserve(1) {
+        if let Err(error) =
+            self.try_reserve_with(1, ReservePolicy::new(Growth::Doubling, GrantPolicy::Exact))
+        {
             return Err(PushError::new(error, value));
         }
         let mut destination = self.len();

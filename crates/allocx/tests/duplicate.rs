@@ -22,7 +22,7 @@ use allocx::{
     },
     deque::{LinkedList, VecDeque},
     string::String,
-    vec::Vec as DomainVec,
+    vec::{ReservePolicy, Vec as DomainVec},
 };
 use allocx_testkit::{
     FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig, TraceEvent,
@@ -382,7 +382,7 @@ fn nested_copy_preserves_outer_and_element_errors_and_drops_the_prefix() {
     }
     let calls = Cell::new(0);
     let fail_outer = FaultInjectingAllocator::new(&dst, NonZeroUsize::new(1));
-    let failed = outer.try_clone_with_in(&fail_outer, |item| {
+    let failed = outer.try_clone_by_in(&fail_outer, ReservePolicy::KNOWN, |item| {
         calls.set(calls.get() + 1);
         item.try_clone()
     });
@@ -391,7 +391,9 @@ fn nested_copy_preserves_outer_and_element_errors_and_drops_the_prefix() {
         Err(CloneBuildError::Reserve(ReserveError::Alloc(_)))
     ));
     assert_eq!(calls.get(), 0);
-    let failed = outer.try_clone_with_in(&dst, |item| rebind(item, inner_handle));
+    let failed = outer.try_clone_by_in(&dst, ReservePolicy::KNOWN, |item| {
+        rebind(item, inner_handle)
+    });
     assert!(matches!(
         failed,
         Err(CloneBuildError::Element {
