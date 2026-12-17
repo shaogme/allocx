@@ -456,6 +456,8 @@ fn arena_backed_set_operations() {
     assert!(!left.is_disjoint(&right));
     assert_eq!(left.extract_if(|k| *k < 10).count(), 10);
     assert!(left.is_subset(&right));
+    assert_eq!(left.union(&right).count(), 20);
+    assert_eq!(right.union(&left).count(), 20);
     left.retain(|k| *k < 10);
     assert!(left.is_disjoint(&right));
 }
@@ -603,4 +605,59 @@ fn iterator_construction_reuses_the_selected_builder_even_after_rehash_failure()
         builder_lifetime::<TphtChained>();
         recover_collisions::<TphtChained>();
     }
+}
+
+#[test]
+fn union_counts_unvisited_keys_and_keeps_left_identity() {
+    let a = allocator();
+    let mut left = HashSet::<u64, _, _>::with_hasher_in(Builder::default(), &a);
+    let mut right =
+        HashSet::<u64, _, _>::with_hasher_in(BuildHasherDefault::<Constant>::default(), &a);
+    right.try_extend(&mut (10..42)).expect("right");
+    assert_eq!(left.union(&right).count(), 32);
+    assert_eq!(right.union(&left).count(), 32);
+    left.try_extend(&mut (0..16)).expect("left");
+    let expected: Vec<_> = left.iter().chain(right.difference(&left)).collect();
+    assert_eq!(expected.len(), 42);
+    for n in [0, 1, 15, 16, 17, 41, 42] {
+        let mut it = left.union(&right);
+        for key in &expected[..n] {
+            assert!(ptr::eq(it.next().expect("next"), *key));
+        }
+        let (low, high) = it.size_hint();
+        assert!(low <= 42 - n && high.expect("upper bound") >= 42 - n);
+        assert_eq!(it.count(), 42 - n);
+    }
+    assert_eq!(right.union(&left).count(), 42);
+    assert_eq!(left.union(&left).count(), 16);
+    left.try_reserve(128).expect("sparse");
+    assert_eq!(left.union(&right).count(), 42);
+}
+
+struct RejectOnce<'a>(&'a Cell<bool>);
+
+impl BuildHasher for RejectOnce<'_> {
+    type Hasher = Constant;
+
+    fn build_hasher(&self) -> Constant {
+        assert!(!self.0.replace(false), "injected builder panic");
+        Constant
+    }
+}
+
+#[test]
+fn union_does_not_restart_after_a_panicking_lookup() {
+    let a = allocator();
+    let reject = Cell::new(false);
+    let mut left = HashSet::<u64, _, _>::with_hasher_in(RejectOnce(&reject), &a);
+    let mut right = HashSet::<u64, _, _>::with_hasher_in(Builder::default(), &a);
+    left.try_insert(0).expect("left");
+    right.try_extend(&mut (1..5)).expect("right");
+    reject.set(true);
+    let mut union = left.union(&right);
+    assert_eq!(union.next(), Some(&0));
+    assert!(reject.get());
+    assert!(catch_unwind(AssertUnwindSafe(|| union.next())).is_err());
+    assert_eq!(union.count(), 3);
+    assert_eq!(left.union(&right).count(), 5);
 }

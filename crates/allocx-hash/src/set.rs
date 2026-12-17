@@ -58,6 +58,41 @@ pub struct SetIntoIter<K, A: Release, B: Backend<K> = Swiss, P: BudgetPort<Rebui
     IntoIter<K, (), A, B, P>,
 );
 
+// The ordinary iterator fixes which stored references are returned. A
+// cardinality-only consumer can instead probe from either side.
+struct Union<I, F> {
+    items: I,
+    count_all: Option<F>,
+}
+
+impl<I: Iterator, F: FnOnce() -> usize> Iterator for Union<I, F> {
+    type Item = I::Item;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        // Invalidate before a potentially panicking Hash or Eq callback.
+        self.count_all = None;
+        self.items.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.items.size_hint()
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        match self.count_all {
+            Some(count) => count(),
+            None => self.items.count(),
+        }
+    }
+
+    #[inline]
+    fn fold<T, G: FnMut(T, Self::Item) -> T>(self, init: T, f: G) -> T {
+        self.items.fold(init, f)
+    }
+}
+
 /// An insertion failure returning the rejected input.
 pub type SetInsertError<K> = PushError<K>;
 /// A shared iterator over live keys in unspecified order.
@@ -348,11 +383,26 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebu
     }
 
     /// Iterates the union, preferring left keys.
+    ///
+    /// Counting may probe either set without visiting every element of the union.
+    #[inline]
     pub fn union<'a, D: Release, T: BuildHasher, C: Backend<K>>(
         &'a self,
         other: &'a HashSet<K, D, T, C, impl BudgetPort<Rebuild>>,
     ) -> impl Iterator<Item = &'a K> + 'a {
-        self.iter().chain(other.difference(self))
+        Union {
+            items: self.iter().chain(other.difference(self)),
+            count_all: Some(move || {
+                // Prefer fewer lookups unless this risks scanning a larger table.
+                if self.is_empty() {
+                    other.len()
+                } else if self.len() < other.len() && self.capacity() <= other.capacity() {
+                    other.len() + self.difference(other).count()
+                } else {
+                    self.len() + other.difference(self).count()
+                }
+            }),
+        }
     }
 
     /// Iterates keys in exactly one set.
