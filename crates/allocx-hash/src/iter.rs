@@ -5,6 +5,7 @@ use allocx_core::{BudgetPort, Rebuild, Release, Unmetered};
 use crate::{
     backend::{Backend, Swiss},
     storage::{Table, View, ViewMut},
+    swiss::Groups,
 };
 
 /// An unordered, shared view of live entries.
@@ -64,6 +65,53 @@ impl<'a, K, V> Iterator for Iter<'a, K, V> {
         let pair = self.view.next(&mut self.cursor)?;
         self.remaining -= 1;
         Some(pair)
+    }
+
+    fn fold<B, F>(self, mut acc: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        let Some(ctrl) = self.view.swiss() else {
+            for pair in self {
+                acc = f(acc, pair);
+            }
+            return acc;
+        };
+        let Self {
+            view,
+            cursor,
+            mut remaining,
+        } = self;
+        if remaining == 0 {
+            return acc;
+        }
+        // SAFETY: A set high bit below denotes exactly one initialized slot
+        // in this view's Swiss metadata. Its shared borrow freezes occupancy.
+        let visit = |i| unsafe { view.live_pair(i) };
+        // Skip complete words and suppress the already consumed prefix in
+        // the first word only. Each 16-slot group holds two complete words.
+        let (chunks, _) = ctrl.as_chunks::<8>();
+        let mut pending = u64::MAX << (cursor % 8 * 8);
+        for (word, &bytes) in chunks.iter().enumerate().skip(cursor / 8) {
+            let mut bits = Groups::live_mask(bytes) & pending;
+            pending = u64::MAX;
+            if bits == Groups::FULL_MASK {
+                for i in 0..8 {
+                    acc = f(acc, visit(word * 8 + i));
+                }
+                remaining -= 8;
+            } else {
+                remaining -= bits.count_ones() as usize;
+                while bits != 0 {
+                    acc = f(acc, visit(word * 8 + bits.trailing_zeros() as usize / 8));
+                    bits &= bits - 1;
+                }
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        acc
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -152,6 +200,13 @@ impl<'a, K, V> Iterator for Keys<'a, K, V> {
         self.0.next().map(|(k, _)| k)
     }
 
+    fn fold<B, F>(self, init: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        self.0.fold(init, |a, (k, _)| f(a, k))
+    }
+
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.0.size_hint()
     }
@@ -166,6 +221,13 @@ impl<'a, K, V> Iterator for Values<'a, K, V> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.0.next().map(|(_, v)| v)
+    }
+
+    fn fold<B, F>(self, init: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        self.0.fold(init, |a, (_, v)| f(a, v))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

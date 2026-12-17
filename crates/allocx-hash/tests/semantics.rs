@@ -1,5 +1,6 @@
 use std::{
     alloc::Layout,
+    array,
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
     hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash, Hasher},
@@ -324,6 +325,50 @@ fn batches<B: Backend<u64>>() {
 }
 
 #[test]
+fn full_batch_retains_distinct_slots_across_word_collisions() {
+    const WIDTH: usize = usize::BITS as usize + 3;
+    let a = allocator();
+    let mut map = HashMap::<u64, u64, _, _>::with_hasher_in(Builder::default(), &a);
+    map.try_reserve(WIDTH).expect("reserve");
+    let keys = array::from_fn::<_, WIDTH, _>(|i| i as u64);
+    for &key in &keys {
+        map.try_insert(key, key).expect("fill");
+    }
+
+    // More hits than bits in one machine word force at least one collision.
+    let mut values = map
+        .try_get_disjoint_mut(keys.each_ref())
+        .expect("all physical slots distinct");
+    for value in values.iter_mut().rev() {
+        **value.as_mut().expect("present") += 7;
+    }
+    for (key, value) in keys.iter().zip(values) {
+        assert_eq!(*value.expect("present"), key + 7);
+    }
+
+    let mut requests = keys.each_ref();
+    requests[1] = &u64::MAX;
+    requests[2] = &u64::MAX;
+    requests[WIDTH - 2] = requests[3];
+    requests[WIDTH - 1] = requests[0];
+    assert_eq!(
+        map.try_get_disjoint_mut(requests),
+        Err(DuplicateHit {
+            first: 3,
+            second: WIDTH - 2,
+        })
+    );
+    assert_eq!(
+        map.try_get_disjoint_mut([&u64::MAX; WIDTH]),
+        Ok([const { None }; WIDTH])
+    );
+    assert_eq!(
+        map.get_many(keys.each_ref()).map(|v| v.copied()),
+        keys.map(|k| Some(k + 7))
+    );
+}
+
+#[test]
 fn batch_queries_use_slots_not_hashes_or_addresses() {
     batches::<Swiss>();
     #[cfg(feature = "tpht-chained")]
@@ -361,6 +406,49 @@ fn swiss_semantics() {
 #[test]
 fn swiss_colliding_keys_and_filters() {
     collision::<Swiss>();
+}
+
+#[test]
+fn swiss_borrowed_matches_cross_deleted_groups_and_preceding_empty_lanes() {
+    let a = allocator();
+    let builder = BuildHasherDefault::<Constant>::default();
+    let mut map = HashMap::<String, u32, _, _>::with_hasher_in(builder.clone(), &a);
+    let mut set = HashSet::<String, _, _>::with_hasher_in(builder, &a);
+    // Two groups. The constant hash starts in the last group, then wraps.
+    map.try_reserve(28).expect("map");
+    set.try_reserve(28).expect("set");
+    for i in 0..24 {
+        map.try_insert(i.to_string(), i).expect("insert");
+        set.try_insert(i.to_string()).expect("insert");
+    }
+    // All lanes in the first group are now tombstones. In the second
+    // group the first lane is EMPTY, followed by seven matching tags.
+    for i in 0..=16 {
+        let key = i.to_string();
+        assert_eq!(map.remove(key.as_str()), Some(i));
+        assert!(set.remove(key.as_str()));
+    }
+    let (key, value) = map.get_key_value("23").expect("map hit");
+    let member = set.get("23").expect("set hit");
+    assert_eq!(*value, 23);
+    assert_eq!(key, "23");
+    assert_eq!(member, "23");
+    assert!(
+        map.iter()
+            .any(|(k, v)| ptr::eq(k, key) && ptr::eq(v, value))
+    );
+    assert!(set.iter().any(|k| ptr::eq(k, member)));
+    assert_eq!(map.get_many(["16", "17", "24"]), [None, Some(&17), None]);
+    assert!(!set.contains("16"));
+    assert!(set.contains("17"));
+    assert!(set.get("24").is_none());
+    #[cfg(feature = "diagnostics")]
+    for (query, count) in [("17", 1), ("23", 7), ("24", 7)] {
+        let work = map.probe(query);
+        assert_eq!(work, set.probe(query));
+        assert_eq!(work.groups, 2);
+        assert_eq!(work.comparisons, count);
+    }
 }
 
 #[test]
@@ -456,6 +544,8 @@ fn arena_backed_set_operations() {
     assert!(!left.is_disjoint(&right));
     assert_eq!(left.extract_if(|k| *k < 10).count(), 10);
     assert!(left.is_subset(&right));
+    assert_eq!(left.union(&right).count(), 20);
+    assert_eq!(right.union(&left).count(), 20);
     left.retain(|k| *k < 10);
     assert!(left.is_disjoint(&right));
 }
@@ -603,4 +693,59 @@ fn iterator_construction_reuses_the_selected_builder_even_after_rehash_failure()
         builder_lifetime::<TphtChained>();
         recover_collisions::<TphtChained>();
     }
+}
+
+#[test]
+fn union_counts_unvisited_keys_and_keeps_left_identity() {
+    let a = allocator();
+    let mut left = HashSet::<u64, _, _>::with_hasher_in(Builder::default(), &a);
+    let mut right =
+        HashSet::<u64, _, _>::with_hasher_in(BuildHasherDefault::<Constant>::default(), &a);
+    right.try_extend(&mut (10..42)).expect("right");
+    assert_eq!(left.union(&right).count(), 32);
+    assert_eq!(right.union(&left).count(), 32);
+    left.try_extend(&mut (0..16)).expect("left");
+    let expected: Vec<_> = left.iter().chain(right.difference(&left)).collect();
+    assert_eq!(expected.len(), 42);
+    for n in [0, 1, 15, 16, 17, 41, 42] {
+        let mut it = left.union(&right);
+        for key in &expected[..n] {
+            assert!(ptr::eq(it.next().expect("next"), *key));
+        }
+        let (low, high) = it.size_hint();
+        assert!(low <= 42 - n && high.expect("upper bound") >= 42 - n);
+        assert_eq!(it.count(), 42 - n);
+    }
+    assert_eq!(right.union(&left).count(), 42);
+    assert_eq!(left.union(&left).count(), 16);
+    left.try_reserve(128).expect("sparse");
+    assert_eq!(left.union(&right).count(), 42);
+}
+
+struct RejectOnce<'a>(&'a Cell<bool>);
+
+impl BuildHasher for RejectOnce<'_> {
+    type Hasher = Constant;
+
+    fn build_hasher(&self) -> Constant {
+        assert!(!self.0.replace(false), "injected builder panic");
+        Constant
+    }
+}
+
+#[test]
+fn union_does_not_restart_after_a_panicking_lookup() {
+    let a = allocator();
+    let reject = Cell::new(false);
+    let mut left = HashSet::<u64, _, _>::with_hasher_in(RejectOnce(&reject), &a);
+    let mut right = HashSet::<u64, _, _>::with_hasher_in(Builder::default(), &a);
+    left.try_insert(0).expect("left");
+    right.try_extend(&mut (1..5)).expect("right");
+    reject.set(true);
+    let mut union = left.union(&right);
+    assert_eq!(union.next(), Some(&0));
+    assert!(reject.get());
+    assert!(catch_unwind(AssertUnwindSafe(|| union.next())).is_err());
+    assert_eq!(union.count(), 3);
+    assert_eq!(left.union(&right).count(), 5);
 }

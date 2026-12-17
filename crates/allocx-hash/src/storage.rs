@@ -12,7 +12,7 @@ use allocx_core::{
 };
 
 use crate::{
-    backend::{Backend, Cursor, DuplicateHit, Geometry, Hit, Query, Search},
+    backend::{Backend, BatchSlot, Cursor, DuplicateHit, Geometry, Hit, Query, Search},
     plan::{IndexPlan, Plan, Slot},
     swiss::Groups,
 };
@@ -214,12 +214,14 @@ impl<K, V> Raw<K, V> {
         let ctrl = &meta[..g.slots()];
         #[cfg(feature = "tpht-chained")]
         let ctrl = if g.heads() == 0 { ctrl } else { &[] };
-        let occupied = Groups::occupancy(ctrl);
+        let occupied = Groups::live_indices(ctrl);
         #[cfg(feature = "tpht-chained")]
-        let occupied = occupied.chain(Chains::occupancy(meta, g));
+        let occupied = occupied.chain(
+            Chains::occupancy(meta, g)
+                .enumerate()
+                .filter_map(|(i, b)| b.then_some(i)),
+        );
         occupied
-            .enumerate()
-            .filter_map(|(slot, live)| live.then_some(slot))
     }
 
     #[inline]
@@ -294,6 +296,16 @@ impl<K, V> Raw<K, V> {
         self.debris = debris;
         self.len += 1;
         token
+    }
+
+    // Caller holds a fresh vacancy in this exact, unchanged table and
+    // has verified capacity. No callback separates claim from publication.
+    #[inline]
+    unsafe fn insert_at(&mut self, hash: u64, token: usize, pair: (K, V)) -> usize {
+        let slot = self.claim(hash, token);
+        // SAFETY: The vacancy was claimed for this pair but not yet written.
+        unsafe { self.write(slot, pair) };
+        slot
     }
 
     fn erase(&mut self, hit: Hit) -> usize {
@@ -382,13 +394,19 @@ impl<K, V> Raw<K, V> {
         for i in sources.clone() {
             let record = remaining.next().ok_or(ReserveError::CapacityOverflow)?;
             let hash = builder.hash_one(self.pair(i).0);
-            let token = next.vacancy(hash);
-            let j = next.claim(hash, token);
+            let j = if next.geometry.grouped() {
+                Groups::plan_slot(next.meta_mut(), hash)
+            } else {
+                next.claim(hash, next.vacancy(hash))
+            };
             record.write(I::try_from(j).map_err(|_| ReserveError::CapacityOverflow)?);
         }
         if !remaining.as_slice().is_empty() {
             return Err(ReserveError::CapacityOverflow);
         }
+        // Swiss only stamped control bytes; no count or debris updates
+        // were needed per slot. Chained already counted each placement.
+        next.len = self.len;
         // The same bounded walk sees unchanged metadata. No more callbacks,
         // allocation, indexing assertions or fallible conversions after this point.
         for (i, record) in sources.zip(records) {
@@ -487,16 +505,9 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
 
     pub(crate) fn disjoint_values_mut<const N: usize>(
         &mut self,
-        slots: [Option<usize>; N],
+        slots: [BatchSlot; N],
     ) -> Result<[Option<&mut V>; N], DuplicateHit> {
-        for (second, &slot) in slots.iter().enumerate() {
-            if let Some(i) = slot {
-                self.raw.check_live(i);
-                if let Some(first) = slots[..second].iter().position(|&prev| prev == slot) {
-                    return Err(DuplicateHit { first, second });
-                }
-            }
-        }
+        BatchSlot::validate(&slots, |i| self.raw.check_live(i))?;
 
         // SAFETY: All hits are in bounds, initialized and pairwise distinct by
         // physical slot, independent of user equality or hashing. ZST slots may
@@ -504,17 +515,59 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         // keeps storage fixed; only these individual values are projected from
         // one base pointer, with no subsequent callback or whole-pool reborrow.
         let values = self.raw.values.as_ptr();
-        Ok(slots.map(|slot| slot.map(|i| unsafe { &mut *values.add(i) })))
+        Ok(slots.map(|slot| slot.index().map(|i| unsafe { &mut *values.add(i) })))
     }
 
     #[inline]
     pub(crate) fn lookup(&self, hash: u64, mut eq: impl FnMut(&K) -> bool) -> Option<Hit> {
-        self.raw
-            .lookup(hash, Query::new(|slot| eq(self.raw.pair(slot).0), None))
+        let matches = |slot| {
+            if B::SLACK == 0 {
+                // SAFETY: Groups::lookup visits exact tag matches in complete
+                // groups of this published Swiss table. Each matching byte is
+                // in bounds and live, independently of hash or key equality.
+                // The shared table borrow prevents removal and reallocation.
+                eq(unsafe { self.view().live_pair(slot) }.0)
+            } else {
+                eq(self.raw.pair(slot).0)
+            }
+        };
+        self.raw.lookup(hash, Query::new(matches, None))
     }
 
     pub(crate) fn find(&self, hash: u64, mut eq: impl FnMut(&K) -> bool) -> Search {
         self.raw.search(hash, |slot| eq(self.raw.pair(slot).0))
+    }
+
+    // This constructor has never deleted a key. There can be duplicates,
+    // but no Swiss tombstones to find or remember during the walk.
+    #[inline]
+    pub(crate) fn find_build(&self, hash: u64, mut eq: impl FnMut(&K) -> bool) -> Search {
+        if B::SLACK != 0 || self.raw.geometry.slots() == 0 {
+            return self.find(hash, eq);
+        }
+        debug_assert_eq!(self.raw.debris, 0);
+        let query = Query::new(|slot| eq(self.raw.pair(slot).0), None);
+        Groups::insertion(self.raw.meta(), hash, query, false)
+    }
+
+    // The caller holds a fresh vacancy in an insertion-only table.
+    #[inline]
+    pub(crate) unsafe fn insert_build(
+        &mut self,
+        hash: u64,
+        token: usize,
+        pair: (K, V),
+        builder: &impl BuildHasher,
+    ) -> Result<usize, (ReserveError, (K, V))>
+    where
+        K: Hash,
+    {
+        if B::SLACK != 0 || self.len() >= self.capacity() {
+            // SAFETY: Forward the same vacancy without intervening edits.
+            return unsafe { self.insert(hash, token, pair, builder) };
+        }
+        // SAFETY: The caller supplied this vacancy and capacity is sufficient.
+        Ok(unsafe { self.raw.insert_at(hash, token, pair) })
     }
 
     pub(crate) fn cursor_hit(&self, cursor: &mut Cursor) -> Option<Hit> {
@@ -636,23 +689,20 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             }
             self.raw.vacancy(hash)
         };
-        let slot = self.raw.claim(hash, slot_token);
-        // SAFETY: Vacant token was either unchanged or recomputed after
-        // growth. The claim and payload writes form one non-reentrant operation.
-        unsafe {
-            self.raw.write(slot, pair);
-        }
-        Ok(slot)
+        // SAFETY: The token either fit or was recomputed after successful growth.
+        Ok(unsafe { self.raw.insert_at(hash, slot_token, pair) })
     }
 
-    pub(crate) fn append_clone(&mut self, hash: u64, pair: (K, V)) {
+    #[inline]
+    pub(crate) fn append_clone(&mut self, hash: u64, pair: (K, V), hint: usize) -> usize {
         assert!(self.len() < self.capacity());
-        let token = self.raw.vacancy(hash);
-        let slot = self.raw.claim(hash, token);
-        // SAFETY: A freshly claimed slot in the pre-reserved destination.
-        unsafe {
-            self.raw.write(slot, pair);
-        }
+        let token = match B::SLACK {
+            0 => Groups::clone_vacancy(self.raw.meta(), hash, hint),
+            _ => self.raw.vacancy(hash),
+        };
+        // SAFETY: Fresh vacancy in a pre-reserved destination. The next
+        // hint may reach the end of the table and is always revalidated.
+        unsafe { self.raw.insert_at(hash, token, pair) + 1 }
     }
 
     fn rebuild<E: From<ReserveError>>(
@@ -811,12 +861,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
                 deleted: 0,
             };
         }
-        Diagnostics {
-            slots: g.slots(),
-            bytes,
-            deleted: self.raw.debris,
-            ..Diagnostics::default()
-        }
+        g.swiss_diagnostics(bytes, self.raw.debris)
     }
 }
 
@@ -827,6 +872,17 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Drop for Table<K, 
 }
 
 impl<'a, K, V> View<'a, K, V> {
+    pub(crate) fn swiss(&self) -> Option<&'a [u8]> {
+        self.raw.geometry.grouped().then(|| self.raw.meta())
+    }
+
+    // Caller must prove slot is live in this same view.
+    pub(crate) unsafe fn live_pair(&self, i: usize) -> (&'a K, &'a V) {
+        let r = self.raw;
+        // SAFETY: Published table and live slot, under the original shared borrow.
+        unsafe { (&*r.keys.as_ptr().add(i), &*r.values.as_ptr().add(i)) }
+    }
+
     pub(crate) fn next(&self, cursor: &mut usize) -> Option<(&'a K, &'a V)> {
         let slot = (*cursor..self.raw.geometry.slots()).find(|&i| self.raw.live(i))?;
         *cursor = slot + 1;
@@ -877,19 +933,8 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         parent: Option<InspectNodeIndex>,
         name: &'static str,
     ) {
-        use crate::diag::{
-            BACKEND, BACKING, CAPACITY, COMPLETED, DELETED, HELD_PEAK, LEN, PLAN_PEAK, SLOTS,
-        };
-        #[cfg(any(
-            not(feature = "diagnostic-events"),
-            all(feature = "tpht-chained", not(feature = "diagnostics"))
-        ))]
-        use allocx_core::diagnostics::Reason::Disabled;
-        use allocx_core::diagnostics::{
-            Reading::{Exact, Unavailable},
-            Reason::NotApplicable,
-            Window::Node,
-        };
+        use crate::metrics::{TableReport, TableUsage};
+
         let Some(node) = out.push_node(name, None, parent, Default::default()) else {
             return;
         };
@@ -898,53 +943,32 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         }
         let g = self.raw.geometry;
         let chained = B::SLACK != 0;
-        for (def, val) in [
-            (&BACKEND, Exact(chained as usize)),
-            (&LEN, Exact(self.len())),
-            (&SLOTS, Exact(g.slots())),
-            (&CAPACITY, Exact(self.capacity())),
-            (
-                &BACKING,
-                Exact(self.raw.request.map_or(0, |r| r.layout().size())),
-            ),
-            (
-                &DELETED,
-                if chained {
-                    Unavailable(NotApplicable)
-                } else {
-                    Exact(self.raw.debris)
-                },
-            ),
-        ] {
-            out.record(node, def, val, Node);
-        }
-        #[cfg(feature = "diagnostic-events")]
-        let ev = self.events.map(Into::into);
-        #[cfg(not(feature = "diagnostic-events"))]
-        let ev = [Unavailable(Disabled); 3];
-        for (def, v) in [&PLAN_PEAK, &HELD_PEAK, &COMPLETED].into_iter().zip(ev) {
-            out.record(node, def, v, Node);
-        }
+        TableReport::record(
+            out,
+            node,
+            TableUsage {
+                len: self.len(),
+                capacity: self.capacity(),
+                slots: g.slots(),
+                backing: self.raw.request.map_or(0, |r| r.layout().size()),
+                deleted: (!chained).then_some(self.raw.debris),
+                #[cfg(feature = "diagnostic-events")]
+                events: self.events,
+            },
+        );
         #[cfg(feature = "tpht-chained")]
         if chained {
-            use crate::{
-                diag::{HEADS, PLACEMENTS, SPILLS},
-                metrics::ChainScan,
-            };
-
             #[cfg(feature = "diagnostics")]
-            use allocx_core::diagnostics::Reading::LowerBound;
-            out.record(node, &HEADS, Exact(g.heads()), Node);
-            out.record(node, &SPILLS, Exact(self.raw.debris), Node);
-            #[cfg(feature = "diagnostics")]
-            let placements = match self.raw.spill_placements {
-                usize::MAX => LowerBound(usize::MAX),
-                v => Exact(v),
-            };
+            let placements = Some(self.raw.spill_placements);
             #[cfg(not(feature = "diagnostics"))]
-            let placements = Unavailable(Disabled);
-            out.record(node, &PLACEMENTS, placements, Node);
-            ChainScan::record(out, node, self.raw.meta(), g);
+            let placements = None;
+            TableReport::record_chains(
+                out,
+                node,
+                self.raw.meta(),
+                g,
+                (self.raw.debris, placements),
+            );
         }
     }
 }
