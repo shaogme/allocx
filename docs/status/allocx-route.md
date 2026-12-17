@@ -8,7 +8,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GRANT01 | `ByLayout: GrantEndpoint` | 两侧均支持授权 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：按 R 而非 g 选侧，跨侧替换。带私有头的 Fallback 不提供。 | present | exported | experimental | GRANT,GRANT-MIRI | ROUTE-LAYOUT | SAFE-ROUTE |
+| GRANT01 | `ByLayout: Allocate + Release` | 两侧均实现 Release | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：按 R 而非 g 选侧，跨侧替换。带私有头的 Fallback 只发精确记录。 | present | exported | experimental | GRANT,GRANT-MIRI | ROUTE-LAYOUT | SAFE-ROUTE |
 | R01 | `LayoutBounds::try_new / max_size / max_align` | 默认 | 尺寸零、对齐非法、合并上界无法形成布局分别为 LayoutBoundsError 的 ZeroSize、InvalidAlignment、UnsupportedLayout。 | present | exported | unspecified | Bounds | ROUTE-LAYOUT | SAFE-ROUTE |
 | R02 | `ByLayout::new / bounds` | 默认；两端 Release | `const unsafe` 按值绑定两个端点。可读固定边界，不暴露可交换后端。 | present | exported | unspecified | Bounds,By,Manifest | ROUTE-SEPARATION,ROUTE-LAYOUT | SAFE-ROUTE |
 | R03 | `ByLayout::try_allocate / release` | 默认 | 两上界同时满足选主端，否则选次端；失败不改道。归还以原请求重判，无前缀。 | present | exported | unspecified | By,Layout | ROUTE-LAYOUT,C5 | SAFE-ROUTE |

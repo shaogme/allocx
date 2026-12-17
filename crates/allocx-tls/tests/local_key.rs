@@ -17,7 +17,7 @@ use core::{
     sync::atomic::AtomicPtr,
 };
 
-use allocx_core::{AllocError, AllocRequest, Allocate, Release};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 use allocx_tls::{LocalKey, TlsError};
 #[cfg(target_os = "windows")]
 use allocx_tls::{StaticBinding, StaticBindingKey};
@@ -53,7 +53,8 @@ impl TestAllocator {
 }
 
 unsafe impl Allocate for TestAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if self.fail.load(Ordering::Relaxed) {
             return Err(AllocError::exhausted());
         }
@@ -63,12 +64,18 @@ unsafe impl Allocate for TestAllocator {
             return Err(AllocError::exhausted());
         };
         self.allocations.fetch_add(1, Ordering::Relaxed);
-        Ok(pointer)
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 unsafe impl Release for TestAllocator {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
+
         // SAFETY: Each test passes the exact pointer and request previously allocated here.
         unsafe { dealloc(pointer.as_ptr(), *request.layout()) };
         self.releases.fetch_add(1, Ordering::Relaxed);

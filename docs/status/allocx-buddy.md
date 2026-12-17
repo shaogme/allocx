@@ -10,7 +10,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GRANT01 | `Buddy: GrantEndpoint` | 默认 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：从活根签发至本阶末端或更低上限；同阶相容且不改位时可续签。 | present | exported | experimental | GRANT,GRANT-MIRI | BUDDY-ALLOCATE | SAFE-BUDDY |
+| GRANT01 | `Buddy: Allocate + Release` | 默认 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：从活根签发至本阶末端或更低上限；同阶相容且不改位时可续签。 | present | exported | experimental | GRANT,GRANT-MIRI | BUDDY-ALLOCATE | SAFE-BUDDY |
 | B01 | `BuddyOptions; Geometry::{try_new,root_limit,options,bitmap_bytes}` | 默认 | 检查根数 1 至 Directory::LIMIT、根阶 H、最小阶 m、根布局及总容量；不验证具体链接编码。 | present | exported | unspecified | GEO,META | BUDDY-GEOMETRY | SAFE-BUDDY |
 | B02 | `Geometry::metadata_plan<C>; MetadataPlan, Offsets, Links, Native` | 默认 | 链接类型封闭。验证最小块可放两个链接、全表可表示；失败 UnsupportedLayout，不取表。 | present | exported | unspecified | GEO,META | BUDDY-GEOMETRY,BUDDY-DIRECTORY | SAFE-BUDDY |
 | B03 | `Index16 / Index32` | 显式选用 | 紧凑链头和双链接须在所有根上保留空哨兵；超限拒绝，不自动升级。 | present | exported | experimental | GEO,META | BUDDY-GEOMETRY | SAFE-BUDDY |

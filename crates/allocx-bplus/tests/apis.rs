@@ -5,9 +5,7 @@ use allocx_testkit::{ModelAllocator, ModelConfig};
 #[cfg(feature = "panic-api")]
 use allocx_bplus::InsertOutcome;
 #[cfg(feature = "panic-api")]
-use allocx_core::{AllocRequest, Allocate, Release};
-#[cfg(feature = "panic-api")]
-use core::ptr::NonNull;
+use allocx_core::{AllocGoal, Allocate, LiveBlock, Release};
 #[cfg(feature = "panic-api")]
 use std::{
     collections::hash_map::DefaultHasher,
@@ -37,16 +35,16 @@ impl Default for DefaultAllocator {
 
 #[cfg(feature = "panic-api")]
 unsafe impl Allocate for DefaultAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.0.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate(goal)
     }
 }
 
 #[cfg(feature = "panic-api")]
 unsafe impl Release for DefaultAllocator {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         // SAFETY: The map releases each block with the exact request from this wrapped domain.
-        unsafe { self.0.release(pointer, request) };
+        unsafe { self.0.release(block) };
     }
 }
 

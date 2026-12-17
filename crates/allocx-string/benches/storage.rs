@@ -4,11 +4,13 @@
 use std::{
     cell::Cell,
     io::{Error, Result as IoResult},
-    ptr::NonNull,
 };
 
 use allocx_bench::{Observation, Output, Workload};
-use allocx_core::{AllocError, AllocRequest, Allocate, Release, ResizeRange};
+use allocx_core::{
+    AllocError, AllocGoal, AllocRequest, Allocate, LiveBlock, Release, ResizeRange,
+    replace_via_copy, validate_resize_ranges,
+};
 
 pub(super) struct Mapping;
 
@@ -204,14 +206,14 @@ impl<A> Meter<A> {
 
 // SAFETY: refusal acquires nothing. Successful requests use the same inner domain.
 unsafe impl<A: Allocate> Allocate for Meter<A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        if request.layout().size() > self.ceiling {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        if goal.request().layout().size() > self.ceiling {
             self.denied.set(self.denied.get().saturating_add(1));
             return Err(AllocError::exhausted());
         }
-        let ptr = self.inner.try_allocate(request)?;
+        let ptr = self.inner.try_allocate(goal)?;
         self.allocs.set(self.allocs.get().saturating_add(1));
-        self.acquire(request.layout().size());
+        self.acquire(goal.request().layout().size());
         Ok(ptr)
     }
 }
@@ -219,9 +221,11 @@ unsafe impl<A: Allocate> Allocate for Meter<A> {
 // SAFETY: no allocation or panic during release. Only the original domain
 // handles blocks and fallback copies observe their simultaneous lifetimes.
 unsafe impl<A: Release> Release for Meter<A> {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+
         // SAFETY: the caller returns the exact inner allocation and request.
-        unsafe { self.inner.release(ptr, request) };
+        unsafe { self.inner.release(current) };
         self.frees.set(self.frees.get().saturating_add(1));
         self.live
             .set(self.live().saturating_sub(request.layout().size()));
@@ -229,25 +233,27 @@ unsafe impl<A: Release> Release for Meter<A> {
 
     unsafe fn try_resize(
         &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        let next = if self.native && Mapping::prefix(old, new, ranges) {
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, goal, ranges)?;
+        let old = current.request();
+        let new = goal.request();
+
+        if self.native && Mapping::prefix(old, new, ranges) {
             if new.layout().size() > self.ceiling {
                 self.denied.set(self.denied.get().saturating_add(1));
                 return Err(AllocError::exhausted());
             }
             // SAFETY: unchanged owner, layouts and mapping, inner checks ranges.
-            let next = unsafe { self.inner.try_resize(ptr, old, new, ranges) }?;
+            unsafe { self.inner.try_resize(current, goal, ranges) }?;
             self.live
                 .set(self.live().saturating_sub(old.layout().size()));
             self.acquire(new.layout().size());
-            next
         } else {
             // SAFETY: the same ownership, mapping and range requirements apply.
-            (unsafe { self.try_resize_via_allocate_copy_release(ptr, old, new, ranges) })?
+            (unsafe { replace_via_copy(self, current, goal, ranges) })?
         };
         self.resizes.set(self.resizes.get().saturating_add(1));
         self.ranges
@@ -255,6 +261,6 @@ unsafe impl<A: Release> Release for Meter<A> {
         for range in ranges {
             self.mapped.set(self.mapped.get().saturating_add(range.len));
         }
-        Ok(next)
+        Ok(())
     }
 }

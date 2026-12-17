@@ -60,12 +60,12 @@ pub use thread_cache::{ClassEvents, diag};
 ))]
 pub use thread_cache::{ReapBudget, ReapScan, RetiredWork};
 
-use core::{alloc::Layout, cell::Cell, ptr::NonNull};
+use core::{alloc::Layout, cell::Cell};
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectCounterSpec,
-    InspectNodeIndex, InspectOutput, MemoryStats, MemoryStatsParts, Release, Trim, TrimError,
-    TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, ExactBase, InPlaceResize, Inspect,
+    InspectCounterSpec, InspectNodeIndex, InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts,
+    Release, Trim, TrimError, TrimReport,
 };
 
 #[cfg(all(
@@ -111,8 +111,7 @@ pub struct CacheClass {
 }
 
 #[derive(Clone, Copy)]
-struct CacheState<const C: usize, const B: usize> {
-    entries: [[Option<NonNull<u8>>; B]; C],
+struct CacheCounters<const C: usize> {
     counts: [usize; C],
     hits: usize,
     misses: usize,
@@ -121,11 +120,27 @@ struct CacheState<const C: usize, const B: usize> {
     counters_saturated: bool,
 }
 
+// The current record is normalized only for the duration of the inner call.
+// Drop restores the previous customer layout on error or pre-commit unwind.
+struct Rebind<'a> {
+    current: &'a mut LiveBlock,
+    customer: AllocRequest,
+}
+
+impl Drop for Rebind<'_> {
+    fn drop(&mut self) {
+        // SAFETY: The guard's witness always selects the exact current upstream
+        // layout. Its base cannot change during a true in-place transaction.
+        unsafe { self.current.rebind_exact(self.customer) };
+    }
+}
+
 /// A bounded cache with a fixed immutable class table.
 pub struct Cache<A: Release, const C: usize, const B: usize> {
     upstream: A,
     classes: [CacheClass; C],
-    state: Cell<CacheState<C, B>>,
+    entries: [[Cell<Option<ExactBase>>; B]; C],
+    state: Cell<CacheCounters<C>>,
 }
 
 impl CacheClass {
@@ -153,10 +168,9 @@ impl<A> CacheInitError<A> {
     }
 }
 
-impl<const C: usize, const B: usize> CacheState<C, B> {
+impl<const C: usize> CacheCounters<C> {
     const fn empty() -> Self {
         Self {
-            entries: [[None; B]; C],
             counts: [0; C],
             hits: 0,
             misses: 0,
@@ -199,7 +213,8 @@ impl<A: Release, const C: usize, const B: usize> Cache<A, C, B> {
         Ok(Self {
             upstream,
             classes,
-            state: Cell::new(CacheState::empty()),
+            entries: [const { [const { Cell::new(None) }; B] }; C],
+            state: Cell::new(CacheCounters::empty()),
         })
     }
 
@@ -233,7 +248,7 @@ impl<A: Release, const C: usize, const B: usize> Cache<A, C, B> {
         }
     }
 
-    fn cached_bytes(&self, state: &CacheState<C, B>) -> (usize, bool) {
+    fn cached_bytes(&self, state: &CacheCounters<C>) -> (usize, bool) {
         let mut total = 0usize;
         let mut saturated = false;
         for (class, count) in self.classes.iter().zip(state.counts.iter().copied()) {
@@ -254,54 +269,59 @@ unsafe impl<A: Release + Send, const C: usize, const B: usize> Send for Cache<A,
 // SAFETY: Each miss obtains the normalized class request and every hit returns a cached block with
 // capacity and alignment sufficient for the original request.
 unsafe impl<A: Release, const C: usize, const B: usize> Allocate for Cache<A, C, B> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         let (class, upstream_request) = self.upstream_request(request);
         let Some(index) = class else {
-            return self.upstream.try_allocate(upstream_request);
+            return self.upstream.try_allocate(request.exact());
         };
         let mut state = self.state.get();
-        let Some(class_count) = state.counts.get_mut(index) else {
-            return Err(AllocError::corrupt_state());
-        };
-        if *class_count > 0 {
-            let slot = *class_count - 1;
-            let entries = state
-                .entries
-                .get_mut(index)
-                .ok_or(AllocError::corrupt_state())?;
-            let pointer_slot = entries.get_mut(slot).ok_or(AllocError::corrupt_state())?;
-            let pointer = pointer_slot.take().ok_or(AllocError::corrupt_state())?;
-            *class_count = slot;
+        let base = if let Some(slot) = state.counts[index].checked_sub(1) {
+            let base = self.entries[index]
+                .get(slot)
+                .and_then(Cell::take)
+                .ok_or_else(AllocError::corrupt_state)?;
+            state.counts[index] = slot;
             state.record_hit();
             self.state.set(state);
-            return Ok(pointer);
-        }
-        state.record_miss();
-        self.state.set(state);
-        self.upstream.try_allocate(upstream_request)
+            base
+        } else {
+            state.record_miss();
+            self.state.set(state);
+            self.upstream
+                .try_allocate(upstream_request.exact())?
+                .try_into_exact()
+                .expect("exact class")
+                .into_parts()
+                .0
+        };
+        // SAFETY: Transfer the sole token to the customer at its unchanged base.
+        // The immutable class selected by this request is the inverse layout witness.
+        Ok(unsafe { base.into_live(request) })
     }
 }
 
-// SAFETY: Class selection from the original request reconstructs the exact upstream request. A
-// cached block remains in the same allocation domain and is not exposed after its logical release.
+// SAFETY: Class selection reconstructs the unique upstream request. No
+// cached block is exposed again until the sole token is removed from its slot.
 unsafe impl<A: Release, const C: usize, const B: usize> Release for Cache<A, C, B> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        let (class, upstream_request) = self.upstream_request(request);
-        if let Some(index) = class {
-            let mut state = self.state.get();
-            if let (Some(count), Some(entries)) =
-                (state.counts.get_mut(index), state.entries.get_mut(index))
-                && *count < B
-                && let Some(slot) = entries.get_mut(*count)
-            {
-                *slot = Some(pointer);
-                *count += 1;
-                self.state.set(state);
-                return;
-            }
+    unsafe fn release(&self, block: LiveBlock) {
+        let (class, upstream_request) = self.upstream_request(block.request());
+        let Some(index) = class else {
+            // SAFETY: The bypass did not change this record or its endpoint.
+            return unsafe { self.upstream.release(block) };
+        };
+        let (base, _) = block.try_into_exact().expect("exact customer").into_parts();
+        let mut state = self.state.get();
+        let count = &mut state.counts[index];
+        if *count < B {
+            self.entries[index][*count].set(Some(base));
+            *count += 1;
+            self.state.set(state);
+            return;
         }
-        // SAFETY: The original request deterministically reconstructs the normalized owner request.
-        unsafe { self.upstream.release(pointer, upstream_request) };
+        // SAFETY: The full class sends its unchanged base back with the exact
+        // class layout, without retaining a second token.
+        unsafe { self.upstream.release(base.into_live(upstream_request)) };
     }
 }
 
@@ -310,35 +330,41 @@ unsafe impl<A: Release, const C: usize, const B: usize> Release for Cache<A, C, 
 unsafe impl<A: InPlaceResize, const C: usize, const B: usize> InPlaceResize for Cache<A, C, B> {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
     ) -> Result<(), AllocError> {
+        let old = current.request();
         let old_request = self.upstream_request(old).1;
-        let new_request = self.upstream_request(new).1;
-        // SAFETY: The caller's pointer is live in this cache's upstream domain and gets exact class requests.
+        let new_request = self.upstream_request(goal.request()).1;
+        let mut guard = Rebind {
+            current,
+            customer: old,
+        };
+        // SAFETY: The class table maps each exact client record back to the
+        // same upstream base with at least the client size and alignment.
+        // Preserving the normalized prefix preserves the customer prefix.
         unsafe {
+            guard.current.rebind_exact(old_request);
             self.upstream
-                .try_resize_in_place(pointer, old_request, new_request)
+                .try_resize_in_place(guard.current, new_request.exact())?;
         }
+        guard.customer = goal.request();
+        Ok(())
     }
 }
 
 impl<A: Release, const C: usize, const B: usize> Drop for Cache<A, C, B> {
     fn drop(&mut self) {
-        let CacheState {
-            entries, counts, ..
-        } = self.state.get_mut();
-        for ((class, count), slots) in self
-            .classes
-            .iter()
-            .zip(counts.iter_mut())
-            .zip(entries.iter_mut())
-        {
-            for slot in slots.iter_mut().take(*count) {
-                if let Some(pointer) = slot.take() {
-                    // SAFETY: This slot contains one logically released block with its class request.
-                    unsafe { self.upstream.release(pointer, class.request) };
+        for index in 0..C {
+            while let Some(last) = self.state.get_mut().counts[index].checked_sub(1) {
+                self.state.get_mut().counts[index] = last;
+                if let Some(base) = self.entries[index][last].take() {
+                    // SAFETY: Remove the sole owner before entering the upstream.
+                    // This slot's immutable class supplies its original layout.
+                    unsafe {
+                        self.upstream
+                            .release(base.into_live(self.classes[index].request))
+                    };
                 }
             }
         }
@@ -353,31 +379,27 @@ unsafe impl<A: Release, const C: usize, const B: usize> Trim for Cache<A, C, B> 
         if target_bytes == 0 {
             return Ok(report);
         }
-        let state = self.state.get_mut();
-        for ((class, count), entries) in self
-            .classes
-            .iter()
-            .zip(state.counts.iter_mut())
-            .zip(state.entries.iter_mut())
-        {
-            while *count > 0 && report.bytes_released() < target_bytes {
-                let slot_index = *count - 1;
-                let Some(slot) = entries.get_mut(slot_index) else {
-                    return Err(TrimError::new(report, AllocError::corrupt_state()));
+        for index in 0..C {
+            let request = self.classes[index].request;
+            while report.bytes_released() < target_bytes {
+                let Some(last) = self.state.get_mut().counts[index].checked_sub(1) else {
+                    break;
                 };
-                let size = class.request.layout().size();
-                let Some(bytes_released) = report.bytes_released().checked_add(size) else {
+                let Some(bytes_released) =
+                    report.bytes_released().checked_add(request.layout().size())
+                else {
                     return Err(TrimError::new(report, AllocError::corrupt_state()));
                 };
                 let Some(blocks_released) = report.blocks_released().checked_add(1) else {
                     return Err(TrimError::new(report, AllocError::corrupt_state()));
                 };
-                let Some(pointer) = slot.take() else {
+                let Some(base) = self.entries[index].get(last).and_then(Cell::take) else {
                     return Err(TrimError::new(report, AllocError::corrupt_state()));
                 };
-                *count = slot_index;
-                // SAFETY: The cached block is uniquely owned by this slot and uses its class request.
-                unsafe { self.upstream.release(pointer, class.request) };
+                self.state.get_mut().counts[index] = last;
+                // SAFETY: Slot and count are committed together. No table access
+                // outlives the transfer to the class's exact upstream owner.
+                unsafe { self.upstream.release(base.into_live(request)) };
                 report = TrimReport::new(bytes_released, blocks_released);
             }
         }

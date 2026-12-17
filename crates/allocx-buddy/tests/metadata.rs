@@ -15,8 +15,8 @@ use allocx_buddy::{
 };
 use allocx_buffer::BufferSource;
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BackendDomain, Lease, Metadata, Release, ResizeRange, Trim,
-    TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, BackendDomain, Lease, LiveBlock, Metadata,
+    Release, ResizeRange, Trim, TrimReport,
 };
 use allocx_index::{Directory, Fork};
 use allocx_quota::{Book, BudgetLimits};
@@ -176,31 +176,35 @@ fn exact_buffer_move_trim_to_zero_regrowth_and_recovery() {
     assert_eq!(usage.retained_bytes, 4096);
     assert_eq!(b.capacity(), 256);
     let r = request(4, 4);
-    let mut blocks = [NonNull::dangling(); 64];
-    for pointer in &mut blocks {
-        *pointer = b.try_allocate(r).expect("one leaf each");
+    let blocks = [(); 64].map(|_| {
+        let pointer = b.try_allocate(r.exact()).expect("one leaf each");
         // SAFETY: Exact request size and alignment match u32.
-        unsafe { pointer.cast::<u32>().write(123) };
-    }
-    assert_eq!(b.try_allocate(r), Err(AllocError::exhausted()));
+        unsafe { pointer.pointer().cast::<u32>().write(123) };
+        pointer
+    });
+    let first = blocks[0].pointer();
+    assert_eq!(
+        b.try_allocate(r.exact()).err(),
+        Some(AllocError::exhausted())
+    );
     let SourceOutcome::Busy(mut moved) = b.try_into_parts() else {
         panic!("must retain live domain")
     };
     for p in blocks {
         // SAFETY: All owners are live across the engine move and unaliased.
         unsafe {
-            assert_eq!(p.cast::<u32>().read(), 123);
-            moved.release(p, r);
+            assert_eq!(p.pointer().cast::<u32>().read(), 123);
+            moved.release(p);
         }
     }
     assert_eq!(moved.try_trim(0), Ok(TrimReport::default()));
     assert_eq!(moved.try_trim(1), Ok(TrimReport::new(4096, 1)));
     assert_eq!(moved.metadata_usage().active_roots, 0);
     assert_eq!(moved.metadata_usage().external_bytes, n);
-    let p = moved.try_allocate(r).expect("regrow");
-    assert_eq!(p, blocks[0]);
+    let p = moved.try_allocate(r.exact()).expect("regrow");
+    assert_eq!(p.pointer(), first);
     // SAFETY: The newly acquired owner has the original small request.
-    unsafe { moved.release(p, r) };
+    unsafe { moved.release(p) };
     let SourceOutcome::Released((source, input)) = moved.try_into_parts() else {
         panic!("released")
     };
@@ -208,6 +212,63 @@ fn exact_buffer_move_trim_to_zero_regrowth_and_recovery() {
     let slice = input.into_buffer();
     assert_eq!(slice.len(), n);
     assert_eq!(slice.as_mut_ptr(), start);
+}
+
+#[test]
+fn deep_split_stays_inside_its_half_and_coalesces_at_the_live_peer() {
+    let mut data = Page::new();
+    let mut table = Page::new();
+    let buddy = Buddy::try_new_in(
+        data.source(),
+        geometry(12, 4, 1),
+        Borrowed::<Index16>::new(&mut table.0),
+    )
+    .expect("valid compact tree");
+    let small = request(24, 8);
+    let half = request(2048, 8).exact();
+    let low = buddy
+        .try_allocate(small.with_ceiling(32).expect("bounded goal"))
+        .expect("split to a low leaf");
+    let start = low.pointer().addr().get();
+    assert_eq!(low.granted_len(), 32);
+    let high = buddy.try_allocate(half).expect("unaffected high half");
+    assert_eq!(high.pointer().addr().get(), start + 2048);
+    let peer = buddy.try_allocate(small.exact()).expect("adjacent leaf");
+    assert_eq!(peer.pointer().addr().get(), start + 32);
+
+    // SAFETY: The two canaries are inside the unique live ranges. After
+    // releasing the low leaf, its live peer must stop the merge at that level.
+    unsafe {
+        peer.pointer().write(71);
+        high.pointer().add(2047).write(99);
+        buddy.release(low);
+    }
+    let low = buddy
+        .try_allocate(small.exact())
+        .expect("same order, no split");
+    assert_eq!(low.pointer().addr().get(), start);
+    // SAFETY: The neighbouring owners were not retired or modified.
+    unsafe {
+        assert_eq!(peer.pointer().read(), 71);
+        buddy.release(peer);
+        buddy.release(low);
+    }
+    let low = buddy
+        .try_allocate(half)
+        .expect("coalesced only the low half");
+    assert_eq!(low.pointer().addr().get(), start);
+    // SAFETY: Both independent half-root owners still have their exact requests.
+    unsafe {
+        assert_eq!(high.pointer().add(2047).read(), 99);
+        buddy.release(high);
+        buddy.release(low);
+    }
+    let root = buddy
+        .try_allocate(request(4096, 8).exact())
+        .expect("fully coalesced root");
+    assert_eq!(root.pointer().addr().get(), start);
+    // SAFETY: This is the only remaining live owner of this domain.
+    unsafe { buddy.release(root) };
 }
 
 #[test]
@@ -267,7 +328,7 @@ struct Counted<A> {
 // SAFETY: The private fixture delegates all pointer guarantees, tracks at
 // most one table owner and injects failure before the wrapped operation.
 unsafe impl<A: Release> Allocate for Counted<A> {
-    fn try_allocate(&self, r: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.calls.set(self.calls.get() + 1);
         if self.fail {
             return Err(AllocError::backend(BackendDomain::POSIX_ERRNO, -75));
@@ -275,21 +336,21 @@ unsafe impl<A: Release> Allocate for Counted<A> {
         if self.original.get().is_some() {
             return Err(AllocError::exhausted());
         }
-        let p = self.allocator.try_allocate(r)?;
-        self.original.set(Some((p, r)));
+        let p = self.allocator.try_allocate(goal)?;
+        self.original.set(Some((p.pointer(), p.request())));
         Ok(p)
     }
 }
 
 // SAFETY: Only the original pointer and request are passed back.
 unsafe impl<A: Release> Release for Counted<A> {
-    unsafe fn release(&self, p: NonNull<u8>, r: AllocRequest) {
-        if self.original.take() != Some((p, r)) {
+    unsafe fn release(&self, p: LiveBlock) {
+        if self.original.take() != Some((p.pointer(), p.request())) {
             abort()
         }
         self.releases.set(self.releases.get() + 1);
         // SAFETY: Matched both the original pointer and the unrounded request.
-        unsafe { self.allocator.release(p, r) }
+        unsafe { self.allocator.release(p) }
     }
 }
 
@@ -355,13 +416,13 @@ fn data_and_metadata_errors_keep_namespace_and_roll_back_exactly_once() {
         );
         for _ in 0..3 {
             let r = request(8, 8);
-            let p = b.try_allocate(r).expect("allocated");
+            let p = b.try_allocate(r.exact()).expect("allocated");
             // SAFETY: Unique owner and original request.
-            unsafe { b.release(p, r) };
+            unsafe { b.release(p) };
             assert_eq!(b.try_trim(1), Ok(TrimReport::new(4096, 1)));
         }
         if leave_live {
-            let _p = b.try_allocate(request(8, 8)).expect("live");
+            let _p = b.try_allocate(request(8, 8).exact()).expect("live");
             drop(b);
         } else {
             let SourceOutcome::Released((src, policy)) = b.try_into_parts() else {
@@ -383,7 +444,7 @@ fn failed_resize_preserves_the_owner_and_its_contents() {
     let b = Buddy::try_new_in(data.source(), g, Inline::<2, 8, 6, Index32>::new())
         .expect("one source lease");
     let r = request(128, 8);
-    let p = b.try_allocate(r).expect("live");
+    let mut p = b.try_allocate(r.exact()).expect("live");
     let range = ResizeRange {
         source_offset: 0,
         destination_offset: 0,
@@ -391,15 +452,15 @@ fn failed_resize_preserves_the_owner_and_its_contents() {
     };
     // SAFETY: p covers all 128 bytes; the failed move retains ownership.
     unsafe {
-        p.write_bytes(0x5a, 128);
+        p.pointer().write_bytes(0x5a, 128);
         assert_eq!(
-            b.try_resize(p, r, request(256, 16), &[range]),
+            b.try_resize(&mut p, request(256, 16).exact(), &[range]),
             Err(AllocError::exhausted())
         );
         for i in 0..128 {
-            assert_eq!(p.add(i).read(), 0x5a);
+            assert_eq!(p.pointer().add(i).read(), 0x5a);
         }
-        b.release(p, r);
+        b.release(p);
     }
     assert_eq!(b.live_blocks(), 0);
 }
@@ -413,7 +474,7 @@ fn same_order_changes_alignment_but_reordering_requires_another_block() {
     let grow = request(24, 8);
     let shrink = request(17, 16);
     let align = request(17, 32);
-    let p = b.try_allocate(old).expect("sole owner");
+    let mut p = b.try_allocate(old.exact()).expect("sole owner");
     let byte = |from, to| ResizeRange {
         source_offset: from,
         destination_offset: to,
@@ -423,42 +484,42 @@ fn same_order_changes_alignment_but_reordering_requires_another_block() {
     // SAFETY: The two initialized bytes are disjoint and fit every layout.
     // Each success replaces the owner, each refusal preserves it.
     unsafe {
-        p.add(1).write(7);
-        p.add(16).write(8);
-        let q = b
-            .try_resize(
-                p,
-                old,
-                grow,
-                &[
-                    byte(1, 1),
-                    byte(16, 16),
-                    ResizeRange {
-                        source_offset: 17,
-                        destination_offset: 24,
-                        len: 0,
-                    },
-                ],
-            )
-            .expect("same-order growth");
-        assert_eq!(q, p);
-        let r = b
-            .try_resize(q, grow, shrink, &keep)
+        p.pointer().add(1).write(7);
+        p.pointer().add(16).write(8);
+        let before = p.pointer();
+        b.try_resize(
+            &mut p,
+            grow.exact(),
+            &[
+                byte(1, 1),
+                byte(16, 16),
+                ResizeRange {
+                    source_offset: 17,
+                    destination_offset: 24,
+                    len: 0,
+                },
+            ],
+        )
+        .expect("same-order growth");
+        assert_eq!(p.pointer(), before);
+        b.try_resize(&mut p, shrink.exact(), &keep)
             .expect("same-order shrink");
-        let s = b
-            .try_resize(r, shrink, align, &keep)
+        b.try_resize(&mut p, align.exact(), &keep)
             .expect("increased alignment");
-        assert_eq!(s, p);
+        assert_eq!(p.pointer(), before);
         assert_eq!(
-            b.try_resize(s, align, align, &[byte(1, 16), byte(16, 1)]),
+            b.try_resize(&mut p, align.exact(), &[byte(1, 16), byte(16, 1)]),
             Err(AllocError::exhausted())
         );
         assert_eq!(
-            b.try_resize(s, align, request(16, 1), &[byte(1, 1)]),
+            b.try_resize(&mut p, request(16, 1).exact(), &[byte(1, 1)]),
             Err(AllocError::exhausted())
         );
-        assert_eq!((s.add(1).read(), s.add(16).read()), (7, 8));
-        b.release(s, align);
+        assert_eq!(
+            (p.pointer().add(1).read(), p.pointer().add(16).read()),
+            (7, 8)
+        );
+        b.release(p);
     }
     assert_eq!(b.live_blocks(), 0);
 }
@@ -470,7 +531,7 @@ fn same_layout_swap_and_lower_order_shrink_use_disjoint_replacements() {
         .expect("two blocks");
     let r = request(17, 1);
     let tiny = request(16, 1);
-    let p = b.try_allocate(r).expect("first block");
+    let mut p = b.try_allocate(r.exact()).expect("first block");
     let byte = |from, to| ResizeRange {
         source_offset: from,
         destination_offset: to,
@@ -478,28 +539,30 @@ fn same_layout_swap_and_lower_order_shrink_use_disjoint_replacements() {
     };
     // SAFETY: Both initialized bytes are mapped exactly once in each operation.
     unsafe {
-        p.write(7);
-        p.add(1).write(8);
-        let q = b
-            .try_resize(p, r, r, &[byte(0, 1), byte(1, 0)])
+        p.pointer().write(7);
+        p.pointer().add(1).write(8);
+        let before = p.pointer();
+        b.try_resize(&mut p, r.exact(), &[byte(0, 1), byte(1, 0)])
             .expect("swap in another block");
-        assert_ne!(q, p);
-        let next = b
-            .try_resize(q, r, tiny, &[byte(0, 0), byte(1, 1)])
+        assert_ne!(p.pointer(), before);
+        let before = p.pointer();
+        b.try_resize(&mut p, tiny.exact(), &[byte(0, 0), byte(1, 1)])
             .expect("smaller order");
-        assert_ne!(next, q);
-        assert_eq!((next.read(), next.add(1).read()), (8, 7));
-        b.release(next, tiny);
+        assert_ne!(p.pointer(), before);
+        assert_eq!((p.pointer().read(), p.pointer().add(1).read()), (8, 7));
+        b.release(p);
     }
     let whole = request(64, 64);
-    let block = b.try_allocate(whole).expect("both classes coalesced");
+    let block = b
+        .try_allocate(whole.exact())
+        .expect("both classes coalesced");
     // SAFETY: Unique owner of the entire root.
-    unsafe { b.release(block, whole) };
+    unsafe { b.release(block) };
 }
 
 struct Hooks<T> {
     engine: RefCell<Weak<T>>,
-    pending: Cell<Option<NonNull<u8>>>,
+    pending: Cell<Option<LiveBlock>>,
     nested: Cell<Option<AllocError>>,
     resize: Cell<Option<AllocError>>,
     releases: Cell<usize>,
@@ -520,18 +583,18 @@ unsafe impl ExtentSource for ReleasingSource<'_> {
             return self.first.try_acquire(r);
         }
         let lease = self.second.try_acquire(r)?;
-        if let Some(p) = self.hooks.pending.take() {
+        if let Some(mut p) = self.hooks.pending.take() {
             let b = self.hooks.engine.borrow().upgrade().expect("live engine");
-            self.hooks.nested.set(b.try_allocate(r).err());
+            self.hooks.nested.set(b.try_allocate(r.exact()).err());
             // SAFETY: This callback owns the pending root with its original
             // request. The busy attempt must leave that exact owner intact.
             unsafe {
                 let smaller = request(200, 8);
-                match b.try_resize(p, r, smaller, &[]) {
-                    Ok(resized) => b.release(resized, smaller),
+                match b.try_resize(&mut p, smaller.exact(), &[]) {
+                    Ok(()) => b.release(p),
                     Err(error) => {
                         self.hooks.resize.set(Some(error));
-                        b.release(p, r);
+                        b.release(p);
                     }
                 }
             }
@@ -549,6 +612,59 @@ unsafe impl ExtentSource for ReleasingSource<'_> {
         unsafe { issuer.release_extent(e) };
         self.hooks.releases.set(self.hooks.releases.get() + 1);
     }
+}
+
+#[test]
+fn one_live_block_per_root_is_not_one_live_block_per_instance() {
+    let mut first = Page::new();
+    let mut second = Page::new();
+    let hooks = Rc::new(Hooks {
+        engine: RefCell::new(Weak::new()),
+        pending: Cell::new(None),
+        nested: Cell::new(None),
+        resize: Cell::new(None),
+        releases: Cell::new(0),
+    });
+    let source = ReleasingSource {
+        hooks: hooks.clone(),
+        initial: first.0.as_ptr().addr(),
+        first: first.source(),
+        second: second.source(),
+    };
+    let mut table = Page::new();
+    let mut buddy = Buddy::try_new_in(
+        source,
+        geometry(10, 4, 2),
+        Borrowed::<Index16>::new(&mut table.0),
+    )
+    .expect("two compact roots");
+    let half = request(512, 8).exact();
+    let first = buddy.try_allocate(half).expect("first");
+    let peer = buddy.try_allocate(half).expect("peer");
+    let other = buddy.try_allocate(half).expect("second");
+    let last = buddy.try_allocate(half).expect("last");
+    let second_base = other.pointer();
+    assert_eq!(buddy.root_count(), 2);
+    // SAFETY: Each record was issued above, without borrows or live values.
+    unsafe {
+        buddy.release(peer);
+        buddy.release(other);
+        // Same order has free members from two roots. This merge must
+        // unlink the first root's buddy without losing the second's.
+        buddy.release(first);
+    }
+    let again = buddy.try_allocate(half).expect("other surviving half");
+    assert_eq!(again.pointer(), second_base);
+    // SAFETY: Both current records belong to this instance. The final
+    // release merges the right child with its left sibling next to a free root.
+    unsafe {
+        buddy.release(again);
+        buddy.release(last);
+    }
+    assert_eq!(buddy.live_blocks(), 0);
+    // Each 1 KiB root was backed by a complete independent 4 KiB lease.
+    assert_eq!(buddy.try_trim(usize::MAX), Ok(TrimReport::new(8192, 2)));
+    assert_eq!(hooks.releases.get(), 2);
 }
 
 #[test]
@@ -571,16 +687,17 @@ fn acquisition_callback_releases_old_block_and_rejects_nested_allocation() {
     let b = Rc::new(Buddy::try_new_in(source, geometry(8, 4, 2), Inline::new()).expect("initial"));
     *hooks.engine.borrow_mut() = Rc::downgrade(&b);
     let r = request(256, 256);
-    let first = b.try_allocate(r).expect("root");
+    let first = b.try_allocate(r.exact()).expect("root");
+    let before = first.pointer();
     hooks.pending.set(Some(first));
-    let recycled = b.try_allocate(r).expect("reuse");
-    assert_eq!(first, recycled);
+    let recycled = b.try_allocate(r.exact()).expect("reuse");
+    assert_eq!(before, recycled.pointer());
     assert_eq!(hooks.nested.get(), Some(AllocError::would_block()));
     assert_eq!(hooks.resize.get(), Some(AllocError::would_block()));
     assert_eq!(b.root_count(), 1);
     assert_eq!(hooks.releases.get(), 1);
     // SAFETY: This is the newly reacquired root owner.
-    unsafe { b.release(recycled, r) };
+    unsafe { b.release(recycled) };
     drop(b);
     assert_eq!(hooks.releases.get(), 2);
 }
@@ -613,10 +730,10 @@ fn metered_inline_and_borrowed_charge_actual_capacity_until_unbinding() {
     assert_eq!(book.snapshot().metadata().held, usage.reserved_bytes);
     assert_eq!(book.snapshot().retained().held, 0);
     let r = request(64, 8);
-    let p = engine.try_allocate(r).expect("space available");
+    let p = engine.try_allocate(r.exact()).expect("space available");
     assert_eq!(book.snapshot().retained().held, 4096);
     // SAFETY: The newly acquired root's only live block.
-    unsafe { engine.release(p, r) };
+    unsafe { engine.release(p) };
     drop(engine);
     assert_eq!(book.snapshot().metadata().charged, 0);
     assert_eq!(book.snapshot().retained().charged, 0);

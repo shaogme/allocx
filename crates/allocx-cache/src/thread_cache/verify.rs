@@ -1,7 +1,7 @@
 use core::ptr::NonNull;
 use std::alloc::{alloc, dealloc};
 
-use allocx_core::{AllocError, AllocRequest, Allocate, Release};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 
 #[cfg(any(not(miri), feature = "managed-retire"))]
 use super::{CacheBudget, CachePolicy, ThreadCacheClass};
@@ -21,17 +21,20 @@ pub(super) struct System;
 
 // SAFETY: Exact nonzero host allocation and deallocation are paired.
 unsafe impl Allocate for System {
-    fn try_allocate(&self, r: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let r = goal.request();
         // SAFETY: The request is a nonzero checked layout.
-        NonNull::new(unsafe { alloc(*r.layout()) }).ok_or_else(AllocError::exhausted)
+        let ptr = NonNull::new(unsafe { alloc(*r.layout()) }).ok_or_else(AllocError::exhausted)?;
+        // SAFETY: The host allocator exclusively supplied this exact extent.
+        Ok(unsafe { LiveBlock::issue(ptr, goal, r.layout().size()) })
     }
 }
 
 // SAFETY: The caller must supply the same live block and original layout.
 unsafe impl Release for System {
-    unsafe fn release(&self, p: NonNull<u8>, r: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         // SAFETY: Returns this uniquely held block to its original host allocator.
-        unsafe { dealloc(p.as_ptr(), *r.layout()) };
+        unsafe { dealloc(block.pointer().as_ptr(), *block.request().layout()) };
     }
 }
 
@@ -64,13 +67,13 @@ fn handoff_drains_exactly_once() {
         .expect("init");
     let tag = cache.try_register_current_thread().expect("worker").tag;
     let request = c.request();
-    let late = cache.try_allocate(request).expect("customer");
-    let p = cache.try_allocate(request).expect("return");
+    let late = cache.try_allocate(request.exact()).expect("customer");
+    let p = cache.try_allocate(request.exact()).expect("return");
     // SAFETY: These are two distinct, live normalized allocations.
     unsafe {
-        late.as_ptr().write(7);
-        late.as_ptr().add(72).write(19);
-        cache.release(p, request);
+        late.pointer().as_ptr().write(7);
+        late.pointer().as_ptr().add(72).write(19);
+        cache.release(p);
     }
     assert_eq!(cache.snapshot().charged_bytes, Some(3 * bytes));
     cache.handoff_current_thread().expect("owner");
@@ -98,9 +101,9 @@ fn handoff_drains_exactly_once() {
     assert_ne!(cache.try_register_current_thread().expect("reuse").tag, tag);
     // SAFETY: The handed-off registration no longer retains this live block.
     unsafe {
-        assert_eq!(late.as_ptr().read(), 7);
-        assert_eq!(late.as_ptr().add(72).read(), 19);
-        cache.release(late, request);
+        assert_eq!(late.pointer().as_ptr().read(), 7);
+        assert_eq!(late.pointer().as_ptr().add(72).read(), 19);
+        cache.release(late);
     }
     assert_eq!(cache.retire_current_thread().expect("detach").blocks, 0);
     assert_eq!(cache.snapshot().charged_bytes, Some(0));
@@ -137,7 +140,7 @@ fn small_tables_exhaustive_three_step_two_class_traces() {
                             .allocate(request, Some((local, id + 1)))
                             .expect("customer");
                         // SAFETY: Immediate unique return, same registration and request.
-                        unsafe { r.release(ptr, request, Some((local, id + 1))) };
+                        unsafe { r.release(ptr, Some((local, id + 1))) };
                     }
                     let snap = r.snapshot();
                     assert!(snap.cached_blocks.iter().all(|n| *n <= N * S));

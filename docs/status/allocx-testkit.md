@@ -10,7 +10,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GRANT01 | `GrantRecorder / GrantFault` | 宿主 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：固定记录核对协议、指针、请求与长度；在移交前注入拒绝或回调。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-CONFORMANCE | SAFE-TESTKIT |
+| GRANT01 | `GrantRecorder / GrantFault` | 宿主 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：固定记录核对指针、请求与长度，另外观察输入 ceiling 和成功代次；在移交前注入拒绝或回调。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-CONFORMANCE | SAFE-TESTKIT |
 | T01 | `AllocatorFactory::{create,supports}` | 宿主，Allocator 实现 Release | 新建干净实例或返回 AllocError；supports 描述布局支持域，不判断当前容量 | present | exported | unspecified | T-CONF,T-RUN | CORE-CONFORMANCE | SAFE-TESTKIT |
 | T02 | `ConformanceOptions`、`ConformanceRunner::{new,run}`、`CaseFailure`、`ConformanceReport` | 宿主，F: AllocatorFactory | 先检操作数、并发活块数上限、大小和对齐，非法不创建。支持域内可资源耗尽或因 Backend 跳过；域外须报 UnsupportedLayout | present | exported | unspecified | T-CONF,T-RUN | CORE-CONFORMANCE,CORE-ERROR | SAFE-TESTKIT |
 | T03 | `CapabilityConformanceRunner::{new,run_resize}`、`CapabilityReport` | 宿主，F: AllocatorFactory | 固定增长、收缩、提高对齐，核对前缀和出错后旧块；不覆盖任意多段重排 | present | exported | unspecified | T-CAP,T-RUN | CORE-RESIZE,CORE-CONFORMANCE | SAFE-TESTKIT |

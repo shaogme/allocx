@@ -81,18 +81,18 @@ fn compare<C: Links>(capacity: usize, order: u32, pins: Pins) {
     let req = request(4096);
     let mut blocks = Vec::new();
     for i in 0..capacity / 4096 {
-        let ptr = buddy.try_allocate(req).expect("fill roots");
+        let ptr = buddy.try_allocate(req.exact()).expect("fill roots");
         // SAFETY: This is a live block in this domain.
-        unsafe { ptr.write(i as u8) };
+        unsafe { ptr.pointer().write(i as u8) };
         blocks.push((ptr, i));
     }
     assert_eq!(buddy.root_count(), roots);
-    assert!(buddy.try_allocate(req).is_err());
+    assert!(buddy.try_allocate(req.exact()).is_err());
     let mut seen = BTreeSet::new();
     let mut alive = Vec::new();
     let mut seed = 0x98ae5b31u64;
     for (ptr, i) in blocks {
-        let base = ptr.addr().get() & !(root - 1);
+        let base = ptr.pointer().addr().get() & !(root - 1);
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         let pin = match pins {
             Pins::One => i == 0,
@@ -105,7 +105,7 @@ fn compare<C: Links>(capacity: usize, order: u32, pins: Pins) {
             seen.insert(base);
         } else {
             // SAFETY: One unique block, original request, original allocator.
-            unsafe { buddy.release(ptr, req) };
+            unsafe { buddy.release(ptr) };
         }
     }
     assert_eq!(
@@ -137,19 +137,19 @@ fn compare<C: Links>(capacity: usize, order: u32, pins: Pins) {
     for (ptr, i) in alive {
         // SAFETY: Its entire root stayed live, including all intrinsic list links.
         unsafe {
-            assert_eq!(ptr.read(), i as u8);
-            buddy.release(ptr, req);
+            assert_eq!(ptr.pointer().read(), i as u8);
+            buddy.release(ptr);
         }
     }
     buddy.try_trim(usize::MAX).expect("finish");
     buddy.try_reclaim_free(usize::MAX).expect("finish discard");
-    let again = buddy.try_allocate(req).expect("regrowth");
+    let again = buddy.try_allocate(req.exact()).expect("regrowth");
     // SAFETY: New block after full trim, with the same request.
     unsafe {
-        again.write(7);
-        buddy.release(again, req)
+        again.pointer().write(7);
+        buddy.release(again)
     }
-    assert!(buddy.try_allocate(request(root + 1)).is_err());
+    assert!(buddy.try_allocate(request(root + 1).exact()).is_err());
     let SourceOutcome::Released((mut source, _)) = buddy.try_into_parts() else {
         panic!("live")
     };
@@ -210,12 +210,12 @@ fn arena_forwards_bounded_maintenance_but_not_trim() {
         .ok()
         .expect("arena");
     let r = request(p);
-    let a = arena.try_allocate(r).expect("first");
-    let b = arena.try_allocate(r).expect("second");
+    let a = arena.try_allocate(r.exact()).expect("first");
+    let b = arena.try_allocate(r.exact()).expect("second");
     // SAFETY: Original allocations; b can be returned independently of a.
     unsafe {
-        a.write(13);
-        arena.release(b, r)
+        a.pointer().write(13);
+        arena.release(b)
     };
     assert_eq!(arena.try_purge_step(LIMITS).expect("no trim").calls, 0);
     assert_eq!(arena.try_trim(1).expect("trim").bytes_released(), p);
@@ -225,7 +225,7 @@ fn arena_forwards_bounded_maintenance_but_not_trim() {
     );
     // SAFETY: The first chunk is still exclusively leased by the arena.
     unsafe {
-        assert_eq!(a.read(), 13);
-        arena.release(a, r)
+        assert_eq!(a.pointer().read(), 13);
+        arena.release(a)
     }
 }

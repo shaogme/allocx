@@ -1,10 +1,10 @@
-//! A bounded local oracle for protocol, exact request and accessible bytes.
+//! A bounded local oracle for issuance, exact request and accessible bytes.
 //! Counts calls at this boundary, not any internal downstream replacements.
 use core::{cell::Cell, ptr::NonNull};
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Release, ResizeRange,
-    grant::{GrantEndpoint, GrantGoal, RawGrant},
+    AllocError, AllocGoal, AllocRequest, Allocate, LiveBlock, Release, ResizeRange,
+    validate_resize_ranges,
 };
 
 /// A one-shot pre-commit failure affecting issuance or resize, never release.
@@ -23,7 +23,7 @@ enum Slot {
     Live {
         pointer: NonNull<u8>,
         request: AllocRequest,
-        grant: Option<usize>,
+        grant: usize,
     },
 }
 
@@ -36,22 +36,16 @@ pub struct GrantRecorder<A, const N: usize = 16> {
     fault: Cell<Option<GrantFault>>,
     mismatches: Cell<usize>,
     resizes: Cell<usize>,
+    generation: Cell<usize>,
+    last_goal: Cell<Option<AllocGoal>>,
 }
 
 impl Slot {
-    fn ordinary(pointer: NonNull<u8>, request: AllocRequest) -> Self {
-        Self::Live {
-            pointer,
-            request,
-            grant: None,
-        }
-    }
-
-    fn grant(current: &RawGrant) -> Self {
+    fn grant(current: &LiveBlock) -> Self {
         Self::Live {
             pointer: current.pointer(),
             request: current.request(),
-            grant: Some(current.granted_len()),
+            grant: current.granted_len(),
         }
     }
 }
@@ -73,6 +67,8 @@ impl<A, const N: usize> GrantRecorder<A, N> {
             fault: Cell::new(None),
             mismatches: Cell::new(0),
             resizes: Cell::new(0),
+            generation: Cell::new(0),
+            last_goal: Cell::new(None),
         }
     }
 
@@ -84,6 +80,21 @@ impl<A, const N: usize> GrantRecorder<A, N> {
     /// Number of exact protocol mismatches observed.
     pub fn mismatches(&self) -> usize {
         self.mismatches.get()
+    }
+
+    /// Successful issuance/renewal generation at this boundary, saturating.
+    pub fn generation(&self) -> usize {
+        self.generation.get()
+    }
+
+    /// Last successful input, including its ceiling even when no excess was used.
+    pub fn last_goal(&self) -> Option<AllocGoal> {
+        self.last_goal.get()
+    }
+
+    fn issued(&self, goal: AllocGoal) {
+        self.generation.set(self.generation.get().saturating_add(1));
+        self.last_goal.set(Some(goal));
     }
 
     /// Outer resize attempts, including refusals.
@@ -100,12 +111,7 @@ impl<A, const N: usize> GrantRecorder<A, N> {
     }
 
     /// Compares a proposed receipt without invoking a mismatched unsafe call.
-    pub fn recognizes(
-        &self,
-        pointer: NonNull<u8>,
-        request: AllocRequest,
-        grant: Option<usize>,
-    ) -> bool {
+    pub fn recognizes(&self, pointer: NonNull<u8>, request: AllocRequest, grant: usize) -> bool {
         self.slots.iter().any(|s| {
             s.get()
                 == Slot::Live {
@@ -160,67 +166,37 @@ impl<A, const N: usize> GrantRecorder<A, N> {
 // SAFETY: Reserve the slot before entering the inner domain. No fallible
 // work remains after handoff; unrelated reentry uses different slots.
 unsafe impl<A: Release, const N: usize> Allocate for GrantRecorder<A, N> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         let slot = self.reserve()?;
-        let p = self.inner.try_allocate(request)?;
-        slot.0.set(Slot::ordinary(p, request));
-        Ok(p)
+        let current = self.inner.try_allocate(goal)?;
+        self.issued(goal);
+        slot.0.set(Slot::grant(&current));
+        Ok(current)
     }
 }
 
-// SAFETY: Forward only matching ordinary records to the immutable endpoint.
+// SAFETY: Exactly one checked receipt per call; the slot stores evidence,
+// not a second owner. Precommit faults never retire the current record.
 unsafe impl<A: Release, const N: usize> Release for GrantRecorder<A, N> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        if let Ok(slot) = self.find(Slot::ordinary(pointer, request)) {
+    unsafe fn release(&self, current: LiveBlock) {
+        if let Ok(slot) = self.find(Slot::grant(&current)) {
             slot.set(Slot::Empty);
-            // SAFETY: Exact ordinary receipt, original pointer and owner.
-            unsafe { self.inner.release(pointer, request) };
+            // SAFETY: Consume the original grant once, without retagging it.
+            unsafe { self.inner.release(current) };
         }
     }
 
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        let slot = self.moving(Slot::ordinary(pointer, old))?;
-        // SAFETY: The same uniquely owned block and complete mapping.
-        let next = unsafe { self.inner.try_resize(pointer, old, new, ranges)? };
-        slot.set(Slot::ordinary(next, new));
-        Ok(next)
-    }
-}
-
-// SAFETY: Grant records remain distinct even at r=g. Faults precede
-// all downstream callbacks. No grant is converted to an ordinary block.
-unsafe impl<A: GrantEndpoint, const N: usize> GrantEndpoint for GrantRecorder<A, N> {
-    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
-        let slot = self.reserve()?;
-        // SAFETY: Same domain and grant, with a reserved receipt slot.
-        let current = unsafe { self.inner.try_allocate_grant(goal)? };
-        slot.0.set(Slot::grant(&current));
-        Ok(current)
-    }
-
-    unsafe fn release_grant(&self, current: RawGrant) {
-        if let Ok(slot) = self.find(Slot::grant(&current)) {
-            slot.set(Slot::Empty);
-            // SAFETY: Consume the original grant once, without retagging it.
-            unsafe { self.inner.release_grant(current) };
-        }
-    }
-
-    unsafe fn try_resize_grant(
-        &self,
-        current: &mut RawGrant,
-        goal: GrantGoal,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
     ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, goal, ranges)?;
         let slot = self.moving(Slot::grant(current))?;
         // SAFETY: Preserve uniqueness and mapping across the one handoff.
-        unsafe { self.inner.try_resize_grant(current, goal, ranges)? };
+        unsafe { self.inner.try_resize(current, goal, ranges)? };
+        self.issued(goal);
         slot.set(Slot::grant(current));
         Ok(())
     }

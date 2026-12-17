@@ -95,7 +95,7 @@ fn reserve_failure_preserves_contents() {
         Err(_) => panic!("initial capacity must fit"),
     };
     assert!(value.try_push_str("ok").is_ok());
-    let blocker = match arena.try_allocate(request(48)) {
+    let blocker = match arena.try_allocate(request(48).exact()) {
         Ok(blocker) => blocker,
         Err(_) => panic!("remaining arena space must fit the blocker"),
     };
@@ -114,7 +114,7 @@ fn reserve_failure_preserves_contents() {
     );
     assert_eq!(value.as_str(), "ok");
     // SAFETY: The blocker is the unique allocation returned for this exact request.
-    unsafe { arena.release(blocker, request(48)) };
+    unsafe { arena.release(blocker) };
 }
 
 #[test]

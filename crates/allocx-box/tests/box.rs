@@ -1,4 +1,4 @@
-use core::{alloc::Layout, ptr::NonNull};
+use core::alloc::Layout;
 use std::{
     cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -7,7 +7,9 @@ use std::{
 };
 
 use allocx_box::{Box, BoxAllocError};
-use allocx_core::{AllocError, AllocRequest, Allocate, BlockGuard, Release, ReserveError};
+use allocx_core::{
+    AllocError, AllocGoal, AllocRequest, Allocate, BlockGuard, LiveBlock, Release, ReserveError,
+};
 use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
 
 struct DropCount(Rc<Cell<usize>>);
@@ -95,7 +97,7 @@ fn allocation_failure_returns_the_value_and_allocator_handle() {
         Ok(request) => request,
         Err(_) => panic!("the test request must be valid"),
     };
-    let blocker = match allocator.try_allocate(request) {
+    let blocker = match allocator.try_allocate(request.exact()) {
         Ok(blocker) => blocker,
         Err(_) => panic!("the blocker must consume the allocator region"),
     };
@@ -108,11 +110,13 @@ fn allocation_failure_returns_the_value_and_allocator_handle() {
     assert_eq!(parts.value, [7; 16]);
     assert_eq!(parts.allocator.inspect_stats().live_blocks(), Some(1));
     // SAFETY: `blocker` is still the unique live block associated with this exact request.
-    unsafe { parts.allocator.release(blocker, request) };
+    unsafe { parts.allocator.release(blocker) };
     assert_eq!(parts.allocator.inspect_stats().live_blocks(), Some(0));
 }
 
-struct PanicsOnDrop;
+struct PanicsOnDrop {
+    _byte: u8,
+}
 
 impl Drop for PanicsOnDrop {
     fn drop(&mut self) {
@@ -123,8 +127,9 @@ impl Drop for PanicsOnDrop {
 #[test]
 fn destructor_panic_still_releases_the_box_block() {
     let allocator = make_allocator(128);
-    let value = Box::try_new_in(PanicsOnDrop, &allocator)
+    let value = Box::try_new_in(PanicsOnDrop { _byte: 0 }, &allocator)
         .unwrap_or_else(|_| panic!("the panic probe must fit"));
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(1));
     let result = catch_unwind(AssertUnwindSafe(|| drop(value)));
     assert!(result.is_err());
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
@@ -150,10 +155,10 @@ fn shared_block_guard_releases_or_transfers_exactly_one_block() {
         Ok(guard) => guard,
         Err(_) => panic!("the block must fit again"),
     };
-    let (pointer, request) = guard.into_raw_parts();
+    let (_, pointer) = guard.into_raw_parts();
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(1));
     // SAFETY: `into_raw_parts` transferred the unique block and its exact request to this test.
-    unsafe { allocator.release(pointer, request) };
+    unsafe { allocator.release(pointer) };
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
 }
 
@@ -192,16 +197,16 @@ impl Drop for PanicHandle<'_> {
 
 // SAFETY: forwards to one stable, borrowed model endpoint.
 unsafe impl Allocate for PanicHandle<'_> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.0.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate(goal)
     }
 }
 
 // SAFETY: release itself is distinct from dropping the handle.
 unsafe impl Release for PanicHandle<'_> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: forwards the exact allocation and unique return right.
-        unsafe { self.0.release(pointer, request) };
+        unsafe { self.0.release(current) };
     }
 }
 

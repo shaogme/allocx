@@ -5,7 +5,9 @@ use allocx_core::{Release, ReserveError};
 use crate::{
     filter::Resume,
     map::{InsertOutcome, TreeInsertError},
-    node::{MAX_HEIGHT, MAX_KEYS, MAX_RESERVATIONS, MIN_KEYS, NodeKind, NodePtr, ReservedNode},
+    node::{
+        MAX_HEIGHT, MAX_KEYS, MAX_RESERVATIONS, MIN_KEYS, NodeEdge, NodeKind, NodePtr, ReservedNode,
+    },
     search::{SearchFrame, SearchPath, SearchResult, TreeSearch},
     storage::TreeStorage,
 };
@@ -16,7 +18,7 @@ use crate::diagnostics::BTreeDiagnostics;
 struct PendingEntry<K, V> {
     key: K,
     value: V,
-    right: Option<NodePtr<K, V>>,
+    right: Option<NodeEdge<K, V>>,
 }
 
 pub(crate) struct InsertionLocation<K, V> {
@@ -85,7 +87,7 @@ impl<K, V, A: Release> Drop for ReservationPool<'_, K, V, A> {
 
 pub struct TreeEditor<'a, K, V, A: Release> {
     allocator: &'a A,
-    root: &'a mut Option<NodePtr<K, V>>,
+    root: &'a mut Option<NodeEdge<K, V>>,
     len: &'a mut usize,
     height: &'a mut usize,
 }
@@ -93,7 +95,7 @@ pub struct TreeEditor<'a, K, V, A: Release> {
 impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     pub fn new(
         allocator: &'a A,
-        root: &'a mut Option<NodePtr<K, V>>,
+        root: &'a mut Option<NodeEdge<K, V>>,
         len: &'a mut usize,
         height: &'a mut usize,
     ) -> Self {
@@ -106,7 +108,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     }
 
     pub(crate) fn root(&self) -> Option<NodePtr<K, V>> {
-        *self.root
+        self.root.as_ref().map(NodeEdge::view)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -126,7 +128,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     where
         K: Ord,
     {
-        self.preflight(TreeSearch::search(*self.root, key, path), path)
+        self.preflight(TreeSearch::search(self.root(), key, path), path)
     }
 
     // Both searches record every edge before reserving split storage.
@@ -179,7 +181,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         K: Ord,
     {
         let mut path = SearchPath::new();
-        let result = TreeSearch::search_for_insert(*self.root, &key, &mut path);
+        let result = TreeSearch::search_for_insert(self.root(), &key, &mut path);
         match self.preflight(result, &path) {
             Ok(Location::Occupied { node, index }) => {
                 // No comparisons, allocation or user code between taking
@@ -308,8 +310,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                     destination = Some(sibling.value_pointer(index - MIN_KEYS - 1));
                 }
             }
-            let promoted = Self::split_insert(node, index, pending, sibling);
-            let _linked_sibling = reserved.into_node();
+            let promoted = Self::split_insert(node, index, pending, reserved.into_node());
             match path.pop() {
                 Some(frame) => {
                     node = frame.node();
@@ -327,7 +328,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                     let root = root_guard.node();
                     root.write_key(0, promoted.key);
                     root.write_value(0, promoted.value);
-                    if let Some(old_root) = *self.root {
+                    if let Some(old_root) = self.root.take() {
                         let _ = root.write_child(0, old_root);
                         if let Some(right) = promoted.right {
                             let _ = root.write_child(1, right);
@@ -354,7 +355,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         let SearchResult::Found {
             node: found_node,
             index,
-        } = TreeSearch::search(*self.root, key, &mut path)
+        } = TreeSearch::search(self.root(), key, &mut path)
         else {
             return None;
         };
@@ -397,7 +398,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     }
 
     pub fn pop_first(&mut self) -> Option<(K, V)> {
-        let mut node = (*self.root)?;
+        let mut node = self.root()?;
         let mut path = SearchPath::new();
         while !node.is_leaf() {
             if !path.push(SearchFrame::new(node, 0)) {
@@ -409,7 +410,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     }
 
     pub fn pop_last(&mut self) -> Option<(K, V)> {
-        let mut node = (*self.root)?;
+        let mut node = self.root()?;
         let mut path = SearchPath::new();
         while !node.is_leaf() {
             let child_index = node.len();
@@ -450,7 +451,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         node: NodePtr<K, V>,
         index: usize,
         pending: PendingEntry<K, V>,
-        sibling: NodePtr<K, V>,
+        sibling: NodeEdge<K, V>,
     ) -> PendingEntry<K, V> {
         #[cfg(feature = "diagnostics")]
         BTreeDiagnostics::record_split();
@@ -465,8 +466,10 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         node: NodePtr<K, V>,
         index: usize,
         pending: PendingEntry<K, V>,
-        sibling: NodePtr<K, V>,
+        sibling: NodeEdge<K, V>,
     ) -> PendingEntry<K, V> {
+        let edge = sibling;
+        let sibling = edge.view();
         let promoted = if index < MIN_KEYS {
             sibling.move_keys_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
             sibling.move_values_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
@@ -498,7 +501,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         PendingEntry {
             key: promoted.0,
             value: promoted.1,
-            right: Some(sibling),
+            right: Some(edge),
         }
     }
 
@@ -506,8 +509,10 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         node: NodePtr<K, V>,
         index: usize,
         pending: PendingEntry<K, V>,
-        sibling: NodePtr<K, V>,
+        sibling: NodeEdge<K, V>,
     ) -> PendingEntry<K, V> {
+        let edge = sibling;
+        let sibling = edge.view();
         let promoted = if index < MIN_KEYS {
             sibling.move_keys_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
             sibling.move_values_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
@@ -558,7 +563,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         PendingEntry {
             key: promoted.0,
             value: promoted.1,
-            right: Some(sibling),
+            right: Some(edge),
         }
     }
 
@@ -606,7 +611,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     ) {
         let mut level = 0;
         loop {
-            let Some(root) = *self.root else {
+            let Some(root) = self.root() else {
                 return;
             };
             if node.ptr_eq(root) {
@@ -729,15 +734,16 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         left.set_len(left_len + right_len + 1);
         parent.copy_keys(index + 1, index, parent_len - index - 1);
         parent.copy_values(index + 1, index, parent_len - index - 1);
+        let removed = parent.take_child(index + 1).expect("internal parent");
         let _ = parent.copy_children(index + 2, index + 1, parent_len - index - 1);
         parent.set_len(parent_len - 1);
         // SAFETY: The right node's initialized entries and children were moved into left and its
         // owning edge was removed from parent before this exact block is released.
-        unsafe { right.release(allocator) };
+        unsafe { removed.release(allocator) };
     }
 
     fn collapse_root(&mut self) {
-        let Some(root) = *self.root else {
+        let Some(root) = self.root() else {
             *self.len = 0;
             *self.height = 0;
             return;
@@ -745,8 +751,8 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         if root.len() != 0 {
             return;
         }
+        let removed = self.root.take().expect("root checked above");
         if root.is_leaf() {
-            *self.root = None;
             *self.len = 0;
             *self.height = 0;
         } else {
@@ -755,6 +761,6 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         }
         // SAFETY: An empty leaf or zero-key internal root has been detached and its only child,
         // when present, has been transferred to the map root.
-        unsafe { root.release(self.allocator) };
+        unsafe { removed.release(self.allocator) };
     }
 }

@@ -6,14 +6,15 @@ mod budget;
 mod capabilities;
 mod contracts;
 mod domain;
-mod grants;
 mod inspect;
+mod live;
 #[cfg(feature = "inspect-ext")]
 mod metrics;
 mod ownership;
 mod prefix;
 mod prefix_storage;
 mod recovery;
+mod value;
 
 pub use budget::{
     BudgetAxis, BudgetCharge, BudgetCut, BudgetError, BudgetHold, BudgetKind, BudgetPort, Endpoint,
@@ -46,16 +47,19 @@ pub use recovery::{
     InsertErrorKind, PushError, RecoverBuild, RefCountError,
 };
 
-/// Opt-in authority over a live block; independent from ordinary release.
-pub mod grant {
-    pub use crate::grants::{GrantEndpoint, GrantGoal, GrantedBlock, InvalidCeiling, RawGrant};
-}
+pub use live::{AllocGoal, ExactBase, ExactStorage, InvalidCeiling, LiveBlock, OwnedBlock};
+
+use core::{
+    mem::{MaybeUninit, replace},
+    ptr::copy_nonoverlapping,
+};
 
 /// Owners of a contiguous initialized prefix and its detached ranges.
 pub mod typed {
     pub use crate::{
         prefix::{OwnedPrefix, PrefixImpl, Remainder, Tail},
         prefix_storage::{Exact, Granted, Mode},
+        value::OwnedValue,
     };
 }
 
@@ -163,9 +167,53 @@ pub fn prove_same_domain<'a, D: DomainMember + ?Sized, S: DomainMember + ?Sized>
     SameDomain::check(destination, source)
 }
 
+/// Performs a simultaneous replacement through this endpoint, not its resize override.
+///
+/// # Safety
+/// Only an endpoint implementing its own resize policy may select this path;
+/// never bypass an outer budget or other policy. The caller must meet all
+/// ownership and typed obligations of [Release::try_resize].
+#[inline]
+pub unsafe fn replace_via_copy<A: Release + ?Sized>(
+    endpoint: &A,
+    current: &mut LiveBlock,
+    next: AllocGoal,
+    ranges: &[ResizeRange],
+) -> Result<(), AllocError> {
+    validate_resize_ranges(current, next, ranges)?;
+    // No fallible work or user callbacks after issuance. The local variable
+    // owns the disjoint candidate until commitment.
+    let replacement = endpoint.try_allocate(next)?;
+    for range in ranges {
+        if range.len != 0 {
+            // SAFETY: Checked endpoints in disjoint allocations; use opaque
+            // bytes to preserve padding and uninitialized storage.
+            unsafe {
+                copy_nonoverlapping(
+                    current
+                        .pointer()
+                        .cast::<MaybeUninit<u8>>()
+                        .as_ptr()
+                        .add(range.source_offset),
+                    replacement
+                        .pointer()
+                        .cast::<MaybeUninit<u8>>()
+                        .as_ptr()
+                        .add(range.destination_offset),
+                    range.len,
+                );
+            }
+        }
+    }
+    let old = replace(current, replacement);
+    // SAFETY: All transferred representations now belong to the new record.
+    unsafe { endpoint.release(old) };
+    Ok(())
+}
+
 /// Checks the arithmetic and disjointness requirements of a resize mapping (C8).
 ///
-/// An offset may equal its request size only for an empty range. Nonempty
+/// Source offsets are bounded by the old grant; destinations by the new minimum. End offsets are allowed only for empty ranges. Nonempty
 /// sources are pairwise disjoint, as are destinations; a destination may
 /// overlap a source. This takes O(r²) time and no allocation. It does **not**
 /// prove ownership, initialization, alignment or complete value transfer.
@@ -175,18 +223,8 @@ pub fn prove_same_domain<'a, D: DomainMember + ?Sized, S: DomainMember + ?Sized>
 /// or overlapping sources or destinations.
 #[inline]
 pub fn validate_resize_ranges(
-    old: AllocRequest,
-    new: AllocRequest,
-    ranges: &[ResizeRange],
-) -> Result<(), AllocError> {
-    validate_bounds(old.layout().size(), new.layout().size(), ranges)
-}
-
-/// Check a simultaneous transfer from the entire old authorization to
-/// the guaranteed new request. Does not prove ownership or value validity.
-pub fn validate_grant_ranges(
-    old: &grant::RawGrant,
-    new: grant::GrantGoal,
+    old: &LiveBlock,
+    new: AllocGoal,
     ranges: &[ResizeRange],
 ) -> Result<(), AllocError> {
     validate_bounds(old.granted_len(), new.request().layout().size(), ranges)

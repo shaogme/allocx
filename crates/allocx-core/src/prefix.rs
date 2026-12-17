@@ -113,6 +113,7 @@ impl<T, A: Release, M: Mode<A>> PrefixImpl<T, A, M> {
     }
 
     /// Reserves slots, returning the original handle on failure.
+    #[inline(always)]
     pub fn try_with_capacity_recovering_allocator(
         capacity: usize,
         allocator: A,
@@ -122,12 +123,16 @@ impl<T, A: Release, M: Mode<A>> PrefixImpl<T, A, M> {
     }
 
     /// Owns one value, or returns both inputs unchanged on refusal.
+    #[inline(always)]
     pub fn try_one_in(value: T, allocator: A) -> Result<Self, BuildError<T, A>> {
         let mut owner = match Self::try_with_capacity_recovering_allocator(1, allocator) {
             Ok(owner) => owner,
             Err((error, allocator)) => return Err(BuildError::new(error, value, allocator)),
         };
-        owner.push_with_space(value);
+        // SAFETY: Successful reservation provides one aligned, writable
+        // slot (or a logical ZST slot); the prefix is still empty.
+        unsafe { owner.raw.as_mut_ptr().write(value) };
+        owner.len = 1;
         Ok(owner)
     }
 
@@ -142,6 +147,7 @@ impl<T, A: Release, M: Mode<A>> PrefixImpl<T, A, M> {
     }
 
     /// Number of slots, or `usize::MAX` for a zero-sized type.
+    #[inline(always)]
     pub const fn capacity(&self) -> usize {
         self.raw.capacity()
     }
@@ -180,6 +186,7 @@ impl<T, A: Release, M: Mode<A>> PrefixImpl<T, A, M> {
     }
 
     /// Authorized storage, including trailing bytes smaller than one element.
+    #[inline(always)]
     pub const fn granted_len(&self) -> usize {
         self.raw.granted_len()
     }
@@ -196,23 +203,16 @@ impl<T, A: Release, M: Mode<A>> PrefixImpl<T, A, M> {
     }
 
     /// Appends without growing, or returns the original value if full.
-    #[inline]
+    #[inline(always)]
     pub fn try_push_reserved(&mut self, value: T) -> Result<(), T> {
-        if self.len >= self.capacity() {
+        let Some(base) = self.raw.append_base(self.len) else {
             return Err(value);
-        }
-        self.push_with_space(value);
-        Ok(())
-    }
-
-    #[inline]
-    fn push_with_space(&mut self, value: T) {
-        assert!(self.len < self.capacity());
-        let next = self.len + 1;
+        };
         // SAFETY: The next slot is writable, aligned and outside the live
         // prefix. Even a ZST write transfers ownership of one logical value.
-        unsafe { self.raw.as_mut_ptr().add(self.len).write(value) };
-        self.len = next;
+        unsafe { base.add(self.len).write(value) };
+        self.len += 1;
+        Ok(())
     }
 
     /// Removes the last value, if any.

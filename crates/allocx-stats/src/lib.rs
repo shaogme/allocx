@@ -30,13 +30,12 @@ mod atomic;
 ))]
 pub use atomic::{AtomicSnapshot, AtomicStats, PeakMode, SnapshotError, StatsInitError, StatsLane};
 
-use core::{cell::Cell, ptr::NonNull};
+use core::cell::Cell;
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, ErrorFlags, InPlaceResize, Inspect, InspectNodeIndex,
-    InspectOutput, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
+    AllocError, AllocGoal, Allocate, ErrorFlags, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
     TrimReport,
-    grant::{GrantEndpoint, GrantGoal, RawGrant},
 };
 
 use errors::ERROR_COUNTER_SPECS;
@@ -97,7 +96,6 @@ pub struct AccessSnapshot {
 
 #[derive(Clone, Copy)]
 struct StatsState {
-    access: AccessSnapshot,
     live_bytes: usize,
     live_blocks: usize,
     peak_live_bytes: usize,
@@ -116,21 +114,26 @@ struct StatsState {
     trim_failures_saturated: bool,
 }
 
+#[derive(Clone, Copy)]
+struct AccessState {
+    extra: usize,
+    peak: usize,
+    saturated: bool,
+}
+
 /// A wrapper that records exact local live requests and named operation failures.
-pub struct Stats<A: Release> {
+/// The optional sidecar changes only diagnostics, never the forwarded goal.
+pub struct Stats<A: Release, const TRACK: usize = 0> {
     inner: A,
     state: Cell<StatsState>,
+    access: [Cell<AccessState>; TRACK],
 }
 
 impl StatsState {
     const fn empty() -> Self {
         Self {
             live_bytes: 0,
-            access: AccessSnapshot {
-                live_bytes: Some(0),
-                slack_bytes: Some(0),
-                peak_bytes: Some(0),
-            },
+
             live_blocks: 0,
             peak_live_bytes: 0,
             failed_requests: 0,
@@ -198,17 +201,6 @@ impl StatsState {
         }
     }
 
-    fn access_change(&mut self, before: usize, after: usize) {
-        let current = self
-            .access
-            .live_bytes
-            .and_then(|n| n.checked_sub(before))
-            .and_then(|n| n.checked_add(after));
-        self.access.live_bytes = current;
-        self.access.peak_bytes = self.access.peak_bytes.zip(current).map(|(p, n)| p.max(n));
-        self.access.slack_bytes = current.and_then(|n| n.checked_sub(self.live_bytes));
-    }
-
     fn core_saturated(self) -> bool {
         self.live_bytes_saturated
             || self.live_blocks_saturated
@@ -236,18 +228,79 @@ impl StatsState {
     }
 }
 
+impl AccessState {
+    /// Called after the requested-byte total is updated. When no excess
+    /// is live, the existing request peak already records the access peak.
+    #[inline(always)]
+    fn excess_change(&mut self, live_bytes: usize, before: usize, after: usize) {
+        if before != after {
+            let Some(extra) = self
+                .extra
+                .checked_sub(before)
+                .and_then(|x| x.checked_add(after))
+            else {
+                self.saturated = true;
+                return;
+            };
+            self.extra = extra;
+        }
+        if self.extra != 0 {
+            if let Some(total) = live_bytes.checked_add(self.extra) {
+                self.peak = self.peak.max(total);
+            } else {
+                self.saturated = true;
+            }
+        }
+    }
+}
+
 impl<A: Release> Stats<A> {
-    /// Wraps an allocator with single-threaded local counters.
+    /// Records requests and failures, without the access sidecar.
+    /// Explicit ceilings are still forwarded unchanged.
     pub const fn new(inner: A) -> Self {
         Self {
             inner,
             state: Cell::new(StatsState::empty()),
+            access: [],
         }
     }
 
+    /// Also records authorized excess and the independent access peak.
+    pub const fn with_access_tracking(inner: A) -> Stats<A, 1> {
+        Stats {
+            inner,
+            state: Cell::new(StatsState::empty()),
+            access: [Cell::new(AccessState {
+                extra: 0,
+                peak: 0,
+                saturated: false,
+            })],
+        }
+    }
+}
+
+impl<A: Release> Stats<A, 1> {
     /// Independent local access accounting. Does not affect Inspect totals.
     pub fn access_snapshot(&self) -> AccessSnapshot {
-        self.state.get().access
+        let state = self.state.get();
+        let access = self.access[0].get();
+        let available = !state.live_bytes_saturated && !access.saturated;
+        AccessSnapshot {
+            live_bytes: available.then(|| state.live_bytes + access.extra),
+            slack_bytes: available.then_some(access.extra),
+            peak_bytes: available.then_some(state.peak_live_bytes.max(access.peak)),
+        }
+    }
+}
+
+impl<A: Release, const TRACK: usize> Stats<A, TRACK> {
+    #[inline(always)]
+    fn update_access(&self, live_bytes: usize, before: usize, after: usize) {
+        if let Some(sidecar) = self.access.first() {
+            let mut access = sidecar.get();
+            access.excess_change(live_bytes, before, after);
+            sidecar.set(access);
+        }
     }
 
     /// Returns the wrapped allocator.
@@ -256,84 +309,22 @@ impl<A: Release> Stats<A> {
     }
 }
 
-// SAFETY: Successful allocations update local live counters, and failed allocation attempts do
-// not change the inner allocator's pre-existing blocks.
-unsafe impl<A: Release> Allocate for Stats<A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        match self.inner.try_allocate(request) {
-            Ok(pointer) => {
-                let mut state = self.state.get();
-                state.add_live(request.layout().size());
-                state.access_change(0, request.layout().size());
-                self.state.set(state);
-                Ok(pointer)
-            }
-            Err(error) => {
-                let mut state = self.state.get();
-                StatsState::increment(
-                    &mut state.failed_requests,
-                    &mut state.failed_requests_saturated,
-                );
-                state.record_error_categories(error.flags());
-                self.state.set(state);
-                Err(error)
-            }
-        }
-    }
-}
-
-// SAFETY: The exact owner and request are released in the wrapped domain before local counters
-// remove that request from the live totals.
-unsafe impl<A: Release> Release for Stats<A> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        // SAFETY: The caller's release preconditions apply unchanged to the inner allocator.
-        unsafe { self.inner.release(pointer, request) };
-        let mut state = self.state.get();
-        state.release_live(request.layout().size());
-        state.access_change(request.layout().size(), 0);
-        self.state.set(state);
-    }
-
-    unsafe fn try_resize(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        // SAFETY: The caller's unique owner and complete range mapping are forwarded unchanged.
-        match unsafe { self.inner.try_resize(pointer, old, new, ranges) } {
-            Ok(pointer) => {
-                let mut state = self.state.get();
-                state.resize_live(old.layout().size(), new.layout().size());
-                state.access_change(old.layout().size(), new.layout().size());
-                self.state.set(state);
-                Ok(pointer)
-            }
-            Err(error) => {
-                let mut state = self.state.get();
-                StatsState::increment(
-                    &mut state.resize_failures,
-                    &mut state.resize_failures_saturated,
-                );
-                self.state.set(state);
-                Err(error)
-            }
-        }
-    }
-}
-
 // SAFETY: One outer event per operation. The original grant and mapping
 // are forwarded intact; diagnostic state cannot reject a committed move.
-unsafe impl<A: GrantEndpoint> GrantEndpoint for Stats<A> {
-    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+unsafe impl<A: Release, const TRACK: usize> Allocate for Stats<A, TRACK> {
+    #[inline(always)]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         // SAFETY: Same domain and exact grant, no intermediate publication.
-        let result = unsafe { self.inner.try_allocate_grant(goal) };
+        let result = self.inner.try_allocate(goal);
         let mut state = self.state.get();
         match &result {
             Ok(current) => {
                 state.add_live(current.request().layout().size());
-                state.access_change(0, current.granted_len());
+                self.update_access(
+                    state.live_bytes,
+                    0,
+                    current.granted_len() - current.request().layout().size(),
+                );
             }
             Err(error) => {
                 StatsState::increment(
@@ -346,32 +337,41 @@ unsafe impl<A: GrantEndpoint> GrantEndpoint for Stats<A> {
         self.state.set(state);
         result
     }
+}
 
-    unsafe fn release_grant(&self, current: RawGrant) {
+// SAFETY: The original endpoint consumes the same unique record for
+// every operation, independently of whether excess was issued.
+unsafe impl<A: Release, const TRACK: usize> Release for Stats<A, TRACK> {
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
         let request = current.request();
         let before = current.granted_len();
         // SAFETY: Consume this record once on the original endpoint.
-        unsafe { self.inner.release_grant(current) };
+        unsafe { self.inner.release(current) };
         let mut state = self.state.get();
         state.release_live(request.layout().size());
-        state.access_change(before, 0);
+        self.update_access(state.live_bytes, before - request.layout().size(), 0);
         self.state.set(state);
     }
 
-    unsafe fn try_resize_grant(
+    unsafe fn try_resize(
         &self,
-        current: &mut RawGrant,
-        goal: GrantGoal,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
     ) -> Result<(), AllocError> {
         let old = current.request();
         let before = current.granted_len();
         // SAFETY: The inner endpoint owns the complete transaction.
-        let result = unsafe { self.inner.try_resize_grant(current, goal, ranges) };
+        let result = unsafe { self.inner.try_resize(current, goal, ranges) };
         let mut state = self.state.get();
         if result.is_ok() {
             state.resize_live(old.layout().size(), current.request().layout().size());
-            state.access_change(before, current.granted_len());
+            self.update_access(
+                state.live_bytes,
+                before - old.layout().size(),
+                current.granted_len() - current.request().layout().size(),
+            );
         } else {
             StatsState::increment(
                 &mut state.resize_failures,
@@ -384,19 +384,25 @@ unsafe impl<A: GrantEndpoint> GrantEndpoint for Stats<A> {
 }
 
 // SAFETY: Local request accounting changes only after the inner address-preserving operation succeeds.
-unsafe impl<A: InPlaceResize> InPlaceResize for Stats<A> {
+unsafe impl<A: InPlaceResize, const TRACK: usize> InPlaceResize for Stats<A, TRACK> {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
         // SAFETY: The caller's unique owner and exact request are forwarded unchanged.
-        match unsafe { self.inner.try_resize_in_place(pointer, old, new) } {
+        let old = current.request();
+        let before = current.granted_len();
+        // SAFETY: The exact record remains exclusive.
+        match unsafe { self.inner.try_resize_in_place(current, next) } {
             Ok(()) => {
                 let mut state = self.state.get();
-                state.resize_live(old.layout().size(), new.layout().size());
-                state.access_change(old.layout().size(), new.layout().size());
+                state.resize_live(old.layout().size(), next.request().layout().size());
+                self.update_access(
+                    state.live_bytes,
+                    before - old.layout().size(),
+                    current.granted_len() - current.request().layout().size(),
+                );
                 self.state.set(state);
                 Ok(())
             }
@@ -414,7 +420,7 @@ unsafe impl<A: InPlaceResize> InPlaceResize for Stats<A> {
 }
 
 // SAFETY: The inner trim report is forwarded exactly; trimming does not change live client requests.
-unsafe impl<A: Trim> Trim for Stats<A> {
+unsafe impl<A: Trim, const TRACK: usize> Trim for Stats<A, TRACK> {
     fn try_trim(&mut self, target_bytes: usize) -> Result<TrimReport, TrimError> {
         match self.inner.try_trim(target_bytes) {
             Ok(report) => Ok(report),
@@ -428,7 +434,7 @@ unsafe impl<A: Trim> Trim for Stats<A> {
     }
 }
 
-impl<A: Inspect + Release> Inspect for Stats<A> {
+impl<A: Inspect + Release, const TRACK: usize> Inspect for Stats<A, TRACK> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         let state = self.state.get();
         let stats = MemoryStats::from_parts(MemoryStatsParts {
@@ -478,7 +484,8 @@ struct StatsInspectAllocator;
 // SAFETY: This fixture never returns a pointer or creates a live allocation.
 #[cfg(test)]
 unsafe impl Allocate for StatsInspectAllocator {
-    fn try_allocate(&self, _request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    #[inline(always)]
+    fn try_allocate(&self, _request: AllocGoal) -> Result<LiveBlock, AllocError> {
         Err(AllocError::exhausted())
     }
 }
@@ -486,7 +493,8 @@ unsafe impl Allocate for StatsInspectAllocator {
 // SAFETY: This fixture never returns a pointer that could be released.
 #[cfg(test)]
 unsafe impl Release for StatsInspectAllocator {
-    unsafe fn release(&self, _pointer: NonNull<u8>, _request: AllocRequest) {}
+    #[inline(always)]
+    unsafe fn release(&self, _current: LiveBlock) {}
 }
 
 #[cfg(test)]

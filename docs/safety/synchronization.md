@@ -28,7 +28,7 @@
 <a id="SAFE-SYNC"></a>
 ## 同步包装：能借出可替换值，就不能代它归还
 
-[授权协议](../decisions/AX-1005-live-grants.md)只经不可替换的 SpinLock、ProfiledSpinLock、AllocMutex 与 FairAllocMutex。锁覆盖一次完整端点调用而非块生命周期；跨线程持有须另证句柄、元素的线程条件及用户发布同步。能交出可替换 guard 的锁不能替代这些端点。
+[带上限请求](../decisions/AX-1005-live-grants.md)只经不可替换的 SpinLock、ProfiledSpinLock、AllocMutex 与 FairAllocMutex。锁覆盖一次完整端点调用而非块生命周期；跨线程持有须另证句柄、元素的线程条件及用户发布同步。能交出可替换 guard 的锁不能替代这些端点。
 
 [MutexGuard 与 Mutex](../../crates/allocx-sync/src/mutex.rs#L76-L159)将一次获取与受保护的 `UnsafeCell` 借用配对，释放同一把锁。移动或共享锁要求内部值可转移；guard 不跨线程转交，分享其引用另要求内部值可共享。`FairMutex` 的队列不同，不能放宽别名证明。正常栈展开会运行 guard，安全调用者仍可遗忘它；不能依赖 Drop 必达来保护内存，也不能承诺重入、遗忘或外部锁环仍能进展。原始调用方义务与安全封装对这些情况的完整活性论证分开审查。
 

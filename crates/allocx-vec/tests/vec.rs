@@ -122,7 +122,7 @@ fn slice_append_and_insert_reserve_failures_leave_the_vector_unchanged() {
     assert!(values.try_push(4_u32).is_ok());
     assert!(values.try_push(8_u32).is_ok());
     let blocker = arena
-        .try_allocate(request(48, 1))
+        .try_allocate(request(48, 1).exact())
         .unwrap_or_else(|_| panic!("the remaining region must fit the blocker"));
 
     assert_eq!(
@@ -138,7 +138,7 @@ fn slice_append_and_insert_reserve_failures_leave_the_vector_unchanged() {
     assert_eq!(values.as_slice(), &[4, 8]);
     assert_eq!(values.capacity(), 2);
     // SAFETY: The blocker is the unique allocation returned above for this exact request.
-    unsafe { arena.release(blocker, request(48, 1)) };
+    unsafe { arena.release(blocker) };
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn allocation_failures_preserve_elements_and_return_uninserted_values() {
     assert_eq!(values.as_slice(), &[4, 8]);
     assert_eq!(values.capacity(), 2);
 
-    let blocker = match arena.try_allocate(request(48, 1)) {
+    let blocker = match arena.try_allocate(request(48, 1).exact()) {
         Ok(blocker) => blocker,
         Err(_) => panic!("the remaining region must fit the blocker"),
     };
@@ -170,7 +170,7 @@ fn allocation_failures_preserve_elements_and_return_uninserted_values() {
     assert_eq!(error.into_value(), 12);
     assert_eq!(values.as_slice(), &[4, 8]);
     // SAFETY: The blocker is the unique allocation returned above for this exact request.
-    unsafe { arena.release(blocker, request(48, 1)) };
+    unsafe { arena.release(blocker) };
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn failed_shrink_keeps_the_old_buffer_and_contents() {
         Err(_) => panic!("initial allocation must fit"),
     };
     assert!(values.try_push(7_u32).is_ok());
-    let blocker = match arena.try_allocate(request(56, 1)) {
+    let blocker = match arena.try_allocate(request(56, 1).exact()) {
         Ok(blocker) => blocker,
         Err(_) => panic!("the remaining region must fit the blocker"),
     };
@@ -196,7 +196,7 @@ fn failed_shrink_keeps_the_old_buffer_and_contents() {
     assert_eq!(values.capacity(), 2);
     assert_eq!(values.as_slice(), &[7]);
     // SAFETY: The blocker is the unique allocation returned above for this exact request.
-    unsafe { arena.release(blocker, request(56, 1)) };
+    unsafe { arena.release(blocker) };
 }
 
 #[test]

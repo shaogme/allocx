@@ -8,7 +8,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GRANT01 | `AccessSnapshot / Stats / AtomicStats / StatsLane` | 原子端点另需 atomic-stats | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：原计数按精确请求，另列访问量、余量与峰值。仅观测，不作授权或准入。 | present | exported | experimental | GRANT,GRANT-MIRI | STATS-BOUNDARY,STATS-PEAK | SAFE-STATS |
+| GRANT01 | `AccessSnapshot / Stats::with_access_tracking / AtomicStats / StatsLane` | 原子端点另需 atomic-stats | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：默认只记精确请求，透明转发上限。Stats<A, 1> 另列访问量、余量与峰值。仅观测，不作授权或准入。 | present | exported | experimental | GRANT,GRANT-MIRI | STATS-BOUNDARY,STATS-PEAK | SAFE-STATS |
 | T01 | `Stats<A>::new / inner` | 默认；A: Release | Cell 记录本层变化，本身非 Sync。inner 返回共享引用；绕过包装器的调用不入账，不能据此错层交还。 | present | exported | unspecified | Base,Local | STATS-BOUNDARY,C5 | SAFE-STATS |
 | T02 | `Stats: Allocate / Release` | 默认 | 仅成功随请求增减 live；最终申请错误一次计失败总量，每种类别至多一次。统一伸缩失败另计，旧块不变。 | present | exported | unspecified | Ops,Local | STATS-BOUNDARY,STATS-FAILURES | SAFE-STATS |
 | T03 | `Stats: InPlaceResize` | A: InPlaceResize | 成功调差额；失败独立计数，不改旧请求。 | present | exported | unspecified | Ops,Local | STATS-FAILURES | SAFE-STATS |

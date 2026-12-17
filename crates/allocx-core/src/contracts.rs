@@ -5,11 +5,8 @@ pub use error::{
     ErrorFlags, ReserveError,
 };
 
-use crate::validate_resize_ranges;
-use core::{
-    alloc::Layout,
-    ptr::{NonNull, copy_nonoverlapping},
-};
+use crate::{AllocGoal, InvalidCeiling, LiveBlock, replace_via_copy};
+use core::alloc::Layout;
 
 /// A validated, non-zero byte allocation request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,52 +29,49 @@ impl AllocRequest {
     }
 }
 
-/// # Safety
-/// Implementations must uphold allocation postconditions and invariants C1–C4, C7, C10, and C11
-/// for every successful and failed operation. See the [shared Core invariants](index.html#stable-invariant-identifiers).
-pub unsafe trait Allocate {
-    /// Allocates an uninitialized byte range for `request`.
-    ///
-    /// On success, the pointer is non-null, correctly aligned, has valid provenance, and covers
-    /// at least the requested number of writable bytes. It must not overlap another live block in
-    /// the same allocation domain. On failure, all prior live blocks remain valid and no new live
-    /// block is left without an owner. Neither moving an allocator handle nor
-    /// safe operations through shared aliases may invalidate live blocks.
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError>;
-}
+impl AllocRequest {
+    /// Requests exactly this many bytes, with no implicit access to excess.
+    pub const fn exact(self) -> AllocGoal {
+        AllocGoal::exact(self)
+    }
 
-// SAFETY: A shared reference forwards every request to the same allocator instance and preserves
-// its allocation-domain identity (C1–C4, C7, C10, C11).
-unsafe impl<A: Allocate + ?Sized> Allocate for &A {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        (**self).try_allocate(request)
+    /// Accepts optional excess up to `ceiling`, without changing the layout.
+    pub const fn with_ceiling(self, ceiling: usize) -> Result<AllocGoal, InvalidCeiling> {
+        AllocGoal::try_new(self, ceiling)
     }
 }
 
-// SAFETY: A mutable reference forwards to the same allocator instance and preserves its allocation
-// domain while exclusively borrowing the handle.
-unsafe impl<A: Allocate + ?Sized> Allocate for &mut A {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        (**self).try_allocate(request)
-    }
-}
-
-/// Provides safe allocation of a zero-initialized byte range.
+/// Issues storage. This capability alone does not imply per-block retirement.
 ///
-/// Every [`Allocate`] implementation receives this helper automatically. Zeroed bytes do not
-/// imply that an arbitrary Rust type has a valid zero bit pattern.
+/// # Safety
+/// Uphold C1–C4, C7, C10 and C11 over the *entire* issued prefix.
+/// The returned base must have full provenance, be aligned to the unchanged
+/// request, and provide exclusive writable storage in one live allocation.
+/// The issued length is between the request size and ceiling, inclusive;
+/// returning just the minimum is always permitted. Do not expose metadata,
+/// live neighbours or a future reclaim region. Moving the handle, sharing it,
+/// failure and unwind must preserve outstanding records. No new ownerless
+/// allocations may remain on failure, no unwind after commitment.
+/// See the [shared Core invariants](index.html#stable-invariant-identifiers).
+pub unsafe trait Allocate {
+    /// Allocates uninitialized storage; keep the record with its issuing domain.
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError>;
+}
+
+/// Provides zero initialization of the entire returned prefix. Zero bits
+/// need not be a valid representation of any particular Rust type.
 pub trait Zeroed: Allocate {
-    /// Allocates the requested byte range and initializes every requested byte to zero.
-    ///
-    /// Returns the allocation error unchanged if the underlying allocation fails.
-    fn try_allocate_zeroed(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        let size = request.layout().size();
-        let ptr = self.try_allocate(request)?;
+    /// Allocates and clears exactly the request.
+    fn try_allocate_zeroed(&self, request: AllocRequest) -> Result<LiveBlock, AllocError> {
+        self.try_allocate_zeroed_goal(request.exact())
+    }
 
-        // SAFETY: `Allocate` guarantees this live range is writable and covers the exact request.
-        unsafe { ptr.as_ptr().write_bytes(0, size) };
-
-        Ok(ptr)
+    /// Allocates and clears every authorized byte, not only the minimum.
+    fn try_allocate_zeroed_goal(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let block = self.try_allocate(goal)?;
+        // SAFETY: C2 and C3 cover all bytes up to granted_len.
+        unsafe { block.pointer().as_ptr().write_bytes(0, block.granted_len()) };
+        Ok(block)
     }
 }
 
@@ -96,182 +90,111 @@ pub struct ResizeRange {
     pub len: usize,
 }
 
+/// Authorizes retirement and replacement in the complete issuing domain.
+///
 /// # Safety
-/// Implementations must preserve allocation-domain identity and uphold C5–C6 for every block
-/// returned by this allocation domain through ordinary allocation. None
-/// of these methods may consume a live grant, even an exact-length one. Safe operations through any shared
-/// alias must preserve the complete release and resize endpoint, including
-/// routing, accounting and synchronization, for each live block (C5).
+/// Uphold C1–C11, including accounting, routing and synchronization through
+/// every shared alias. Resize must preserve all old bytes, metadata, routing
+/// and committed charges on failure or precommit unwind. No unwind or
+/// fallible work after commitment. Release cannot unwind or allocate.
 /// See the [shared Core invariants](index.html#stable-invariant-identifiers).
 pub unsafe trait Release: Allocate {
-    /// Ends the caller's logical ownership of a live allocation.
-    ///
-    /// The operation must not unwind, allocate memory, or invalidate another live block. It may
-    /// retain physical storage for reuse; it does not promise to return memory to the operating
-    /// system.
+    /// Retires one generation using its exact request, not its granted length.
+    /// Physical storage may be retained for reuse.
     ///
     /// # Safety
-    /// `ptr` must be a live allocation returned by this same allocation domain for exactly
-    /// `request`. The caller must own it uniquely, and no live reference or concurrent access may
-    /// exist to any byte in the allocation (C5–C6; see the [shared Core invariants](index.html#stable-invariant-identifiers)).
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest);
+    /// Move the unique current record from this exact domain. No outstanding
+    /// references, competing accesses or unretired values may remain.
+    /// See the [shared Core invariants](index.html#stable-invariant-identifiers).
+    unsafe fn release(&self, current: LiveBlock);
 
-    /// Resizes a uniquely owned allocation while preserving the caller-described byte mappings.
-    ///
-    /// The default implementation allocates a replacement through this same allocator, copies
-    /// each range, and releases the old block. Implementations may override this complete
-    /// operation with a faster path. Every successful implementation must preserve every range
-    /// as though all sources were read before any destination was written. A failure preserves
-    /// the old pointer, request, contents, and ownership, and leaves no new ownerless block.
+    /// Transfers the mapped representations as if all sources were read
+    /// before any destination was written. Every success replaces the
+    /// record and invalidates old views, even without an address change.
     ///
     /// # Safety
-    /// `ptr` must be the unique live allocation returned by this allocation domain for exactly
-    /// `old`, with no live references or concurrent access. Each range must use checked offsets
-    /// within `old` and `new`; non-empty source and destination ranges must each be disjoint from
-    /// the other ranges. The ranges must describe every initialized value that is to survive, as
-    /// complete byte representations, and each destination must satisfy the value's alignment
-    /// and validity requirements. Any initialized value not described remains the caller's
-    /// responsibility. These conditions include C5, C7, C8, and C11.
+    /// The record must be uniquely held, live and from this domain with no
+    /// references or concurrent accesses. Transfer complete, aligned values
+    /// including padding; handle unmapped values separately. Source bytes
+    /// may extend to the old granted length; destinations must fit the new
+    /// minimum. Out-of-bound or overlapping mappings must be rejected before
+    /// mutation. Obtain new views from the updated record.
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        // SAFETY: This method has the same owner and range preconditions as its helper.
-        unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) }
-    }
-
-    /// Resizes by allocating, copying the supplied ranges, and then releasing the old block.
-    ///
-    /// This helper always uses `self.try_allocate(new)` and `self.release(pointer, old)`. It does
-    /// not call `try_resize` recursively and returns allocation errors unchanged. Invalid range
-    /// bounds, arithmetic overflow, or overlapping ranges return `CorruptState` before allocation.
-    ///
-    /// # Safety
-    /// The pointer and request must identify the unique live block from this allocation domain,
-    /// with no live references or concurrent access. Every range must represent complete
-    /// initialized values that the caller transfers to the replacement, and all destination
-    /// addresses must satisfy their type alignment and validity requirements. Values not mapped
-    /// remain the caller's responsibility. The helper checks request bounds, checked endpoints,
-    /// and source/destination range disjointness; these checks do not validate typed values or
-    /// waive the remaining requirements of `try_resize`.
-    unsafe fn try_resize_via_allocate_copy_release(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        validate_resize_ranges(old, new, ranges)?;
-
-        let replacement = self.try_allocate(new)?;
-        for range in ranges {
-            if range.len == 0 {
-                continue;
-            }
-            // SAFETY: Validation checked both endpoints against their exact requests and
-            // allocation success guarantees the replacement is disjoint from the old block.
-            unsafe {
-                copy_nonoverlapping(
-                    pointer.as_ptr().add(range.source_offset),
-                    replacement.as_ptr().add(range.destination_offset),
-                    range.len,
-                );
-            }
-        }
-        // SAFETY: Every mapped byte now belongs to the replacement; the old owner is unique.
-        unsafe { self.release(pointer, old) };
-        Ok(replacement)
-    }
-}
-
-// SAFETY: The forwarded allocation handle is the same referenced instance that created the
-// block, so the exact request is released in the original domain (C5–C6, C10).
-unsafe impl<A: Release + ?Sized> Release for &A {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
-        // SAFETY: The caller's release preconditions apply unchanged to the referenced allocator.
-        unsafe { (**self).release(ptr, request) };
-    }
-
-    unsafe fn try_resize(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        // SAFETY: The caller's owner and range preconditions apply unchanged to the inner domain.
-        unsafe { (**self).try_resize(pointer, old, new, ranges) }
-    }
-}
-
-// SAFETY: The exact pointer/request pair is forwarded to the referenced allocation domain.
-unsafe impl<A: Release + ?Sized> Release for &mut A {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
-        // SAFETY: The caller's release preconditions apply unchanged to the referenced allocator.
-        unsafe { (**self).release(ptr, request) };
-    }
-
-    unsafe fn try_resize(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        // SAFETY: The caller's owner and range preconditions apply unchanged to the inner domain.
-        unsafe { (**self).try_resize(pointer, old, new, ranges) }
+    ) -> Result<(), AllocError> {
+        // SAFETY: Same ownership and value-transfer preconditions.
+        unsafe { replace_via_copy(self, current, next, ranges) }
     }
 }
 
 /// # Safety
-/// Implementations must uphold C2–C5, C7–C8, C10, and C11 while preserving address and provenance
-/// on success. See the [shared Core invariants](index.html#stable-invariant-identifiers).
+/// Uphold C1–C11 plus address and provenance stability on success.
+/// See the [shared Core invariants](index.html#stable-invariant-identifiers).
 pub unsafe trait InPlaceResize: Release {
-    /// Resizes a live allocation without changing its address or provenance.
-    ///
-    /// Success preserves the initialized prefix and leaves any enlarged tail uninitialized.
-    /// Failure leaves the old allocation and all its contents valid and unchanged.
+    /// Renews this record at the same address, preserving the first
+    /// `min(old.granted_len(), next.request().layout().size())` bytes
+    /// including their initialization state. Failure changes nothing.
     ///
     /// # Safety
-    /// `ptr` must be uniquely owned, live in this allocation domain, and associated with the exact
-    /// original `old` request. No reference or concurrent access may exist to the allocation
-    /// (C5, C8, C11; see the [shared Core invariants](index.html#stable-invariant-identifiers)).
+    /// As for [Release::try_resize], with no outstanding borrows, and every
+    /// surviving value within the guaranteed prefix and properly aligned.
+    /// See the [shared Core invariants](index.html#stable-invariant-identifiers).
     unsafe fn try_resize_in_place(
         &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError>;
 }
 
-// SAFETY: The exact owner and request pair is forwarded without changing address guarantees.
-unsafe impl<A: InPlaceResize + ?Sized> InPlaceResize for &A {
-    unsafe fn try_resize_in_place(
-        &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-    ) -> Result<(), AllocError> {
-        // SAFETY: The caller's preconditions apply unchanged to the referenced allocator.
-        unsafe { (**self).try_resize_in_place(ptr, old, new) }
-    }
+macro_rules! forward {
+    ($receiver:ty) => {
+        // SAFETY: Borrowing preserves the entire endpoint and its domain.
+        unsafe impl<A: Allocate + ?Sized> Allocate for $receiver {
+            #[inline]
+            fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+                (**self).try_allocate(goal)
+            }
+        }
+
+        // SAFETY: Forward the complete transaction to its original issuer.
+        unsafe impl<A: Release + ?Sized> Release for $receiver {
+            #[inline]
+            unsafe fn release(&self, current: LiveBlock) {
+                // SAFETY: Same current record and domain.
+                unsafe { (**self).release(current) }
+            }
+
+            #[inline]
+            unsafe fn try_resize(
+                &self,
+                current: &mut LiveBlock,
+                next: AllocGoal,
+                ranges: &[ResizeRange],
+            ) -> Result<(), AllocError> {
+                // SAFETY: Ownership and mappings transfer unchanged.
+                unsafe { (**self).try_resize(current, next, ranges) }
+            }
+        }
+
+        // SAFETY: Provided only when the issuer guarantees provenance stability.
+        unsafe impl<A: InPlaceResize + ?Sized> InPlaceResize for $receiver {
+            unsafe fn try_resize_in_place(
+                &self,
+                current: &mut LiveBlock,
+                next: AllocGoal,
+            ) -> Result<(), AllocError> {
+                // SAFETY: Same current record and domain.
+                unsafe { (**self).try_resize_in_place(current, next) }
+            }
+        }
+    };
 }
 
-// SAFETY: The exact owner and request pair is forwarded without changing address guarantees.
-unsafe impl<A: InPlaceResize + ?Sized> InPlaceResize for &mut A {
-    unsafe fn try_resize_in_place(
-        &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-    ) -> Result<(), AllocError> {
-        // SAFETY: The caller's preconditions apply unchanged to the referenced allocator.
-        unsafe { (**self).try_resize_in_place(ptr, old, new) }
-    }
-}
+forward!(&A);
+forward!(&mut A);
 
 /// The amount of storage actually returned to the next memory source by a trim operation.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

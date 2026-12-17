@@ -71,9 +71,9 @@ fn pressure(background: usize) {
     let mut memory = Storage::new();
     let mut buddy = memory.buddy();
     let block = request(4096);
-    let mut owners = [None; 15];
+    let mut owners = [const { None }; 15];
     for p in &mut owners[..background] {
-        *p = Some(buddy.try_allocate(block).expect("background"));
+        *p = Some(buddy.try_allocate(block.exact()).expect("background"));
     }
     let mut v = Vec::try_with_capacity_in(128, &buddy).expect("last vector block");
     for n in 0..128_u64 {
@@ -100,13 +100,15 @@ fn pressure(background: usize) {
     drop(v);
     for p in owners.into_iter().flatten() {
         // SAFETY: These owners were neither resized nor borrowed by the vector.
-        unsafe { buddy.release(p, block) };
+        unsafe { buddy.release(p) };
     }
     assert_eq!(buddy.live_blocks(), 0);
     let full = request(65536);
-    let root = buddy.try_allocate(full).expect("all blocks coalesced");
+    let root = buddy
+        .try_allocate(full.exact())
+        .expect("all blocks coalesced");
     // SAFETY: Sole exact owner of the recovered root.
-    unsafe { buddy.release(root, full) };
+    unsafe { buddy.release(root) };
     assert_eq!(buddy.try_trim(1), Ok(TrimReport::new(65536, 1)));
 }
 
@@ -340,11 +342,14 @@ fn raw_buffer_records_full_requests_after_success_and_failure() {
         [
             TraceEvent::Allocate {
                 sequence: 0,
+                granted: Some(24),
                 request: request(24),
                 result: Ok(())
             },
             TraceEvent::Resize {
                 sequence: 1,
+                old_granted: 24,
+                granted: 32,
                 old: request(24),
                 new: request(32),
                 range_count: 1,
@@ -352,6 +357,8 @@ fn raw_buffer_records_full_requests_after_success_and_failure() {
             },
             TraceEvent::Resize {
                 sequence: 2,
+                old_granted: 32,
+                granted: 32,
                 old: request(32),
                 new: request(8193 * 8),
                 range_count: 1,
@@ -359,6 +366,7 @@ fn raw_buffer_records_full_requests_after_success_and_failure() {
             },
             TraceEvent::Release {
                 sequence: 3,
+                granted: Some(32),
                 request: request(32)
             },
         ]

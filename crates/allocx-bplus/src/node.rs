@@ -7,7 +7,7 @@ use core::{
     ptr::{NonNull, addr_of, addr_of_mut, copy, copy_nonoverlapping},
 };
 
-use allocx_core::{AllocRequest, BlockGuard, Release, ReserveError};
+use allocx_core::{AllocRequest, BlockGuard, ExactBase, Release, ReserveError};
 
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics::BPlusDiagnostics;
@@ -82,6 +82,12 @@ pub(crate) struct NodePtr<K, V> {
     marker: PhantomData<(K, V)>,
 }
 
+// Only edges own storage. Searches, iterators and leaf links copy NodePtr views.
+pub(crate) struct NodeEdge<K, V> {
+    tagged: ExactBase,
+    marker: PhantomData<(K, V)>,
+}
+
 #[repr(C, align(2))]
 struct LeafHeader {
     len: u8,
@@ -107,7 +113,7 @@ struct Leaf<K, V> {
 struct Internal<K, V> {
     header: InternalHeader,
     boundaries: [MaybeUninit<BoundaryRef<K, V>>; INTERNAL_BOUNDARY_STORAGE],
-    children: [Option<NodePtr<K, V>>; INTERNAL_CHILD_STORAGE],
+    children: [Option<NodeEdge<K, V>>; INTERNAL_CHILD_STORAGE],
 }
 
 impl<K, V> Copy for LeafPtr<K, V> {}
@@ -597,77 +603,80 @@ impl<K, V> InternalPtr<K, V> {
         }
         // SAFETY: The constructor initializes every child slot as None and live children are Some.
         unsafe {
-            addr_of!((*self.as_ptr()).children)
-                .cast::<Option<NodePtr<K, V>>>()
-                .add(index)
-                .read()
+            (*self.child_base_pointer().add(index))
+                .as_ref()
+                .map(NodeEdge::view)
         }
     }
 
-    pub(crate) fn child_base_pointer(self) -> *mut Option<NodePtr<K, V>> {
+    pub(crate) fn child_base_pointer(self) -> *mut Option<NodeEdge<K, V>> {
         // SAFETY: The pointer addresses the initialized child-slot array in this live node.
-        unsafe { addr_of_mut!((*self.as_ptr()).children).cast::<Option<NodePtr<K, V>>>() }
+        unsafe { addr_of_mut!((*self.as_ptr()).children).cast::<Option<NodeEdge<K, V>>>() }
     }
 
-    pub(crate) fn write_child(self, index: usize, child: NodePtr<K, V>) -> bool {
+    pub(crate) fn write_child(
+        self,
+        index: usize,
+        child: NodeEdge<K, V>,
+    ) -> Result<(), NodeEdge<K, V>> {
         if index >= INTERNAL_CHILD_STORAGE {
-            return false;
+            return Err(child);
         }
         // SAFETY: The constructor initializes every child slot and the pointer addresses this node.
         unsafe {
             let slot = addr_of_mut!((*self.as_ptr()).children)
-                .cast::<Option<NodePtr<K, V>>>()
+                .cast::<Option<NodeEdge<K, V>>>()
                 .add(index);
-            if slot.read().is_some() {
-                return false;
+            if (*slot).is_some() {
+                return Err(child);
             }
             slot.write(Some(child));
         }
-        true
+        Ok(())
     }
 
-    pub(crate) unsafe fn write_child_unchecked(self, index: usize, child: NodePtr<K, V>) {
+    pub(crate) unsafe fn write_child_unchecked(self, index: usize, child: NodeEdge<K, V>) {
         // SAFETY: The caller ensures the index is in range and the destination slot is empty.
         unsafe { self.child_base_pointer().add(index).write(Some(child)) };
     }
 
-    pub(crate) fn take_child(self, index: usize) -> Option<NodePtr<K, V>> {
+    pub(crate) fn take_child(self, index: usize) -> Option<NodeEdge<K, V>> {
         if index > self.len() || index >= INTERNAL_CHILD_STORAGE {
             return None;
         }
         // SAFETY: The constructor initializes every child slot and live children are Some.
         unsafe {
             let slot = addr_of_mut!((*self.as_ptr()).children)
-                .cast::<Option<NodePtr<K, V>>>()
+                .cast::<Option<NodeEdge<K, V>>>()
                 .add(index);
-            let child = slot.read();
-            slot.write(None);
-            child
+            (*slot).take()
         }
     }
 
-    pub(crate) fn remove_child(self, child_index: usize) -> bool {
+    pub(crate) fn remove_child(self, child_index: usize) -> Option<NodeEdge<K, V>> {
         let old_len = self.len();
         let child_count = old_len + 1;
         if child_count <= 1 || child_index >= child_count {
-            return false;
+            return None;
         }
+        let removed = self.take_child(child_index)?;
         let pointer = self.as_ptr();
         let separator_index = child_index.saturating_sub(1);
         // SAFETY: The active child and boundary ranges are initialized, and both destination
-        // ranges remain within their fixed arrays. `copy` supports their overlapping suffixes.
+        // ranges remain within their fixed arrays. The detached slot receives the shifted
+        // suffix; the vacated last slot is cleared. `copy` supports their overlapping suffixes.
         unsafe {
             let children = addr_of_mut!((*pointer).children);
             let child_suffix = child_count - child_index - 1;
             copy(
                 children
-                    .cast::<Option<NodePtr<K, V>>>()
+                    .cast::<Option<NodeEdge<K, V>>>()
                     .add(child_index + 1),
-                children.cast::<Option<NodePtr<K, V>>>().add(child_index),
+                children.cast::<Option<NodeEdge<K, V>>>().add(child_index),
                 child_suffix,
             );
             children
-                .cast::<Option<NodePtr<K, V>>>()
+                .cast::<Option<NodeEdge<K, V>>>()
                 .add(child_count - 1)
                 .write(None);
             let boundaries = addr_of_mut!((*pointer).boundaries);
@@ -683,7 +692,7 @@ impl<K, V> InternalPtr<K, V> {
             );
         }
         self.set_len(old_len - 1);
-        true
+        Some(removed)
     }
 
     pub(crate) fn boundary(self, index: usize) -> Option<BoundaryRef<K, V>> {
@@ -779,28 +788,6 @@ impl<K, V> NodePtr<K, V> {
     pub(crate) fn ptr_eq(self, other: Self) -> bool {
         self.pointer == other.pointer
     }
-
-    /// Releases the raw allocation for a node after its owned contents were consumed.
-    ///
-    /// # Safety
-    ///
-    /// The caller must own this node allocation exclusively and must have consumed every
-    /// initialized payload and owning child edge exactly once.
-    pub(crate) unsafe fn release<A: Release>(self, allocator: &A) {
-        let pointer = self.untagged_pointer();
-        let layout = if self.is_leaf() {
-            Layout::new::<Leaf<K, V>>()
-        } else {
-            Layout::new::<Internal<K, V>>()
-        };
-        let Ok(request) = AllocRequest::try_new(layout) else {
-            return;
-        };
-        // SAFETY: The caller owns this exact node allocation and has consumed its initialized data.
-        unsafe { allocator.release(pointer.cast(), request) };
-        #[cfg(feature = "diagnostics")]
-        BPlusDiagnostics::record_node_release();
-    }
 }
 
 pub(crate) enum NodeKind {
@@ -808,11 +795,64 @@ pub(crate) enum NodeKind {
     Internal,
 }
 
+impl<K, V> NodeEdge<K, V> {
+    fn from_guard<A: Release>(guard: BlockGuard<'_, A>, kind: NodeKind) -> Self {
+        let (_, block) = guard.into_raw_parts();
+        let (base, witness) = block
+            .try_into_exact()
+            .expect("exact node allocation")
+            .into_parts();
+        let tagged = match kind {
+            NodeKind::Leaf => {
+                debug_assert_eq!(*witness.layout(), Layout::new::<Leaf<K, V>>());
+                base
+            }
+            NodeKind::Internal => {
+                debug_assert_eq!(*witness.layout(), Layout::new::<Internal<K, V>>());
+                // SAFETY: Both headers are at least two-byte aligned. Only NodeEdge
+                // holds a tagged token; views untag before access and release undoes it.
+                unsafe { base.map_addr(|a| NonZeroUsize::new_unchecked(a.get() | 1)) }
+            }
+        };
+        Self {
+            tagged,
+            marker: PhantomData,
+        }
+    }
+
+    pub(crate) fn view(&self) -> NodePtr<K, V> {
+        NodePtr {
+            pointer: self.tagged.pointer().cast(),
+            marker: PhantomData,
+        }
+    }
+
+    /// # Safety
+    /// The sole owning edge has been detached from this allocator's tree.
+    /// No payload, child edge or pointer view may be used through this node again.
+    pub(crate) unsafe fn release<A: Release>(self, allocator: &A) {
+        let layout = if self.view().is_leaf() {
+            Layout::new::<Leaf<K, V>>()
+        } else {
+            Layout::new::<Internal<K, V>>()
+        };
+        let request = AllocRequest::try_new(layout).expect("node header is nonempty");
+        // SAFETY: The low bit distinguishes the two exact fixed layouts. Clearing
+        // it restores the original nonzero address while retaining provenance.
+        let base = unsafe {
+            self.tagged
+                .map_addr(|a| NonZeroUsize::new_unchecked(a.get() & !1))
+        };
+        // SAFETY: The witness is fixed by kind and type, and the edge moves once.
+        unsafe { allocator.release(base.into_live(request)) };
+        #[cfg(feature = "diagnostics")]
+        BPlusDiagnostics::record_node_release();
+    }
+}
+
 pub(crate) struct ReservedNode<'a, K, V, A: Release> {
     allocator: &'a A,
-    node: NodePtr<K, V>,
-    armed: bool,
-    marker: PhantomData<(K, V)>,
+    edge: Option<NodeEdge<K, V>>,
 }
 
 impl<'a, K, V, A: Release> ReservedNode<'a, K, V, A> {
@@ -838,15 +878,9 @@ impl<'a, K, V, A: Release> ReservedNode<'a, K, V, A> {
         }
         #[cfg(feature = "diagnostics")]
         BPlusDiagnostics::record_node_allocation();
-        let _ = guard.into_raw_parts();
         Ok(Self {
             allocator,
-            node: NodePtr::from_leaf(LeafPtr {
-                pointer: pointer.cast(),
-                marker: PhantomData,
-            }),
-            armed: true,
-            marker: PhantomData,
+            edge: Some(NodeEdge::from_guard(guard, NodeKind::Leaf)),
         })
     }
 
@@ -859,22 +893,16 @@ impl<'a, K, V, A: Release> ReservedNode<'a, K, V, A> {
         unsafe {
             let raw = pointer.as_ptr();
             addr_of_mut!((*raw).header.len).write(0);
-            let children = addr_of_mut!((*raw).children).cast::<Option<NodePtr<K, V>>>();
+            let children = addr_of_mut!((*raw).children).cast::<Option<NodeEdge<K, V>>>();
             for index in 0..INTERNAL_CHILD_STORAGE {
                 children.add(index).write(None);
             }
         }
         #[cfg(feature = "diagnostics")]
         BPlusDiagnostics::record_node_allocation();
-        let _ = guard.into_raw_parts();
         Ok(Self {
             allocator,
-            node: NodePtr::from_internal(InternalPtr {
-                pointer: pointer.cast(),
-                marker: PhantomData,
-            }),
-            armed: true,
-            marker: PhantomData,
+            edge: Some(NodeEdge::from_guard(guard, NodeKind::Internal)),
         })
     }
 
@@ -889,21 +917,20 @@ impl<'a, K, V, A: Release> ReservedNode<'a, K, V, A> {
         AllocRequest::try_new(Layout::new::<T>()).map_err(|_| ReserveError::CapacityOverflow)
     }
 
-    pub(crate) const fn node(&self) -> NodePtr<K, V> {
-        self.node
+    pub(crate) fn node(&self) -> NodePtr<K, V> {
+        self.edge.as_ref().expect("reserved edge").view()
     }
 
-    pub(crate) fn into_node(mut self) -> NodePtr<K, V> {
-        self.armed = false;
-        self.node
+    pub(crate) fn into_node(mut self) -> NodeEdge<K, V> {
+        self.edge.take().expect("reserved edge")
     }
 }
 
 impl<K, V, A: Release> Drop for ReservedNode<'_, K, V, A> {
     fn drop(&mut self) {
-        if self.armed {
+        if let Some(edge) = self.edge.take() {
             // SAFETY: An armed reservation uniquely owns this empty allocation.
-            unsafe { self.node.release(self.allocator) };
+            unsafe { edge.release(self.allocator) };
         }
     }
 }
@@ -944,7 +971,7 @@ impl<'a, K, V, A: Release> ReservationPool<'a, K, V, A> {
             let Some(reserved) = self.nodes.get(index).and_then(Option::as_ref) else {
                 return false;
             };
-            if reserved.node.is_leaf() != expected_leaf {
+            if reserved.node().is_leaf() != expected_leaf {
                 return false;
             }
             index += 1;
@@ -956,7 +983,7 @@ impl<'a, K, V, A: Release> ReservationPool<'a, K, V, A> {
     ///
     /// # Safety
     /// `index` must refer to an existing reservation that has not already been taken.
-    pub(crate) unsafe fn take_validated(&mut self, index: usize) -> NodePtr<K, V> {
+    pub(crate) unsafe fn take_validated(&mut self, index: usize) -> NodeEdge<K, V> {
         // SAFETY: The caller upholds the reservation index and initialization requirements.
         unsafe {
             self.nodes
@@ -980,7 +1007,7 @@ mod tests {
 
     use allocx_testkit::{ModelAllocator, ModelConfig};
 
-    use super::{NodeKind, NodePtr, ReservedNode};
+    use super::{NodeEdge, NodeKind, NodePtr, ReservedNode};
 
     fn allocator() -> ModelAllocator {
         match ModelAllocator::new(ModelConfig {
@@ -995,6 +1022,8 @@ mod tests {
 
     #[test]
     fn node_pointer_uses_one_machine_word() {
+        assert_eq!(size_of::<NodeEdge<u64, u64>>(), size_of::<usize>());
+        assert_eq!(size_of::<Option<NodeEdge<u64, u64>>>(), size_of::<usize>());
         assert_eq!(size_of::<NodePtr<u64, u64>>(), size_of::<usize>());
         assert_eq!(size_of::<Option<NodePtr<u64, u64>>>(), size_of::<usize>());
     }
@@ -1006,7 +1035,7 @@ mod tests {
             Ok(node) => node.into_node(),
             Err(error) => panic!("leaf node allocation failed: {error}"),
         };
-        let leaf = node.leaf().expect("reserved node is a leaf");
+        let leaf = node.view().leaf().expect("reserved node is a leaf");
         assert!(leaf.payload_slots_are_valid());
         // SAFETY: The empty leaf has no initialized payload slots and is uniquely owned.
         unsafe { node.release(&allocator) };
@@ -1024,20 +1053,33 @@ mod tests {
             Ok(node) => node.into_node(),
             Err(error) => panic!("leaf node allocation failed: {error}"),
         };
-        let internal = internal_node.internal().expect("reserved node is internal");
+        let internal = internal_node
+            .view()
+            .internal()
+            .expect("reserved node is internal");
 
         assert!(internal.child(0).is_none());
         assert!(internal.take_child(0).is_none());
         assert!(internal.take_child(1).is_none());
-        assert!(internal.write_child(0, leaf_node));
-        assert!(!internal.write_child(0, leaf_node));
+        let original = leaf_node.view();
+        assert!(internal.write_child(0, leaf_node).is_ok());
+        let duplicate = ReservedNode::<u8, u8, _>::try_new(&allocator, NodeKind::Leaf)
+            .expect("another leaf")
+            .into_node();
+        let refused = internal.write_child(0, duplicate).expect_err("occupied");
+        assert!(
+            internal
+                .child(0)
+                .is_some_and(|child| child.ptr_eq(original))
+        );
         let child = internal
             .take_child(0)
             .expect("the initialized child can be transferred once");
         assert!(internal.take_child(0).is_none());
 
-        // SAFETY: The child edge was transferred out, and both empty node allocations are unique.
+        // SAFETY: The child edge was transferred out, and each empty allocation is unique.
         unsafe {
+            refused.release(&allocator);
             child.release(&allocator);
             internal_node.release(&allocator);
         }

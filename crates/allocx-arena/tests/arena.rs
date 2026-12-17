@@ -5,7 +5,7 @@ use core::{
     ptr::NonNull,
 };
 
-use allocx_arena::{Arena, ArenaResetError, Bump, TailReclaim, TailResize};
+use allocx_arena::{Arena, ArenaResetError, Bump, ScopeOutcome, TailReclaim, TailResize};
 use allocx_buffer::BufferSource;
 use allocx_core::{
     AllocError, AllocErrorKind, AllocRequest, Allocate, BackendDomain, InspectOutput, Release,
@@ -62,11 +62,11 @@ fn checked_bump_accounts_for_padding_and_reset_requires_no_live_blocks() {
         Err(_) => panic!("the extent must fit"),
     };
     let block_request = request(8, 64);
-    let pointer = match arena.try_allocate(block_request) {
+    let pointer = match arena.try_allocate(block_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the aligned block must fit"),
     };
-    assert_eq!(pointer.as_ptr().align_offset(64), 0);
+    assert_eq!(pointer.pointer().as_ptr().align_offset(64), 0);
     assert!(arena.used() >= 8);
     assert_eq!(
         arena.try_reset(),
@@ -75,12 +75,12 @@ fn checked_bump_accounts_for_padding_and_reset_requires_no_live_blocks() {
 
     let used = arena.used();
     assert_eq!(
-        arena.try_allocate(request(500, 1)),
-        Err(AllocError::exhausted())
+        arena.try_allocate(request(500, 1).exact()).err(),
+        Some(AllocError::exhausted())
     );
     assert_eq!(arena.used(), used);
     // SAFETY: The pointer is the unique block just returned for this exact request.
-    unsafe { arena.release(pointer, block_request) };
+    unsafe { arena.release(pointer) };
     assert_eq!(arena.used(), used);
     assert_eq!(arena.try_reset(), Ok(()));
     assert_eq!(arena.used(), 0);
@@ -140,7 +140,7 @@ fn forgotten_block_keeps_the_region_unresettable() {
         Ok(arena) => arena,
         Err(_) => panic!("the extent must fit"),
     };
-    let _pointer = match arena.try_allocate(request(16, 8)) {
+    let _pointer = match arena.try_allocate(request(16, 8).exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the allocation must fit"),
     };
@@ -208,7 +208,7 @@ fn arena_returns_extent_once_only_when_no_block_is_live() {
         Ok(arena) => arena,
         Err(_) => panic!("the extent must fit"),
     };
-    let _pointer = match arena.try_allocate(request(8, 8)) {
+    let _pointer = match arena.try_allocate(request(8, 8).exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the block must fit"),
     };
@@ -227,20 +227,21 @@ fn reset_reuses_released_bytes_without_running_element_destructors() {
     };
     let drops = Cell::new(0);
     let block_request = request(size_of::<DropMark<'_>>(), align_of::<DropMark<'_>>());
-    let pointer = match arena.try_allocate(block_request) {
+    let pointer = match arena.try_allocate(block_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the block must fit"),
     };
     // SAFETY: The block has the exact size and alignment of DropMark and has one raw owner.
     unsafe {
         pointer
+            .pointer()
             .cast::<DropMark<'_>>()
             .as_ptr()
             .write(DropMark { drops: &drops })
     };
     // SAFETY: The raw block is uniquely owned; intentionally skipping Drop is equivalent to
     // forgetting the value before ending its byte allocation.
-    unsafe { arena.release(pointer, block_request) };
+    unsafe { arena.release(pointer) };
     assert_eq!(arena.try_reset(), Ok(()));
     assert_eq!(drops.get(), 0);
 }
@@ -251,7 +252,7 @@ fn inspect_reports_live_blocks_and_retained_capacity_without_estimating_requests
     let arena = Arena::try_new_in(BufferSource::new(&mut storage), request(64, 1), Bump)
         .unwrap_or_else(|_| panic!("the extent must fit"));
     let _pointer = arena
-        .try_allocate(request(8, 8))
+        .try_allocate(request(8, 8).exact())
         .unwrap_or_else(|error| panic!("the block must fit: {error}"));
     let mut nodes = [None; 1];
     let mut counters = [None; 0];
@@ -293,56 +294,62 @@ fn padding_narrow_reborrow_alignment_and_failed_growth_preserve_the_tail() {
     )
     .ok()
     .expect("arena");
-    let a = arena.try_allocate(request(3, 1)).expect("prefix");
-    let b = arena.try_allocate(request(12, 4)).expect("tail");
+    let a = arena.try_allocate(request(3, 1).exact()).expect("prefix");
+    let mut b = arena.try_allocate(request(12, 4).exact()).expect("tail");
     assert_eq!(arena.used(), 15);
     // SAFETY: Both live blocks are nonoverlapping; a's reference remains
     // live while b is first reborrowed for its old extent, then enlarged.
     unsafe {
-        a.write(77);
-        let witness = &*a.as_ptr();
-        b.write(22);
-        b.add(11).write(33);
-        let borrowed = NonNull::from(&mut *b.cast::<[MaybeUninit<u8>; 12]>().as_ptr()).cast::<u8>();
+        a.pointer().write(77);
+        let witness = &*a.pointer().as_ptr();
+        b.pointer().write(22);
+        b.pointer().add(11).write(33);
+        let borrowed =
+            NonNull::from(&mut *b.pointer().cast::<[MaybeUninit<u8>; 12]>().as_ptr()).cast::<u8>();
         let maps = [mapping(0, 0, 1), mapping(11, 11, 1), mapping(12, 252, 0)];
-        let full = arena
-            .try_resize(borrowed, request(12, 4), request(252, 1), &maps)
+        arena
+            .try_resize(&mut b, request(252, 1).exact(), &maps)
             .expect("last byte fits");
-        assert_eq!(full.addr(), b.addr());
-        full.add(251).write(44);
+        assert_eq!(b.pointer(), borrowed);
+        b.pointer().add(251).write(44);
         assert_eq!(arena.used(), 255);
         assert_eq!(*witness, 77);
         let maps = [mapping(0, 0, 1), mapping(11, 11, 1), mapping(251, 251, 1)];
         assert_eq!(
-            arena.try_resize(full, request(252, 1), request(253, 1), &maps),
+            arena.try_resize(&mut b, request(253, 1).exact(), &maps),
             Err(AllocError::exhausted())
         );
         assert_eq!(
-            [full.read(), full.add(11).read(), full.add(251).read()],
+            [
+                b.pointer().read(),
+                b.pointer().add(11).read(),
+                b.pointer().add(251).read()
+            ],
             [22, 33, 44]
         );
         assert_eq!(
             arena.try_reset(),
             Err(ArenaResetError::OutstandingAllocations)
         );
-        let shrunk = arena
-            .try_resize(full, request(252, 1), request(12, 4), &maps[..2])
+        arena
+            .try_resize(&mut b, request(12, 4).exact(), &maps[..2])
             .expect("actual address is four-aligned");
-        assert_eq!(shrunk.addr(), b.addr());
+        assert_eq!(b.pointer(), borrowed);
         assert_eq!(arena.used(), 15);
-        let aligned = arena
-            .try_resize(shrunk, request(12, 4), request(12, 64), &maps[..2])
+        arena
+            .try_resize(&mut b, request(12, 64).exact(), &maps[..2])
             .expect("stronger alignment moves");
-        assert_ne!(aligned.addr(), shrunk.addr());
+        assert_ne!(b.pointer(), borrowed);
+        let aligned = b.pointer();
         assert_eq!(arena.used(), 75);
-        let grown = arena
-            .try_resize(aligned, request(12, 64), request(20, 64), &maps[..2])
+        arena
+            .try_resize(&mut b, request(20, 64).exact(), &maps[..2])
             .expect("new candidate");
-        assert_eq!(grown.addr(), aligned.addr());
-        assert_eq!([grown.read(), grown.add(11).read()], [22, 33]);
-        arena.release(grown, request(20, 64));
+        assert_eq!(b.pointer(), aligned);
+        assert_eq!([b.pointer().read(), b.pointer().add(11).read()], [22, 33]);
+        arena.release(b);
         assert_eq!(arena.used(), 15);
-        arena.release(a, request(3, 1));
+        arena.release(a);
     }
     assert_eq!((arena.used(), arena.live_blocks()), (15, 0));
     arena.try_reset().expect("all released");
@@ -361,27 +368,28 @@ fn same_size_swap_is_simultaneous_or_fails_atomically() {
         .ok()
         .expect("arena");
         let r = request(8, 4);
-        let p = arena.try_allocate(r).expect("two values");
+        let mut p = arena.try_allocate(r.exact()).expect("two values");
+        let before = p.pointer();
         let swap = [mapping(0, 4, 4), mapping(4, 0, 4)];
         // SAFETY: Two initialized u32s are transferred whole. All accesses
         // after a successful resize use its new owner, never the old one.
         unsafe {
-            p.cast::<[u32; 2]>().write([11, 22]);
-            let result = arena.try_resize(p, r, r, &swap);
+            p.pointer().cast::<[u32; 2]>().write([11, 22]);
+            let result = arena.try_resize(&mut p, r.exact(), &swap);
             if size == 8 {
                 assert_eq!(result, Err(AllocError::exhausted()));
-                assert_eq!(p.cast::<[u32; 2]>().read(), [11, 22]);
-                let q = arena
-                    .try_resize(p, r, request(4, 4), &[])
+                assert_eq!(p.pointer().cast::<[u32; 2]>().read(), [11, 22]);
+                arena
+                    .try_resize(&mut p, request(4, 4).exact(), &[])
                     .expect("candidate survives failure");
-                assert_eq!(q.addr(), p.addr());
-                arena.release(q, request(4, 4));
+                assert_eq!(p.pointer(), before);
+                arena.release(p);
                 assert_eq!(arena.used(), 4);
             } else {
-                let q = result.expect("disjoint replacement");
-                assert_ne!(q.addr(), p.addr());
-                assert_eq!(q.cast::<[u32; 2]>().read(), [22, 11]);
-                arena.release(q, r);
+                result.expect("disjoint replacement");
+                assert_ne!(p.pointer(), before);
+                assert_eq!(p.pointer().cast::<[u32; 2]>().read(), [22, 11]);
+                arena.release(p);
                 assert_eq!(arena.used(), 16);
             }
         }
@@ -397,31 +405,32 @@ fn a_one_step_reclaim_never_resurrects_the_preceding_block() {
             .ok()
             .expect("arena");
         let r = request(3, 1);
-        let a = arena.try_allocate(r).expect("first");
-        let b = arena.try_allocate(request(12, 16)).expect("padded");
+        let mut a = Some(arena.try_allocate(r.exact()).expect("first"));
+        let mut b = arena.try_allocate(request(12, 16).exact()).expect("padded");
         assert_eq!(arena.used(), 28);
         // SAFETY: Unique live blocks released in either order. Empty maps
         // preserve no values; the new allocation is the only tail owner.
         unsafe {
             if !reverse {
-                arena.release(a, r);
+                arena.release(a.take().expect("first owner"));
             }
-            let c = arena
-                .try_resize(b, request(12, 16), request(20, 16), &[])
+            let before = b.pointer();
+            arena
+                .try_resize(&mut b, request(20, 16).exact(), &[])
                 .expect("grow");
-            assert_eq!(c.addr(), b.addr());
+            assert_eq!(b.pointer(), before);
             assert_eq!(arena.used(), 36);
-            c.as_ptr().write_bytes(0xcc, 20);
-            arena.release(c, request(20, 16));
+            b.pointer().as_ptr().write_bytes(0xcc, 20);
+            arena.release(b);
             assert_eq!(arena.used(), 3);
             if reverse {
-                arena.release(a, r);
+                arena.release(a.take().expect("first owner"));
             }
             assert_eq!(arena.used(), 3);
             let reused = arena.try_allocate_zeroed(request(20, 16)).expect("reused");
-            assert_eq!(reused.addr(), b.addr());
-            assert_eq!(reused.cast::<[u8; 20]>().read(), [0; 20]);
-            arena.release(reused, request(20, 16));
+            assert_eq!(reused.pointer(), before);
+            assert_eq!(reused.pointer().cast::<[u8; 20]>().read(), [0; 20]);
+            arena.release(reused);
         }
         assert_eq!((arena.used(), arena.live_blocks()), (3, 0));
     }
@@ -493,20 +502,24 @@ fn reacquiring_the_same_address_rechecks_lease_length_and_returns_failed_fit() {
         .ok()
         .expect("arena");
     let r = request(96, 1);
-    let old = arena.try_allocate(r).expect("original");
+    let old = arena.try_allocate(r.exact()).expect("original");
+    let before = old.pointer();
     // SAFETY: No references into this unique block.
-    unsafe { arena.release(old, r) };
+    unsafe { arena.release(old) };
     assert_eq!(arena.try_trim(0), Ok(TrimReport::default()));
     assert_eq!(arena.try_trim(1), Ok(TrimReport::new(128, 1)));
-    assert_eq!(arena.try_allocate(r), Err(AllocError::exhausted()));
+    assert_eq!(
+        arena.try_allocate(r.exact()).err(),
+        Some(AllocError::exhausted())
+    );
     assert_eq!((arena.capacity(), arena.live_blocks()), (0, 0));
     assert_eq!(returns.get(), 2);
-    let fresh = arena.try_allocate(r).expect("longer");
-    assert_eq!(fresh.addr(), old.addr());
+    let fresh = arena.try_allocate(r.exact()).expect("longer");
+    assert_eq!(fresh.pointer(), before);
     // SAFETY: Only the newest allocation is accessed after reacquisition.
     unsafe {
-        fresh.add(95).write(1);
-        arena.release(fresh, r)
+        fresh.pointer().add(95).write(1);
+        arena.release(fresh)
     };
     assert_eq!(arena.try_trim(1), Ok(TrimReport::new(128, 1)));
     assert_eq!(returns.get(), 3);
@@ -530,7 +543,7 @@ fn detail_padding_is_rewound_with_scope_and_reset() {
     )
     .unwrap_or_else(|_| panic!("arena"));
     let req = request(5, 8);
-    let p = arena.try_allocate(req).expect("parent");
+    let p = arena.try_allocate(req.exact()).expect("parent");
     let check = |used, live, pad, dead, a: &dyn Inspect| {
         let mut nodes = [None];
         let mut d = [None; 4];
@@ -563,17 +576,52 @@ fn detail_padding_is_rewound_with_scope_and_reset() {
     check(12, 5, 7, 0, &arena);
     let _ = arena
         .try_scope(|inner| {
-            let c = inner.try_allocate(req).expect("child");
+            let c = inner.try_allocate(req.exact()).expect("child");
             // SAFETY: Each unique block is released to its own domain.
             unsafe {
-                inner.release(c, req);
+                inner.release(c);
             }
         })
         .expect("scope");
     check(12, 5, 7, 0, &arena);
     // SAFETY: The pre-scope block is still live and uniquely owned.
-    unsafe { arena.release(p, req) };
+    unsafe { arena.release(p) };
 
     arena.try_reset().expect("empty");
     check(0, 0, 0, 0, &arena);
+}
+
+#[test]
+fn arena_and_scope_with_large_ceiling_expose_only_the_reserved_cursor() {
+    let mut bytes = region();
+    let mut arena = Arena::try_new_in(BufferSource::new(&mut bytes.0), request(1, 1), TailReclaim)
+        .unwrap_or_else(|_| panic!("arena"));
+    let old = request(9, 1).with_ceiling(128).expect("ceiling");
+    let next = request(17, 1).with_ceiling(128).expect("ceiling");
+    let mut block = arena.try_allocate(old).expect("tail");
+    assert_eq!(block.granted_len(), 9);
+    assert_eq!(arena.used(), 9);
+    // SAFETY: A unique uninitialized tail is grown and then returned to its own frame.
+    unsafe {
+        arena
+            .try_resize(&mut block, next, &[])
+            .expect("tail growth");
+        assert_eq!(block.granted_len(), 17);
+        assert_eq!(arena.used(), 17);
+        arena.release(block);
+    }
+    let outcome = arena.try_scope(|frame| {
+        let mut child = frame.try_allocate(old).expect("child");
+        assert_eq!(child.granted_len(), 9);
+        // SAFETY: Only this top frame holds the uninitialized child.
+        unsafe {
+            frame
+                .try_resize(&mut child, next, &[])
+                .expect("child grows");
+            assert_eq!(child.granted_len(), 17);
+            frame.release(child);
+        }
+    });
+    assert_eq!(outcome, Ok(ScopeOutcome::Rewound(())));
+    assert_eq!((arena.used(), arena.live_blocks()), (0, 0));
 }

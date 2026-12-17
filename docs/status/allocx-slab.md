@@ -10,7 +10,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GRANT01 | `Slab / WindowSlab: GrantEndpoint` | 通用；窗口另需 slab-window | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：只授权槽载荷，不含步长填充。同槽续签按精确请求更新诊断。 | present | exported | experimental | GRANT,GRANT-MIRI | SLAB-SLOTS | SAFE-SLAB |
+| GRANT01 | `Slab / WindowSlab: Allocate + Release` | 通用；窗口另需 slab-window | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：只授权槽载荷，不含步长填充。同槽续签按精确请求更新诊断。 | present | exported | experimental | GRANT,GRANT-MIRI | SLAB-SLOTS | SAFE-SLAB |
 | S01 | `SlabOptions; PageLayout::{try_new,slots,stride,data_offset,bitmap_words,summary_levels,level_words}` | 默认 | 非零槽和合法 Layout；不够一槽拒绝。bitmap_words 含摘要不含活数，越层返回 None。 | present | exported | unspecified | PAGE,BASE | SLAB-GEOMETRY | SAFE-SLAB |
 | S02 | `IndexedPlan::{try_new,directory_layout,limit,page_layout}` | 默认 | 按可同时登记的页数 N。N=0 报 MetadataExhausted；超 2³¹−1、总槽数或布局不可表示则 UnsupportedLayout。 | present | exported | unspecified | PLAN,BASE | SLAB-DIRECTORY | SAFE-SLAB |
 | S03 | `WindowPlan::{try_new,directory_layout,limit,page_layout}` | feature = "window" | 按位置含洞，N≤u32::MAX，起点须页对齐，端点、总槽数、表布局均受检。 | present | exported | unspecified | PLAN,WIN | SLAB-WINDOW | SAFE-SLAB |

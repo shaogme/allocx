@@ -49,9 +49,9 @@ pub type SlabPool<'a, const N: usize, H = FixedHome> =
 /// ).expect("aligned room");
 /// let layout = Layout::from_size_align(24, 16).expect("layout");
 /// let request = AllocRequest::try_new(layout).expect("non-zero");
-/// let ptr = pool.lane(1).expect("lane").try_allocate(request).expect("space");
+/// let ptr = pool.lane(1).expect("lane").try_allocate(request.exact()).expect("space");
 /// // SAFETY: This is the unique unmodified block from lane 1 of this root.
-/// unsafe { pool.release(ptr, request) };
+/// unsafe { pool.release(ptr) };
 /// ```
 ///
 /// ```compile_fail
@@ -203,8 +203,8 @@ fn pool_end(offset: usize, count: usize) -> Result<usize, PoolError> {
 #[cfg(test)]
 #[test]
 fn checked_geometry_and_reverse_rollback_of_every_partial_prefix() {
-    use allocx_core::{AllocRequest, Allocate};
-    use core::{cell::Cell, ptr::NonNull};
+    use allocx_core::{AllocGoal, Allocate, LiveBlock};
+    use core::cell::Cell;
     use std::vec;
 
     struct FailedShard<'a> {
@@ -220,14 +220,14 @@ fn checked_geometry_and_reverse_rollback_of_every_partial_prefix() {
 
     // SAFETY: No successful allocations or live blocks.
     unsafe impl Allocate for FailedShard<'_> {
-        fn try_allocate(&self, _: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        fn try_allocate(&self, _: AllocGoal) -> Result<LiveBlock, AllocError> {
             Err(AllocError::exhausted())
         }
     }
 
     // SAFETY: The always-failing endpoint has no valid release calls.
     unsafe impl Release for FailedShard<'_> {
-        unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {}
+        unsafe fn release(&self, _: LiveBlock) {}
     }
 
     assert_eq!(pool_end(0, usize::MAX), Err(PoolError::Overflow));

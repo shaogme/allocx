@@ -10,8 +10,8 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GRANT01 | `ShardedAllocator / ShardLane: GrantEndpoint` | 后端支持授权 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：只在新申请选片，旧块按登记归还。替换须先登记新授权。 | present | exported | experimental | GRANT,GRANT-MIRI | SHARD-RETURN | SAFE-SHARD |
-| GRANT02 | `Windows / GrantWindows / Bucket` | windows 基础；另有 pools 或 owner-table | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：普通窗裁至请求，受控池证明全段；动态表按协议、请求和长度退役，按完整桶计费。 | present | exported | experimental | GRANT,GRANT-MIRI | SHARD-WINDOW,SHARD-TABLE | SAFE-SHARD |
+| GRANT01 | `ShardedAllocator / ShardLane: Allocate + Release` | 后端实现 Release | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：只在新申请选片，旧块按登记归还。替换须先登记新授权。 | present | exported | experimental | GRANT,GRANT-MIRI | SHARD-RETURN | SAFE-SHARD |
+| GRANT02 | `Windows / GrantWindows / Bucket` | windows 基础；另有 pools 或 owner-table | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：普通窗裁至请求，受控池证明全段；动态表按基址、请求和实际非零 g 退役，按完整桶计费。 | present | exported | experimental | GRANT,GRANT-MIRI | SHARD-WINDOW,SHARD-TABLE | SAFE-SHARD |
 | S01 | `HomeHint::{hint,accepts} / FixedHome::new` | 通用 | 默认 0；固定值绑定时校验，动态值对 N 取模。提示 panic 在本次取资源前传播；不在归还时调用。 | present | exported | unspecified | Hint,WinRun | SHARD-HINT | SAFE-SHARD |
 | S02 | `ProbePolicy / ConfigError / BuildError::{cause,into_parts}` | 通用 | 默认 OnlyHome，ProbeExhausted 的 attempts 包含首片。拒绝空组、无效提示或次数。通用构造错误可取回原端点组与提示。 | present | exported | unspecified | Hint,WinRun | SHARD-ROOT,SHARD-PROBE | SAFE-SHARD |
 | S03 | `Window::{new,start,bytes} / Windows / ShardedAllocator::{try_windows,window}` | W；A: Release，H: HomeHint | 描述符可先建；`unsafe` 绑定时检非空、不溢出、有序互斥。窗口无效或重叠报告索引。全生命周期覆盖另证；查询越界 None。 | present | exported | unspecified | Root,W,WinRun | SHARD-ROOT,SHARD-WINDOW | SAFE-SHARD |

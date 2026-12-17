@@ -56,13 +56,12 @@ pub use sharded::{
     Watermarks,
 };
 
-use core::{cell::Cell, ptr::NonNull};
+use core::cell::Cell;
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport,
-    grant::{GrantEndpoint, GrantGoal, RawGrant},
-    validate_grant_ranges,
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
+    TrimReport, validate_resize_ranges,
 };
 
 #[cfg(test)]
@@ -87,24 +86,35 @@ pub struct QuotaStats {
 }
 
 #[derive(Clone, Copy)]
-struct QuotaState {
-    live: QuotaStats,
+struct AccessCharge {
+    limit: usize,
+    live: usize,
+    reserved: usize,
+}
+
+#[derive(Clone, Copy)]
+struct QuotaState<const E: usize> {
+    requested: usize,
+    blocks: usize,
     reserved_bytes: usize,
-    reserved_access: usize,
     reserved_blocks: usize,
+    access: [AccessCharge; E],
 }
 
 /// A wrapper that limits requests at its own allocation boundary.
-pub struct Quota<A: Release> {
+///
+/// The default exact-only policy stores **no** access ledger. Use
+/// [Quota::with_access_limit] for one independent access ledger (E=1).
+/// The sealed constructors do not admit any other ledger count.
+pub struct Quota<A: Release, const E: usize = 0> {
     inner: A,
     limits: QuotaLimits,
-    access_limit: Option<usize>,
-    state: Cell<QuotaState>,
+    state: Cell<QuotaState<E>>,
 }
 
-struct QuotaReservation<'a> {
-    state: &'a Cell<QuotaState>,
-    goal: GrantGoal,
+struct QuotaReservation<'a, const E: usize> {
+    state: &'a Cell<QuotaState<E>>,
+    goal: AllocGoal,
     before: usize,
     previous_access: usize,
     access: usize,
@@ -151,44 +161,58 @@ impl QuotaStats {
 }
 
 impl<A: Release> Quota<A> {
-    /// Wraps an allocator with request-byte and live-block limits.
+    /// Limits logical requests and live blocks. Never lends excess capacity.
     pub const fn new(inner: A, limits: QuotaLimits) -> Self {
+        Self::from_ledgers(inner, limits, [])
+    }
+
+    /// Opts into excess subject to an independent accessible-byte limit
+    /// across all records. Not a simultaneous-peak limit.
+    pub const fn with_access_limit(inner: A, limits: QuotaLimits, max: usize) -> Quota<A, 1> {
+        Quota::from_ledgers(
+            inner,
+            limits,
+            [AccessCharge {
+                limit: max,
+                live: 0,
+                reserved: 0,
+            }],
+        )
+    }
+}
+
+impl<A: Release, const E: usize> Quota<A, E> {
+    const fn from_ledgers(inner: A, limits: QuotaLimits, access: [AccessCharge; E]) -> Self {
         Self {
             inner,
             limits,
-            access_limit: None,
             state: Cell::new(QuotaState {
-                live: QuotaStats {
-                    live_requested_bytes: 0,
-                    live_accessible_bytes: 0,
-                    live_blocks: 0,
-                },
+                requested: 0,
+                blocks: 0,
                 reserved_bytes: 0,
-                reserved_access: 0,
                 reserved_blocks: 0,
+                access,
             }),
         }
     }
 
-    /// Opts into excess grants subject to a second, independent limit on
-    /// accessible bytes across both protocols. Not a simultaneous-peak limit.
-    pub const fn with_access_limit(inner: A, limits: QuotaLimits, max: usize) -> Self
-    where
-        A: GrantEndpoint,
-    {
-        let mut result = Self::new(inner, limits);
-        result.access_limit = Some(max);
-        result
-    }
-
-    /// None means excess grants are disabled, even when supported downstream.
+    /// None means excess is disabled, even when supported downstream.
     pub const fn access_limit(&self) -> Option<usize> {
-        self.access_limit
+        match self.state.get().access.first() {
+            Some(e) => Some(e.limit),
+            None => None,
+        }
     }
 
-    /// Returns committed live usage without including in-progress reservations.
+    /// Committed usage, excluding in-progress reservations. Without an E
+    /// ledger every issue was exact, so access and request totals coincide.
     pub fn stats(&self) -> QuotaStats {
-        self.state.get().live
+        let state = self.state.get();
+        QuotaStats {
+            live_requested_bytes: state.requested,
+            live_blocks: state.blocks,
+            live_accessible_bytes: state.access.first().map_or(state.requested, |e| e.live),
+        }
     }
 
     /// Returns the immutable configured limits.
@@ -196,22 +220,21 @@ impl<A: Release> Quota<A> {
         self.limits
     }
 
+    #[inline(always)]
     fn reserve(
         &self,
         before: usize,
         previous_access: usize,
-        goal: GrantGoal,
+        goal: AllocGoal,
         blocks: usize,
-    ) -> Result<QuotaReservation<'_>, AllocError> {
+    ) -> Result<QuotaReservation<'_, E>, AllocError> {
         let mut state = self.state.get();
         let used_bytes = state
-            .live
-            .live_requested_bytes
+            .requested
             .checked_add(state.reserved_bytes)
             .ok_or(AllocError::corrupt_state())?;
         let used_blocks = state
-            .live
-            .live_blocks
+            .blocks
             .checked_add(state.reserved_blocks)
             .ok_or(AllocError::corrupt_state())?;
         if used_bytes > self.limits.max_live_bytes || used_blocks > self.limits.max_live_blocks {
@@ -224,21 +247,24 @@ impl<A: Release> Quota<A> {
         if bytes > remaining_bytes || blocks > remaining_blocks {
             return Err(AllocError::quota_exceeded());
         }
-        let ceiling = match self.access_limit {
-            None => requested,
-            Some(limit) => {
-                let available = limit
-                    .checked_sub(state.live.live_accessible_bytes)
-                    .and_then(|n| n.checked_sub(state.reserved_access))
-                    .and_then(|n| n.checked_add(previous_access))
-                    .ok_or(AllocError::corrupt_state())?;
-                goal.ceiling().min(available)
-            }
+        let (goal, access) = if let Some(e) = state.access.first_mut() {
+            let available = e
+                .limit
+                .checked_sub(e.live)
+                .and_then(|n| n.checked_sub(e.reserved))
+                .and_then(|n| n.checked_add(previous_access))
+                .ok_or(AllocError::corrupt_state())?;
+            let ceiling = goal.ceiling().min(available);
+            let capped = goal
+                .request()
+                .with_ceiling(ceiling)
+                .map_err(|_| AllocError::quota_exceeded())?;
+            let hold = ceiling.saturating_sub(previous_access);
+            e.reserved += hold;
+            (capped, hold)
+        } else {
+            (goal.request().exact(), 0)
         };
-        let goal = GrantGoal::try_new(goal.request(), ceiling)
-            .map_err(|_| AllocError::quota_exceeded())?;
-        let access = ceiling.saturating_sub(previous_access);
-        state.reserved_access += access;
         state.reserved_bytes += bytes;
         state.reserved_blocks += blocks;
         self.state.set(state);
@@ -254,38 +280,45 @@ impl<A: Release> Quota<A> {
         })
     }
 
+    #[inline(always)]
     fn update_live_after_release(&self, request: AllocRequest, granted: usize) {
         let mut state = self.state.get();
-        state.live.live_requested_bytes -= request.layout().size();
-        state.live.live_blocks -= 1;
-        state.live.live_accessible_bytes -= granted;
+        state.requested -= request.layout().size();
+        state.blocks -= 1;
+        if let Some(e) = state.access.first_mut() {
+            e.live -= granted;
+        }
         self.state.set(state);
     }
 }
 
-impl QuotaReservation<'_> {
+impl<const E: usize> QuotaReservation<'_, E> {
+    #[inline(always)]
     fn commit(mut self, actual: usize) {
         // Re-read live state: nested calls may have committed unrelated
         // operations. All positive deltas were reserved before callbacks.
         let mut state = self.state.get();
-        state.live.live_requested_bytes =
-            state.live.live_requested_bytes - self.before + self.goal.request().layout().size();
-        state.live.live_accessible_bytes =
-            state.live.live_accessible_bytes - self.previous_access + actual;
-        state.live.live_blocks += self.blocks;
+        state.requested = state.requested - self.before + self.goal.request().layout().size();
+        if let Some(e) = state.access.first_mut() {
+            e.live = e.live - self.previous_access + actual;
+        }
+        state.blocks += self.blocks;
         self.unreserve(&mut state);
         self.state.set(state);
         self.committed = true;
     }
 
-    fn unreserve(&self, state: &mut QuotaState) {
+    #[inline(always)]
+    fn unreserve(&self, state: &mut QuotaState<E>) {
         state.reserved_bytes -= self.bytes;
         state.reserved_blocks -= self.blocks;
-        state.reserved_access -= self.access;
+        if let Some(e) = state.access.first_mut() {
+            e.reserved -= self.access;
+        }
     }
 }
 
-impl Drop for QuotaReservation<'_> {
+impl<const E: usize> Drop for QuotaReservation<'_, E> {
     fn drop(&mut self) {
         if !self.committed {
             let mut state = self.state.get();
@@ -295,86 +328,59 @@ impl Drop for QuotaReservation<'_> {
     }
 }
 
-// SAFETY: The reservation is committed only after inner allocation succeeds and is rolled back
-// on an error or unwind; successful pointers retain the inner allocation-domain guarantees.
-unsafe impl<A: Release> Allocate for Quota<A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        let reservation = self.reserve(0, 0, GrantGoal::exact(request), 1)?;
-        let pointer = self.inner.try_allocate(request)?;
-        reservation.commit(request.layout().size());
-        Ok(pointer)
-    }
-}
-
-// SAFETY: Each accepted block remains owned by the same inner domain and a valid release removes
-// its exact request from committed usage only after inner release completes.
-unsafe impl<A: Release> Release for Quota<A> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        // SAFETY: The caller's pointer and request preconditions apply unchanged to the inner.
-        unsafe { self.inner.release(pointer, request) };
-        self.update_live_after_release(request, request.layout().size());
-    }
-
-    unsafe fn try_resize(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        let old_bytes = old.layout().size();
-        let reservation = self.reserve(old_bytes, old_bytes, GrantGoal::exact(new), 0)?;
-        // SAFETY: Unchanged ordinary owner and value transfer obligations.
-        let pointer = unsafe { self.inner.try_resize(pointer, old, new, ranges)? };
-        reservation.commit(new.layout().size());
-        Ok(pointer)
-    }
-}
-
 // SAFETY: Quota accounting changes only after the inner in-place operation succeeds; the inner
 // implementation preserves the original pointer and failure atomicity.
-unsafe impl<A: InPlaceResize> InPlaceResize for Quota<A> {
+unsafe impl<A: InPlaceResize, const E: usize> InPlaceResize for Quota<A, E> {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
-        let old_bytes = old.layout().size();
-        let reservation = self.reserve(old_bytes, old_bytes, GrantGoal::exact(new), 0)?;
-        // SAFETY: Unchanged ordinary owner and value transfer obligations.
-        unsafe { self.inner.try_resize_in_place(pointer, old, new)? };
-        reservation.commit(new.layout().size());
+        let reservation = self.reserve(
+            current.request().layout().size(),
+            current.granted_len(),
+            next,
+            0,
+        )?;
+        // SAFETY: Only the ceiling changes. Preserve the issuer and the live record.
+        unsafe { self.inner.try_resize_in_place(current, reservation.goal)? };
+        reservation.commit(current.granted_len());
         Ok(())
     }
 }
 
 // SAFETY: Q and E share the same transaction. Reservations precede all
 // callbacks, cannot be borrowed by reentry and commit only actual usage.
-unsafe impl<A: GrantEndpoint> GrantEndpoint for Quota<A> {
-    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+unsafe impl<A: Release, const E: usize> Allocate for Quota<A, E> {
+    #[inline(always)]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         let reservation = self.reserve(0, 0, goal, 1)?;
         // SAFETY: Transfer the entire grant without exposing the inner endpoint.
-        let current = unsafe { self.inner.try_allocate_grant(reservation.goal)? };
+        let current = self.inner.try_allocate(reservation.goal)?;
         reservation.commit(current.granted_len());
         Ok(current)
     }
+}
 
-    unsafe fn release_grant(&self, current: RawGrant) {
+// SAFETY: The original endpoint consumes the same unique record for
+// every operation, independently of whether excess was issued.
+unsafe impl<A: Release, const E: usize> Release for Quota<A, E> {
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
         let request = current.request();
         let granted = current.granted_len();
         // SAFETY: Same original record. Refund only after downstream release.
-        unsafe { self.inner.release_grant(current) };
+        unsafe { self.inner.release(current) };
         self.update_live_after_release(request, granted);
     }
 
-    unsafe fn try_resize_grant(
+    unsafe fn try_resize(
         &self,
-        current: &mut RawGrant,
-        goal: GrantGoal,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
     ) -> Result<(), AllocError> {
-        validate_grant_ranges(current, goal, ranges)?;
+        validate_resize_ranges(current, goal, ranges)?;
         let reservation = self.reserve(
             current.request().layout().size(),
             current.granted_len(),
@@ -383,10 +389,7 @@ unsafe impl<A: GrantEndpoint> GrantEndpoint for Quota<A> {
         )?;
         // SAFETY: Only the optional ceiling is shortened; every destination
         // must already fit the requested minimum.
-        unsafe {
-            self.inner
-                .try_resize_grant(current, reservation.goal, ranges)?
-        };
+        unsafe { self.inner.try_resize(current, reservation.goal, ranges)? };
         reservation.commit(current.granted_len());
         Ok(())
     }
@@ -394,15 +397,15 @@ unsafe impl<A: GrantEndpoint> GrantEndpoint for Quota<A> {
 
 // SAFETY: Trim only forwards the maintenance request; quota tracks client live blocks, which trim
 // does not change.
-unsafe impl<A: Trim> Trim for Quota<A> {
+unsafe impl<A: Trim, const E: usize> Trim for Quota<A, E> {
     fn try_trim(&mut self, target_bytes: usize) -> Result<TrimReport, TrimError> {
         self.inner.try_trim(target_bytes)
     }
 }
 
-impl<A: Inspect + Release> Inspect for Quota<A> {
+impl<A: Inspect + Release, const E: usize> Inspect for Quota<A, E> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
-        let usage = self.state.get().live;
+        let usage = self.stats();
         let stats = MemoryStats::from_parts(MemoryStatsParts {
             live_requested_bytes: Some(usage.live_requested_bytes),
             live_blocks: Some(usage.live_blocks),
@@ -434,7 +437,8 @@ struct CountingAllocator {
 
 #[cfg(test)]
 unsafe impl Allocate for CountingAllocator {
-    fn try_allocate(&self, _request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    #[inline(always)]
+    fn try_allocate(&self, _request: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.allocations.set(self.allocations.get() + 1);
         Err(AllocError::exhausted())
     }
@@ -442,7 +446,8 @@ unsafe impl Allocate for CountingAllocator {
 
 #[cfg(test)]
 unsafe impl Release for CountingAllocator {
-    unsafe fn release(&self, _pointer: NonNull<u8>, _request: AllocRequest) {}
+    #[inline(always)]
+    unsafe fn release(&self, _current: LiveBlock) {}
 }
 
 #[cfg(test)]
@@ -453,13 +458,10 @@ fn usage_near_usize_max_rejects_overflowing_request_before_inner_call() {
     };
     let quota = Quota::new(inner, QuotaLimits::new(usize::MAX, usize::MAX));
     quota.state.set(QuotaState {
-        live: QuotaStats {
-            live_requested_bytes: usize::MAX - 2,
-            live_accessible_bytes: usize::MAX - 2,
-            live_blocks: 2,
-        },
+        requested: usize::MAX - 2,
+        blocks: 2,
+        access: [],
         reserved_bytes: 0,
-        reserved_access: 0,
         reserved_blocks: 0,
     });
     let request = AllocRequest::try_new(
@@ -468,8 +470,10 @@ fn usage_near_usize_max_rejects_overflowing_request_before_inner_call() {
     .unwrap_or_else(|_| panic!("nonzero test request"));
 
     assert_eq!(
-        quota.try_allocate(request),
-        Err(AllocError::quota_exceeded())
+        quota
+            .try_allocate(request.exact())
+            .expect_err("operation must reject this request"),
+        AllocError::quota_exceeded()
     );
     assert_eq!(quota.inner.allocations.get(), 0);
     assert_eq!(quota.stats().live_requested_bytes(), usize::MAX - 2);

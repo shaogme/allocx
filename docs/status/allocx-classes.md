@@ -8,7 +8,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GRANT01 | `SizeClasses: GrantEndpoint` | 内层支持授权 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：按精确请求选表项，相同编号才向下委托；跨项按原授权保留。 | present | exported | experimental | GRANT,GRANT-MIRI | ROUTE-CLASS,ROUTE-RESIZE | SAFE-CLASSES |
+| GRANT01 | `SizeClasses: Allocate + Release` | A: Release | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：按精确请求选表项，相同编号才向下委托；跨项按原授权保留。 | present | exported | experimental | GRANT,GRANT-MIRI | ROUTE-CLASS,ROUTE-RESIZE | SAFE-CLASSES |
 | C01 | `SizeClass / SizeClasses::try_new / ClassTableError` | 默认；A: Release + ?Sized，默认 dyn Release | `unsafe` 绑定表项和 large 的独占借用。逐项校验尺寸、对齐、严格字典序；失败报 InvalidSize、InvalidAlignment 或 UnsortedOrDuplicate，不发布路由。存储互斥须由构造者另证。 | present | exported | unspecified | Config,Select,Layout | ROUTE-SEPARATION,ROUTE-CLASS | SAFE-CLASSES |
 | C02 | `SizeClasses::try_allocate` | 默认 | 按两项上限首个命中，未命中或空表选 large。原请求直传，错误不跨类重试。 | present | exported | unspecified | Select,Layout | ROUTE-CLASS | SAFE-CLASSES |
 | C03 | `SizeClasses::release` | 默认；unsafe 调用 | 以当前请求重算原端点，转交原指针和完整请求，不以槽宽替代。 | present | exported | unspecified | Release,Layout | ROUTE-CLASS,C5 | SAFE-CLASSES |

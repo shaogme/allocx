@@ -10,6 +10,9 @@ use crate::{
     storage::{Store, Tables},
 };
 
+#[cfg(test)]
+use allocx_core::LiveBlock;
+
 #[cfg(feature = "diagnostic-events")]
 use allocx_core::EventCount;
 
@@ -138,10 +141,19 @@ impl<C: Links> View<'_, C> {
     // The breadth-first bit is set iff this complete block is on its list.
     #[inline]
     fn bit(&self, root: usize, order: u32, offset: usize) -> (usize, u8) {
+        Self::bitmap_bit(root * self.tables.stride, self.position(order, offset) - 1)
+    }
+
+    #[inline]
+    fn position(&self, order: u32, offset: usize) -> usize {
         // The root bit is disjoint from the in-root offset. Shift both
         // together to obtain the one-based tree position.
-        let bit = (((1usize << self.options.root_order) | offset) >> order) - 1;
-        (root * self.tables.stride + bit / 8, 1 << (bit % 8))
+        ((1usize << self.options.root_order) | offset) >> order
+    }
+
+    #[inline]
+    fn bitmap_bit(row: usize, bit: usize) -> (usize, u8) {
+        (row + bit / 8, 1 << (bit % 8))
     }
 
     #[inline]
@@ -193,12 +205,12 @@ impl<C: Links> View<'_, C> {
     }
 
     #[inline(always)]
-    fn push(&mut self, root: usize, order: u32, pointer: NonNull<u8>, empty: bool) {
+    fn push(&mut self, root: usize, order: u32, pointer: NonNull<u8>) {
         let offset = pointer.addr().get() & ((1usize << self.options.root_order) - 1);
         let (byte, mask) = self.bit(root, order, offset);
         let j = self.relative(order);
         let link = self.encode(root, offset, pointer);
-        let next = if empty { C::NONE } else { self.tables.heads[j] };
+        let next = self.tables.heads[j];
         // SAFETY: The caller just acquired exclusive free storage of at least
         // two aligned links. The old head, if present, is still linked (C3,C7).
         unsafe {
@@ -211,9 +223,7 @@ impl<C: Links> View<'_, C> {
             }
         }
         self.tables.heads[j] = link;
-        if !empty {
-            self.control.nonempty |= 1 << j;
-        }
+        self.control.nonempty |= 1 << j;
         self.tables.maps[byte] |= mask;
     }
 
@@ -261,7 +271,7 @@ impl<C: Links> View<'_, C> {
         };
         self.tables.roots[i] = Some(extent);
         self.control.retained = retained;
-        self.push(i, order, base, false);
+        self.push(i, order, base);
         Ok(())
     }
 
@@ -281,19 +291,36 @@ impl<C: Links> View<'_, C> {
         let mut order = target + choices.trailing_zeros();
         let (i, block) = self.head(order).ok_or(AllocError::corrupt_state())?;
         let offset = block.addr().get() & ((1usize << self.options.root_order) - 1);
-        self.unlink(self.bit(i, order, offset), order, block, true);
+        let row = i * self.tables.stride;
+        let mut position = self.position(order, offset);
+        self.unlink(Self::bitmap_bit(row, position - 1), order, block, true);
         // Each split publishes exactly one node into a previously empty
         // order. Fill the whole contiguous range of mask bits once.
         if order > target {
-            self.control.nonempty |=
-                (1usize << self.relative(order)) - (1usize << self.relative(target));
-        }
-        while order > target {
-            order -= 1;
-            // SAFETY: The right half lies inside this exact free block. Every
-            // intervening order was empty by selection of the lowest bit.
-            let right = unsafe { block.add(1 << order) };
-            self.push(i, order, right, true);
+            let mut level = self.relative(order);
+            let mut half = 1usize << order;
+            self.control.nonempty |= (1usize << level) - (1usize << self.relative(target));
+            while order > target {
+                order -= 1;
+                level -= 1;
+                half >>= 1;
+                position <<= 1;
+                // SAFETY: This aligned right half is inside the isolated
+                // block. Lowest-bit selection guarantees no old neighbour.
+                let right = unsafe { block.add(half) };
+                // SAFETY: Geometry fits two aligned links in every block.
+                unsafe {
+                    right.cast::<Node<C>>().write(Node {
+                        next: C::NONE,
+                        prev: C::NONE,
+                    });
+                }
+                self.tables.heads[level] = self.encode(i, offset + half, right);
+                // The left child has one-based position 2p, so the right
+                // child's zero-based bit is also 2p.
+                let (byte, mask) = Self::bitmap_bit(row, position);
+                self.tables.maps[byte] |= mask;
+            }
         }
         // Geometry checked total capacity; each live owner uses >= one byte.
         #[cfg(feature = "diagnostic-events")]
@@ -347,14 +374,18 @@ impl<C: Links> View<'_, C> {
         };
         let base = extent.base();
         let mut offset = address - base.addr().get();
-        if self.tables.live[i] == 0 || !offset.is_multiple_of(1 << order) {
+        let mut width = 1usize << order;
+        if self.tables.live[i] == 0 || !offset.is_multiple_of(width) {
             return;
         }
         #[cfg(feature = "diagnostic-events")]
         let initial = order;
+        let row = i * self.tables.stride;
+        let mut position = self.position(order, offset);
         while order < max {
-            let buddy = offset ^ (1 << order);
-            let (byte, mask) = self.bit(i, order, buddy);
+            // Below the root, paired one-based positions differ in the
+            // low bit; their parent is the position shifted right once.
+            let (byte, mask) = Self::bitmap_bit(row, (position ^ 1) - 1);
             #[cfg(feature = "diagnostics")]
             {
                 self.control.exceeded |= u8::from(self.control.checks == usize::MAX);
@@ -363,15 +394,29 @@ impl<C: Links> View<'_, C> {
             if self.tables.maps[byte] & mask == 0 {
                 break;
             }
-            // SAFETY: XOR changes one in-root bit. Membership proves that
-            // the other half is linked and its node is initialized (C7,C11).
-            let other = unsafe { base.add(buddy) };
-            self.unlink((byte, mask), order, other, false);
-            offset = offset.min(buddy);
+            if self.control.blocks == 1 {
+                // This is the last allocation in the *entire* instance.
+                // Eager coalescing leaves every other root fully free;
+                // below root order only this block's siblings are linked,
+                // exactly one at each level. The bit was checked above.
+                // No neighbour can need patching or even inspecting.
+                let level = self.relative(order);
+                self.tables.heads[level] = C::NONE;
+                self.control.nonempty &= !(1usize << level);
+                self.tables.maps[byte] &= !mask;
+            } else {
+                // SAFETY: XOR changes one in-root bit. Membership proves that
+                // the other half is linked and its node is initialized (C7,C11).
+                let other = unsafe { base.add(offset ^ width) };
+                self.unlink((byte, mask), order, other, false);
+            }
+            offset &= !width;
+            position >>= 1;
+            width <<= 1;
             order += 1;
         }
         // SAFETY: Each merge retained the lower in-root offset.
-        self.push(i, order, unsafe { base.add(offset) }, false);
+        self.push(i, order, unsafe { base.add(offset) });
         self.tables.live[i] -= 1;
         #[cfg(feature = "diagnostic-events")]
         self.control.changes[1].add((order - initial) as usize);
@@ -406,7 +451,7 @@ impl<C: Links> View<'_, C> {
 #[cfg(test)]
 impl<C: Links> View<'_, C> {
     // Test-only exhaustive audit. Real growth, free and trim never scan roots.
-    pub(crate) fn audit(&mut self, owners: &[(NonNull<u8>, usize)]) {
+    pub(crate) fn audit(&mut self, owners: &[Option<LiveBlock>]) {
         let max = self.options.root_order;
         let min = self.options.min_order;
         let leaves = 1 << (max - min);
@@ -416,7 +461,10 @@ impl<C: Links> View<'_, C> {
         let mut counts = [0usize; 8];
         let mut mask = 0;
         assert!(leaves * n <= covered.len() && self.tables.maps.len() <= expected.len());
-        for &(pointer, size) in owners {
+        for owner in owners {
+            let block = owner.as_ref().expect("live prefix");
+            let pointer = block.pointer();
+            let size = block.request().layout().size();
             let address = pointer.addr().get();
             let root = self.lookup(address >> max).expect("indexed live owner");
             let first = root * leaves + ((address & ((1 << max) - 1)) >> min);

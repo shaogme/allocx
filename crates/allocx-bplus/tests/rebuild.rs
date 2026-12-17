@@ -7,7 +7,7 @@ use std::{
 };
 
 use allocx_bplus::{BPlusTreeMap as Map, BPlusTreeSet as Set};
-use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
+use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig, TraceEvent, TracingAllocator};
 
 fn domain() -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
@@ -16,6 +16,57 @@ fn domain() -> ModelAllocator {
         max_metadata_records: 192,
     })
     .expect("test domain")
+}
+
+#[test]
+fn owning_edges_survive_clone_and_root_collapse() {
+    let allocator = domain();
+    let trace = TracingAllocator::new(&allocator, 12).expect("trace");
+    let mut map = Map::new_in(&trace);
+    for i in 0..65_u16 {
+        map.try_insert(i, i + 1).expect("first split");
+    }
+    let mut copy = map.try_clone_in(&trace).expect("clone both child edges");
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(6));
+    assert_eq!(map.pop_first(), Some((0, 1)));
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(4));
+    drop(map);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(3));
+    assert_eq!(copy.pop_last(), Some((64, 65)));
+    assert_eq!(copy.pop_last(), Some((63, 64)));
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(1));
+    drop(copy);
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+
+    let events = trace.try_snapshot().expect("node trace");
+    assert!(!events.overflowed);
+    assert_eq!(events.events.len(), 12);
+    let mut live = Vec::new();
+    for event in events.events {
+        match event {
+            TraceEvent::Allocate {
+                request,
+                granted,
+                result: Ok(()),
+                ..
+            } => {
+                assert_eq!(granted, Some(request.layout().size()));
+                live.push(request);
+            }
+            TraceEvent::Release {
+                request, granted, ..
+            } => {
+                assert_eq!(granted, Some(request.layout().size()));
+                let slot = live
+                    .iter()
+                    .position(|r| *r == request)
+                    .expect("matching node layout");
+                live.swap_remove(slot);
+            }
+            _ => panic!("unexpected node event"),
+        }
+    }
+    assert!(live.is_empty());
 }
 
 #[test]

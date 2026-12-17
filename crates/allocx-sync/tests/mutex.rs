@@ -20,8 +20,9 @@ use core::{
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
+    TrimReport, replace_via_copy, validate_resize_ranges,
 };
 use allocx_sync::{AllocMutex, FairAllocMutex, FairMutex, Mutex, MutexGuard};
 use std::{
@@ -59,7 +60,8 @@ impl FixedAllocator {
 
 // SAFETY: The mutex serializes access to this single fixed allocation range.
 unsafe impl Allocate for FixedAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if !self.supports(request) {
             return Err(AllocError::unsupported_layout());
         }
@@ -68,13 +70,19 @@ unsafe impl Allocate for FixedAllocator {
         }
         let pointer = NonNull::new(self.pointer()).ok_or(AllocError::corrupt_state())?;
         self.request.set(Some(request));
-        Ok(pointer)
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 // SAFETY: The caller supplies the exact live request returned by this allocator.
 unsafe impl Release for FixedAllocator {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
+
         if pointer.as_ptr() == self.pointer() && self.request.get() == Some(request) {
             self.request.set(None);
         }
@@ -82,11 +90,15 @@ unsafe impl Release for FixedAllocator {
 
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, goal, ranges)?;
+        let old = current.request();
+        let new = goal.request();
+        let pointer = current.pointer();
+
         if pointer.as_ptr() != self.pointer() || self.request.get() != Some(old) {
             return Err(AllocError::corrupt_state());
         }
@@ -98,10 +110,12 @@ unsafe impl Release for FixedAllocator {
             .any(|range| range.source_offset != range.destination_offset)
         {
             // SAFETY: The helper leaves the single live slot unchanged when a replacement cannot fit.
-            return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
+            return unsafe { replace_via_copy(self, current, goal, ranges) };
         }
         self.request.set(Some(new));
-        Ok(pointer)
+        // SAFETY: The unique slot now belongs to the new exact layout.
+        *current = unsafe { LiveBlock::issue(pointer, goal, new.layout().size()) };
+        Ok(())
     }
 }
 
@@ -109,12 +123,11 @@ unsafe impl Release for FixedAllocator {
 unsafe impl InPlaceResize for FixedAllocator {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
     ) -> Result<(), AllocError> {
         // SAFETY: The caller supplies the unique live block and exact current request.
-        unsafe { self.try_resize(pointer, old, new, &[]) }?;
+        unsafe { self.try_resize(current, goal, &[]) }?;
         Ok(())
     }
 }
@@ -187,17 +200,17 @@ fn mutex_forwards_core_capabilities_and_inspection() {
     let mutex = AllocMutex::new(FixedAllocator::new());
     let old = request(8);
     let new = request(16);
-    let pointer = mutex
-        .try_allocate(old)
+    let mut pointer = mutex
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("allocation failed: {error}"));
     // SAFETY: The pointer and exact old request came from this mutex's allocator domain.
-    let pointer = unsafe { mutex.try_resize(pointer, old, new, &[]) }
+    unsafe { mutex.try_resize(&mut pointer, new.exact(), &[]) }
         .unwrap_or_else(|error| panic!("resize failed: {error}"));
     // SAFETY: The resize returned this unique live block with the exact new request.
-    unsafe { mutex.try_resize_in_place(pointer, new, old) }
+    unsafe { mutex.try_resize_in_place(&mut pointer, old.exact()) }
         .unwrap_or_else(|error| panic!("in-place resize failed: {error}"));
     // SAFETY: The block is released once with the exact request after in-place resize.
-    unsafe { mutex.release(pointer, old) };
+    unsafe { mutex.release(pointer) };
 
     let mut mutex = mutex;
     assert_eq!(mutex.try_trim(0), Ok(TrimReport::default()));
@@ -237,18 +250,18 @@ fn fair_mutex_uses_the_same_allocator_capability_contract() {
 
     let fair_mutex = FairAllocMutex::new(FixedAllocator::new());
     let original_request = request(8);
-    let pointer = fair_mutex
-        .try_allocate(original_request)
+    let mut pointer = fair_mutex
+        .try_allocate(original_request.exact())
         .unwrap_or_else(|error| panic!("allocation failed: {error}"));
     let resized_request = request(16);
     // SAFETY: The pointer and exact request came from the FairAllocMutex allocator domain.
-    let pointer = unsafe { fair_mutex.try_resize(pointer, original_request, resized_request, &[]) }
+    unsafe { fair_mutex.try_resize(&mut pointer, resized_request.exact(), &[]) }
         .unwrap_or_else(|error| panic!("resize failed: {error}"));
     // SAFETY: The resize returned this unique live block with the exact resized request.
-    unsafe { fair_mutex.try_resize_in_place(pointer, resized_request, original_request) }
+    unsafe { fair_mutex.try_resize_in_place(&mut pointer, original_request.exact()) }
         .unwrap_or_else(|error| panic!("in-place resize failed: {error}"));
     // SAFETY: This block is released once with its exact post-resize request.
-    unsafe { fair_mutex.release(pointer, original_request) };
+    unsafe { fair_mutex.release(pointer) };
 
     let mut fair_mutex = fair_mutex;
     assert_eq!(fair_mutex.try_trim(0), Ok(TrimReport::default()));
@@ -369,7 +382,7 @@ fn detail_allocator_lock_inspection_uses_an_unmetered_guard() {
         ($kind:ident) => {{
             let lock = $kind::new(FixedAllocator::new());
             let req = request(8);
-            let p = lock.try_allocate(req).expect("live");
+            let p = lock.try_allocate(req.exact()).expect("live");
             for _ in 0..2 {
                 let mut nodes = [None; 2];
                 let mut detail = [None];
@@ -392,7 +405,7 @@ fn detail_allocator_lock_inspection_uses_an_unmetered_guard() {
                 );
             }
             // SAFETY: Exact request and unique live block in this domain.
-            unsafe { lock.release(p, req) };
+            unsafe { lock.release(p) };
         }};
     }
     exercise!(ProfiledAllocMutex);

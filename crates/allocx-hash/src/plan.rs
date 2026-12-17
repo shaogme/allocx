@@ -20,6 +20,13 @@ pub(crate) enum IndexPlan {
     Word(AllocRequest),
 }
 
+pub(crate) struct RebuildPlan {
+    pub(crate) index: Option<IndexPlan>,
+    pub(crate) transient: usize,
+    pub(crate) control: usize,
+    pub(crate) metadata: usize,
+}
+
 // Private to this crate. Only lossless integer widening is allowed in
 // the commit loop; no fallible conversion or user code can run there.
 pub(crate) trait Slot: Copy + TryFrom<usize> {
@@ -90,6 +97,32 @@ impl Plan {
 
     pub(crate) fn metadata(&self) -> usize {
         self.metadata
+    }
+
+    pub(crate) fn rebuild(&self, len: usize, has_old: bool) -> Result<RebuildPlan, ReserveError> {
+        let index = IndexPlan::new(len, self.geometry().slots())?;
+        let scratch = index.as_ref().map_or(0, |i| i.request().layout().size());
+        // S covers the *additional* blocks while the old allocation exists,
+        // even if it contains no entries. M covers control bytes and scratch.
+        let transient = if has_old {
+            self.request()
+                .layout()
+                .size()
+                .checked_add(scratch)
+                .ok_or(ReserveError::CapacityOverflow)?
+        } else {
+            0
+        };
+        let control = self.geometry().meta_len()?;
+        let metadata = control
+            .checked_add(scratch)
+            .ok_or(ReserveError::CapacityOverflow)?;
+        Ok(RebuildPlan {
+            index,
+            transient,
+            control,
+            metadata,
+        })
     }
 
     pub(crate) fn growth<K, V, B: Backend<K>>(

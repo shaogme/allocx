@@ -1,6 +1,8 @@
 use std::{alloc::Layout, ptr::NonNull, vec::Vec};
 
-use allocx_core::{AllocError, AllocErrorKind, AllocRequest, AllocRequestError, Allocate, Release};
+use allocx_core::{
+    AllocError, AllocErrorKind, AllocRequest, AllocRequestError, Allocate, LiveBlock, Release,
+};
 
 /// Creates fresh allocator instances and declares their stable layout support.
 pub trait AllocatorFactory {
@@ -59,10 +61,8 @@ pub struct ConformanceReport {
     pub skipped_cases: Vec<CaseFailure>,
 }
 
-#[derive(Clone, Copy)]
 struct LiveAllocation {
-    ptr: NonNull<u8>,
-    request: AllocRequest,
+    live: LiveBlock,
     pattern: u8,
 }
 
@@ -200,7 +200,7 @@ impl<F: AllocatorFactory> ConformanceRunner<F> {
         while let Some(block) = state.live.pop() {
             // SAFETY: Every entry belongs to this domain and exact request, with no live aliases
             // or concurrent access (C5, C6, C10).
-            unsafe { moved_allocator.release(block.ptr, block.request) };
+            unsafe { moved_allocator.release(block.live) };
         }
         state.report
     }
@@ -253,7 +253,7 @@ impl<F: AllocatorFactory> ConformanceRunner<F> {
                     && let Some(block) = state.live.pop()
                 {
                     // SAFETY: The block belongs to this domain and remains uniquely owned (C5, C6).
-                    unsafe { allocator.release(block.ptr, block.request) };
+                    unsafe { allocator.release(block.live) };
                 }
                 self.try_and_track(allocator, state, request, "boundary.allocate");
             }
@@ -302,8 +302,9 @@ impl<F: AllocatorFactory> ConformanceRunner<F> {
         request: AllocRequest,
         case: &'static str,
     ) {
-        match allocator.try_allocate(request) {
-            Ok(ptr) => {
+        match allocator.try_allocate(request.exact()) {
+            Ok(live) => {
+                let ptr = live.pointer();
                 let aligned = (ptr.as_ptr() as usize).is_multiple_of(request.layout().align());
                 // SAFETY: `Allocate` guarantees this exact non-null writable range (C2, C11); the
                 // runner initializes it before reading any byte (C7).
@@ -313,12 +314,13 @@ impl<F: AllocatorFactory> ConformanceRunner<F> {
                 // SAFETY: The entire request was initialized in the returned range above (C2, C7, C11).
                 let contents_match = Self::range_matches(ptr, request.layout().size(), 0xA5);
                 let record = LiveAllocation {
-                    ptr,
-                    request,
+                    live,
                     pattern: 0xA5,
                 };
-                let no_overlap = self.does_not_overlap(&state.live, record);
-                let passed = aligned
+                let no_overlap = self.does_not_overlap(&state.live, &record);
+                let passed = record.live.granted_len() == request.layout().size()
+                    && record.live.request() == request
+                    && aligned
                     && contents_match
                     && no_overlap
                     && self.factory.supports(*request.layout());
@@ -371,15 +373,16 @@ impl<F: AllocatorFactory> ConformanceRunner<F> {
         }
     }
 
-    fn does_not_overlap(&self, live: &[LiveAllocation], candidate: LiveAllocation) -> bool {
-        let candidate_start = candidate.ptr.as_ptr() as usize;
-        let Some(candidate_end) = candidate_start.checked_add(candidate.request.layout().size())
+    fn does_not_overlap(&self, live: &[LiveAllocation], candidate: &LiveAllocation) -> bool {
+        let candidate_start = candidate.live.pointer().as_ptr() as usize;
+        let Some(candidate_end) =
+            candidate_start.checked_add(candidate.live.request().layout().size())
         else {
             return false;
         };
         live.iter().all(|block| {
-            let start = block.ptr.as_ptr() as usize;
-            let Some(end) = start.checked_add(block.request.layout().size()) else {
+            let start = block.live.pointer().as_ptr() as usize;
+            let Some(end) = start.checked_add(block.live.request().layout().size()) else {
                 return false;
             };
             candidate_start >= end || start >= candidate_end
@@ -389,8 +392,11 @@ impl<F: AllocatorFactory> ConformanceRunner<F> {
     fn check_live(&self, state: &mut RunState) {
         let mut all_valid = true;
         for block in &state.live {
-            all_valid &=
-                Self::range_matches(block.ptr, block.request.layout().size(), block.pattern);
+            all_valid &= Self::range_matches(
+                block.live.pointer(),
+                block.live.request().layout().size(),
+                block.pattern,
+            );
         }
         self.record(
             &mut state.report,
@@ -406,7 +412,7 @@ impl<F: AllocatorFactory> ConformanceRunner<F> {
     }
 
     fn release_and_remove(&self, allocator: &F::Allocator, state: &mut RunState, selected: usize) {
-        let Some(block) = state.live.get(selected).copied() else {
+        let Some(block) = state.live.get(selected) else {
             self.record(
                 &mut state.report,
                 CaseCheck {
@@ -420,18 +426,21 @@ impl<F: AllocatorFactory> ConformanceRunner<F> {
             );
             return;
         };
+        let request = block.live.request();
+        let base = block.live.pointer();
+        let removed = state.live.swap_remove(selected);
+        let passed = removed.live.pointer() == base && removed.live.request() == request;
         // SAFETY: The selected record came from this domain and is uniquely owned with no active
         // reference or concurrent access (C5, C6, C10).
-        unsafe { allocator.release(block.ptr, block.request) };
-        let removed = state.live.swap_remove(selected);
+        unsafe { allocator.release(removed.live) };
         self.record(
             &mut state.report,
             CaseCheck {
                 case: "release.exact_request",
                 step: state.step,
-                request: Some(block.request),
+                request: Some(request),
                 detail: "a block must be released using its original request",
-                passed: removed.ptr == block.ptr && removed.request == block.request,
+                passed,
                 skipped: false,
             },
         );

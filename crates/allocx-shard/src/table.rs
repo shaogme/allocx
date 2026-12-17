@@ -19,7 +19,7 @@ struct Record {
     ptr: AtomicPtr<u8>,
     request: AllocRequest,
     owner: usize,
-    // Zero distinguishes ordinary blocks even when a grant is exact.
+    // Matching evidence, never an independent release capability.
     granted: usize,
 }
 
@@ -198,7 +198,7 @@ mod tests {
     use super::{Bucket, BudgetedOwnerTable, ConfigError, OwnerTable, RegistrationError, Routing};
 
     #[test]
-    fn grants_are_not_ordinary_records_even_when_exact() {
+    fn address_is_unique_but_removal_requires_the_complete_span() {
         let mut byte = 0u8;
         let p = NonNull::from(&mut byte);
         let request = AllocRequest::try_new(Layout::new::<u8>()).expect("byte");
@@ -206,15 +206,14 @@ mod tests {
         let map = OwnerTable::bind(&mut buckets).expect("empty");
         assert!(map.record_span(0, p, request, 1).is_ok());
         assert!(matches!(
-            map.record(1, p, request),
+            map.record_span(1, p, request, 2),
             Err(RegistrationError::Duplicate)
         ));
-        assert_eq!(map.take(p, request, 2), None);
         assert_eq!(map.take_span(p, request, 2, 2), None);
         assert_eq!(map.take_span(p, request, 1, 2), Some(0));
-        assert!(map.record(1, p, request).is_ok());
+        assert!(map.record_span(1, p, request, 2).is_ok());
         assert_eq!(map.take_span(p, request, 1, 2), None);
-        assert_eq!(map.take(p, request, 2), Some(1));
+        assert_eq!(map.take_span(p, request, 2, 2), Some(1));
     }
 
     #[test]
@@ -226,13 +225,13 @@ mod tests {
         let mut buckets = [Bucket::<1>::new()];
         {
             let map = OwnerTable::bind(&mut buckets).expect("empty");
-            assert!(map.record(2, p, request).is_ok());
+            assert!(map.record_span(2, p, request, 1).is_ok());
             assert!(matches!(
-                map.record(1, p, request),
+                map.record_span(1, p, request, 1),
                 Err(RegistrationError::Duplicate)
             ));
-            assert_eq!(map.take(p, other, 3), None);
-            assert_eq!(map.take(p, request, 2), None);
+            assert_eq!(map.take_span(p, other, 2, 3), None);
+            assert_eq!(map.take_span(p, request, 1, 2), None);
         }
         assert_eq!(
             OwnerTable::bind(&mut buckets).err(),
@@ -274,7 +273,7 @@ mod tests {
                 let i = op % 2;
                 let p = pointers[i];
                 if op < 2 {
-                    let outcome = map.record(step as usize, p, request);
+                    let outcome = map.record_span(step as usize, p, request, 1);
                     match oracle {
                         None => {
                             assert!(outcome.is_ok());
@@ -291,7 +290,7 @@ mod tests {
                     } else {
                         None
                     };
-                    assert_eq!(map.take(p, request, depth as usize), expected);
+                    assert_eq!(map.take_span(p, request, 1, depth as usize), expected);
                 }
             }
         }

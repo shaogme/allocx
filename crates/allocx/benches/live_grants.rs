@@ -13,8 +13,7 @@ use allocx::{
     buddy::{Buddy, BuddyOptions, Geometry, Inline64K},
     buffer::BufferSource,
     core::{
-        AllocError, AllocRequest, BlockGuard, ReserveError,
-        grant::GrantEndpoint,
+        AllocError, AllocRequest, BlockGuard, Release, ReserveError,
         typed::{Exact, Granted, Mode},
     },
     quota::{Quota, QuotaLimits, QuotaStats},
@@ -130,11 +129,12 @@ fn digest<T: Payload>(data: &[T]) -> u64 {
         .fold(data.len() as u64, |acc, x| acc.wrapping_mul(37) ^ x.fold())
 }
 
-fn trial<'a, T: Payload, A: GrantEndpoint, M: Mode<&'a A>, const AUDIT: bool>(
+fn trial<'a, T: Payload, A: Release, M: Mode<&'a A>, const AUDIT: bool>(
     a: &'a A,
     trace: Trace,
     policy: Policy,
     values: &[T],
+    build: impl FnOnce(usize, usize, &'a A) -> VecImpl<T, &'a A, M>,
 ) -> Report {
     let mut report = Report::default();
     let limit = if policy == Policy::Capped {
@@ -143,8 +143,7 @@ fn trial<'a, T: Payload, A: GrantEndpoint, M: Mode<&'a A>, const AUDIT: bool>(
         isize::MAX as usize
     };
     let clock = Instant::now();
-    let mut v = VecImpl::<T, _, M>::try_with_capacity_limit_in(trace.initial, limit, a)
-        .expect("initial block");
+    let mut v = build(trace.initial, limit, a);
     for &value in black_box(values) {
         let old = v.as_ptr();
         let full = v.len() == v.capacity();
@@ -208,7 +207,7 @@ impl Trace {
         }
     }
 
-    fn batch<T: Payload, A: GrantEndpoint, const AUDIT: bool>(
+    fn batch<T: Payload, A: Release, const AUDIT: bool>(
         self,
         a: &A,
         data: &[T],
@@ -227,8 +226,16 @@ impl Trace {
         let mut result = Report::default();
         for _ in 0..n {
             result = match p {
-                Policy::Grant | Policy::Capped => trial::<_, _, Granted, AUDIT>(a, self, p, data),
-                Policy::Double | Policy::Each => trial::<_, _, Exact, AUDIT>(a, self, p, data),
+                Policy::Grant | Policy::Capped => {
+                    trial::<_, _, Granted, AUDIT>(a, self, p, data, |n, c, a| {
+                        VecImpl::try_with_capacity_limit_in(n, c, a).expect("initial block")
+                    })
+                }
+                Policy::Double | Policy::Each => {
+                    trial::<_, _, Exact, AUDIT>(a, self, p, data, |n, _, a| {
+                        VecImpl::try_with_capacity_in(n, a).expect("initial block")
+                    })
+                }
             };
             elapsed += result.elapsed;
         }

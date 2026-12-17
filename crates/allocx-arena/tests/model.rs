@@ -1,10 +1,7 @@
 //! Differential checks against a slow address-space model. The oracle uses
 //! physical lease numbers and event timestamps, not allocator slot numbers,
 //! the radix, intrusive queues or a saved tail candidate.
-use core::{
-    alloc::Layout, any::type_name, cell::Cell, mem::MaybeUninit, ptr::NonNull,
-    slice::from_raw_parts,
-};
+use core::{alloc::Layout, any::type_name, cell::Cell, mem::MaybeUninit, slice::from_raw_parts};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use allocx_arena::{
@@ -12,7 +9,7 @@ use allocx_arena::{
 };
 use allocx_buffer::BufferSource;
 use allocx_core::{
-    AllocError, AllocRequest, InspectOutput, Release, ResizeRange, Trim, TrimReport,
+    AllocError, AllocRequest, InspectOutput, LiveBlock, Release, ResizeRange, Trim, TrimReport,
 };
 use allocx_source::{Extent, ExtentSource, SourceError};
 
@@ -82,7 +79,7 @@ struct Piece {
 
 struct Live {
     piece: Piece,
-    pointer: NonNull<u8>,
+    block: LiveBlock,
     bytes: Vec<u8>,
 }
 
@@ -167,30 +164,36 @@ impl Model {
         Ok(p)
     }
 
-    fn remember(&mut self, piece: Piece, pointer: NonNull<u8>) {
-        assert_eq!(pointer.addr().get(), self.addr(piece));
+    fn remember(&mut self, piece: Piece, block: LiveBlock) {
+        assert_eq!(block.pointer().addr().get(), self.addr(piece));
+        assert_eq!(block.request(), piece.request);
+        assert_eq!(block.granted_len(), piece.request.layout().size());
         let bytes: Vec<_> = (0..piece.request.layout().size())
             .map(|n| n.wrapping_add(piece.id) as u8)
             .collect();
         // SAFETY: Only this newly acquired block is written. The oracle's
         // byte tags have a separate allocation.
         unsafe {
-            pointer
+            block
+                .pointer()
                 .as_ptr()
                 .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len())
         };
         self.live.push(Live {
             piece,
-            pointer,
+            block,
             bytes,
         });
     }
 
     fn allocate(&mut self, endpoint: &dyn Release, r: AllocRequest) -> bool {
         let expected = self.bump(r);
-        let actual = endpoint.try_allocate(r);
+        let actual = endpoint.try_allocate(r.exact());
         assert_eq!(
-            actual.map(|p| p.addr().get()),
+            actual
+                .as_ref()
+                .map(|p| p.pointer().addr().get())
+                .map_err(|e| *e),
             expected.map(|p| self.addr(p))
         );
         if let (Ok(p), Ok(ptr)) = (expected, actual) {
@@ -206,8 +209,9 @@ impl Model {
             .is_some_and(|entry| entry.is_some_and(|last| last.id == p.id))
     }
 
-    fn retire(&mut self, i: usize) {
-        let p = self.live.swap_remove(i).piece;
+    fn retire(&mut self, i: usize) -> LiveBlock {
+        let live = self.live.swap_remove(i);
+        let p = live.piece;
         if self.reclaim && self.latest(p) {
             self.lanes[p.lease].cursor = p.before;
             self.lanes[p.lease].padding -= p.start - p.before;
@@ -216,13 +220,13 @@ impl Model {
             self.clock += 1;
             self.lanes[p.lease].idle = self.clock;
         }
+        live.block
     }
 
     fn release(&mut self, endpoint: &dyn Release, i: usize) {
-        let live = &self.live[i];
+        let block = self.retire(i);
         // SAFETY: Only the endpoint owning this still-live block is used.
-        unsafe { endpoint.release(live.pointer, live.piece.request) };
-        self.retire(i);
+        unsafe { endpoint.release(block) };
     }
 
     fn change(&mut self, endpoint: &dyn Release, i: usize, r: AllocRequest, shift: bool) {
@@ -237,7 +241,7 @@ impl Model {
         };
         // SAFETY: All bytes are independent initialized u8s. The source
         // and destination fit, and our oracle reads only its own snapshot.
-        let actual = unsafe { endpoint.try_resize(self.live[i].pointer, old.request, r, &[map]) };
+        let actual = unsafe { endpoint.try_resize(&mut self.live[i].block, r.exact(), &[map]) };
         let expected = if self.resize
             && self.latest(old)
             && offset == 0
@@ -251,20 +255,21 @@ impl Model {
             self.bump(r)
         };
         assert_eq!(
-            actual.map(|p| p.addr().get()),
+            actual.map(|()| self.live[i].block.pointer().addr().get()),
             expected.map(|p| self.addr(p))
         );
-        if let (Ok(p), Ok(ptr)) = (expected, actual) {
+        if let (Ok(p), Ok(())) = (expected, actual) {
+            let ptr = self.live[i].block.pointer();
             for (at, &value) in bytes[..n - offset].iter().enumerate() {
                 // SAFETY: Each read lies inside a preserved byte mapping.
                 unsafe { assert_eq!(ptr.add(at + offset).read(), value) };
             }
-            if old.id == p.id {
-                self.live.swap_remove(i);
+            let block = if old.id == p.id {
+                self.live.swap_remove(i).block
             } else {
-                self.retire(i);
-            }
-            self.remember(p, ptr);
+                self.retire(i)
+            };
+            self.remember(p, block);
         }
     }
 
@@ -366,7 +371,7 @@ impl Model {
                 // are read. Deliberately forgotten child data is never read.
                 unsafe {
                     assert_eq!(
-                        from_raw_parts(live.pointer.as_ptr(), live.bytes.len()),
+                        from_raw_parts(live.block.pointer().as_ptr(), live.bytes.len()),
                         live.bytes
                     )
                 };

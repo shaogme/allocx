@@ -4,7 +4,6 @@ use core::{
     alloc::Layout,
     cell::Cell,
     mem::{MaybeUninit, forget, size_of},
-    ptr::NonNull,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -12,8 +11,8 @@ use allocx::{
     arena::{Arena, ArenaResetError, Bump, ScopeOutcome, TailPolicy, TailReclaim, TailResize},
     buffer::BufferSource,
     core::{
-        AllocError, AllocRequest, Allocate, Domain, InspectOutput, Release, ReserveError, Trim,
-        TrimReport,
+        AllocError, AllocRequest, Allocate, Domain, InspectOutput, LiveBlock, Release,
+        ReserveError, Trim, TrimReport,
     },
     scratch::try_with_vec,
     source::SourceOutcome,
@@ -209,9 +208,9 @@ fn an_obstacle_forces_one_move_or_returns_the_uncommitted_input() {
             v.try_push(i).expect("initial");
         }
         let old = v.as_ptr().addr();
-        let g = arena.try_allocate(request(8)).expect("obstacle");
+        let g = arena.try_allocate(request(8).exact()).expect("obstacle");
         // SAFETY: g is an independently owned disjoint block until release.
-        unsafe { g.write(17) };
+        unsafe { g.pointer().write(17) };
         let result = v.try_push(4);
         if bytes == 55 {
             assert_eq!(result.expect_err("cannot move").into_value(), 4);
@@ -236,8 +235,8 @@ fn an_obstacle_forces_one_move_or_returns_the_uncommitted_input() {
         assert_eq!(arena.used(), 24);
         // SAFETY: g was not among the moved or released values.
         unsafe {
-            assert_eq!(g.read(), 17);
-            arena.release(g, request(8));
+            assert_eq!(g.pointer().read(), 17);
+            arena.release(g);
         }
         assert_eq!(arena.used(), if bytes == 55 { 16 } else { 24 });
         assert_eq!(arena.live_blocks(), 0);
@@ -292,20 +291,21 @@ fn parent_release<P: TailPolicy>(policy: P, leak: bool) {
     let mut storage = memory();
     let mut arena = single(&mut storage, 128, policy);
     let outcome = arena.try_scope(|parent| {
-        let a = parent.try_allocate(request(32)).expect("parent");
+        let mut a = parent.try_allocate(request(32).exact()).expect("parent");
+        let parent_address = a.pointer().addr().get();
         let child = parent.try_scope(|child| {
             // SAFETY: Parent still owns the block. No values are preserved
             // and an inactive frame cannot resize, even to the same size.
             unsafe {
                 assert_eq!(
-                    parent.try_resize(a, request(32), request(32), &[]),
+                    parent.try_resize(&mut a, request(32).exact(), &[]),
                     Err(AllocError::would_block())
                 );
-                parent.release(a, request(32));
+                parent.release(a);
             }
             let mut vec = Vec::new_in(child);
             vec.try_push(1_u32).expect("child");
-            assert_eq!(vec.as_ptr().addr(), a.addr().get() + 32);
+            assert_eq!(vec.as_ptr().addr(), parent_address + 32);
             if leak {
                 forget(vec);
             }
@@ -320,13 +320,13 @@ fn parent_release<P: TailPolicy>(policy: P, leak: bool) {
             })
         );
         let next = parent.try_scope(|sibling| {
-            let block = sibling.try_allocate(request(4)).expect("sibling");
+            let block = sibling.try_allocate(request(4).exact()).expect("sibling");
             assert_eq!(
-                block.addr().get(),
-                a.addr().get() + if leak { 48 } else { 32 }
+                block.pointer().addr().get(),
+                parent_address + if leak { 48 } else { 32 }
             );
             // SAFETY: This sibling alone owns the new block.
-            unsafe { sibling.release(block, request(4)) };
+            unsafe { sibling.release(block) };
         });
         assert_eq!(next, Ok(ScopeOutcome::Rewound(())));
     });
@@ -366,15 +366,17 @@ fn a_grandchild_leak_only_blocks_its_own_ancestors() {
     let outcome = arena.try_scope(|outer| {
         let child = outer.try_scope(|middle| {
             let leaked = middle.try_scope(|inner| {
-                let _outstanding = inner.try_allocate(request(16)).expect("raw owner");
+                let _outstanding = inner.try_allocate(request(16).exact()).expect("raw owner");
             });
             assert_eq!(leaked, Ok(ScopeOutcome::OutstandingAllocations(())));
         });
         assert_eq!(child, Ok(ScopeOutcome::OutstandingAllocations(())));
-        let suffix = outer.try_allocate(request(48)).expect("safe suffix");
+        let suffix = outer
+            .try_allocate(request(48).exact())
+            .expect("safe suffix");
         // SAFETY: Only the outer frame's own suffix is released. This
         // cannot invalidate the forgotten block from the inner frame.
-        unsafe { outer.release(suffix, request(48)) };
+        unsafe { outer.release(suffix) };
     });
     assert_eq!(outcome, Ok(ScopeOutcome::OutstandingAllocations(())));
     assert_eq!((arena.used(), arena.live_blocks()), (16, 1));
@@ -389,32 +391,33 @@ fn a_grandchild_leak_only_blocks_its_own_ancestors() {
 fn no_old_tail_survives_even_an_empty_frame_or_an_unwinding_child() {
     let mut storage = memory();
     let mut arena = single(&mut storage, 128, TailReclaim);
-    let a = arena.try_allocate(request(32)).expect("root");
+    let a = arena.try_allocate(request(32).exact()).expect("root");
     assert_eq!(arena.try_scope(|_| {}), Ok(ScopeOutcome::Rewound(())));
     // SAFETY: a still belongs to the root, though no longer a candidate.
-    unsafe { arena.release(a, request(32)) };
+    unsafe { arena.release(a) };
     assert_eq!(arena.used(), 32);
     let outcome = arena.try_scope(|parent| {
-        let b = parent.try_allocate(request(16)).expect("parent");
+        let b = parent.try_allocate(request(16).exact()).expect("parent");
         let panic = catch_unwind(AssertUnwindSafe(|| {
             let _ = parent.try_scope(|_| panic!("empty unwind"));
         }));
         assert!(panic.is_err());
+        let old = b.pointer().addr().get();
         // SAFETY: parent can return b but must not rewind it.
-        unsafe { parent.release(b, request(16)) };
+        unsafe { parent.release(b) };
         let panic = catch_unwind(AssertUnwindSafe(|| {
             let _ = parent.try_scope(|child| {
-                let _ = child.try_allocate(request(8)).expect("raw");
+                let _ = child.try_allocate(request(8).exact()).expect("raw");
                 panic!("leak");
             });
         }));
         assert!(panic.is_err());
         let p = parent
-            .try_allocate(request(8))
+            .try_allocate(request(8).exact())
             .expect("blocked ancestor can still allocate");
-        assert_eq!(p.addr().get(), b.addr().get() + 24);
+        assert_eq!(p.pointer().addr().get(), old + 24);
         // SAFETY: p was allocated by the resumed parent.
-        unsafe { parent.release(p, request(8)) };
+        unsafe { parent.release(p) };
     });
     assert_eq!(outcome, Ok(ScopeOutcome::OutstandingAllocations(())));
     assert_eq!((arena.used(), arena.blocked_scopes()), (56, 2));
@@ -529,13 +532,13 @@ fn typed_owner_is_dropped_before_the_guard_on_unwind() {
 
 struct ReleaseOther<'a> {
     allocator: &'a dyn Release,
-    other: NonNull<u8>,
+    other: Option<LiveBlock>,
 }
 
 impl Drop for ReleaseOther<'_> {
     fn drop(&mut self) {
         // SAFETY: This element uniquely owns the independent old block.
-        unsafe { self.allocator.release(self.other, request(8)) };
+        unsafe { self.allocator.release(self.other.take().expect("owned")) };
     }
 }
 
@@ -546,19 +549,22 @@ fn a_destructor_can_release_a_different_block_in_its_own_frame() {
     assert_eq!(
         arena.try_scope(|frame| {
             let mut v = Vec::new_in(frame);
-            let other = frame.try_allocate(request(8)).expect("other");
+            let other = frame.try_allocate(request(8).exact()).expect("other");
+            let previous = other.pointer().addr().get();
             assert!(
                 v.try_push(ReleaseOther {
                     allocator: frame,
-                    other
+                    other: Some(other)
                 })
                 .is_ok()
             );
             drop(v);
-            let next = frame.try_allocate(request(4)).expect("only top reverted");
-            assert_eq!(next.addr().get(), other.addr().get() + 8);
+            let next = frame
+                .try_allocate(request(4).exact())
+                .expect("only top reverted");
+            assert_eq!(next.pointer().addr().get(), previous + 8);
             // SAFETY: next is the only live block in this frame.
-            unsafe { frame.release(next, request(4)) };
+            unsafe { frame.release(next) };
         }),
         Ok(ScopeOutcome::Rewound(()))
     );

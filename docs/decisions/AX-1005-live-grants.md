@@ -3,7 +3,8 @@
 **Proposed，候选实现，不是批准记录。** 本案沿用 [AX-1004](AX-1004-typed-prefix.md)
 的连续活前缀模型。两个提案都涉及 CORE-OWNERSHIP，均指向当前已生效的头。
 如先采用 AX-1004，须先对本案重新指定上游版本并按新正文复核，不能把两次替换盲目叠加。
-拟议变更见[登记表](../governance/registry.toml)，普通块和 C1–C11 的现行规则不变。
+拟议变更见[登记表](../governance/registry.toml)，当前实现的安全义务同时见 [Core 包内 C1–C11](../../crates/allocx-core/src/invariants.md)。
+变更范围包含通用发放与归还。这里记录候选实现的差异，不覆盖已经批准的规范。
 
 ## 为什么要换协议
 
@@ -18,10 +19,11 @@ Buddy 的 3,072 B 请求可以独占 4,096 B。已有的同阶原地改容能把
 
 ## 提议的增量规则
 
-1. **发放。** 显式 `GrantEndpoint` 在自有域签发完整记录 `(p,R,g)`。
+1. **发放。** `Allocate` 在自有域签发唯一的 `LiveBlock(p,R,g)`。
    精确请求 R 的字节数 r 非零，`r ≤ g ≤ ceiling ≤ isize::MAX`。
    整段可独占访问、未必初始化。指针直接来自有效来源；观测到的地址和内部碎片
-   不授予权限。普通和授权协议始终分开，即便 r=g 也不能混用。
+   不授予权限。`R.exact()` 是普通入口；`R.with_ceiling(c)` 才允许余量，端点始终可只给 r。
+   `Allocate` 不等于可以归还；`Release` 消耗完整记录，不以 g=r 切换协议。
 2. **替换。** 在修改前核对每个源区间位于旧 g，目标位于新 r，空段起点也检查；
    每侧各自不相交。旧、新地址相同时也替换整份授权，失效旧视图；失败或允许的
    前置展开保留完整旧记录、数据与收费。不可逆提交后无新拒绝点。移动时按未初始化
@@ -37,31 +39,51 @@ Buddy 的 3,072 B 请求可以独占 4,096 B。已有的同阶原地改容能把
    Quota 在外时只看客户净差，在内时可能限制两份并存授权。
 5. **组合。** 依 R 选类、选侧；只在不可变表项或侧相同时直传改容。分片
    home 只在新申请时求值。普通固定窗裁至 r；受控池的 GrantWindows 检查完整
-   区间。动态表将普通记录标 0、授权记录标 g，同址不分协议判重，按全桶尺寸
+   区间。动态表一律登记实际的非零 g，同址判重，按全桶尺寸
    收元数据。登记失败在解锁后撤候选，疑似重复隔离不再释放。先摘原记录，
    再在实际片归还；不得查当前线程。分片改容必须允许新旧同时登记。
    锁只包住一次完整操作。域证明不替代协议、来源和活性证明。
 6. **观测。** Stats 与 AtomicStats 的既有 live / peak 按精确请求；另看
-   access_snapshot 的可访问总量、余量和峰值。关闭峰值或饱和不冒充零。
+   `access_snapshot` 的可访问总量、余量和峰值。单线程默认 `Stats::new`
+   透明转发授权上限但不存访问统计；需要访问快照改用 `Stats::with_access_tracking`
+   构造 `Stats<A, 1>`。关闭峰值或饱和不冒充零。
    同一根的 lane 用同一次成功快照，跨层不要相加。诊断不能决定准入。
 7. **容器。** `Vec<T,A>` 固定 Exact，`GrantedVec<T,A>` 固定 Granted。
    容量是完整元素数，len 才是初始化范围。几何增长按请求元素数计算，
    128→170 后默认目标 256 而不是 340。显式精确预留在已够时不动，新增时不取余量。
    `try_with_capacity_limit_in` 的字节上限只约束初次申请，持续限制要用 Quota。
-   空存储和 ZST 不签发授权。消费迭代移交整个协议，借用迭代仅接管值。
+   空存储和 ZST 不签发授权。消费迭代移交完整记录，借用迭代仅接管值。
    `try_clone_in` 仍以普通 Vec 为目标；要授予目标余量请用 `try_clone_granted_in`。
 
 ## 迁移和取舍
 
+| 旧调用 / 假设 | 候选实现 |
+| --- | --- |
+| `try_allocate(R)`、独立的带上限分配 | `try_allocate(R.exact())` 或 `try_allocate(R.with_ceiling(c)?)`，成功只返回一份不可复制的记录 |
+| `release(p, R)`、独立的授权归还 | 同域 `release(current)`；不能仅改归还行，必须从申请点保存记录 |
+| `try_resize(p, old, new, map)` | `try_resize(&mut current, new.exact(), map)`；只回传成败。原位续签也要重新取得指针 |
+| 直接点名默认替换方法 | 业务方只调用 `try_resize`；仅实现端点时可在守住本层预算与路由后用 `replace_via_copy`，不能跳过外层策略 |
+| 字节 owner / 借用守卫 | `OwnedBlock<A>` 与 `BlockGuard<'a,A>` 共用生命周期，`into_raw_parts()` 同时交还完整句柄和票 |
+| 一个指针等于一块存储 | `try_into_exact` 对 g>r 返还原票；仅在 g=r 时消去冗余长度。固定布局还可把 `ExactBase` 与不可变布局见证分存，复原要证明唯一所有权、来源和精确布局 |
+
+实现者用 `LiveBlock::issue` 只签发自己可证明完整独占的字节；借来的用户切片、地址重查或估算的后端容量均不够。
+`try_allocate_zeroed(R)` 只要精确块；`try_allocate_zeroed_goal(goal)` 对实际 g 全部清零。零比特不保证类型有效。
+带头和缓存仅在初始化时已确定的双向布局映射中转换唯一的精确票。线程缓存的客户票退休后，
+上游紧凑凭据在固定槽、原 class 和原域之间移动；固定布局链表、树边、引用计数控制块使用同一编码，不增加每边头。
+所有同一 Cargo 图内直接操作 Core 记录的包须一起升级；不是向后兼容的补丁。
+
+
 先让所有旧活块由原端点按旧协议退役；也可构造新 owner 后逐值转移，不能就地
 重解释旧记录。公共别名固定模式，显式命名底层类型、指定 splice 泛型参数、
 依赖旧类型名、手算动态桶尺寸或模式匹配具体池类型的调用方须复核。
-普通 Vec 没有额外授权字段，但不保证 ABI；Quota 增加可访问量及待决状态，
-AtomicStats 在精确峰值模式增加独立峰值更新。多出的容量不承诺实际内存降低。
+普通 Vec 没有额外授权字段，但不保证 ABI；Quota 默认不存 E，显式选择 `Quota<A, 1>` 才增加独立账页，
+AtomicStats 在精确峰值模式直接复用两个峰值记录内的 live 字。多出的容量不承诺实际内存降低。
 
-不透传 Fallback、缓存、分片配额、Arena/Scope、Source、VM 或可替换锁。
-不改 String、Heap、Deque、Box、共享头或树、哈希的存储策略。未实现
-GrantEndpoint 的组合应继续使用精确容器，不自动绕过外层。
+Fallback、缓存、分片配额、Arena/Scope 均签发精确记录。Source/VM 的 extent 契约保持独立，
+可替换锁仍无法提供稳定端点。
+String、Heap、Deque、Box、共享头、树和哈希继续只请求精确存储，均从申请点保票。
+Box 采用单值 `typed::OwnedValue`，以 T 的静态布局为见证，仅存持有端点和一个精确基址令牌，ZST 不占真实块。
+
 安全审查始于 [Core](../safety/core.md#SAFE-CORE)、[引擎](../safety/engines.md#SAFE-BUDDY)、
 [预算](../safety/accounting.md#SAFE-QUOTA)、[路由](../safety/routes.md#SAFE-SHARD)、
 [同步](../safety/synchronization.md#SAFE-SYNC) 与 [Vec](../safety/sequence.md#SAFE-VEC)。

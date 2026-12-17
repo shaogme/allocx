@@ -29,7 +29,7 @@ use std::{
 };
 
 #[cfg(feature = "host-allocator")]
-use allocx_core::{AllocError, AllocRequest, Allocate, Release};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 
 /// Pin the calling worker and verify a singleton affinity mask. CPU must be
 /// one of the controller's allowed CPUs, not a worker number.
@@ -116,9 +116,13 @@ pub struct HostSystem;
 #[cfg(feature = "host-allocator")]
 // SAFETY: System allocates disjoint live storage with the requested nonzero layout.
 unsafe impl Allocate for HostSystem {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         // SAFETY: AllocRequest is nonzero and carries a validated Layout.
-        NonNull::new(unsafe { System.alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)
+        let ptr = NonNull::new(unsafe { System.alloc(*request.layout()) })
+            .ok_or_else(AllocError::exhausted)?;
+        // SAFETY: One fresh allocation with exactly the requested layout.
+        Ok(unsafe { LiveBlock::issue(ptr, goal, request.layout().size()) })
     }
 }
 
@@ -126,7 +130,9 @@ unsafe impl Allocate for HostSystem {
 // SAFETY: The caller guarantees unique ownership and the original request; System dealloc
 // does not invalidate other blocks and does not allocate or unwind on this path.
 unsafe impl Release for HostSystem {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let ptr = current.pointer();
+        let request = current.request();
         // SAFETY: The caller supplied a live block of this exact layout from HostSystem.
         unsafe { System.dealloc(ptr.as_ptr(), *request.layout()) }
     }

@@ -109,54 +109,57 @@ fn a_source_callback_can_free_its_tail_but_not_resize_or_open_a_frame() {
             .ok()
             .expect("arena");
         let outcome = arena.try_scope(|frame| {
-            let prefix = frame.try_allocate(request(32)).expect("prefix");
-            let last = frame.try_allocate(request(80)).expect("tail");
+            let prefix = frame.try_allocate(request(32).exact()).expect("prefix");
+            let last = frame.try_allocate(request(80).exact()).expect("tail");
+            let before = last.pointer();
+            let last = Cell::new(Some(last));
             let result = hooks.during(
                 || {
                     assert_eq!(
-                        frame.try_allocate(request(1)),
-                        Err(AllocError::would_block())
+                        frame.try_allocate(request(1).exact()).err(),
+                        Some(AllocError::would_block())
                     );
                     assert_eq!(frame.try_scope(|_| {}), Err(AllocError::would_block()));
                     // SAFETY: The independent owner is not being resized by
                     // the outer allocation. Reentrancy rejects even a shrink.
+                    let mut last = last.take().expect("one reentry");
                     unsafe {
                         assert_eq!(
-                            frame.try_resize(last, request(80), request(8), &[]),
+                            frame.try_resize(&mut last, request(8).exact(), &[]),
                             Err(AllocError::would_block())
                         );
                         assert_eq!(
-                            frame.try_resize(last, request(80), request(129), &[]),
+                            frame.try_resize(&mut last, request(129).exact(), &[]),
                             Err(AllocError::would_block())
                         );
-                        frame.release(last, request(80));
+                        frame.release(last);
                     }
                 },
-                || frame.try_allocate(request(64)),
+                || frame.try_allocate(request(64).exact()),
             );
-            let fresh = if fail {
+            let mut fresh = if fail {
                 assert_eq!(
-                    result,
-                    Err(AllocError::backend(BackendDomain::POSIX_ERRNO, 5))
+                    result.err(),
+                    Some(AllocError::backend(BackendDomain::POSIX_ERRNO, 5))
                 );
                 assert_eq!(returns.get(), 0);
                 frame
-                    .try_allocate(request(64))
+                    .try_allocate(request(64).exact())
                     .expect("callback release not undone")
             } else {
                 assert_eq!(returns.get(), 1);
                 result.expect("spurious second lease was returned")
             };
-            assert_eq!(fresh.addr(), last.addr());
+            assert_eq!(fresh.pointer(), before);
             // SAFETY: No previous references survive the callback. Reusing
             // the address is valid only through the fresh owner.
             unsafe {
-                frame.release(prefix, request(32));
-                let full = frame
-                    .try_resize(fresh, request(64), request(96), &[])
+                frame.release(prefix);
+                frame
+                    .try_resize(&mut fresh, request(96).exact(), &[])
                     .expect("new tail");
-                assert_eq!(full.addr(), fresh.addr());
-                frame.release(full, request(96));
+                assert_eq!(fresh.pointer(), before);
+                frame.release(fresh);
             }
         });
         assert_eq!(outcome, Ok(ScopeOutcome::Rewound(())));

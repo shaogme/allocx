@@ -23,7 +23,6 @@ use allocx_core::{
     AllocRequest, AllocatorAware, BuildInError, CollectError, CollectParts, NewIn, Release,
     ReserveError, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryFromIterIn, TryInsertAt,
     TryPush, TryReserve, TryWithCapacityIn,
-    grant::GrantEndpoint,
     typed::{Exact, Granted, Mode, PrefixImpl},
 };
 
@@ -251,21 +250,9 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
         }
     }
 
-    /// Sets a byte ceiling for this initial acquisition only. No implicit
-    /// access beyond the request is taken by the ordinary vector.
-    pub fn try_with_capacity_limit_in(
-        capacity: usize,
-        ceiling: usize,
-        allocator: A,
-    ) -> Result<Self, ReserveError> {
-        let mut owner = PrefixImpl::new(allocator);
-        owner.try_set_capacity_with_ceiling(capacity, ceiling)?;
-        Ok(Self { owner })
-    }
-
-    /// Explicitly opts the destination into its own grant protocol.
+    /// Explicitly opts the destination into excess capacity.
     /// By contrast, TryCloneIn always constructs an ordinary exact vector.
-    pub fn try_clone_granted_in<B: GrantEndpoint>(
+    pub fn try_clone_granted_in<B: Release>(
         &self,
         allocator: B,
     ) -> Result<GrantedVec<T, B>, ReserveError>
@@ -367,25 +354,25 @@ impl<T, A: Release, M: Mode<A>> VecImpl<T, A, M> {
         self.owner.try_set_capacity(capacity)
     }
 
-    // Keep the allocator-specific resize transaction out of the per-item loop.
+    // Keep growth and recovery of the input off the successful push path.
     #[cold]
     #[inline(never)]
-    fn grow_for_push(&mut self) -> Result<(), ReserveError> {
-        self.try_reserve(1)
-    }
-
-    /// Appends `value`, returning it with the error if capacity growth fails.
-    #[inline]
-    pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
-        let Err(value) = self.owner.try_push_reserved(value) else {
-            return Ok(());
-        };
-        if let Err(error) = self.grow_for_push() {
+    fn grow_and_push(&mut self, value: T) -> Result<(), PushError<T>> {
+        if let Err(error) = self.try_reserve(1) {
             return Err(PushError::new(error, value));
         }
         self.owner
             .try_push_reserved(value)
             .map_err(|value| PushError::new(ReserveError::CapacityOverflow, value))
+    }
+
+    /// Appends `value`, returning it with the error if capacity growth fails.
+    #[inline(always)]
+    pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
+        match self.owner.try_push_reserved(value) {
+            Ok(()) => Ok(()),
+            Err(value) => self.grow_and_push(value),
+        }
     }
 
     /// Appends a copied slice after reserving once, leaving the vector unchanged on failure.
@@ -763,5 +750,19 @@ impl<'a, T, A: Release, M: Mode<A>> IntoIterator for &'a mut VecImpl<T, A, M> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.as_mut_slice().iter_mut()
+    }
+}
+
+impl<T, A: Release> VecImpl<T, A, Granted> {
+    /// Sets a byte ceiling for this initial acquisition only. No implicit
+    /// access beyond the request is taken by the ordinary vector.
+    pub fn try_with_capacity_limit_in(
+        capacity: usize,
+        ceiling: usize,
+        allocator: A,
+    ) -> Result<Self, ReserveError> {
+        let mut owner = PrefixImpl::new(allocator);
+        owner.try_set_capacity_with_ceiling(capacity, ceiling)?;
+        Ok(Self { owner })
     }
 }

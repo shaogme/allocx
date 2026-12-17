@@ -9,7 +9,7 @@ use crate::{
     map::{InsertOutcome, TreeInsertError},
     node::{
         BoundaryRef, InternalPtr, LeafPtr, MAX_HEIGHT, MAX_INTERNAL_SEPARATORS, MAX_LEAF_ENTRIES,
-        MIN_INTERNAL_CHILDREN, MIN_LEAF_ENTRIES, NodePtr,
+        MIN_INTERNAL_CHILDREN, MIN_LEAF_ENTRIES, NodeEdge, NodePtr,
     },
     ops::TreeOps,
     prepared_insertion::{
@@ -31,7 +31,7 @@ enum UnderflowRepair {
 
 pub(crate) struct TreeEditor<'a, K, V, A: Release> {
     allocator: &'a A,
-    root: &'a mut Option<NodePtr<K, V>>,
+    root: &'a mut Option<NodeEdge<K, V>>,
     len: &'a mut usize,
     height: &'a mut usize,
 }
@@ -39,7 +39,7 @@ pub(crate) struct TreeEditor<'a, K, V, A: Release> {
 impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     pub(crate) fn new(
         allocator: &'a A,
-        root: &'a mut Option<NodePtr<K, V>>,
+        root: &'a mut Option<NodeEdge<K, V>>,
         len: &'a mut usize,
         height: &'a mut usize,
     ) -> Self {
@@ -55,7 +55,11 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         self.allocator
     }
 
-    pub(crate) fn root_mut(&mut self) -> &mut Option<NodePtr<K, V>> {
+    fn root_view(&self) -> Option<NodePtr<K, V>> {
+        self.root.as_ref().map(NodeEdge::view)
+    }
+
+    pub(crate) fn root_mut(&mut self) -> &mut Option<NodeEdge<K, V>> {
         self.root
     }
 
@@ -84,7 +88,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             &mut *self.len,
             &mut *self.height,
         );
-        let search = TreeSearch::search_for_insert(*editor.root, &key);
+        let search = TreeSearch::search_for_insert(editor.root_view(), &key);
         let prepared = editor.prepare_entry_from_search(key, search);
         match prepared {
             Ok(PreparedEntry::Occupied {
@@ -116,7 +120,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             &mut *self.len,
             &mut *self.height,
         );
-        let search = match TreeSearch::search_for_insert_without_path(*editor.root, &key) {
+        let search = match TreeSearch::search_for_insert_without_path(editor.root_view(), &key) {
             InsertSearchResult::Found { leaf, index } => {
                 // SAFETY: The successful search identifies an initialized slot under the
                 // exclusive map borrow.
@@ -140,7 +144,9 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 *editor.len = new_len;
                 return Ok(InsertOutcome::Inserted);
             }
-            InsertSearchResult::Vacant { .. } => TreeSearch::search_for_insert(*editor.root, &key),
+            InsertSearchResult::Vacant { .. } => {
+                TreeSearch::search_for_insert(editor.root_view(), &key)
+            }
             InsertSearchResult::Empty => SearchResult::Empty,
             InsertSearchResult::Corrupt => {
                 return Err(TreeInsertError::new(
@@ -174,7 +180,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     where
         K: Ord,
     {
-        let search = TreeSearch::search(*self.root, &key);
+        let search = TreeSearch::search(self.root_view(), &key);
         self.prepare_entry_from_search(key, search)
     }
 
@@ -279,7 +285,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     {
         if *self.height == 0 {
             // A leaf root has no ancestor path and is exempt from non-root occupancy.
-            let (leaf, index) = TreeSearch::find(*self.root, key)?;
+            let (leaf, index) = TreeSearch::find(self.root_view(), key)?;
             let removed = TreeOps::remove_leaf(leaf, index);
             *self.len -= 1;
             if leaf.len() == 0 {
@@ -287,7 +293,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             }
             return Some(removed);
         }
-        let root = (*self.root)?;
+        let root = self.root_view()?;
         let mut path = RemovalPath::new();
         let (leaf, index) = TreeSearch::find_for_remove(Some(root), key, &mut path)?;
         if leaf.len() <= MIN_LEAF_ENTRIES {
@@ -358,7 +364,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     }
 
     pub(crate) fn pop_first(&mut self) -> Option<(K, V)> {
-        let mut node = (*self.root)?;
+        let mut node = self.root_view()?;
         let mut path = SearchPath::new();
         while let Some(internal) = node.internal() {
             if !path.push(SearchFrame::new(internal, 0)) {
@@ -379,7 +385,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     }
 
     pub(crate) fn pop_last(&mut self) -> Option<(K, V)> {
-        let mut node = (*self.root)?;
+        let mut node = self.root_view()?;
         let mut path = SearchPath::new();
         while let Some(internal) = node.internal() {
             let child_index = internal.len();
@@ -467,7 +473,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     }
 
     fn repair_root(&mut self, node: NodePtr<K, V>) -> bool {
-        let Some(root) = *self.root else {
+        let Some(root) = self.root_view() else {
             return true;
         };
         if !root.ptr_eq(node) {
@@ -475,10 +481,10 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         }
         if let Some(leaf) = node.leaf() {
             if leaf.len() == 0 {
-                *self.root = None;
+                let removed = self.root.take().expect("root checked above");
                 *self.height = 0;
                 // SAFETY: The root leaf is detached and contains no initialized entries.
-                unsafe { node.release(self.allocator) };
+                unsafe { removed.release(self.allocator) };
             }
             return true;
         }
@@ -492,10 +498,10 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             let Some(child) = internal.take_child(0) else {
                 return true;
             };
-            *self.root = Some(child);
+            let removed = self.root.replace(child).expect("root checked above");
             *self.height = height;
             // SAFETY: The only child edge was transferred to root before releasing node.
-            unsafe { node.release(self.allocator) };
+            unsafe { removed.release(self.allocator) };
         }
         true
     }
@@ -533,11 +539,11 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 #[cfg(feature = "diagnostics")]
                 BPlusDiagnostics::record_merge();
                 TreeOps::merge_leaves(left, leaf);
-                if !TreeOps::remove_internal_child(parent, child_index) {
+                let Some(removed) = TreeOps::remove_internal_child(parent, child_index) else {
                     return UnderflowRepair::Stop;
-                }
+                };
                 // SAFETY: The merged leaf is detached from the parent and contains no payload.
-                unsafe { NodePtr::from_leaf(leaf).release(self.allocator) };
+                unsafe { removed.release(self.allocator) };
                 UnderflowRepair::Propagate
             } else {
                 #[cfg(feature = "diagnostics")]
@@ -556,11 +562,11 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 #[cfg(feature = "diagnostics")]
                 BPlusDiagnostics::record_merge();
                 TreeOps::merge_leaves(leaf, right);
-                if !TreeOps::remove_internal_child(parent, child_index + 1) {
+                let Some(removed) = TreeOps::remove_internal_child(parent, child_index + 1) else {
                     return UnderflowRepair::Stop;
-                }
+                };
                 // SAFETY: The merged sibling is detached and its payload moved to `leaf`.
-                unsafe { NodePtr::from_leaf(right).release(self.allocator) };
+                unsafe { removed.release(self.allocator) };
                 UnderflowRepair::Propagate
             } else {
                 #[cfg(feature = "diagnostics")]
@@ -652,11 +658,11 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             TreeOps::merge_internal(left, internal, bridge);
             #[cfg(feature = "diagnostics")]
             BPlusDiagnostics::record_merge();
-            if !TreeOps::remove_internal_child(parent, child_index) {
+            let Some(removed) = TreeOps::remove_internal_child(parent, child_index) else {
                 return UnderflowRepair::Stop;
-            }
+            };
             // SAFETY: Child edges moved to `left` before the redundant block is freed.
-            unsafe { NodePtr::from_internal(internal).release(self.allocator) };
+            unsafe { removed.release(self.allocator) };
             UnderflowRepair::Propagate
         } else if let Some(right) = right {
             let Some(bridge) = parent.boundary(child_index) else {
@@ -665,11 +671,11 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             TreeOps::merge_internal(internal, right, bridge);
             #[cfg(feature = "diagnostics")]
             BPlusDiagnostics::record_merge();
-            if !TreeOps::remove_internal_child(parent, child_index + 1) {
+            let Some(removed) = TreeOps::remove_internal_child(parent, child_index + 1) else {
                 return UnderflowRepair::Stop;
-            }
+            };
             // SAFETY: Child edges moved to `internal` before the redundant block is freed.
-            unsafe { NodePtr::from_internal(right).release(self.allocator) };
+            unsafe { removed.release(self.allocator) };
             UnderflowRepair::Propagate
         } else {
             UnderflowRepair::Stop

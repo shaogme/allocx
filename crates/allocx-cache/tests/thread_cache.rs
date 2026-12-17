@@ -8,8 +8,8 @@ use std::{
 
 use allocx_cache::{CacheConfig, OwnerRegistry, ThreadCache, ThreadCacheClass, ThreadCacheStorage};
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    Release,
+    AllocError, AllocGoal, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput,
+    LiveBlock, MemoryStats, Release,
 };
 use allocx_stats::Stats;
 use core::ptr::NonNull;
@@ -22,15 +22,15 @@ struct TrackingAllocator {
     fail_next: AtomicBool,
 }
 
-struct SendBlock(NonNull<u8>);
+struct SendBlock(LiveBlock);
 
 // SAFETY: The test transfers exclusive ownership of the block through a thread join.
 unsafe impl Send for SendBlock {}
 
 impl SendBlock {
-    fn release(self, cache: &'static ThreadCache<TrackingAllocator, 1, 1>, request: AllocRequest) {
+    fn release(self, cache: &'static ThreadCache<TrackingAllocator, 1, 1>) {
         // SAFETY: This wrapper exclusively owns the transferred block and preserves its request.
-        unsafe { cache.release(self.0, request) };
+        unsafe { cache.release(self.0) };
     }
 }
 
@@ -49,7 +49,8 @@ impl TrackingAllocator {
 // SAFETY: The test allocator delegates each exact request to the host allocator and tracks no
 // per-block metadata; successful pointers remain live until the matching release.
 unsafe impl Allocate for TrackingAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         self.allocations.fetch_add(1, Ordering::Relaxed);
         self.last_size
             .store(request.layout().size(), Ordering::Relaxed);
@@ -59,16 +60,19 @@ unsafe impl Allocate for TrackingAllocator {
             return Err(AllocError::exhausted());
         }
         // SAFETY: `request` is a non-zero valid layout and successful blocks are released exactly once.
-        NonNull::new(unsafe { alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)
+        let pointer =
+            NonNull::new(unsafe { alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)?;
+        // SAFETY: Exclusive host allocation of the exact request.
+        Ok(unsafe { LiveBlock::issue(pointer, goal, request.layout().size()) })
     }
 }
 
 // SAFETY: Each pointer is returned to the host allocator with the exact request that created it.
 unsafe impl Release for TrackingAllocator {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         self.releases.fetch_add(1, Ordering::Relaxed);
         // SAFETY: The caller supplies the live pointer and exact request for this allocation domain.
-        unsafe { dealloc(pointer.as_ptr(), *request.layout()) };
+        unsafe { dealloc(block.pointer().as_ptr(), *block.request().layout()) };
     }
 }
 
@@ -116,23 +120,26 @@ fn class_header_layout_is_reused_and_current_context_flushes() {
     cache.try_register_current_thread().expect("register");
     let client = request(24, 16);
     let first = cache
-        .try_allocate(client)
+        .try_allocate(client.with_ceiling(128).expect("extra room optional"))
         .unwrap_or_else(|error| panic!("class miss must allocate: {error}"));
-    assert_eq!(first.as_ptr() as usize % 64, 0);
+    assert_eq!(first.pointer().as_ptr() as usize % 64, 0);
+    assert_eq!(first.granted_len(), 24);
     assert_eq!(
         UPSTREAM.last_size.load(Ordering::Relaxed),
         class.storage_request().layout().size()
     );
     // SAFETY: The allocation is uniquely owned and the exact client request is supplied.
-    unsafe { cache.release(first, client) };
+    let before = first.pointer();
+    unsafe { cache.release(first) };
     assert_eq!(cache.cached_blocks_current_thread(), 1);
 
     let reused = cache
-        .try_allocate(client)
+        .try_allocate(client.with_ceiling(128).expect("extra room optional"))
         .unwrap_or_else(|error| panic!("cached class block must be reused: {error}"));
-    assert_eq!(reused, first);
+    assert_eq!(reused.pointer(), before);
+    assert_eq!(reused.granted_len(), 24);
     // SAFETY: The reused allocation is uniquely owned under the same client request.
-    unsafe { cache.release(reused, client) };
+    unsafe { cache.release(reused) };
     assert_eq!(cache.flush_current_thread(), 1);
     assert_eq!(cache.cached_blocks_current_thread(), 0);
     assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 1);
@@ -156,12 +163,12 @@ fn unmatched_layouts_pass_through_without_creating_tls_state() {
         .unwrap_or_else(|_| panic!("static cache storage must initialize"));
     let client = request(96, 32);
     let pointer = cache
-        .try_allocate(client)
+        .try_allocate(client.exact())
         .unwrap_or_else(|error| panic!("unmatched request must pass through: {error}"));
     assert_eq!(UPSTREAM.last_size.load(Ordering::Relaxed), 96);
     assert_eq!(UPSTREAM.last_align.load(Ordering::Relaxed), 32);
     // SAFETY: The unmatched request was forwarded unchanged to the upstream allocator.
-    unsafe { cache.release(pointer, client) };
+    unsafe { cache.release(pointer) };
     assert_eq!(UPSTREAM.allocations.load(Ordering::Relaxed), 1);
     assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 1);
 }
@@ -185,24 +192,25 @@ fn full_local_slots_return_extra_releases_upstream() {
     cache.try_register_current_thread().expect("register");
     let client = request(8, 8);
     let first = cache
-        .try_allocate(client)
+        .try_allocate(client.exact())
         .unwrap_or_else(|error| panic!("first allocation failed: {error}"));
     let second = cache
-        .try_allocate(client)
+        .try_allocate(client.exact())
         .unwrap_or_else(|error| panic!("second allocation failed: {error}"));
     // SAFETY: Each allocation is uniquely owned with the same exact client request.
-    unsafe { cache.release(first, client) };
+    let before = first.pointer();
+    unsafe { cache.release(first) };
     // SAFETY: The single local slot is full, so this release must go directly upstream.
-    unsafe { cache.release(second, client) };
+    unsafe { cache.release(second) };
     assert_eq!(cache.cached_blocks_current_thread(), 1);
     assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 1);
 
     let reused = cache
-        .try_allocate(client)
+        .try_allocate(client.exact())
         .unwrap_or_else(|error| panic!("cached block must be reused: {error}"));
-    assert_eq!(reused, first);
+    assert_eq!(reused.pointer(), before);
     // SAFETY: The reused allocation is uniquely owned under the original request.
-    unsafe { cache.release(reused, client) };
+    unsafe { cache.release(reused) };
     assert_eq!(cache.flush_current_thread(), 1);
     assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 2);
 }
@@ -227,16 +235,18 @@ fn registration_does_not_consume_a_customer_allocation_failure() {
     cache.try_register_current_thread().expect("register");
     let client = request(8, 8);
     assert_eq!(UPSTREAM.allocations.load(Ordering::Relaxed), 0);
-    assert!(cache.try_allocate(client).is_err());
+    assert!(cache.try_allocate(client.exact()).is_err());
     cache.retire_current_thread().expect("retire");
-    let pointer = cache.try_allocate(client).expect("unregistered fallback");
+    let pointer = cache
+        .try_allocate(client.exact())
+        .expect("unregistered fallback");
     assert_eq!(
         UPSTREAM.last_size.load(Ordering::Relaxed),
         class(16, 8).storage_request().layout().size()
     );
     assert_eq!(UPSTREAM.allocations.load(Ordering::Relaxed), 2);
     // SAFETY: Binding has been explicitly detached, so the class block remains owned by upstream.
-    unsafe { cache.release(pointer, client) };
+    unsafe { cache.release(pointer) };
     assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 1);
     assert_eq!(cache.cached_blocks_current_thread(), 0);
 }
@@ -262,15 +272,15 @@ fn stats_preserve_thread_cache_counters_and_report_inspect_truncation() {
     let allocator = Stats::new(cache);
     let client = request(8, 8);
     let first = allocator
-        .try_allocate(client)
+        .try_allocate(client.exact())
         .unwrap_or_else(|error| panic!("cache miss must allocate: {error}"));
     // SAFETY: The allocation is uniquely owned by Stats and released with its exact request.
-    unsafe { allocator.release(first, client) };
+    unsafe { allocator.release(first) };
     let reused = allocator
-        .try_allocate(client)
+        .try_allocate(client.exact())
         .unwrap_or_else(|error| panic!("cached class block must be reused: {error}"));
     // SAFETY: The reused allocation is uniquely owned by Stats and released with its exact request.
-    unsafe { allocator.release(reused, client) };
+    unsafe { allocator.release(reused) };
 
     let mut nodes = [None; 3];
     let mut counters = [None; 32];
@@ -361,10 +371,10 @@ fn thread_exit_flushes_without_allocating_tls_state() {
     let retained = thread::spawn(move || {
         cache.try_register_current_thread().expect("worker");
         let pointer = cache
-            .try_allocate(client)
+            .try_allocate(client.exact())
             .unwrap_or_else(|error| panic!("worker allocation failed: {error}"));
         // SAFETY: The worker uniquely owns this block and supplies its exact client request.
-        unsafe { cache.release(pointer, client) };
+        unsafe { cache.release(pointer) };
         cache.cached_blocks_current_thread()
     })
     .join()
@@ -394,7 +404,7 @@ fn cross_thread_release_does_not_initialize_a_second_tls_state() {
     let block = thread::spawn(move || {
         cache.try_register_current_thread().expect("worker");
         let pointer = cache
-            .try_allocate(client)
+            .try_allocate(client.exact())
             .unwrap_or_else(|error| panic!("worker allocation failed: {error}"));
         SendBlock(pointer)
     })
@@ -403,7 +413,7 @@ fn cross_thread_release_does_not_initialize_a_second_tls_state() {
     assert_eq!(UPSTREAM.releases.load(Ordering::Relaxed), 0);
 
     thread::spawn(move || {
-        block.release(cache, client);
+        block.release(cache);
     })
     .join()
     .unwrap_or_else(|_| panic!("release worker must exit normally"));
@@ -438,18 +448,18 @@ fn detail_class_events_distinguish_late_and_unregistered_returns() {
         )
         .unwrap_or_else(|_| panic!("static storage"));
     let req = request(32, 8);
-    let p = cache.try_allocate(req).expect("bypass");
+    let p = cache.try_allocate(req.exact()).expect("bypass");
     // SAFETY: Exact request, just allocated and still owned.
-    unsafe { cache.release(p, req) };
+    unsafe { cache.release(p) };
     cache.try_register_current_thread().expect("owner");
-    let p = cache.try_allocate(req).expect("miss");
+    let p = cache.try_allocate(req.exact()).expect("miss");
     // SAFETY: Exact request, just allocated and still owned.
-    unsafe { cache.release(p, req) };
-    let p = cache.try_allocate(req).expect("hit");
+    unsafe { cache.release(p) };
+    let p = cache.try_allocate(req.exact()).expect("hit");
     let _ = cache.retire_current_thread();
     cache.try_register_current_thread().expect("new owner");
     // SAFETY: Retiring this owner does not invalidate the live client block.
-    unsafe { cache.release(p, req) };
+    unsafe { cache.release(p) };
     let mut nodes = [None; 2];
     let mut details = [None; 16];
     let mut out = InspectOutput::with_diagnostics(

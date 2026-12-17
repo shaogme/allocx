@@ -6,7 +6,7 @@ use core::{
     ptr::{NonNull, addr_of_mut, copy, copy_nonoverlapping, replace, write},
 };
 
-use allocx_core::{AllocRequest, BlockGuard, Release, ReserveError};
+use allocx_core::{AllocRequest, BlockGuard, ExactBase, Release, ReserveError};
 
 const MIN_DEGREE: usize = 8;
 pub const MIN_KEYS: usize = MIN_DEGREE - 1;
@@ -43,6 +43,12 @@ pub struct NodePtr<K, V> {
     marker: PhantomData<(K, V)>,
 }
 
+// Only edges own storage. Searches, iterators and leaf links copy NodePtr views.
+pub(crate) struct NodeEdge<K, V> {
+    tagged: ExactBase,
+    marker: PhantomData<(K, V)>,
+}
+
 #[repr(C, align(2))]
 struct NodeHeader {
     len: u8,
@@ -60,7 +66,7 @@ struct Internal<K, V> {
     header: NodeHeader,
     keys: [MaybeUninit<K>; MAX_KEYS],
     values: [MaybeUninit<V>; MAX_KEYS],
-    children: [MaybeUninit<NodePtr<K, V>>; MAX_CHILDREN],
+    children: [MaybeUninit<NodeEdge<K, V>>; MAX_CHILDREN],
 }
 
 impl<K, V> Copy for NodePtr<K, V> {}
@@ -72,22 +78,6 @@ impl<K, V> Clone for NodePtr<K, V> {
 }
 
 impl<K, V> NodePtr<K, V> {
-    fn from_leaf(pointer: NonNull<Leaf<K, V>>) -> Self {
-        Self {
-            tagged_pointer: pointer.cast(),
-            marker: PhantomData,
-        }
-    }
-
-    fn from_internal(pointer: NonNull<Internal<K, V>>) -> Self {
-        Self {
-            tagged_pointer: pointer
-                .cast()
-                .map_addr(|address| NonZeroUsize::new(address.get() | 1).expect("tag is nonzero")),
-            marker: PhantomData,
-        }
-    }
-
     fn pointer(self) -> NonNull<()> {
         self.tagged_pointer.map_addr(|address| {
             NonZeroUsize::new(address.get() & !1).expect("node pointers are aligned to two bytes")
@@ -179,14 +169,14 @@ impl<K, V> NodePtr<K, V> {
         values.cast::<V>().wrapping_add(index)
     }
 
-    pub fn child_pointer(self, index: usize) -> Option<*mut MaybeUninit<Self>> {
+    fn child_pointer(self, index: usize) -> Option<*mut MaybeUninit<NodeEdge<K, V>>> {
         if self.is_leaf() {
             return None;
         }
         // SAFETY: The pointer has the exact Internal layout for its allocation.
         let children = unsafe {
             addr_of_mut!((*self.pointer().cast::<Internal<K, V>>().as_ptr()).children)
-                .cast::<MaybeUninit<Self>>()
+                .cast::<MaybeUninit<NodeEdge<K, V>>>()
         };
         Some(children.wrapping_add(index))
     }
@@ -194,24 +184,22 @@ impl<K, V> NodePtr<K, V> {
     pub fn child(self, index: usize) -> Option<Self> {
         let pointer = self.child_pointer(index)?;
         // SAFETY: The caller requests only a child in the initialized prefix [0, len].
-        Some(unsafe { pointer.read().assume_init() })
+        Some(unsafe { (*pointer).assume_init_ref().view() })
     }
 
-    pub fn take_child(self, index: usize) -> Option<Self> {
+    pub fn take_child(self, index: usize) -> Option<NodeEdge<K, V>> {
         let pointer = self.child_pointer(index)?;
         // SAFETY: The caller requests an initialized child and removes its owning edge once.
-        let slot = pointer.cast::<MaybeUninit<Self>>();
-        // SAFETY: The slot is initialized exactly when index is in the node's child prefix.
-        Some(unsafe { replace(slot, MaybeUninit::uninit()).assume_init() })
+        Some(unsafe { replace(pointer, MaybeUninit::uninit()).assume_init() })
     }
 
-    pub fn write_child(self, index: usize, child: Self) -> bool {
+    pub fn write_child(self, index: usize, child: NodeEdge<K, V>) -> Result<(), NodeEdge<K, V>> {
         let Some(pointer) = self.child_pointer(index) else {
-            return false;
+            return Err(child);
         };
         // SAFETY: The caller ensures the destination slot is uninitialized or has been moved out.
         unsafe { write(pointer, MaybeUninit::new(child)) };
-        true
+        Ok(())
     }
 
     pub fn take_key(self, index: usize) -> K {
@@ -308,7 +296,8 @@ impl<K, V> NodePtr<K, V> {
             return false;
         };
         // SAFETY: The source and destination ranges are initialized/uninitialized child slots in
-        // distinct nodes and therefore do not overlap.
+        // distinct nodes. Ownership moves to the destination; the source is immediately
+        // excluded from its prefix or overwritten before either prefix is observed.
         unsafe { copy_nonoverlapping(source_pointer, destination_pointer, count) };
         true
     }
@@ -320,7 +309,8 @@ impl<K, V> NodePtr<K, V> {
         let Some(destination_pointer) = self.child_pointer(destination) else {
             return false;
         };
-        // SAFETY: The ranges are within a fixed child array; overlap is permitted for slot shifts.
+        // SAFETY: This shifts a prefix suffix within one array. The vacated slot is
+        // logically uninitialized, overwritten or excluded before the next access.
         unsafe { copy(source_pointer, destination_pointer, count) };
         true
     }
@@ -332,24 +322,64 @@ impl<K, V> NodePtr<K, V> {
     pub fn value(self, index: usize) -> *const V {
         self.value_pointer(index)
     }
+}
 
-    pub unsafe fn release<A: Release>(self, allocator: &A) {
-        let layout = match self.kind() {
-            NodeKind::Leaf => Layout::new::<Leaf<K, V>>(),
-            NodeKind::Internal => Layout::new::<Internal<K, V>>(),
+impl<K, V> NodeEdge<K, V> {
+    fn from_guard<A: Release>(guard: BlockGuard<'_, A>, kind: NodeKind) -> Self {
+        let (_, block) = guard.into_raw_parts();
+        let (base, witness) = block
+            .try_into_exact()
+            .expect("exact node allocation")
+            .into_parts();
+        let tagged = match kind {
+            NodeKind::Leaf => {
+                debug_assert_eq!(*witness.layout(), Layout::new::<Leaf<K, V>>());
+                base
+            }
+            NodeKind::Internal => {
+                debug_assert_eq!(*witness.layout(), Layout::new::<Internal<K, V>>());
+                // SAFETY: Both headers are at least two-byte aligned. Only NodeEdge
+                // holds a tagged token; views untag before access and release undoes it.
+                unsafe { base.map_addr(|a| NonZeroUsize::new_unchecked(a.get() | 1)) }
+            }
         };
-        let Ok(request) = AllocRequest::try_new(layout) else {
-            return;
+        Self {
+            tagged,
+            marker: PhantomData,
+        }
+    }
+
+    pub(crate) fn view(&self) -> NodePtr<K, V> {
+        NodePtr {
+            tagged_pointer: self.tagged.pointer().cast(),
+            marker: PhantomData,
+        }
+    }
+
+    /// # Safety
+    /// The sole owning edge has been detached from this allocator's tree.
+    /// No payload, child edge or pointer view may be used through this node again.
+    pub(crate) unsafe fn release<A: Release>(self, allocator: &A) {
+        let layout = if self.view().is_leaf() {
+            Layout::new::<Leaf<K, V>>()
+        } else {
+            Layout::new::<Internal<K, V>>()
         };
-        // SAFETY: The caller owns this node's exact layout in the allocator's domain.
-        unsafe { allocator.release(self.pointer().cast(), request) };
+        let request = AllocRequest::try_new(layout).expect("node header is nonempty");
+        // SAFETY: The low bit distinguishes the two exact fixed layouts. Clearing
+        // it restores the original nonzero address while retaining provenance.
+        let base = unsafe {
+            self.tagged
+                .map_addr(|a| NonZeroUsize::new_unchecked(a.get() & !1))
+        };
+        // SAFETY: The witness is fixed by kind and type, and the edge moves once.
+        unsafe { allocator.release(base.into_live(request)) };
     }
 }
 
 pub struct ReservedNode<'a, K, V, A: Release> {
     allocator: &'a A,
-    node: NodePtr<K, V>,
-    armed: bool,
+    edge: Option<NodeEdge<K, V>>,
 }
 
 impl<'a, K, V, A: Release> ReservedNode<'a, K, V, A> {
@@ -367,11 +397,9 @@ impl<'a, K, V, A: Release> ReservedNode<'a, K, V, A> {
         let typed_pointer = pointer.cast::<Leaf<K, V>>();
         // SAFETY: The allocator returned a block with Leaf's exact layout and alignment.
         unsafe { addr_of_mut!((*typed_pointer.as_ptr()).header.len).write(0) };
-        let _ = guard.into_raw_parts();
         Ok(Self {
             allocator,
-            node: NodePtr::from_leaf(typed_pointer),
-            armed: true,
+            edge: Some(NodeEdge::from_guard(guard, NodeKind::Leaf)),
         })
     }
 
@@ -382,21 +410,18 @@ impl<'a, K, V, A: Release> ReservedNode<'a, K, V, A> {
         let typed_pointer = pointer.cast::<Internal<K, V>>();
         // SAFETY: The allocator returned a block with Internal's exact layout and alignment.
         unsafe { addr_of_mut!((*typed_pointer.as_ptr()).header.len).write(0) };
-        let _ = guard.into_raw_parts();
         Ok(Self {
             allocator,
-            node: NodePtr::from_internal(typed_pointer),
-            armed: true,
+            edge: Some(NodeEdge::from_guard(guard, NodeKind::Internal)),
         })
     }
 
-    pub const fn node(&self) -> NodePtr<K, V> {
-        self.node
+    pub fn node(&self) -> NodePtr<K, V> {
+        self.edge.as_ref().expect("reserved edge").view()
     }
 
-    pub fn into_node(mut self) -> NodePtr<K, V> {
-        self.armed = false;
-        self.node
+    pub fn into_node(mut self) -> NodeEdge<K, V> {
+        self.edge.take().expect("reserved edge")
     }
 
     pub(crate) fn bytes(kind: NodeKind) -> usize {
@@ -414,16 +439,22 @@ impl<'a, K, V, A: Release> ReservedNode<'a, K, V, A> {
 
 impl<K, V, A: Release> Drop for ReservedNode<'_, K, V, A> {
     fn drop(&mut self) {
-        if self.armed {
+        if let Some(edge) = self.edge.take() {
             // SAFETY: An armed reservation uniquely owns this exact empty node allocation.
-            unsafe { self.node.release(self.allocator) };
+            unsafe { edge.release(self.allocator) };
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_HEIGHT, MAX_RESERVATIONS};
+    use super::{MAX_HEIGHT, MAX_RESERVATIONS, NodeEdge};
+
+    #[test]
+    fn owning_edge_stays_one_word() {
+        assert_eq!(size_of::<NodeEdge<u8, u8>>(), size_of::<usize>());
+        assert_eq!(size_of::<Option<NodeEdge<u8, u8>>>(), size_of::<usize>());
+    }
 
     const MIN_DEGREE_FOR_TEST: u128 = 8;
 

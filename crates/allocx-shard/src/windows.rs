@@ -1,6 +1,6 @@
 use core::ptr::NonNull;
 
-use allocx_core::{AllocRequest, grant::GrantGoal};
+use allocx_core::{AllocGoal, AllocRequest};
 
 use crate::ConfigError;
 
@@ -35,21 +35,8 @@ pub enum RegistrationError {
 // Private module; only validated maps can be installed in a domain. There is
 // deliberately no way to borrow a live map separately or to replace it.
 pub trait Routing {
-    fn grant_goal(&self, goal: GrantGoal) -> GrantGoal {
+    fn bound_goal(&self, goal: AllocGoal) -> AllocGoal {
         goal
-    }
-
-    fn record(
-        &self,
-        owner: usize,
-        ptr: NonNull<u8>,
-        request: AllocRequest,
-    ) -> Result<(), RegistrationError> {
-        self.record_span(owner, ptr, request, 0)
-    }
-
-    fn take(&self, ptr: NonNull<u8>, request: AllocRequest, shard_count: usize) -> Option<usize> {
-        self.take_span(ptr, request, 0, shard_count)
     }
 
     fn record_span(
@@ -89,10 +76,11 @@ impl Window {
     #[inline]
     fn covers(self, addr: usize, req: AllocRequest, granted: usize) -> bool {
         // The exclusive upper bound was checked when binding the map.
-        addr.is_multiple_of(req.layout().align())
+        granted >= req.layout().size()
+            && addr.is_multiple_of(req.layout().align())
             && addr >= self.start
             && addr
-                .checked_add(req.layout().size().max(granted))
+                .checked_add(granted)
                 .is_some_and(|end| end <= self.start + self.bytes)
     }
 }
@@ -145,8 +133,8 @@ impl<const N: usize> Windows<N> {
 
 impl<const N: usize> Routing for Windows<N> {
     // The original unsafe constructor proves request coverage only.
-    fn grant_goal(&self, goal: GrantGoal) -> GrantGoal {
-        GrantGoal::exact(goal.request())
+    fn bound_goal(&self, goal: AllocGoal) -> AllocGoal {
+        AllocGoal::exact(goal.request())
     }
 
     #[inline]
@@ -295,9 +283,9 @@ mod tests {
                     let expected = layout.iter().position(|&(start, len)| {
                         (offset..offset + size).all(|i| (start..start + len).contains(&i))
                     });
-                    assert_eq!(owner.take(p, request, 3), expected);
+                    assert_eq!(owner.take_span(p, request, size, 3), expected);
                     for i in 0..3 {
-                        let registered = owner.record(i, p, request);
+                        let registered = owner.record_span(i, p, request, size);
                         if expected == Some(i) {
                             assert!(registered.is_ok());
                         } else {

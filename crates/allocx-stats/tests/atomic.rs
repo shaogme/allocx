@@ -11,14 +11,11 @@
     )
 ))]
 
-use std::{
-    alloc::Layout,
-    ptr::{NonNull, eq},
-};
+use std::{alloc::Layout, ptr::eq};
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, ErrorFlags, InPlaceResize, Inspect, InspectNodeIndex,
-    InspectOutput, MemoryStats, Release, Trim, TrimError, TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, ErrorFlags, InPlaceResize, Inspect,
+    InspectNodeIndex, InspectOutput, LiveBlock, MemoryStats, Release, Trim, TrimError, TrimReport,
 };
 use allocx_stats::{AtomicStats, PeakMode};
 use allocx_testkit::{ModelAllocator, ModelConfig};
@@ -27,7 +24,7 @@ struct Failure;
 
 // SAFETY: Fails before allocating or mutating storage.
 unsafe impl Allocate for Failure {
-    fn try_allocate(&self, _: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, _: AllocGoal) -> Result<LiveBlock, AllocError> {
         Err(AllocError::exhausted()
             .with_prior(AllocError::quota_exceeded())
             .with_prior(AllocError::exhausted()))
@@ -36,7 +33,7 @@ unsafe impl Allocate for Failure {
 
 // SAFETY: No blocks are created.
 unsafe impl Release for Failure {
-    unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {}
+    unsafe fn release(&self, _: LiveBlock) {}
 }
 
 // SAFETY: The progress report uses no live storage.
@@ -85,8 +82,13 @@ fn raw_flags_are_counted_once_per_category_and_partial_trim_is_preserved() {
     let req = request(8, 1);
     for index in [0, 1, 1] {
         assert_eq!(
-            a.lane(index).expect("lane").try_allocate(req),
-            Failure.try_allocate(req)
+            a.lane(index)
+                .expect("lane")
+                .try_allocate(req.exact())
+                .expect_err("operation must reject this request"),
+            Failure
+                .try_allocate(req.exact())
+                .expect_err("operation must reject this request")
         );
     }
     assert_eq!(a.try_trim(0), Ok(TrimReport::new(0, 0)));
@@ -146,13 +148,13 @@ fn cross_lane_resize_tracks_deltas_without_promoting_failures_to_allocation_erro
     let old = request(8, 8);
     let big = request(32, 8);
     let bad = request(24, 32);
-    let ptr = x.try_allocate(old).expect("block");
+    let mut ptr = x.try_allocate(old.exact()).expect("block");
     // SAFETY: Same domain, exact current owner, no initialized bytes.
     unsafe {
-        y.try_resize_in_place(ptr, old, big).expect("grow");
-        assert!(x.try_resize_in_place(ptr, big, bad).is_err());
-        assert!(a.try_resize(ptr, big, bad, &[]).is_err());
-        let ptr = a.try_resize(ptr, big, old, &[]).expect("shrink");
+        y.try_resize_in_place(&mut ptr, big.exact()).expect("grow");
+        assert!(x.try_resize_in_place(&mut ptr, bad.exact()).is_err());
+        assert!(a.try_resize(&mut ptr, bad.exact(), &[]).is_err());
+        a.try_resize(&mut ptr, old.exact(), &[]).expect("shrink");
         assert_eq!(
             a.try_snapshot()
                 .expect("live")
@@ -160,7 +162,7 @@ fn cross_lane_resize_tracks_deltas_without_promoting_failures_to_allocation_erro
                 .live_requested_bytes(),
             Some(8)
         );
-        y.release(ptr, old);
+        y.release(ptr);
     }
     let sample = a.snapshot_mut();
     assert_eq!(sample.stats().live_blocks(), Some(0));
@@ -183,9 +185,9 @@ fn separated_lane_high_water_marks_are_not_summed() {
     for (lane, bytes) in [(0, 32), (1, 64), (0, 16)] {
         let worker = stats.lane(lane).expect("worker");
         let spec = request(bytes, 8);
-        let pointer = worker.try_allocate(spec).expect("allocated");
+        let pointer = worker.try_allocate(spec.exact()).expect("allocated");
         // SAFETY: The only live owner belongs to this worker and exact request.
-        unsafe { worker.release(pointer, spec) };
+        unsafe { worker.release(pointer) };
     }
     let sample = stats.try_snapshot().expect("snapshot");
     assert_eq!(sample.stats().peak_live_bytes(), Some(64));
@@ -211,7 +213,7 @@ fn detail_busy_is_reported_without_hiding_children_or_retrying() {
     struct Paused(Barrier);
     // SAFETY: Always fails without publishing any block.
     unsafe impl Allocate for Paused {
-        fn try_allocate(&self, _: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+        fn try_allocate(&self, _: AllocGoal) -> Result<LiveBlock, AllocError> {
             self.0.wait();
             self.0.wait();
             Err(AllocError::exhausted())
@@ -219,7 +221,7 @@ fn detail_busy_is_reported_without_hiding_children_or_retrying() {
     }
     // SAFETY: No successful allocation exists.
     unsafe impl Release for Paused {
-        unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {}
+        unsafe fn release(&self, _: LiveBlock) {}
     }
     impl Inspect for Paused {
         fn inspect(&self, out: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
@@ -247,7 +249,7 @@ fn detail_busy_is_reported_without_hiding_children_or_retrying() {
         }
     };
     let busy = scope(|s| {
-        let writer = s.spawn(|| a.try_allocate(request(8, 1)).is_err());
+        let writer = s.spawn(|| a.try_allocate(request(8, 1).exact()).is_err());
         inner.0.wait();
         let result = capture();
         inner.0.wait();

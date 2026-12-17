@@ -11,7 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GRANT01 | `VecImpl / GrantedVec / Vec / Drain / IntoIter` | 授权要求 A: GrantEndpoint | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：完整元素容量按 g，增长基数按请求，迭代保留协议；普通 Vec 仍为精确模式。 | present | exported | experimental | GRANT,GRANT-MIRI | SEQ-STORAGE | SAFE-VEC |
+| GRANT01 | `VecImpl / GrantedVec / Vec / Drain / IntoIter` | A: Release | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：完整元素容量按 g，增长基数按请求，迭代保留协议；普通 Vec 仍为精确模式。 | present | exported | experimental | GRANT,GRANT-MIRI | SEQ-STORAGE | SAFE-VEC |
 | GRANT02 | `try_with_capacity_limit_in / granted_len / requested_capacity / try_clone_granted_in` | 显式授权 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：初次字节上限不约束以后增长；目标也须支持授权。try_clone_in 仍复制到普通 Vec。 | present | exported | experimental | GRANT,GRANT-MIRI | SEQ-STORAGE | SAFE-VEC |
 | vec.new | `new_in / NewIn, allocator / AllocatorAware, len, capacity, is_empty` | 基础 | 无申请空构造；观察不移交句柄。 | present | exported | unspecified | BASE | COLL-HANDLE | SAFE-VEC |
 | vec.capacity | `try_with_capacity_in / TryWithCapacityIn` | 基础 | 按元素申请，失败 ReserveError 不返 A。 | present | exported | unspecified | BASE | SEQ-STORAGE | SAFE-VEC |

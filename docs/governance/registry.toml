@@ -119,7 +119,7 @@ decision = "decisions/AX-1005-live-grants.md"
 [[rfc.change]]
 scope = "core"
 amends = "carried:core"
-replace = ["CORE-REQUEST", "CORE-RESIZE", "CORE-OWNERSHIP"]
+replace = ["CORE-REQUEST", "CORE-CAPABILITY", "CORE-RESIZE", "CORE-OWNERSHIP", "CORE-TRIM", "CORE-CONFORMANCE"]
 
 [[rfc.change]]
 scope = "engine.buddy"
@@ -134,12 +134,12 @@ replace = ["SLAB-SLOTS"]
 [[rfc.change]]
 scope = "budgets.quota"
 amends = "carried:budgets.quota"
-replace = ["QUOTA-ADMIT", "QUOTA-RESIZE"]
+replace = ["QUOTA-ADMIT", "QUOTA-RESIZE", "QUOTA-LANES"]
 
 [[rfc.change]]
 scope = "budgets.endpoint"
 amends = "carried:budgets.endpoint"
-replace = ["OVERLAP-MOVE"]
+replace = ["OVERLAP-MOVE", "OVERLAP-INPLACE"]
 
 [[rfc.change]]
 scope = "sharding.owner"
@@ -149,7 +149,7 @@ replace = ["SHARD-WINDOW", "SHARD-POOLS", "SHARD-TABLE", "SHARD-RETURN"]
 [[rfc.change]]
 scope = "routing.layout"
 amends = "carried:routing.layout"
-replace = ["ROUTE-SEPARATION", "ROUTE-RESIZE"]
+replace = ["ROUTE-SEPARATION", "ROUTE-CLASS", "ROUTE-LAYOUT", "ROUTE-RESIZE"]
 
 [[rfc.change]]
 scope = "inspection.statistics"
@@ -159,7 +159,7 @@ replace = ["STATS-BOUNDARY", "STATS-PEAK"]
 [[rfc.change]]
 scope = "locking"
 amends = "carried:locking"
-replace = ["LOCK-ENDPOINT"]
+replace = ["LOCK-ENDPOINT", "LOCK-RESIZE"]
 
 [[rfc.change]]
 scope = "domain"
@@ -170,3 +170,43 @@ replace = ["DOMAIN-ENDPOINT"]
 scope = "collection.sequence"
 amends = "carried:collection.sequence"
 replace = ["SEQ-STORAGE"]
+
+[[rfc.change]]
+scope = "core.invariants"
+amends = "carried:core.invariants"
+replace = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11"]
+
+[[rfc.change]]
+scope = "engine.arena"
+amends = "carried:engine.arena"
+replace = ["ARENA-TAIL", "ARENA-SCOPE"]
+
+[[rfc.change]]
+scope = "routing.fallback"
+amends = "carried:routing.fallback"
+replace = ["ROUTE-HEADER"]
+
+[[rfc.change]]
+scope = "tls-cache"
+amends = "carried:tls-cache"
+replace = ["TLS-OWNED", "CACHE-CLASS", "CACHE-RETURN", "CACHE-DRAIN"]
+
+[[rfc.change]]
+scope = "collection.ownership"
+amends = "carried:collection.ownership"
+replace = ["OWNER-BOX", "OWNER-SHARED"]
+
+[[rfc.change]]
+scope = "collection.ordered"
+amends = "carried:collection.ordered"
+replace = ["ORDERED-REBUILD"]
+
+[[rfc.change]]
+scope = "collection.hash"
+amends = "carried:collection.hash"
+replace = ["HASH-REBUILD"]
+
+[[rfc.change]]
+scope = "list.transfer"
+amends = "carried:list.transfer"
+replace = ["LIST-NODE"]

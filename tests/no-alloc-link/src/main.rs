@@ -25,13 +25,14 @@ use allocx::{
     buddy::{Allocated, Borrowed, Buddy, BuddyOptions, Geometry, Index16, Index32, Inline4K},
     buffer::BufferSource,
     cache::{
-        Cache, CacheBudget, CacheConfig, CacheClass, CachePolicy, OwnerRegistry, ReapBudget, ThreadCacheClass,
-        ThreadCacheStorage,
+        Cache, CacheBudget, CacheClass, CacheConfig, CachePolicy, OwnerRegistry, ReapBudget,
+        ThreadCacheClass, ThreadCacheStorage,
     },
     classes::{SizeClass, SizeClasses},
     core::{
-        AllocError, AllocRequest, Allocate, Domain, DomainMember, Endpoint, InspectCounter,
-        InspectNode, InspectOutput, Rebuild, Release, Trim, TryClone, TryFromIterIn, TryPush, Vm,
+        AllocError, AllocGoal, AllocRequest, Allocate, Domain, DomainMember, Endpoint,
+        InspectCounter, InspectNode, InspectOutput, LiveBlock, Rebuild, Release, Trim, TryClone,
+        TryFromIterIn, TryPush, Vm,
     },
     cow::Cow,
     deque::{LinkedList, VecDeque},
@@ -141,7 +142,11 @@ static OWNERS: OwnerRegistry<CacheAllocator, 1, 1, 2> = OwnerRegistry::new();
 static CACHE_STORAGE: ThreadCacheStorage<CacheAllocator, 1, 1> = ThreadCacheStorage::new();
 #[cfg(feature = "inspect-ext")]
 static CACHE_STORAGE: ThreadCacheStorage<
-    CacheAllocator, 1, 1, allocx::core::Unmetered, allocx::cache::ClassEvents<1>,
+    CacheAllocator,
+    1,
+    1,
+    allocx::core::Unmetered,
+    allocx::cache::ClassEvents<1>,
 > = ThreadCacheStorage::new();
 static CACHE_UPSTREAM: CacheAllocator = CacheAllocator;
 static mut CACHE_BACKING: CacheBacking =
@@ -153,7 +158,8 @@ static TLS_ALLOCATOR: TlsAllocator = TlsAllocator {
 
 // SAFETY: The atomic bump pointer gives each successful request a disjoint, aligned range.
 unsafe impl Allocate for CacheAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         let layout = request.layout();
         // SAFETY: The bump pointer grants each caller a disjoint range in this static backing.
         let base = unsafe {
@@ -190,7 +196,13 @@ unsafe impl Allocate for CacheAllocator {
             ) {
                 Ok(_) => {
                     let pointer = unsafe { base.add(aligned_address - base_address) };
-                    return NonNull::new(pointer).ok_or_else(AllocError::exhausted);
+                    let pointer = NonNull::new(pointer).ok_or_else(AllocError::exhausted)?;
+                    return {
+                        // SAFETY: The fresh disjoint allocation meets the exact layout.
+                        Ok(unsafe {
+                            LiveBlock::issue(pointer, goal, goal.request().layout().size())
+                        })
+                    };
                 }
                 Err(next) => current = next,
             }
@@ -200,7 +212,7 @@ unsafe impl Allocate for CacheAllocator {
 
 // SAFETY: This link fixture holds process-lifetime storage and does not reclaim bump allocations.
 unsafe impl Release for CacheAllocator {
-    unsafe fn release(&self, _pointer: NonNull<u8>, _request: AllocRequest) {}
+    unsafe fn release(&self, _: LiveBlock) {}
 }
 
 static TLS_KEY: LocalKey<usize, TlsAllocator> = LocalKey::new(&TLS_ALLOCATOR);
@@ -209,7 +221,8 @@ static mut VM_METADATA: [PageState; 16] = [PageState::ReservedFree; 16];
 
 // SAFETY: The atomic flag grants one live block, and the fixed storage meets its checked layout.
 unsafe impl Allocate for TlsAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if request.layout().size() > 128
             || request.layout().align() > 16
             || self
@@ -226,7 +239,10 @@ unsafe impl Allocate for TlsAllocator {
                 .cast::<u8>()
         };
         match NonNull::new(pointer) {
-            Some(pointer) => Ok(pointer),
+            Some(pointer) => {
+                // SAFETY: The fresh disjoint allocation meets the exact layout.
+                Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+            }
             None => {
                 self.allocated.store(false, Ordering::Release);
                 Err(AllocError::exhausted())
@@ -237,7 +253,7 @@ unsafe impl Allocate for TlsAllocator {
 
 // SAFETY: Release is called only for the unique fixed block allocated by this allocator.
 unsafe impl Release for TlsAllocator {
-    unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {
+    unsafe fn release(&self, _: LiveBlock) {
         self.allocated.store(false, Ordering::Release);
     }
 }
@@ -323,11 +339,11 @@ fn linked_sharding() -> bool {
     let Some(lane) = root.lane(0) else {
         return false;
     };
-    let Ok(ptr) = lane.try_allocate(req) else {
+    let Ok(ptr) = lane.try_allocate(req.exact()) else {
         return false;
     };
     // SAFETY: Exactly the unique allocation of this request from the root.
-    unsafe { root.release(ptr, req) };
+    unsafe { root.release(ptr) };
     true
 }
 
@@ -346,13 +362,13 @@ fn linked_accounting() -> bool {
     let Ok(request) = AllocRequest::try_new(Layout::new::<u64>()) else {
         return false;
     };
-    let Ok(block) = worker.try_allocate(request) else {
+    let Ok(mut block) = worker.try_allocate(request.exact()) else {
         return false;
     };
     // SAFETY: The same domain owns this block; no initialized payload is retained.
-    let block = unsafe { stats.try_resize(block, request, request, &[]) }.unwrap_or(block);
+    let _ = unsafe { stats.try_resize(&mut block, request.exact(), &[]) };
     // SAFETY: Both resize outcomes have this exact request and the same root.
-    unsafe { stats.release(block, request) };
+    unsafe { stats.release(block) };
     stats
         .try_snapshot()
         .is_ok_and(|sample| sample.stats().live_blocks() == Some(0))
@@ -466,7 +482,9 @@ pub extern "C" fn main() -> i32 {
             &mut [],
             &mut records,
             DiagnosticRequest::cheap(),
-        ) else { return -106; };
+        ) else {
+            return -106;
+        };
         output.capture(&numa_source);
         output.capture(&profiled.view());
         if output.diagnostics().is_empty() {
@@ -502,11 +520,15 @@ pub extern "C" fn main() -> i32 {
         let Ok(plan) = VmPlan::try_new(1, mode, VmOptions::default()) else {
             return -55;
         };
-        let book = SharedBook::<1>::new(BudgetLimits::unlimited()
-            .with_reservation(plan.reserved_len())
-            .with_committed(plan.page_size())
-            .with_metadata(storage.0.len()));
-        let Ok(port) = book.bind::<Vm>() else { return -53; };
+        let book = SharedBook::<1>::new(
+            BudgetLimits::unlimited()
+                .with_reservation(plan.reserved_len())
+                .with_committed(plan.page_size())
+                .with_metadata(storage.0.len()),
+        );
+        let Ok(port) = book.bind::<Vm>() else {
+            return -53;
+        };
         let Ok(mut indexed) = VmSource::try_indexed_budgeted_in(plan, &mut storage.0, port) else {
             return -53;
         };
@@ -533,7 +555,9 @@ pub extern "C" fn main() -> i32 {
         }
         drop(indexed);
         book.stop_admission();
-        if !book.is_drained() { return -54; }
+        if !book.is_drained() {
+            return -54;
+        }
     }
 
     if TLS_KEY.try_with_or_init(|| 53, |value| *value).ok() != Some(53) {
@@ -548,7 +572,15 @@ pub extern "C" fn main() -> i32 {
         Ok(class) => class,
         Err(_) => return -62,
     };
-    let cache = match CACHE_STORAGE.try_init_in(&CACHE_UPSTREAM,&OWNERS,CacheConfig{classes: [cache_class],budget: Some(CacheBudget::new(512,[512],128,384)),policy: CachePolicy::default().with_managed(true)}) {
+    let cache = match CACHE_STORAGE.try_init_in(
+        &CACHE_UPSTREAM,
+        &OWNERS,
+        CacheConfig {
+            classes: [cache_class],
+            budget: Some(CacheBudget::new(512, [512], 128, 384)),
+            policy: CachePolicy::default().with_managed(true),
+        },
+    ) {
         Ok(cache) => cache,
         Err(_) => return -63,
     };
@@ -563,12 +595,12 @@ pub extern "C" fn main() -> i32 {
         Ok(request) => request,
         Err(_) => return -65,
     };
-    let cached = match cache.try_allocate(cache_request) {
+    let cached = match cache.try_allocate(cache_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => return -66,
     };
     // SAFETY: `cached` is the unique live request returned by this cache.
-    unsafe { cache.release(cached, cache_request) };
+    unsafe { cache.release(cached) };
     if cache.handoff_current_thread().is_err() {
         return -96;
     }
@@ -830,11 +862,11 @@ pub extern "C" fn main() -> i32 {
         let Ok(byte) = AllocRequest::try_new(Layout::new::<u8>()) else {
             return -78;
         };
-        let Ok(p) = window.try_allocate(byte) else {
+        let Ok(p) = window.try_allocate(byte.exact()) else {
             return -79;
         };
         // SAFETY: Return the sole live slot with its exact original request.
-        unsafe { window.release(p, byte) };
+        unsafe { window.release(p) };
         if window.try_trim(1).map(|report| report.bytes_released()) != Ok(4096) {
             return -80;
         }
@@ -891,14 +923,14 @@ pub extern "C" fn main() -> i32 {
         Ok(router) => router,
         Err(_) => return -33,
     };
-    let slot = match router.try_allocate(slab_request) {
+    let slot = match router.try_allocate(slab_request.exact()) {
         Ok(slot) => slot,
         Err(_) => return -29,
     };
     // SAFETY: The route returned a unique live slot covering the full request.
-    unsafe { slot.as_ptr().write_bytes(0x5A, 24) };
+    unsafe { slot.pointer().as_ptr().write_bytes(0x5A, 24) };
     // SAFETY: This is the unique live slot returned by this route for slab_request.
-    unsafe { router.release(slot, slab_request) };
+    unsafe { router.release(slot) };
     let routed_box = match Box::try_new_in(41_u32, &router) {
         Ok(value) => value,
         Err(_) => return -38,
@@ -915,17 +947,17 @@ pub extern "C" fn main() -> i32 {
         Ok(request) => request,
         Err(_) => return -35,
     };
-    let large_block = match router.try_allocate(large_request) {
+    let large_block = match router.try_allocate(large_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => return -36,
     };
-    if large_block.as_ptr().align_offset(256) != 0 {
+    if large_block.pointer().as_ptr().align_offset(256) != 0 {
         return -37;
     }
     // SAFETY: The routed large allocation covers this exact request and is uniquely owned.
     unsafe {
-        large_block.as_ptr().write_bytes(0x6B, 512);
-        router.release(large_block, large_request);
+        large_block.pointer().as_ptr().write_bytes(0x6B, 512);
+        router.release(large_block);
     }
     drop(router);
 
@@ -939,12 +971,12 @@ pub extern "C" fn main() -> i32 {
         Ok(request) => request,
         Err(_) => return -41,
     };
-    let fallback_pointer = match fallback.try_allocate(fallback_request) {
+    let fallback_pointer = match fallback.try_allocate(fallback_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => return -42,
     };
     // SAFETY: The fallback pointer covers the exact request and is uniquely owned here.
-    unsafe { fallback.release(fallback_pointer, fallback_request) };
+    unsafe { fallback.release(fallback_pointer) };
     let mut fallback_nodes: [Option<InspectNode>; 8] = [None; 8];
     let mut fallback_counters: [Option<InspectCounter>; 2] = [None; 2];
     let mut fallback_output = match InspectOutput::new(&mut fallback_nodes, &mut fallback_counters)
@@ -984,12 +1016,12 @@ pub extern "C" fn main() -> i32 {
         Ok(request) => request,
         Err(_) => return -48,
     };
-    let cached_pointer = match stats.try_allocate(cache_request) {
+    let cached_pointer = match stats.try_allocate(cache_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => return -49,
     };
     // SAFETY: This is the unique request-sized allocation returned by the composed wrappers.
-    unsafe { stats.release(cached_pointer, cache_request) };
+    unsafe { stats.release(cached_pointer) };
     let mut composition_nodes: [Option<InspectNode>; 8] = [None; 8];
     let mut composition_counters: [Option<InspectCounter>; 8] = [None; 8];
     let mut composition_output =

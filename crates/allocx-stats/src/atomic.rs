@@ -2,15 +2,13 @@ pub use allocx_observe::SnapshotError;
 
 use core::{
     fmt,
-    ptr::NonNull,
     sync::atomic::{AtomicUsize, Ordering::SeqCst},
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, ErrorFlags, InPlaceResize, Inspect, InspectNodeIndex,
-    InspectOutput, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
+    AllocError, AllocGoal, Allocate, ErrorFlags, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
     TrimReport,
-    grant::{GrantEndpoint, GrantGoal, RawGrant},
 };
 use allocx_observe::{Observer, Padded};
 
@@ -74,7 +72,7 @@ struct Counter {
 }
 
 struct Record {
-    access: AtomicUsize,
+    extra: AtomicUsize,
     bytes: AtomicUsize,
     blocks: AtomicUsize,
     failures: Counter,
@@ -207,7 +205,7 @@ impl Record {
     const fn new() -> Self {
         Self {
             bytes: AtomicUsize::new(0),
-            access: AtomicUsize::new(0),
+            extra: AtomicUsize::new(0),
             blocks: AtomicUsize::new(0),
             failures: Counter::new(),
             events: [const { Counter::new() }; EVENTS],
@@ -248,30 +246,19 @@ impl Peak {
         }
     }
 
+    #[inline(always)]
     fn change(&self, before: usize, after: usize) {
-        let mut old = self.live.load(SeqCst);
-        while self.saturated.load(SeqCst) == 0 {
-            let next = old.checked_sub(before).and_then(|n| n.checked_add(after));
-            // Confirm even an overflow against the current word. The sticky
-            // flag wins over late writers; the live snapshot is independent.
-            match self
-                .live
-                .compare_exchange(old, next.unwrap_or(old), SeqCst, SeqCst)
-            {
-                Ok(_) => {
-                    if let Some(total) = next {
-                        // Capture our own transition, not a later live load
-                        // that may already reflect a concurrent release.
-                        if total > self.high.load(SeqCst) {
-                            self.high.fetch_max(total, SeqCst);
-                        }
-                    } else {
-                        self.saturated.store(1, SeqCst);
-                    }
-                    break;
-                }
-                Err(actual) => old = actual,
+        // The one RMW both linearizes the logical transition and returns its
+        // own predecessor. Record that result, never a later concurrent load.
+        // Keep live modulo a machine word even after a transient overflow:
+        // only the peak saturates; a validated, quiescent sum still fits.
+        let old = self.live.fetch_add(after.wrapping_sub(before), SeqCst);
+        if let Some(total) = old.checked_sub(before).and_then(|n| n.checked_add(after)) {
+            if after > before && total > self.high.load(SeqCst) {
+                self.high.fetch_max(total, SeqCst);
             }
+        } else {
+            self.saturated.store(1, SeqCst);
         }
     }
 
@@ -289,50 +276,57 @@ impl Peak {
 }
 
 impl<const N: usize> Accounting<N> {
-    fn change(&self, record: &Record, before: usize, after: usize) {
-        self.request_change(record, before, after);
-        self.access_change(record, before, after);
-    }
-
-    fn access_change(&self, record: &Record, before: usize, after: usize) {
-        if before != after {
-            record.access.fetch_add(after.wrapping_sub(before), SeqCst);
-            if let Some(peak) = &self.access_peak {
-                peak.change(before, after);
+    #[inline(always)]
+    fn change(&self, record: &Record, (old, before): (usize, usize), (new, after): (usize, usize)) {
+        if let (Some(request), Some(access)) = (&self.peak, &self.access_peak) {
+            // These two words already hold the exact live residues. Writing
+            // duplicate lane totals in Exact mode would add two RMWs per call.
+            if old != new {
+                request.change(old, new);
             }
-        }
-    }
-
-    fn request_change(&self, record: &Record, before: usize, after: usize) {
-        if before == after {
-            return;
-        }
-        // Each lane is a residue, not a local live count. A release on a
-        // different lane must be able to subtract from zero. Only a validated
-        // quiescent sum represents actual live bytes, which fit in one word
-        // by the flat-address, disjoint, non-null allocation contract.
-        record.bytes.fetch_add(after.wrapping_sub(before), SeqCst);
-        if let Some(peak) = &self.peak {
-            peak.change(before, after);
+            if before != after {
+                access.change(before, after);
+            }
+        } else {
+            // Each lane holds residues for requests and excess, not local
+            // live counts: any other lane may return the allocation. Even
+            // exact-only clients update the same request counter; no excess
+            // RMW is needed unless *its delta* changes.
+            if old != new {
+                record.bytes.fetch_add(new.wrapping_sub(old), SeqCst);
+            }
+            let previous = before.wrapping_sub(old);
+            let next = after.wrapping_sub(new);
+            if previous != next {
+                record.extra.fetch_add(next.wrapping_sub(previous), SeqCst);
+            }
         }
     }
 
     fn read(&self) -> AtomicSnapshot {
         let mut bytes = 0_usize;
-        let mut accessible = 0_usize;
+        let mut extra = 0_usize;
         let mut blocks = 0_usize;
         let mut failures = Count::default();
         let mut events = [Count::default(); EVENTS];
         for lane in &self.records {
             let data = lane.get();
             bytes = bytes.wrapping_add(data.bytes.load(SeqCst));
-            accessible = accessible.wrapping_add(data.access.load(SeqCst));
+            extra = extra.wrapping_add(data.extra.load(SeqCst));
             blocks = blocks.wrapping_add(data.blocks.load(SeqCst));
             failures.add(&data.failures);
             for (total, event) in events.iter_mut().zip(&data.events) {
                 total.add(event);
             }
         }
+        // The observer validates all of the following loads together with
+        // the lane sums. Exact mode keeps both residues in the peak words.
+        let accessible = if let (Some(request), Some(access)) = (&self.peak, &self.access_peak) {
+            bytes = request.live.load(SeqCst);
+            access.live.load(SeqCst)
+        } else {
+            bytes.wrapping_add(extra)
+        };
         let peak = self.peak.as_ref().map(Peak::read);
         let stats = MemoryStats::from_parts(MemoryStatsParts {
             live_requested_bytes: Some(bytes),
@@ -454,124 +448,76 @@ impl<A: Release, const N: usize> AtomicStats<ShardedQuota<A, N>, N> {
     }
 }
 
-impl<A: Release, const N: usize> StatsLane<'_, A, N> {
-    fn resize<T>(
-        &self,
-        old: AllocRequest,
-        new: AllocRequest,
-        event: usize,
-        run: impl FnOnce() -> Result<T, AllocError>,
-    ) -> Result<T, AllocError> {
-        let _write = self.accounting.observer.write(self.index);
-        let record = self.accounting.records[self.index].get();
-        let result = run();
-        if result.is_ok() {
-            self.accounting
-                .change(record, old.layout().size(), new.layout().size());
-        } else {
-            record.events[event].increment();
-        }
-        result
-    }
-}
-
-// SAFETY: Same domain and request as the inner allocation, with no failure
-// point between acquiring a block and returning it (C1–C4, C7, C10–C11).
-unsafe impl<A: Release, const N: usize> Allocate for StatsLane<'_, A, N> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        let _write = self.accounting.observer.write(self.index);
-        let record = self.accounting.records[self.index].get();
-        let result = self.inner.try_allocate(request);
-        match result {
-            Ok(_) => {
-                self.accounting.change(record, 0, request.layout().size());
-                record.blocks.fetch_add(1, SeqCst);
-            }
-            Err(error) => record.failed(error),
-        }
-        result
-    }
-}
-
-// SAFETY: The inner handle always borrows the same domain. No pointer or
-// mapping is reconstructed from the accounting data (C5–C8, C10–C11).
-unsafe impl<A: Release, const N: usize> Release for StatsLane<'_, A, N> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        let _write = self.accounting.observer.write(self.index);
-        let record = self.accounting.records[self.index].get();
-        // SAFETY: The caller supplies the unique owner with this exact layout.
-        unsafe { self.inner.release(pointer, request) };
-        self.accounting.change(record, request.layout().size(), 0);
-        record.blocks.fetch_sub(1, SeqCst);
-    }
-
-    unsafe fn try_resize(
-        &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-        ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        self.resize(old, new, RESIZE, || {
-            // SAFETY: Pass all ranges and the unique owner through exactly once.
-            unsafe { self.inner.try_resize(pointer, old, new, ranges) }
-        })
-    }
-}
-
 // SAFETY: In-place resize updates metrics only after inner success.
 unsafe impl<A: InPlaceResize, const N: usize> InPlaceResize for StatsLane<'_, A, N> {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
-        self.resize(old, new, IN_PLACE, || {
-            // SAFETY: Only the original inner domain handles the request.
-            unsafe { self.inner.try_resize_in_place(pointer, old, new) }
-        })
+        let _write = self.accounting.observer.write(self.index);
+        let record = self.accounting.records[self.index].get();
+        let old = current.request();
+        let before = current.granted_len();
+        // SAFETY: Same issuing lane, current record and address guarantee.
+        let result = unsafe { self.inner.try_resize_in_place(current, next) };
+        if result.is_ok() {
+            self.accounting.change(
+                record,
+                (old.layout().size(), before),
+                (current.request().layout().size(), current.granted_len()),
+            );
+        } else {
+            record.events[IN_PLACE].increment();
+        }
+        result
     }
 }
 
 // SAFETY: The observer covers the entire forwarded operation. Requests
 // and access are separately charged from the same original grant.
-unsafe impl<A: GrantEndpoint, const N: usize> GrantEndpoint for StatsLane<'_, A, N> {
-    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+unsafe impl<A: Release, const N: usize> Allocate for StatsLane<'_, A, N> {
+    #[inline(always)]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         let _write = self.accounting.observer.write(self.index);
         let record = self.accounting.records[self.index].get();
         // SAFETY: Forward the complete result through the original lane.
-        let result = unsafe { self.inner.try_allocate_grant(goal) };
+        let result = self.inner.try_allocate(goal);
         match &result {
             Ok(current) => {
-                self.accounting
-                    .request_change(record, 0, current.request().layout().size());
-                self.accounting
-                    .access_change(record, 0, current.granted_len());
+                self.accounting.change(
+                    record,
+                    (0, 0),
+                    (current.request().layout().size(), current.granted_len()),
+                );
                 record.blocks.fetch_add(1, SeqCst);
             }
             Err(error) => record.failed(*error),
         }
         result
     }
+}
 
-    unsafe fn release_grant(&self, current: RawGrant) {
+// SAFETY: The original endpoint consumes the same unique record for
+// every operation, independently of whether excess was issued.
+unsafe impl<A: Release, const N: usize> Release for StatsLane<'_, A, N> {
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
         let _write = self.accounting.observer.write(self.index);
         let record = self.accounting.records[self.index].get();
         let old = current.request();
         let before = current.granted_len();
         // SAFETY: The issuing domain is shared by all lanes.
-        unsafe { self.inner.release_grant(current) };
+        unsafe { self.inner.release(current) };
         self.accounting
-            .request_change(record, old.layout().size(), 0);
-        self.accounting.access_change(record, before, 0);
+            .change(record, (old.layout().size(), before), (0, 0));
         record.blocks.fetch_sub(1, SeqCst);
     }
 
-    unsafe fn try_resize_grant(
+    unsafe fn try_resize(
         &self,
-        current: &mut RawGrant,
-        goal: GrantGoal,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
     ) -> Result<(), AllocError> {
         let _write = self.accounting.observer.write(self.index);
@@ -579,15 +525,13 @@ unsafe impl<A: GrantEndpoint, const N: usize> GrantEndpoint for StatsLane<'_, A,
         let old = current.request();
         let before = current.granted_len();
         // SAFETY: One complete mapping; no change to the underlying domain.
-        let result = unsafe { self.inner.try_resize_grant(current, goal, ranges) };
+        let result = unsafe { self.inner.try_resize(current, goal, ranges) };
         if result.is_ok() {
-            self.accounting.request_change(
+            self.accounting.change(
                 record,
-                old.layout().size(),
-                current.request().layout().size(),
+                (old.layout().size(), before),
+                (current.request().layout().size(), current.granted_len()),
             );
-            self.accounting
-                .access_change(record, before, current.granted_len());
         } else {
             record.events[RESIZE].increment();
         }
@@ -596,51 +540,31 @@ unsafe impl<A: GrantEndpoint, const N: usize> GrantEndpoint for StatsLane<'_, A,
 }
 
 // SAFETY: Root calls use lane zero with the same immutable endpoint.
-unsafe impl<A: GrantEndpoint, const N: usize> GrantEndpoint for AtomicStats<A, N> {
-    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
-        // SAFETY: Forward the complete grant.
-        unsafe { self.first().try_allocate_grant(goal) }
-    }
-
-    unsafe fn release_grant(&self, current: RawGrant) {
-        // SAFETY: All lanes accept the same grants.
-        unsafe { self.first().release_grant(current) };
-    }
-
-    unsafe fn try_resize_grant(
-        &self,
-        current: &mut RawGrant,
-        goal: GrantGoal,
-        ranges: &[ResizeRange],
-    ) -> Result<(), AllocError> {
-        // SAFETY: Unchanged owner and mapping.
-        unsafe { self.first().try_resize_grant(current, goal, ranges) }
-    }
-}
-
-// SAFETY: N is nonzero; root calls are identical to calls on lane zero.
 unsafe impl<A: Release, const N: usize> Allocate for AtomicStats<A, N> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.first().try_allocate(request)
+    #[inline(always)]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        // SAFETY: Forward the complete grant.
+        self.first().try_allocate(goal)
     }
 }
 
-// SAFETY: Equivalent root and lane handles preserve the allocation domain.
+// SAFETY: The original endpoint consumes the same unique record for
+// every operation, independently of whether excess was issued.
 unsafe impl<A: Release, const N: usize> Release for AtomicStats<A, N> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        // SAFETY: The caller's unique owner and exact request are unchanged.
-        unsafe { self.first().release(pointer, request) }
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
+        // SAFETY: All lanes accept the same grants.
+        unsafe { self.first().release(current) };
     }
 
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        // SAFETY: Forward the unique block with the complete original mapping.
-        unsafe { self.first().try_resize(pointer, old, new, ranges) }
+    ) -> Result<(), AllocError> {
+        // SAFETY: Unchanged owner and mapping.
+        unsafe { self.first().try_resize(current, goal, ranges) }
     }
 }
 
@@ -648,12 +572,11 @@ unsafe impl<A: Release, const N: usize> Release for AtomicStats<A, N> {
 unsafe impl<A: InPlaceResize, const N: usize> InPlaceResize for AtomicStats<A, N> {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
         // SAFETY: Same domain, pointer and resize preconditions.
-        unsafe { self.first().try_resize_in_place(pointer, old, new) }
+        unsafe { self.first().try_resize_in_place(current, next) }
     }
 }
 
@@ -741,6 +664,7 @@ fn loom_peak_overflow_is_sticky_despite_concurrent_subtraction() {
         let worker = thread::spawn(move || copy.change(usize::MAX, 0));
         peak.change(1, 0);
         worker.join().expect("worker");
+        assert_eq!(peak.live.load(SeqCst), 0);
         assert!(peak.read().saturated);
         assert_eq!(peak.read().value, usize::MAX);
     });
@@ -786,16 +710,18 @@ fn opposite_lane_residues_cancel_across_word_and_small_width_wraps() {
     back.blocks.store(2, SeqCst);
     for step in 0..96 {
         let size = step % 11 + 1;
-        state.change(out, 0, size);
+        state.change(out, (0, 0), (size, size + 3));
         out.blocks.fetch_add(1, SeqCst);
-        let stats = state.try_snapshot().expect("live").stats();
+        let snapshot = state.try_snapshot().expect("live");
+        assert_eq!(snapshot.access_snapshot().slack_bytes, Some(3));
+        let stats = snapshot.stats();
         assert_eq!(stats.live_requested_bytes(), Some(size));
         assert_eq!(stats.live_blocks(), Some(1));
         assert_eq!(
             (out.bytes.load(SeqCst) % 16 + back.bytes.load(SeqCst) % 16) % 16,
             size
         );
-        state.change(back, size, 0);
+        state.change(back, (size, size + 3), (0, 0));
         back.blocks.fetch_sub(1, SeqCst);
         let idle = state.try_snapshot().expect("idle").stats();
         assert_eq!(idle.live_requested_bytes(), Some(0));

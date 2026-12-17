@@ -121,9 +121,9 @@ impl Retention {
         capture(slab, "bound", 0, 0, 0);
         let mut slots = Vec::with_capacity(self.pages * self.slots);
         for i in 0..self.pages * self.slots {
-            let ptr = slab.try_allocate(req).expect("fill page");
+            let ptr = slab.try_allocate(req.exact()).expect("fill page");
             // SAFETY: Newly issued exclusive nonempty payload.
-            unsafe { ptr.write(i as u8) };
+            unsafe { ptr.pointer().write(i as u8) };
             slots.push(ptr);
         }
         let units = slots.len() + 1;
@@ -133,14 +133,14 @@ impl Retention {
         for (i, ptr) in slots.into_iter().enumerate() {
             // SAFETY: Every first byte was initialized above; no slots have
             // been returned twice or admitted since the full cut.
-            let marker = unsafe { ptr.read() };
+            let marker = unsafe { ptr.pointer().read() };
             assert_eq!(marker, i as u8);
             digest = Pool::mix(digest, marker as usize);
             if i.is_multiple_of(2 * self.slots) {
                 survivors.push((ptr, marker));
             } else {
                 // SAFETY: This non-survivor is consumed here exactly once.
-                unsafe { slab.release(ptr, req) };
+                unsafe { slab.release(ptr) };
             }
         }
         let remaining = self.pages.div_ceil(2);
@@ -151,17 +151,19 @@ impl Retention {
             // SAFETY: Trim must not touch these live requests. Check the
             // original initialized bytes before ending ownership.
             unsafe {
-                assert_eq!(ptr.read(), marker);
-                slab.release(ptr, req);
+                assert_eq!(ptr.pointer().read(), marker);
+                slab.release(ptr);
             }
         }
         capture(slab, "idle", remaining, 0, returned);
         returned += trim(slab, remaining);
         capture(slab, "idle_trimmed", 0, 0, returned);
-        let ptr = slab.try_allocate(req).expect("regrow using retained table");
+        let ptr = slab
+            .try_allocate(req.exact())
+            .expect("regrow using retained table");
         capture(slab, "regrown", 1, 1, returned);
         // SAFETY: Sole new request has no remaining access.
-        unsafe { slab.release(ptr, req) };
+        unsafe { slab.release(ptr) };
         returned += trim(slab, 1);
         capture(slab, "final", 0, 0, returned);
         Replay {

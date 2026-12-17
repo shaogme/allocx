@@ -10,7 +10,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GRANT01 | `SpinLock / ProfiledSpinLock / AllocMutex / FairAllocMutex: GrantEndpoint` | 依各锁门控；A: Send + GrantEndpoint | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：锁只包一次操作；能替换端点的公开 guard 不提供授权。 | present | exported | experimental | GRANT,GRANT-MIRI | LOCK-ENDPOINT | SAFE-SYNC |
+| GRANT01 | `SpinLock / ProfiledSpinLock / AllocMutex / FairAllocMutex: Allocate + Release` | 依各锁门控；A: Send + Release | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：锁只包一次操作；能替换端点的公开 guard 不提供授权。 | present | exported | experimental | GRANT,GRANT-MIRI | LOCK-ENDPOINT | SAFE-SYNC |
 | S00 | `SpinLock::new` | 8 | const 私有自旋端点；A: Send 才可转移和共享，无 OS 停驻及公开 guard | present | exported | unspecified | root,spin,spinTest | LOCK-ENDPOINT | SAFE-SYNC |
 | SX00 | `ProfiledSpinLock::new`、`spin_diag` | 8+ptr+X | 显式计获取、竞争与自旋提示；不提供无锁载荷视图 | present | exported | experimental | root,spinX,spinTestX,xcheck | LOCK-ENDPOINT,LOCK-MEASURE | SAFE-SYNC |
 | G01 | `G::new`、Send/Sync | P | const 通用锁；A: Send 时锁可跨线程移动或共享 | present | exported | unspecified | mutex | LOCK-GUARD | SAFE-SYNC |
@@ -48,8 +48,8 @@
 | BX4 | `BX::try_resize_in_place` | P+X，A: InPlaceResize+Send | unsafe；锁内转发，不将原地语义降为复制迁移 | present | exported | experimental | adapt,profile,mutexTestX,core | LOCK-RESIZE,C8 | SAFE-SYNC |
 | BX5 | `BX::try_trim` | P+X，A: Trim+Send | 独占借用直达后端，不另计取锁，保留失败时已完成的进度 | present | exported | experimental | adapt,profile,mutexTestX,core | LOCK-MAINTAIN,C9 | SAFE-SYNC |
 | BX6 | `BX::inspect` | P+X，A: Inspect+Send | 持锁写受保护子树，缓冲不足可截断；不要求 Release；走不累计业务事件的路径 | present | exported | experimental | adapt,profile,mutexTestX,core | LOCK-MAINTAIN,C10 | SAFE-SYNC |
-| E01 | `Zeroed::try_allocate_zeroed` | 以上具备 Allocate 的端点 | Core blanket；申请成功后清零，非全程持锁，不是 T 的有效性证明 | present | exported | unspecified | core | LOCK-ENDPOINT,C7 | SAFE-SYNC |
-| E02 | `Release::try_resize_via_allocate_copy_release` | 以上具备 Release 的端点 | unsafe；直接点名继承的 helper，验证后成功换块时分开锁申请、归还，复制在中间 | present | exported | unspecified | core,adapt,spin,spinX | LOCK-RESIZE,C8 | SAFE-SYNC |
+| E01 | `Zeroed::{try_allocate_zeroed,try_allocate_zeroed_goal}` | 以上具备 Allocate 的端点 | Core blanket；申请成功后清零，非全程持锁，不是 T 的有效性证明 | present | exported | unspecified | core | LOCK-ENDPOINT,C7 | SAFE-SYNC |
+| E02 | `replace_via_copy` | 以上具备 Release 的端点 | 只允许实现端点时选用；外部客户不可绕过锁端点的 try_resize。已不再是 Release 方法 | present | exported | unspecified | core,adapt,spin,spinX | LOCK-RESIZE,C8 | SAFE-SYNC |
 | E03 | `&W`、`&mut W` 的能力转发 | W 已具相应能力 | Allocate、Release、原地调整和 Inspect 经引用转发；Trim 仅经可变引用，不提升权限 | present | exported | unspecified | core,inspect | LOCK-ENDPOINT,LOCK-MAINTAIN | SAFE-SYNC |
 | E04 | `GX::view`、`BX::view`、`LockView` 的 From / Inspect | P+X | 也可从两种 Profiled 原始锁的引用构造；仅看事件，不取载荷锁，不要求 A: Inspect | present | exported | experimental | view,profile,mutexTestX | LOCK-MEASURE | SAFE-SYNC |
 | E05 | `lock_diag` | P+X | 9 项停车锁指标；LIFO 的队列门量为不适用，不是零 | present | exported | experimental | view | LOCK-MEASURE | SAFE-SYNC |

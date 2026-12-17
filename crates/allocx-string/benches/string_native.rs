@@ -11,7 +11,8 @@ use std::{
 
 use allocx_bench::HostSystem;
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Release, ResizeRange, validate_resize_ranges,
+    AllocError, AllocGoal, Allocate, LiveBlock, Release, ResizeRange, replace_via_copy,
+    validate_resize_ranges,
 };
 
 use storage::Mapping;
@@ -25,35 +26,41 @@ struct Native;
 
 // SAFETY: all requests use the explicit System domain.
 unsafe impl Allocate for Native {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        HostSystem.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        HostSystem.try_allocate(goal)
     }
 }
 
 // SAFETY: every replacement and release preserves the System domain and
 // forwards the exact original layout. Only identity-prefix mappings use realloc.
 unsafe impl Release for Native {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: this is the caller's live System block and original request.
-        unsafe { HostSystem.release(ptr, request) }
+        unsafe { HostSystem.release(current) }
     }
 
     unsafe fn try_resize(
         &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        validate_resize_ranges(old, new, ranges)?;
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, goal, ranges)?;
+        let old = current.request();
+        let new = goal.request();
+        let ptr = current.pointer();
+
         if !Mapping::prefix(old, new, ranges) {
             // SAFETY: the full caller mapping and ownership are forwarded.
-            return unsafe { self.try_resize_via_allocate_copy_release(ptr, old, new, ranges) };
+            return unsafe { replace_via_copy(self, current, goal, ranges) };
         }
         // SAFETY: same alignment, nonzero size, unique block. The validated
         // initialized prefix survives, and failure retains the original block.
         let next = unsafe { System.realloc(ptr.as_ptr(), *old.layout(), new.layout().size()) };
-        NonNull::new(next).ok_or_else(AllocError::exhausted)
+        let result = NonNull::new(next).ok_or_else(AllocError::exhausted)?;
+        // SAFETY: The System allocation has moved to the new exact layout.
+        *current = unsafe { LiveBlock::issue(result, goal, new.layout().size()) };
+        Ok(())
     }
 }
 

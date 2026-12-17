@@ -1,10 +1,9 @@
 use allocx_btree::{BTreeMap, BTreeSet, Entry, MapTryFromIterError, SetTryFromIterError};
-use allocx_core::{AllocError, AllocRequest, Allocate, Release, ReserveError};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release, ReserveError};
 use allocx_testkit::{ModelAllocator, ModelConfig};
 use core::{
     cell::Cell,
     ops::{Bound, RangeBounds},
-    ptr::NonNull,
 };
 
 #[cfg(feature = "panic-api")]
@@ -36,16 +35,16 @@ impl Default for DefaultAllocator {
 
 // SAFETY: The wrapped domain handles the original request without translation.
 unsafe impl Allocate for DefaultAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.0.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate(goal)
     }
 }
 
 // SAFETY: Releases are forwarded to the exact domain used for allocation.
 unsafe impl Release for DefaultAllocator {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         // SAFETY: The map releases each block with the exact request from this wrapped domain.
-        unsafe { self.0.release(pointer, request) };
+        unsafe { self.0.release(block) };
     }
 }
 

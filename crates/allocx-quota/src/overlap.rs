@@ -1,11 +1,7 @@
-use core::ptr::NonNull;
-
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BudgetCharge, BudgetError, BudgetHold, BudgetPort,
-    Endpoint, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput, MemoryStats, Release,
-    ResizeRange, Trim, TrimError, TrimReport,
-    grant::{GrantEndpoint, GrantGoal, RawGrant},
-    validate_grant_ranges, validate_resize_ranges,
+    AllocError, AllocGoal, Allocate, BudgetCharge, BudgetError, BudgetHold, BudgetPort, Endpoint,
+    InPlaceResize, Inspect, InspectNodeIndex, InspectOutput, LiveBlock, MemoryStats, Release,
+    ResizeRange, Trim, TrimError, TrimReport, replace_via_copy, validate_resize_ranges,
 };
 
 /// Why an admission failed. The ordinary allocation trait preserves the
@@ -72,11 +68,8 @@ impl<A: Release, P: BudgetPort<Endpoint>> Overlap<A, P> {
     }
 
     /// Request a fresh block while preserving a budget rejection's detail.
-    pub fn try_allocate_detailed(
-        &self,
-        request: AllocRequest,
-    ) -> Result<NonNull<u8>, AdmissionError> {
-        let amount = BudgetCharge::overlap(request.layout().size(), 1);
+    pub fn try_allocate_detailed(&self, request: AllocGoal) -> Result<LiveBlock, AdmissionError> {
+        let amount = BudgetCharge::overlap(request.request().layout().size(), 1);
         let reserved = self.port.try_hold(amount).map_err(AdmissionError::Budget)?;
         let ptr = self
             .inner
@@ -90,7 +83,7 @@ impl<A: Release, P: BudgetPort<Endpoint>> Overlap<A, P> {
 // SAFETY: The admission does not transform or publish a pointer before
 // allocation. C4 errors and unwind cancel only this pending charge.
 unsafe impl<A: Release, P: BudgetPort<Endpoint>> Allocate for Overlap<A, P> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.try_allocate_detailed(request)
             .map_err(AdmissionError::alloc_error)
     }
@@ -99,9 +92,10 @@ unsafe impl<A: Release, P: BudgetPort<Endpoint>> Allocate for Overlap<A, P> {
 // SAFETY: Every release and move stays in one immutable pipeline. The new
 // allocation is independently charged while the old block is still held.
 unsafe impl<A: Release, P: BudgetPort<Endpoint>> Release for Overlap<A, P> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
         // SAFETY: C5 identifies this exact live request, delivered above.
-        unsafe { self.inner.release(pointer, request) };
+        unsafe { self.inner.release(current) };
         // SAFETY: The downstream accepted exactly the block now retired.
         unsafe {
             self.port
@@ -111,19 +105,18 @@ unsafe impl<A: Release, P: BudgetPort<Endpoint>> Release for Overlap<A, P> {
 
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        validate_resize_ranges(old, new, ranges)?;
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, next, ranges)?;
         let _workspace = self
             .port
-            .try_hold(BudgetCharge::transient(new.layout().size()))
+            .try_hold(BudgetCharge::transient(next.request().layout().size()))
             .map_err(BudgetError::alloc_error)?;
         // SAFETY: All ownership and typed transfer preconditions are retained.
         // Re-enter this wrapper, not the inner's unpredictable resize routine.
-        unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) }
+        unsafe { replace_via_copy(self, current, next, ranges) }
     }
 }
 
@@ -132,12 +125,11 @@ unsafe impl<A: Release, P: BudgetPort<Endpoint>> Release for Overlap<A, P> {
 unsafe impl<A: NoStageResize, P: BudgetPort<Endpoint>> InPlaceResize for Overlap<A, P> {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
-        let before = old.layout().size();
-        let after = new.layout().size();
+        let before = current.request().layout().size();
+        let after = next.request().layout().size();
         if after > before {
             let delta = BudgetCharge::overlap(after - before, 0);
             let hold = self
@@ -145,11 +137,11 @@ unsafe impl<A: NoStageResize, P: BudgetPort<Endpoint>> InPlaceResize for Overlap
                 .try_hold(delta)
                 .map_err(BudgetError::alloc_error)?;
             // SAFETY: Same live owner, exact request and prefix preconditions.
-            unsafe { self.inner.try_resize_in_place(pointer, old, new)? };
+            unsafe { self.inner.try_resize_in_place(current, next)? };
             hold.commit(delta);
         } else {
             // SAFETY: Same conditions as above; no charge changes until success.
-            unsafe { self.inner.try_resize_in_place(pointer, old, new)? };
+            unsafe { self.inner.try_resize_in_place(current, next)? };
             // SAFETY: The former excess is no longer outstanding.
             unsafe { self.port.release(BudgetCharge::overlap(before - after, 0)) };
         }
@@ -179,46 +171,5 @@ impl<A: Inspect, P> Inspect for Overlap<A, P> {
         ) {
             self.inner.inspect(output, Some(node));
         }
-    }
-}
-
-// SAFETY: O is charged for the full request of each simultaneous block;
-// S covers the replacement request. Neither pretends to limit slack or RSS.
-unsafe impl<A: GrantEndpoint, P: BudgetPort<Endpoint>> GrantEndpoint for Overlap<A, P> {
-    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
-        let amount = BudgetCharge::overlap(goal.request().layout().size(), 1);
-        let hold = self
-            .port
-            .try_hold(amount)
-            .map_err(BudgetError::alloc_error)?;
-        // SAFETY: Same exact request and grant on an immutable pipeline.
-        let current = unsafe { self.inner.try_allocate_grant(goal)? };
-        hold.commit(amount);
-        Ok(current)
-    }
-
-    unsafe fn release_grant(&self, current: RawGrant) {
-        let amount = BudgetCharge::overlap(current.request().layout().size(), 1);
-        // SAFETY: Retire once on the issuing endpoint and release its O charge.
-        unsafe {
-            self.inner.release_grant(current);
-            self.port.release(amount);
-        }
-    }
-
-    unsafe fn try_resize_grant(
-        &self,
-        current: &mut RawGrant,
-        goal: GrantGoal,
-        ranges: &[ResizeRange],
-    ) -> Result<(), AllocError> {
-        validate_grant_ranges(current, goal, ranges)?;
-        let _workspace = self
-            .port
-            .try_hold(BudgetCharge::transient(goal.request().layout().size()))
-            .map_err(BudgetError::alloc_error)?;
-        // SAFETY: Replacement must go through this wrapper to charge both
-        // generations, never through the inner endpoint's fast path.
-        unsafe { current.resize_via_copy(self, goal, ranges) }
     }
 }

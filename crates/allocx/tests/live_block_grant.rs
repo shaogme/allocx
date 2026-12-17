@@ -12,6 +12,7 @@ use core::{
     alloc::Layout,
     cell::Cell,
     mem::{MaybeUninit, forget, size_of},
+    ptr::NonNull,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -19,10 +20,9 @@ use allocx::{
     buddy::{Buddy, BuddyOptions, Geometry, Inline64K},
     buffer::BufferSource,
     core::{
-        AllocError, AllocRequest, Allocate, Domain, Endpoint, RawBuffer, Release, ReserveError,
-        ResizeRange, Trim, TrimReport,
-        grant::{GrantEndpoint, GrantGoal, GrantedBlock},
-        validate_grant_ranges,
+        AllocError, AllocGoal, AllocRequest, Allocate, Domain, Endpoint, LiveBlock, OwnedBlock,
+        RawBuffer, Release, ReserveError, ResizeRange, Trim, TrimReport, Zeroed,
+        validate_resize_ranges,
     },
     quota::{Book, BudgetLimits, Overlap, Quota, QuotaLimits, QuotaStats},
     slab::{Inline, Slab, SlabOptions},
@@ -100,12 +100,12 @@ fn request(n: usize) -> AllocRequest {
     AllocRequest::try_new(Layout::from_size_align(n, 8).expect("layout")).expect("nonempty")
 }
 
-fn goal(n: usize, limit: usize) -> GrantGoal {
-    GrantGoal::try_new(request(n), limit).expect("ceiling")
+fn goal(n: usize, limit: usize) -> AllocGoal {
+    AllocGoal::try_new(request(n), limit).expect("ceiling")
 }
 
-fn issue<A: GrantEndpoint>(a: A, n: usize, limit: usize) -> GrantedBlock<A> {
-    GrantedBlock::try_new_in(goal(n, limit), a).unwrap_or_else(|(e, _)| panic!("issue failed: {e}"))
+fn issue<A: Release>(a: A, n: usize, limit: usize) -> OwnedBlock<A> {
+    OwnedBlock::try_new_in(goal(n, limit), a).unwrap_or_else(|(e, _)| panic!("issue failed: {e}"))
 }
 
 fn segment(source_offset: usize, destination_offset: usize, len: usize) -> ResizeRange {
@@ -119,17 +119,16 @@ fn segment(source_offset: usize, destination_offset: usize, len: usize) -> Resiz
 #[test]
 fn goal_and_authority_boundaries() {
     assert!(AllocRequest::try_new(Layout::new::<()>()).is_err());
-    assert!(GrantGoal::try_new(request(17), 16).is_err());
-    assert!(GrantGoal::try_new(request(17), usize::MAX).is_err());
+    assert!(AllocGoal::try_new(request(17), 16).is_err());
+    assert!(AllocGoal::try_new(request(17), usize::MAX).is_err());
     let mut memory = Storage::new();
     let buddy = memory.buddy();
     assert!(GrantedVec::<u64, _>::try_with_capacity_in(usize::MAX, &buddy).is_err());
     assert!(GrantedVec::<u64, _>::try_with_capacity_limit_in(2, 15, &buddy).is_err());
     let aligned =
         AllocRequest::try_new(Layout::from_size_align(2, 2048).expect("aligned")).expect("tiny");
-    let mut high =
-        GrantedBlock::try_new_in(GrantGoal::try_new(aligned, 4096).expect("goal"), &buddy)
-            .unwrap_or_else(|_| panic!("block"));
+    let mut high = OwnedBlock::try_new_in(AllocGoal::try_new(aligned, 4096).expect("goal"), &buddy)
+        .unwrap_or_else(|_| panic!("block"));
     assert_eq!(high.granted_len(), 2048);
     assert!(high.pointer().addr().get().is_multiple_of(2048));
     high.bytes_mut()[2047].write(42);
@@ -142,9 +141,9 @@ fn goal_and_authority_boundaries() {
     drop(high);
     let ledger = GrantRecorder::<_, 1>::new(&buddy);
     let exact = issue(&ledger, 17, 17);
-    assert!(ledger.recognizes(exact.pointer(), request(17), Some(17)));
-    assert!(!ledger.recognizes(exact.pointer(), request(17), None));
-    assert!(!ledger.recognizes(exact.pointer(), request(17), Some(18)));
+    assert!(ledger.recognizes(exact.pointer(), request(17), 17));
+    assert_eq!(ledger.last_goal(), Some(request(17).exact()));
+    assert!(!ledger.recognizes(exact.pointer(), request(17), 18));
     drop(exact);
     assert_eq!((ledger.live(), ledger.mismatches()), (0, 0));
 }
@@ -160,7 +159,7 @@ fn mapped_sources_may_use_slack_but_destinations_must_fit_the_minimum() {
         byte.write(i as u8);
     }
     // SAFETY: Take sole responsibility and retain the issuing slab borrow.
-    let mut current = unsafe { block.into_raw_grant() };
+    let mut current = block.into_raw_parts().1;
     let next = goal(17, 25);
     for invalid in [
         segment(26, 0, 0),
@@ -170,32 +169,32 @@ fn mapped_sources_may_use_slack_but_destinations_must_fit_the_minimum() {
         segment(usize::MAX, 0, 2),
         segment(0, usize::MAX, 2),
     ] {
-        assert!(validate_grant_ranges(&current, next, &[invalid]).is_err());
+        assert!(validate_resize_ranges(&current, next, &[invalid]).is_err());
     }
     for invalid in [segment(3, 7, 4), segment(7, 3, 4)] {
-        assert!(validate_grant_ranges(&current, next, &[segment(0, 0, 4), invalid]).is_err());
+        assert!(validate_resize_ranges(&current, next, &[segment(0, 0, 4), invalid]).is_err());
     }
     let ranges = [segment(17, 0, 8), segment(0, 8, 8), segment(25, 17, 0)];
-    validate_grant_ranges(&current, next, &ranges).expect("source grant, destination request");
+    validate_resize_ranges(&current, next, &ranges).expect("source grant, destination request");
     let old = current.pointer();
     // SAFETY: Valid simultaneous transfer of disjoint u8 values, no live views.
-    unsafe { slab.try_resize_grant(&mut current, next, &ranges) }.expect("second slot");
+    unsafe { slab.try_resize(&mut current, next, &ranges) }.expect("second slot");
     assert_ne!(old, current.pointer());
     for (i, n) in (17..25).chain(0..8).enumerate() {
         // SAFETY: The ranges initialized exactly the first 16 bytes.
         assert_eq!(unsafe { current.pointer().as_ptr().add(i).read() }, n);
     }
     // SAFETY: Retire the unique replacement, no outstanding views.
-    unsafe { slab.release_grant(current) };
+    unsafe { slab.release(current) };
 }
 
 #[test]
 fn full_root_fits_170_values_without_a_resize_then_refuses_without_truncation() {
     let mut memory = Storage::new();
     let mut buddy = memory.buddy();
-    let mut background = [None; 15];
+    let mut background = [const { None }; 15];
     for p in &mut background {
-        *p = Some(buddy.try_allocate(request(4096)).expect("pressure"));
+        *p = Some(buddy.try_allocate(request(4096).exact()).expect("pressure"));
     }
     let trace = GrantRecorder::<_, 2>::new(&buddy);
     let mut v = GrantedVec::try_with_capacity_in(128, &trace).expect("last block");
@@ -219,7 +218,7 @@ fn full_root_fits_170_values_without_a_resize_then_refuses_without_truncation() 
     assert_eq!((trace.live(), trace.mismatches()), (0, 0));
     for p in background.into_iter().flatten() {
         // SAFETY: Each untouched allocation is returned exactly once.
-        unsafe { buddy.release(p, request(4096)) };
+        unsafe { buddy.release(p) };
     }
     assert_eq!(buddy.try_trim(1), Ok(TrimReport::new(65536, 1)));
 }
@@ -278,9 +277,9 @@ fn check_slot(a: &impl Inspect, requested: usize) {
 
 #[test]
 fn a_live_grant_protects_its_whole_root_or_page_during_trim() {
-    fn observe(endpoint: &mut (impl GrantEndpoint + Trim), granted: usize, retired: usize) {
+    fn observe(endpoint: &mut impl Trim, granted: usize, retired: usize) {
         // SAFETY: Retain this endpoint and the sole grant across maintenance.
-        let current = unsafe { endpoint.try_allocate_grant(goal(17, 32)) }.expect("grant");
+        let current = endpoint.try_allocate(goal(17, 32)).expect("grant");
         assert_eq!(current.granted_len(), granted);
         // SAFETY: The final byte is in the grant, outside the exact request.
         let tail = unsafe { current.pointer().as_ptr().add(granted - 1) };
@@ -290,7 +289,7 @@ fn a_live_grant_protects_its_whole_root_or_page_during_trim() {
         // SAFETY: Trim cannot retire a live grant or invalidate its pointer.
         assert_eq!(unsafe { tail.read() }, 0xa7);
         // SAFETY: The issuing endpoint takes back its one current receipt.
-        unsafe { endpoint.release_grant(current) };
+        unsafe { endpoint.release(current) };
         assert_eq!(
             endpoint.try_trim(usize::MAX),
             Ok(TrimReport::new(retired, 1))
@@ -370,7 +369,7 @@ fn window_slab_has_the_same_payload_bound() {
 }
 
 #[test]
-fn quota_bounds_both_protocols_and_settles_actual_not_maximum() {
+fn quota_bounds_both_goal_policies_and_settles_actual_not_maximum() {
     let mut memory = Storage::new();
     let buddy = memory.buddy();
     let plain = Quota::new(&buddy, QuotaLimits::new(64, 3));
@@ -381,22 +380,23 @@ fn quota_bounds_both_protocols_and_settles_actual_not_maximum() {
     let mut b = issue(&q, 17, 52);
     assert_eq!(b.granted_len(), 20);
     assert_eq!(
-        q.try_allocate(request(1)),
-        Err(AllocError::quota_exceeded())
+        q.try_allocate(request(1).exact())
+            .expect_err("operation must reject this request"),
+        AllocError::quota_exceeded()
     );
     assert_eq!(
         b.try_resize_prefix(goal(21, 25), 0),
         Err(AllocError::quota_exceeded())
     );
     drop(a);
-    let p = q.try_allocate(request(32)).expect("ordinary funds");
+    let mut p = q.try_allocate(request(32).exact()).expect("ordinary funds");
     // SAFETY: Sole exact ordinary pointer with no initialized values.
     assert_eq!(
-        unsafe { q.try_resize(p, request(32), request(33), &[]) },
+        unsafe { q.try_resize(&mut p, request(33).exact(), &[]) },
         Err(AllocError::quota_exceeded())
     );
     // SAFETY: Refusal did not consume the original ordinary receipt.
-    unsafe { q.release(p, request(32)) };
+    unsafe { q.release(p) };
     b.try_resize_prefix(goal(21, 32), 0).expect("same order");
     assert_eq!(q.stats().live_accessible_bytes(), 32);
     drop(b);
@@ -425,7 +425,7 @@ fn admission_rolls_back_on_refusal_and_precommit_unwind() {
     );
     assert_eq!(trace.resizes(), 2);
     assert_eq!(q.stats(), before);
-    assert!(trace.recognizes(b.pointer(), request(17), Some(25)));
+    assert!(trace.recognizes(b.pointer(), request(17), 25));
     // SAFETY: Both failures preserved the last initialized byte.
     assert_eq!(unsafe { b.bytes_mut()[24].assume_init() }, 123);
     b.try_resize_prefix(goal(63, 64), 25)
@@ -653,10 +653,10 @@ fn full_bucket_rejects_replacement_and_rolls_back_the_second_grant() {
         // SAFETY: The entire grant remained live and untouched.
         assert_eq!(unsafe { b.bytes_mut()[31].assume_init() }, 41);
         assert_eq!(trace.live(), 1);
-        assert!(trace.recognizes(old, request(17), Some(32)));
+        assert!(trace.recognizes(old, request(17), 32));
         drop(b);
         let next = issue(&root, 17, 17);
-        assert!(trace.recognizes(next.pointer(), request(17), Some(17)));
+        assert!(trace.recognizes(next.pointer(), request(17), 17));
     }
     assert_eq!(book.snapshot().metadata().held, 0);
     assert_eq!((trace.live(), trace.mismatches()), (0, 0));
@@ -690,14 +690,14 @@ fn concurrent_publication_and_reuse_preserve_complete_records() {
                     block.bytes_mut()[31].write(n as u8);
                     // SAFETY: Both lanes share the root. No views survive;
                     // transfer complete ownership to the other lane.
-                    let mut raw = unsafe { block.into_raw_grant() };
+                    let mut raw = block.into_raw_parts().1;
                     // SAFETY: Retain the whole old authorized prefix.
-                    unsafe { other.try_resize_grant(&mut raw, goal(33, 64), &[segment(0, 0, 32)]) }
+                    unsafe { other.try_resize(&mut raw, goal(33, 64), &[segment(0, 0, 32)]) }
                         .expect("move");
                     // SAFETY: Position 31 was initialized and preserved.
                     assert_eq!(unsafe { raw.pointer().as_ptr().add(31).read() }, n as u8);
                     // SAFETY: Same live domain, no outstanding references.
-                    unsafe { first.release_grant(raw) };
+                    unsafe { first.release(raw) };
                 }
             });
         }
@@ -712,8 +712,13 @@ fn concurrent_publication_and_reuse_preserve_complete_records() {
 fn local_access_diagnostics_exclude_replacement_double_counting() {
     let mut memory = Storage::new();
     let buddy = memory.buddy();
-    let stats = Stats::new(&buddy);
-    let ordinary = stats.try_allocate(request(7)).expect("ordinary");
+    // Request-only observation must not truncate an explicit goal.
+    let direct = Stats::new(&buddy);
+    let granted = issue(&direct, 17, 32);
+    assert_eq!(granted.granted_len(), 32);
+    drop(granted);
+    let stats = Stats::with_access_tracking(&buddy);
+    let ordinary = stats.try_allocate(request(7).exact()).expect("ordinary");
     let mut b = issue(&stats, 17, 32);
     let info = stats.access_snapshot();
     assert_eq!(info.live_bytes, Some(39));
@@ -722,7 +727,7 @@ fn local_access_diagnostics_exclude_replacement_double_counting() {
     assert_eq!(stats.access_snapshot().peak_bytes, Some(71));
     drop(b);
     // SAFETY: Exact ordinary owner unchanged.
-    unsafe { stats.release(ordinary, request(7)) };
+    unsafe { stats.release(ordinary) };
     assert_eq!(stats.access_snapshot().live_bytes, Some(0));
 }
 
@@ -736,9 +741,9 @@ fn atomic_access_aggregates_across_lanes_with_optional_peak() {
         let a = stats.lane(1).expect("lane");
         let block = issue(&a, 17, 32);
         // SAFETY: Cross-lane operations on one endpoint. No views remain.
-        let mut current = unsafe { block.into_raw_grant() };
+        let mut current = block.into_raw_parts().1;
         // SAFETY: The root owns the same endpoint as lane 1.
-        unsafe { stats.try_resize_grant(&mut current, goal(18, 24), &[]) }.expect("renew");
+        unsafe { stats.try_resize(&mut current, goal(18, 24), &[]) }.expect("renew");
         let s = stats.try_snapshot().expect("quiet");
         assert_eq!(s.stats().live_requested_bytes(), Some(18));
         let access = s.access_snapshot();
@@ -746,7 +751,7 @@ fn atomic_access_aggregates_across_lanes_with_optional_peak() {
         assert_eq!(access.slack_bytes, Some(6));
         assert_eq!(access.peak_bytes, (mode == PeakMode::Exact).then_some(32));
         // SAFETY: The same complete record may be returned on lane zero.
-        unsafe { stats.release_grant(current) };
+        unsafe { stats.release(current) };
         assert_eq!(
             stats
                 .try_snapshot()
@@ -826,4 +831,164 @@ fn locked_endpoints_keep_their_receipts_without_holding_a_guard() {
         d.try_resize_prefix(goal(20, 32), 20)
             .expect("locked renewal");
     }
+}
+
+#[test]
+fn dyn_endpoints_issue_one_record_and_zero_all_authorized_bytes() {
+    let mut storage = Storage::new();
+    let buddy = storage.buddy();
+    let issue: &dyn Allocate = &buddy;
+    let retire: &dyn Release = &buddy;
+    let minimum = request(17);
+    let mut exact = issue.try_allocate_zeroed(minimum).expect("exact");
+    assert_eq!(exact.granted_len(), 17);
+    // SAFETY: These bytes were initialized; the current owner uniquely holds
+    // the receipt and requests no value transfer.
+    unsafe {
+        for i in 0..17 {
+            assert_eq!(exact.pointer().add(i).read(), 0);
+        }
+        retire
+            .try_resize(&mut exact, minimum.with_ceiling(18).expect("limit"), &[])
+            .expect("renew");
+    }
+    assert_eq!(exact.granted_len(), 18);
+    let expanded = exact.try_into_exact().expect_err("no truncation");
+    assert_eq!(expanded.granted_len(), 18);
+    // SAFETY: The same issuer, without a concurrent view or live value.
+    unsafe { retire.release(expanded) };
+    let max = minimum.with_ceiling(isize::MAX as usize).expect("maximum");
+    let mut full = retire.try_allocate_zeroed_goal(max).expect("full");
+    assert_eq!(full.granted_len(), 32);
+    // SAFETY: The authorized tail was zeroed as well. Renewing discards it.
+    unsafe {
+        for i in 0..32 {
+            assert_eq!(full.pointer().add(i).read(), 0);
+        }
+        retire
+            .try_resize(&mut full, minimum.exact(), &[])
+            .expect("shrink");
+    }
+    let exact = full.try_into_exact().expect("renewed");
+    assert_eq!(exact.request(), minimum);
+    // SAFETY: No ownership or layout change during compression.
+    unsafe { retire.release(exact.into_live()) };
+}
+
+#[test]
+fn vec_uses_only_exact_issuance_on_every_growth() {
+    let mut storage = Storage::new();
+    let buddy = storage.buddy();
+    let ledger = GrantRecorder::<_, 1>::new(&buddy);
+    let mut v = Vec::<[u64; 3], _>::new_in(&ledger);
+    let mut generation = 0;
+    for i in 0..257 {
+        v.try_push([i; 3]).expect("growth");
+        let issued = ledger.last_goal().expect("issued");
+        assert_eq!(issued, issued.request().exact());
+        assert_eq!(issued.ceiling(), v.capacity() * 24);
+        assert_eq!(v.granted_len(), issued.ceiling());
+        assert!(ledger.recognizes(
+            NonNull::new(v.as_ptr().cast_mut().cast::<u8>()).expect("live"),
+            issued.request(),
+            issued.ceiling()
+        ));
+        if generation != ledger.generation() {
+            assert_eq!(generation + 1, ledger.generation());
+            generation += 1;
+        }
+    }
+    assert!(generation > 1);
+    drop(v);
+    assert_eq!((ledger.live(), ledger.mismatches()), (0, 0));
+}
+
+struct EnterOnResize<'a, A> {
+    inner: &'a A,
+    hook: &'a Cell<Option<&'a dyn Fn()>>,
+}
+
+// SAFETY: Issuance and retirement use the same embedded endpoint. The
+// optional callback runs at most once before changing the old receipt.
+unsafe impl<A: Release> Allocate for EnterOnResize<'_, A> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.inner.try_allocate(goal)
+    }
+}
+
+// SAFETY: Neither publication nor ownership transfer precedes the hook.
+unsafe impl<A: Release> Release for EnterOnResize<'_, A> {
+    unsafe fn release(&self, block: LiveBlock) {
+        // SAFETY: Same issuer and sole current owner.
+        unsafe { self.inner.release(block) };
+    }
+
+    unsafe fn try_resize(
+        &self,
+        block: &mut LiveBlock,
+        next: AllocGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(block, next, ranges)?;
+        if let Some(hook) = self.hook.take() {
+            hook();
+            return Err(AllocError::exhausted());
+        }
+        // SAFETY: One caller, unchanged complete mapping and domain.
+        unsafe { self.inner.try_resize(block, next, ranges) }
+    }
+}
+
+#[test]
+fn old_access_charge_is_not_refunded_early_and_nested_success_survives_refusal() {
+    let mut storage = Storage::new();
+    let buddy = storage.buddy();
+    let hook = Cell::new(None);
+    let nested = Cell::new(None);
+    let q = Quota::with_access_limit(
+        EnterOnResize {
+            inner: &buddy,
+            hook: &hook,
+        },
+        QuotaLimits::new(96, 2),
+        64,
+    );
+    let mut owner = issue(&q, 17, 32);
+    owner.bytes_mut()[31].write(41);
+    let callback = || {
+        // The outer request asks for fewer accessible bytes (25 rather than
+        // 32). Its old 32-byte authority is still active during the callback.
+        assert_eq!(
+            q.try_allocate(request(33).exact())
+                .expect_err("old charge remains"),
+            AllocError::quota_exceeded()
+        );
+        let t = q.try_allocate(goal(17, 64)).expect("available excess");
+        assert_eq!(t.granted_len(), 32);
+        nested.set(Some(t));
+    };
+    hook.set(Some(&callback));
+    assert_eq!(
+        owner.try_resize_prefix(goal(24, 25), 17),
+        Err(AllocError::exhausted())
+    );
+    assert_eq!(owner.granted_len(), 32);
+    // SAFETY: The outer transaction refused; its initialized tail is unchanged.
+    assert_eq!(unsafe { owner.bytes_mut()[31].assume_init() }, 41);
+    assert_eq!(q.stats().live_accessible_bytes(), 64);
+    assert_eq!(q.stats().live_requested_bytes(), 34);
+    // SAFETY: The nested call fully committed an unrelated allocation.
+    unsafe { q.release(nested.take().expect("committed nested receipt")) };
+    owner
+        .try_resize_prefix(goal(24, 25), 17)
+        .expect("grow Q, shrink E");
+    assert_eq!(q.stats().live_accessible_bytes(), 25);
+    assert_eq!(q.stats().live_requested_bytes(), 24);
+    owner
+        .try_resize_prefix(goal(17, 32), 17)
+        .expect("shrink Q, grow E");
+    assert_eq!(q.stats().live_accessible_bytes(), 32);
+    assert_eq!(q.stats().live_requested_bytes(), 17);
+    drop(owner);
+    assert_eq!(q.stats(), QuotaStats::default());
 }

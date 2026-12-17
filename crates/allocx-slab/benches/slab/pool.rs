@@ -3,7 +3,10 @@
 use std::{alloc::Layout, cell::Cell, ptr::NonNull};
 
 use allocx_bench::HostSystem;
-use allocx_core::{AllocError, AllocRequest, Allocate, Inspect, InspectOutput, Release};
+use allocx_core::{
+    AllocError, AllocGoal, AllocRequest, Allocate, Inspect, InspectOutput, LiveBlock, OwnedBlock,
+    Release,
+};
 use allocx_slab::{CloseOutcome, SlabOptions};
 use allocx_source::{Extent, ExtentSource, SourceError};
 
@@ -11,8 +14,7 @@ pub(super) const LIMIT: usize = 32;
 pub(super) const PAGE: usize = 4096;
 
 pub(super) struct Pool {
-    base: NonNull<u8>,
-    backing: AllocRequest,
+    backing: OwnedBlock<HostSystem>,
     page: usize,
     allowed: u64,
     used: Cell<u64>,
@@ -52,8 +54,7 @@ impl Pool {
         // Matching low address bits keep the Patricia shape independent of ASLR.
         let backing = Self::request(size, size.next_power_of_two());
         Self {
-            base: HostSystem.try_allocate(backing).expect("aligned pool"),
-            backing,
+            backing: OwnedBlock::try_new_in(backing.exact(), HostSystem).expect("aligned pool"),
             page,
             allowed: (1u64 << count) - 1,
             used: Cell::new(0),
@@ -61,7 +62,7 @@ impl Pool {
     }
 
     pub(super) fn start(&self) -> usize {
-        self.base.addr().get()
+        self.backing.pointer().addr().get()
     }
 
     pub(super) fn close<M, A>(outcome: CloseOutcome<(Pool, M), A>) -> M {
@@ -72,24 +73,7 @@ impl Pool {
         policy
     }
 
-    fn give_back(&self, ptr: NonNull<u8>) {
-        let i = (ptr.addr().get() - self.start()) / self.page;
-        self.used.set(self.used.get() & !(1 << i));
-    }
-}
-
-impl Drop for Pool {
-    fn drop(&mut self) {
-        // SAFETY: Pool alone owns this exact System block. Neither API can
-        // issue a range whose lifetime extends past the owning pool.
-        unsafe { HostSystem.release(self.base, self.backing) };
-    }
-}
-
-// SAFETY: A bit represents one disjoint, stable, page-aligned region of a
-// live System block. No callback or concurrent mutation can duplicate it.
-unsafe impl Allocate for Pool {
-    fn try_allocate(&self, req: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn take_page(&self, req: AllocRequest) -> Result<NonNull<u8>, AllocError> {
         if req.layout().size() != self.page || req.layout().align() != self.page {
             return Err(AllocError::unsupported_layout());
         }
@@ -100,15 +84,30 @@ unsafe impl Allocate for Pool {
         let index = free.trailing_zeros() as usize;
         self.used.set(self.used.get() | (1 << index));
         // SAFETY: Only positions with an entire page inside backing are allowed.
-        Ok(unsafe { self.base.add(index * self.page) })
+        Ok(unsafe { self.backing.pointer().add(index * self.page) })
+    }
+
+    fn give_back(&self, ptr: NonNull<u8>) {
+        let i = (ptr.addr().get() - self.start()) / self.page;
+        self.used.set(self.used.get() & !(1 << i));
+    }
+}
+
+// SAFETY: An occupied bit exclusively reserves one aligned page of the
+// backing owner. No other page or lease can overlap the selected page.
+unsafe impl Allocate for Pool {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let ptr = self.take_page(goal.request())?;
+        // SAFETY: The exact request is a full page, now reserved.
+        Ok(unsafe { LiveBlock::issue(ptr, goal, self.page) })
     }
 }
 
 // SAFETY: The caller supplies an original, unique page. Its address gives a
 // bounded index, and clearing that one bit cannot disturb other owners.
 unsafe impl Release for Pool {
-    unsafe fn release(&self, ptr: NonNull<u8>, _: AllocRequest) {
-        self.give_back(ptr);
+    unsafe fn release(&self, block: LiveBlock) {
+        self.give_back(block.pointer());
     }
 }
 
@@ -116,7 +115,7 @@ unsafe impl Release for Pool {
 // reissued until its matching release. A whole extent here has no extra tail.
 unsafe impl ExtentSource for Pool {
     fn try_acquire(&mut self, req: AllocRequest) -> Result<Extent, SourceError> {
-        let ptr = self.try_allocate(req).map_err(|error| {
+        let ptr = self.take_page(req).map_err(|error| {
             if error == AllocError::exhausted() {
                 SourceError::Exhausted
             } else {

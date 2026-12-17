@@ -2,13 +2,11 @@ use core::{
     cell::UnsafeCell,
     marker::PhantomData,
     ops::{Deref, DerefMut},
-    ptr::NonNull,
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    MemoryStats, Release, ResizeRange, Trim, TrimError, TrimReport,
-    grant::{GrantEndpoint, GrantGoal, RawGrant},
+    AllocError, AllocGoal, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
+    LiveBlock, MemoryStats, Release, ResizeRange, Trim, TrimError, TrimReport,
 };
 use allocx_lock::{FifoRawMutex, RawMutex};
 
@@ -217,51 +215,28 @@ macro_rules! allocator_lock {
         // accessible mutex. Neither a guard nor a replacement path escapes;
         // all requests are serialized on this one endpoint, even via aliases.
         unsafe impl<A: Allocate + Send> Allocate for $adapter<A> {
-            fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+            #[inline(always)]
+            fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
                 self.lock.lock().try_allocate(request)
             }
         }
 
         // SAFETY: The exact pointer and request are forwarded while the inner allocator is exclusively held.
         unsafe impl<A: Release + Send> Release for $adapter<A> {
-            unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+            #[inline(always)]
+            unsafe fn release(&self, current: LiveBlock) {
                 // SAFETY: The caller's release preconditions apply unchanged to the locked inner allocator.
-                unsafe { self.lock.lock().release(pointer, request) };
+                unsafe { self.lock.lock().release(current) };
             }
 
             unsafe fn try_resize(
                 &self,
-                pointer: NonNull<u8>,
-                old: AllocRequest,
-                new: AllocRequest,
-                ranges: &[ResizeRange],
-            ) -> Result<NonNull<u8>, AllocError> {
-                // SAFETY: The caller's owner and range preconditions are unchanged inside the same lock.
-                unsafe { self.lock.lock().try_resize(pointer, old, new, ranges) }
-            }
-        }
-
-        // SAFETY: No shared alias can replace this endpoint; the same lock covers
-        // the complete transaction. Borrowed payloads never retain a lock guard.
-        unsafe impl<A: GrantEndpoint + Send> GrantEndpoint for $adapter<A> {
-            unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
-                // SAFETY: Unchanged request and ceiling, one protected domain.
-                unsafe { self.lock.lock().try_allocate_grant(goal) }
-            }
-
-            unsafe fn release_grant(&self, current: RawGrant) {
-                // SAFETY: Consume the complete record on the original domain.
-                unsafe { self.lock.lock().release_grant(current) };
-            }
-
-            unsafe fn try_resize_grant(
-                &self,
-                current: &mut RawGrant,
-                goal: GrantGoal,
+                current: &mut LiveBlock,
+                next: AllocGoal,
                 ranges: &[ResizeRange],
             ) -> Result<(), AllocError> {
-                // SAFETY: Forward the unique record and all mappings atomically.
-                unsafe { self.lock.lock().try_resize_grant(current, goal, ranges) }
+                // SAFETY: The caller's owner and range preconditions are unchanged inside the same lock.
+                unsafe { self.lock.lock().try_resize(current, next, ranges) }
             }
         }
 
@@ -269,12 +244,11 @@ macro_rules! allocator_lock {
         unsafe impl<A: InPlaceResize + Send> InPlaceResize for $adapter<A> {
             unsafe fn try_resize_in_place(
                 &self,
-                pointer: NonNull<u8>,
-                old: AllocRequest,
-                new: AllocRequest,
+                current: &mut LiveBlock,
+                next: AllocGoal,
             ) -> Result<(), AllocError> {
                 // SAFETY: The caller's unique owner and exact request are forwarded unchanged.
-                unsafe { self.lock.lock().try_resize_in_place(pointer, old, new) }
+                unsafe { self.lock.lock().try_resize_in_place(current, next) }
             }
         }
 
