@@ -52,11 +52,21 @@
 | J09 | `diag::SNAPSHOT` | inspect-ext | 静态 `allocx-quota::snapshot` 描述符，不单独启用分片。 | present | exported | unspecified | Gate,Diag | INSPECT-DETAIL | SAFE-QUOTA |
 | J10 | `ShardedQuota → diag::SNAPSHOT` | J + inspect-ext；下游 Inspect | 复用节点同一结果，Exact(1) 或不可用 Busy、Disabled、InvalidState，不重试。 | present | exported | unspecified | Diag,Shards | INSPECT-DETAIL,INSPECT-COST,OBSERVE-UNAVAILABLE | SAFE-QUOTA |
 | J11 | `ShardedQuota / QuotaLane / QuotaSnapshot / SnapshotError` | 未开 sharded 或非 H | 不导出，不影响本地配额。 | present | not-exported | unspecified | Gate | QUOTA-LANES | SAFE-QUOTA |
+| JE01 | `ShardedQuota::try_with_access_limit / access_limit` | J，A: Release | 显式 E=1 在整个根限每张票全部可访问字节，不只限余量。None 为默认 exact；Some(0) 不允许非零申请。Q/K 按原位宽和水位设置，E 独立为 usize。 | present | exported | experimental | JE-OPS,JE-FACADE | QUOTA-LANES,QUOTA-ADMIT | SAFE-QUOTA |
+| JE02 | `ShardedQuota / QuotaLane: Allocate + Release / InPlaceResize` | J；后者仅 A: InPlaceResize | E=1 在根门内联合预留正差，门外给原端点一次机会；只结算实际 g。值/直接槽均保留唯一票；同域异片/线程在内层接收后才退款。 | present | exported | experimental | JE-OPS,JE-MODEL,JE-FACADE,JE-MIRI | QUOTA-RESIZE,C5,C8 | SAFE-QUOTA |
+| JE03 | `QuotaAccessSnapshot / ShardedQuota::{try_access_snapshot,access_snapshot_mut}` | J | 一次观察同时读 quota()、live_accessible_bytes()、access_limit()。忙或禁用不提供数值；独占重置只恢复观察，不抹债。E=0 从同次请求数推导。 | present | exported | experimental | JE-OPS,JE-MODEL | OBSERVE-VALIDATE,OBSERVE-UNAVAILABLE | SAFE-QUOTA |
+
+**与现行说明的区别。** [AX-1005 的早期候选](../decisions/AX-1005-live-grants.md)将分片配额列为只发 exact。这个结论仍适用于 `ShardedQuota::try_new`，不适用于新建的显式 E=1 完整域。没有运行时切换、从地址追认授权或跨根换票。此项是该提案的候选扩展，不是对规范的批准。可访问字节是此客户切面的逻辑量，不是 RSS、物理并存高峰或存活块的初始化字节数。显式根门没有公平或等待时间保证；只需 Q/K 的客户沿用默认构造器。
+
 
 ## 可复核证据
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| JE-OPS | `crates/allocx-quota/tests/access.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --all-features --test access` | 86658d507c1285326a613ede8890c8f211d9448f | pass |
+| JE-FACADE | `crates/allocx/tests/sharded_access.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test sharded_access` | 86658d507c1285326a613ede8890c8f211d9448f | pass |
+| JE-MIRI | `crates/allocx/tests/sharded_access.rs`、`crates/allocx-quota/tests/access.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test sharded_access`；叶包另运行 access | 86658d507c1285326a613ede8890c8f211d9448f | pass |
+| JE-MODEL | `crates/allocx-quota/src/sharded/access/models.rs`、`tests/quota-access-loom/Cargo.toml` | model | x86_64-unknown-linux-gnu | `cargo test --locked --manifest-path tests/quota-access-loom/Cargo.toml -p allocx-quota-access-model --lib sharded::access::models` | 86658d507c1285326a613ede8890c8f211d9448f | pass |
 | GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | Base | `crates/allocx-quota/src/lib.rs:69-164` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

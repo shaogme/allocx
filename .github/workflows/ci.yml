@@ -28,6 +28,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo test --workspace --all-features
+      - name: Explore sharded admission with Loom observing both ledgers and the observer
+        run: cargo test --locked --offline --manifest-path tests/quota-access-loom/Cargo.toml -p allocx-quota-access-model --lib sharded::access::models
       - run: cargo test -p allocx-simd -p allocx-hash --all-features --release
       - run: cargo test -p allocx-hash --no-default-features --features simd
       - run: cargo check -p allocx-simd --all-features --target thumbv6m-none-eabi

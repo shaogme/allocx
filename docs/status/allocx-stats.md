@@ -16,7 +16,7 @@
 | T05 | `Stats: Inspect` | A: Release + Inspect | MemoryStats 汇总含失败与峰值；另写 7 种错误和 3 种操作失败计数，截断不抹去节点饱和状态。 | present | exported | unspecified | LocalTree,Local | INSPECT-TREE,INSPECT-VALUES,STATS-FAILURES | SAFE-STATS |
 | T06 | `AtomicStats<A,N=1>::try_new / lane / StatsInitError::into_inner` | A；下游须 Release，共享另须 Sync | 显式选 PeakMode；零片返原分配器。根使用片 0；lane 越界 None，只选择外层片。 | present | exported | unspecified | Gate,Root,Parallel | STATS-LANES | SAFE-STATS |
 | T07 | `PeakMode::{Off,Exact}` | A | 枚举默认 Off，不提供峰值。Exact 从本次原子提交值更新高水位，溢出粘住；不是各片峰值和。 | present | exported | unspecified | Peak,PeakModel | STATS-PEAK | SAFE-STATS |
-| T08 | `AtomicStats<ShardedQuota<A,N>,N>::quota_lane` | L | 同时选择两层同编号 lane，越界 None；两层仍然分别读。 | present | exported | unspecified | Gate,Root,Pair | STATS-LANES,OBSERVE-VALIDATE | SAFE-STATS |
+| T08 | `AtomicStats<ShardedQuota<A,N,E>,N>::quota_lane` | L | 同时选择两层同编号 lane，越界 None；E=0 与显式 E=1 均支持。它不选择物理片，两层仍然分别读。 | present | exported | unspecified | Gate,Root,Pair,PairAccess | STATS-LANES,OBSERVE-VALIDATE | SAFE-STATS |
 | T09 | `AtomicStats / StatsLane: Allocate / Release` | A | 同一根跨片可归还。记录净变化的模余数而非每片活量。伸缩失败和最终分配失败分开。 | present | exported | unspecified | Atom,Count,Parallel,Pair | STATS-BOUNDARY,STATS-LANES,STATS-FAILURES | SAFE-STATS |
 | T10 | `AtomicStats / StatsLane: InPlaceResize` | A；下游 InPlaceResize | 成功按大小差调整，失败原值与本层活账不变，记录原地失败。 | present | exported | unspecified | Atom,Parallel | STATS-FAILURES | SAFE-STATS |
 | T11 | `AtomicStats: Trim` | A；下游 Trim | 仅根独占，失败归第 0 片，不改变活账。 | present | exported | unspecified | Atom,Parallel | STATS-FAILURES | SAFE-STATS |
@@ -49,6 +49,7 @@
 | PeakModel | `crates/allocx-stats/src/atomic.rs:582` | model | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-stats --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | Parallel | `crates/allocx-stats/tests/atomic.rs:136` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-stats --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | Busy | `crates/allocx-stats/tests/atomic.rs:197` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-stats --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| PairAccess | `crates/allocx/tests/sharded_access/handoff.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test sharded_access` | 86658d507c1285326a613ede8890c8f211d9448f | pass |
 | Pair | `crates/allocx/tests/accounting.rs:125` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -p allocx --all-features --test accounting --test composition --test layered_budgets` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 
 本包共 7 个单元用例（含两个峰值 Loom 模型）及 8 个集成用例通过。门面另跑了共享额度与统计联动。即便联动句柄能让两层选中同一片，`try_snapshot` 成功也只证明[单次读取的共同窗口](../spec/inspection.md#OBSERVE-VALIDATE)，不是两个节点的联合事务。
