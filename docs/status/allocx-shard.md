@@ -36,8 +36,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
-| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
-| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | Gate | `crates/allocx-shard/Cargo.toml:12-31`、`crates/allocx-shard/src/lib.rs:37-63`、`crates/allocx-sync/src/lib.rs:110-132`、`crates/allocx/Cargo.toml:49-78` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | Hint | `crates/allocx-shard/src/policy.rs:11-135` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | Root | `crates/allocx-shard/src/lib.rs:65-145`、`crates/allocx-shard/src/lib.rs:231-237` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

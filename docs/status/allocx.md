@@ -228,8 +228,8 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
-| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
-| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | manifest | `Cargo.toml:1-112, crates/allocx/Cargo.toml:1-99` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | typed-src | crates/allocx-core/src/lib.rs:40-50 | source-only | 基础 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | lib | `crates/allocx/src/lib.rs:1-230` | source-only | 按 cfg | `n/a` | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

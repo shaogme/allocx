@@ -52,8 +52,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
-| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
-| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | 45d479b73d98077020c9fc15f786caa680f1f0a5 | pass |
+| GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
+| GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | RESIZE | crates/allocx-buddy/src/lib.rs:252–270,438–466；crates/allocx-buddy/src/engine.rs:308–335 | source-only | 同上表 | n/a | 347e5cbb3e720a1e4c4398148588564847fd264a | unknown |
 | REUSE | crates/allocx/tests/same_class_resize.rs | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test same_class_resize` | 347e5cbb3e720a1e4c4398148588564847fd264a | pass |
 | PROVENANCE | crates/allocx-buddy/src/lib.rs（第二根、相邻借用和窄指针） | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-buddy --all-features --lib resize_` | 347e5cbb3e720a1e4c4398148588564847fd264a | pass |
