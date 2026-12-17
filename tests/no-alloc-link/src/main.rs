@@ -2,6 +2,8 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use allocx_simd::Engine;
+
 use core::{
     alloc::Layout,
     ffi::{c_int, c_void},
@@ -421,6 +423,9 @@ fn linked_transfer<A: Release>(endpoint: A) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> i32 {
+    if Engine::current().count_byte(&[0x80; 129], 0x80) != 129 {
+        return -109;
+    }
     if !linked_transfer(AllocMutex::new(CacheAllocator))
         || !linked_transfer(FairAllocMutex::new(CacheAllocator))
     {

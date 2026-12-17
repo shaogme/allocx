@@ -4,6 +4,7 @@ members = [
     "crates/allocx-bench",
     "crates/allocx-core",
     "crates/allocx-index",
+    "crates/allocx-simd",
     "crates/allocx-testkit",
     "crates/allocx-source",
     "crates/allocx-vm",
@@ -38,6 +39,7 @@ members = [
 default-members = [
     "crates/allocx-core",
     "crates/allocx-index",
+    "crates/allocx-simd",
     "crates/allocx-testkit",
     "crates/allocx-source",
     "crates/allocx-vm",

@@ -78,6 +78,11 @@ build_and_inspect() {
     fi
 
     # The native fixture retains demangled names; PE images may discard them.
+    if [ -z "$target" ] && ! rg -q 'allocx_simd::.*count_byte' "$symbol_file"; then
+        echo "no-alloc fixture did not retain the SIMD count path" >&2
+        exit 1
+    fi
+
     if [ -z "$target" ] && ! rg -q 'allocx::try_with_vec' "$symbol_file"; then
         echo "no-alloc fixture did not link the temporary Arena vector" >&2
         exit 1

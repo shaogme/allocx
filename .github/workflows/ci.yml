@@ -28,6 +28,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo test --workspace --all-features
+      - run: cargo test -p allocx-simd --all-features --release
+      - run: cargo check -p allocx-simd --all-features --target thumbv6m-none-eabi
       - run: cargo check --workspace --no-default-features
       - run: cargo check -p allocx-vec --features panic-api
       - run: cargo check -p allocx-btree --no-default-features
@@ -81,6 +83,13 @@ jobs:
           cargo package -p allocx-core --list --locked --offline > "$RUNNER_TEMP/core-files"
           grep -Fx 'src/invariants.md' "$RUNNER_TEMP/core-files"
           cargo package -p allocx-core --locked --offline --target-dir "$RUNNER_TEMP/core-package"
+      - name: Check the extractable SIMD package offline
+        run: |
+          cargo package -p allocx-simd --locked --offline --target-dir "$RUNNER_TEMP/simd-package"
+          for variant in baseline runtime; do
+            python3 scripts/bench.py run -p allocx-simd --bench simd_ops --variant "$variant" --part scan --size smoke --lanes verify --out "$RUNNER_TEMP/simd-$variant"
+            python3 scripts/bench.py verify --input "$RUNNER_TEMP/simd-$variant"
+          done
       - name: Verify benchmark protocol and offline reduction
         run: |
           python3 scripts/bench.py self-test --out "$RUNNER_TEMP/allocx-bench-protocol"
@@ -241,6 +250,9 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@miri
       - run: cargo miri setup
+      - run: cargo miri test --locked -p allocx-simd --all-features
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
       - name: Typed owners and raw storage
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

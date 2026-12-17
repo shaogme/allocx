@@ -51,6 +51,26 @@ python3 scripts/bench.py verify --input "$out/protocol"
 树的 `benches/adapter.rs` 将具体类型静态绑定到 `allocx-bench/src/trees.rs`。计时与审计由叶入口选择，只有审计入口安装全局计量器。共用案例、种子、工作集、分母与等价操作见 [tree-v1 协议](../../crates/allocx-bench/benches/TREE_PROTOCOL.md)。 对两份以相同配置生成的结果运行 `python3 scripts/bench.py align --left <经典树结果> --right <B+ 树结果>`，离线核对两边已封存的案例、种子、分母和轨迹。`align` 核对 policy、计划键、规模、准备、分配器、参考、单位、摘要和预计对数。它不比较两边实际执行的轨道：一边跑 audit、另一边只跑 `--lanes verify`，也可能对齐 60 行。先查 `run.csv` 的 `requested_lanes` 和实际样本、指标及拒绝行。两次独立运行不是两树之间的配对样本；各树的 AX 各自相对 std。
 
 <a id="hash-measurement"></a>
+## SIMD：按操作和长度比较
+
+`simd_ops` 与 Hash 的 `simd` variant 无关。它的 `baseline` 仅使用编译期承诺，`runtime` 在宿主满足[初始化条件](../safety/simd.md#SAFE-SIMD)时显式探测。两者的 identity 均声明构建能力 `dispatch-v1`，不是指令集承诺。请读 `plan.csv` 的 setup：它记录每一对的实际选择、宽度、单位、余数和原因；硬件不支持或输入太短时可能是同一叶函数。只在同一二进制内解释 AX。
+
+```sh
+python3 scripts/bench.py run -p allocx-simd --bench simd_ops --variant runtime \
+  --part scan --size small --lock "$BENCH_LOCK" --out "$OUT"
+python3 scripts/bench.py verify --input "$OUT"
+```
+
+| part | 配对与分母 |
+| --- | --- |
+| fixed | 一组 16 字节三个掩码；普通 Rust 与编译基线 `Block16`，每调用一次。 |
+| scan | 未命中长度 15/16/17、31/32/33、63/64/65、256、1024、4096、65536；另有 N 项首尾命中、未命中、稀疏和密集计数及末位 u32 搜索。A 默认窄路径，X 显式候选。 |
+| compare | 等长同值、首项不同、末项不同；加一组普通切片比较与候选。 |
+| transform | 异或两次恢复起始状态，先验整段中间值和还原值，每轮两次调用。 |
+| dispatch | 迭代器对默认、外提句柄对每次 current、候选自动分派对预绑定；N 项与最多 16 项交替的混合轨迹每轮两次调用。 |
+
+`smoke` 取 N=129，`small` 取 4096，`custom` 可指定 1…67,108,864。除 u32 按元素外均为字节。早退仍报告每调用，不把全长当扫描量。输入生成、首次初始化、资格绑定在计时外。冷初始化另用新进程单次测量，不能清空共享缓存来造样本。不得由单机、单尺寸的提速晋级默认路径，也不能把选择分支成本误作 ISA 内核本身的成本。
+
 ## 哈希同轨测量
 
 `hash_ops` 的 `--part core` 分 `swiss`、`simd`、`chained` 三个 variant，各自用相同的 builder、种子、输入顺序和操作语义对照 std。受控 builder 是实验输入，不是默认安全建议。SSE2 需编译目标和原生运行检测均满足条件；不能拿标量回退补位。单 worker，`smoke` 的基数 N 为 1,024，`small` 为 16,384；自定规模不变成 `full`，本套件不支持 `full`。

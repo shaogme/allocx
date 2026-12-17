@@ -10,6 +10,7 @@ panic-api = ["allocx/panic-api"]
 default = ["allocx/hash-tpht", "allocx/hash-simd", "allocx/sharded-pools", "allocx/shard-owner-table"]
 
 [dependencies]
+allocx-simd = { path = "../../crates/allocx-simd", features = ["runtime-dispatch"] }
 allocx = { path = "../../crates/allocx", default-features = false, features = ["bootstrap", "composition", "slab-window", "sync", "blocking-mutex", "tls", "stats", "quota-stats-lanes", "shared-book", "cache", "managed-retire", "btree", "bplus", "box", "string", "deque", "binary-heap", "cow", "rc", "arc", "numa"] }
 allocx-lock = { path = "../../crates/allocx-lock", default-features = false }
 

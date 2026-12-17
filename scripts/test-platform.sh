@@ -164,6 +164,7 @@ run() {
 }
 
 run_check() {
+    run cargo check --target "$target" -p allocx-simd --all-features
     run cargo check --target "$target" -p allocx --no-default-features --features quota-stats-lanes,shared-book,managed-retire,vm
     for package in allocx-lock allocx-sync allocx-tls allocx-cache allocx-vm allocx-numa; do
         echo "[target-check] $target $package --no-default-features"
@@ -179,6 +180,7 @@ run_check() {
 }
 
 run_link() {
+    run cargo test --lib --tests --no-run --target "$target" -p allocx-simd --all-features
     run cargo test --target "$target" -p allocx --no-default-features --features quota-stats-lanes,shared-book,managed-retire,vm --test accounting --test layered_budgets --test budget_vm --no-run
     echo "[cross-link] $target M4 test binaries"
     run cargo test --target "$target" -p allocx-lock --no-run
@@ -190,6 +192,7 @@ run_link() {
 }
 
 run_tests() {
+    run cargo test --lib --tests --target "$target" -p allocx-simd --all-features
     run cargo test --target "$target" -p allocx --no-default-features --features quota-stats-lanes,shared-book,managed-retire,vm --test accounting --test layered_budgets --test budget_vm
     echo "[$runner_kind-run] $target M4 integration tests"
     if [ "$runner_kind" = qemu-user ] || [ "$runner_kind" = wine ] || [ "$runner_kind" = android-emulator-or-device ]; then
