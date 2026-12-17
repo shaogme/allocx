@@ -19,6 +19,7 @@
 | GRANT02 | `LiveBlock::{try_into_exact,rebind_exact} / ExactStorage / ExactBase` | 基础 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：仅等长时可压缩为精确票，分离见证或改绑布局后须按可逆映射恢复唯一记录。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-RESIZE | SAFE-CORE |
 | GRANT04 | `typed::OwnedValue::{try_new_in,allocator,get,get_mut,into_inner,try_clone_in}` | 基础 | 单值精确票由类型证明布局；先备槽再克隆，字段在析构展开时归还块。 | present | exported | experimental | OWNED-VALUE,OWNED-VALUE-MIRI | CORE-OWNERSHIP | SAFE-CORE |
 | GRANT03 | `typed::{Mode,Exact,Granted,PrefixImpl,Tail,Remainder} / DomainRef` | 静态模式 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：前缀与游标交接同一模式；默认 OwnedPrefix 固定为精确模式；域引用按能力转发。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-OWNERSHIP | SAFE-CORE |
+| SLOT01 | `LiveSlot / SlotPublication / Allocate::try_allocate_into / Release::release_from` | 基础 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：预写精确请求与授权长度，成功后仅发布指针；归还清空同一槽。值式适配保留同一个原域和当前承诺。 | present | exported | experimental | SLOT,SLOT-MIRI | CORE-REQUEST,CORE-OWNERSHIP | SAFE-CORE |
 | K01 | `AllocRequest::{try_new,layout}`、`AllocRequestError` | 基础 | 有效 Layout 再拒绝零大小为 ZeroSize；保留精确布局 | present | exported | unspecified | K-BASE,K-TEST | CORE-REQUEST,C1 | SAFE-CORE |
 | K02 | `AllocError`、`AllocErrorKind`、`ErrorCause`、`ErrorFlags` | 基础 | 具名构造，kind 为末因；with_prior 合并首末、类别位和饱和 u16 次数，超过两个原因即截断 | present | exported | unspecified | K-ERR,K-TEST | CORE-ERROR | SAFE-CORE |
 | K03 | `BackendDomain`、`BackendError` | 基础 | 内置 UNKNOWN、POSIX_ERRNO、WINDOWS_LAST_ERROR、WASI_ERRNO；custom 仅接受 128 至 255，代码 i32。Display 可显示域和码 | present | exported | unspecified | K-ERR,K-TEST | CORE-ERROR | SAFE-CORE |
@@ -163,6 +164,8 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 | --- | --- | --- | --- | --- | --- | --- |
 | GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
+| SLOT | `crates/allocx-core/tests/live_slot.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-core --all-features --test live_slot` | 189d192c4bb6b8d52c3260b342477dbb7333bfb1 | pass |
+| SLOT-MIRI | `crates/allocx-core/tests/live_slot.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-core --all-features --test live_slot --test ownership` | 189d192c4bb6b8d52c3260b342477dbb7333bfb1 | pass |
 | K-ROOT | crates/allocx-core/src/lib.rs:5-45,78-95; crates/allocx-core/Cargo.toml:12; crates/allocx/src/lib.rs:6,100-130; crates/allocx/Cargo.toml:49-53 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-BASE | crates/allocx-core/src/contracts.rs:16-84; crates/allocx-core/src/contracts/error.rs:10 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-ERR | crates/allocx-core/src/contracts/error.rs:28-348 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
