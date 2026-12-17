@@ -22,7 +22,7 @@
 - **跨层能力**：连续前缀 typed owner 已有[候选实现及迁移案](../decisions/AX-1004-typed-prefix.md)，未作为通用 owner 批准。已实现[显式活块授权提案](../decisions/AX-1005-live-grants.md)，不提供按地址查询。通用 usable-size 查询、标注无分配/无 panic/实时性，以及命名与版本选择，均无本次批准。
 
 <a id="interop"></a>
-- **标准分配器互操作**：仍是未签收方向，不能据此为任意端点宣称标准库互换、原始请求相容或稳定性。
+- **标准分配器互操作**：按实例候选见 [AX-1006](../decisions/AX-1006-allocator-interop.md)。仍未签收，不能据此为任意端点宣称标准库互换、原始请求相容或稳定性。
 
 <a id="policy"></a>
 - **正式性能门槛**：由 [AX-1003](../decisions/AX-1003-bench-policy.md) 单独裁决。例如旧 full/all、4× LLC、139/139 及包含 `1.05` 的阈值不等同日常筛选的严格小于。
