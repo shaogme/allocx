@@ -167,6 +167,30 @@ fn cloned_seed_is_used_and_unstable_hashes_do_not_break_ownership() {
     builder_contracts::<TphtChained>();
 }
 
+#[test]
+fn clone_reprobes_after_tombstones_reseeding_and_downsizing() {
+    let allocator = model();
+    let mut source = HashMap::<u64, String, _, _>::with_hasher_in(Seed(0), &allocator);
+    source.try_reserve(56).expect("reserve");
+    // Fill one home group and spill into others, then leave a short table
+    // and holes. Cloning flips the builder seed and halves the slot count.
+    for i in 0..40 {
+        source.try_insert(i * 4, i.to_string()).expect("insert");
+    }
+    for i in (0..40).step_by(2) {
+        assert!(source.remove(&(i * 4)).is_some());
+    }
+    let mut copy = source.try_clone_in(&allocator).expect("clone");
+    assert_eq!(copy.capacity(), 28);
+    assert_eq!(copy.hasher().0, !source.hasher().0);
+    assert_eq!(copy, source);
+    for (k, v) in &source {
+        assert_eq!(copy.remove(k).as_ref(), Some(v));
+    }
+    assert!(copy.is_empty());
+    assert_eq!(source.len(), 20);
+}
+
 fn short_logs<B: Backend<u64>>() {
     let a = model();
     let mut map = HashMap::<u64, u64, _, _, B>::with_hasher_in(Seed(0), &a);

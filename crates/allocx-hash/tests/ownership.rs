@@ -29,7 +29,7 @@ static ZST_DROPS: AtomicUsize = AtomicUsize::new(0);
 struct Z;
 
 #[repr(align(256))]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Wide<'a> {
     dropped: &'a Cell<usize>,
     data: [u8; 257],
@@ -353,6 +353,39 @@ fn user_callbacks_never_see_partially_moved_storage() {
             }
         }
     }
+}
+
+#[test]
+fn clone_hash_panic_drops_pending_and_published_values() {
+    let source = model();
+    let destination = model();
+    let switches: Vec<_> = (0..24).map(|_| Cell::new(None)).collect();
+    let dropped = Cell::new(0);
+    let mut table = HashMap::<Key<'_>, _, _, _>::with_hasher_in(Builder::default(), &source);
+    for (i, switch) in switches.iter().enumerate() {
+        let key = Key {
+            id: i as u64,
+            name: "original",
+            panic: switch,
+        };
+        let value = Wide {
+            dropped: &dropped,
+            data: [i as u8; 257],
+        };
+        table.try_insert(key, value).expect("insert");
+    }
+    let last = table.iter().last().expect("populated").0;
+    last.panic.set(Some("hash"));
+    assert!(catch_unwind(AssertUnwindSafe(|| table.try_clone_in(&destination))).is_err());
+    last.panic.set(None);
+    assert_eq!(destination.inspect_stats().live_blocks(), Some(0));
+    assert_eq!(dropped.get(), table.len());
+    let copy = table.try_clone_in(&destination).expect("retry");
+    for (k, v) in &table {
+        assert_eq!(copy.get(k).expect("cloned value").data, v.data);
+    }
+    drop((table, copy));
+    assert_eq!(dropped.get(), 3 * switches.len());
 }
 
 #[test]

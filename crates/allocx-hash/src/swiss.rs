@@ -199,6 +199,17 @@ impl Groups {
         }
     }
 
+    // Consecutive source slots often share a home. The clone may have a
+    // different builder and geometry; validate both the home and vacancy.
+    #[inline]
+    pub(crate) fn clone_vacancy(ctrl: &[u8], hash: u64, hint: usize) -> usize {
+        let (home, group) = Self::walk(ctrl, hash).next().expect("nonempty table");
+        if hint & !(WIDTH - 1) == home && group[hint % WIDTH] == EMPTY {
+            return hint;
+        }
+        Self::fresh_vacancy(ctrl, hash)
+    }
+
     // Fresh, tombstone-free destination. No key comparisons or payload
     // reads: during migration the marked slots are not yet initialized.
     #[inline]

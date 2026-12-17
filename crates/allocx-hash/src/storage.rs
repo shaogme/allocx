@@ -682,11 +682,16 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         Ok(unsafe { self.raw.insert_at(hash, slot_token, pair) })
     }
 
-    pub(crate) fn append_clone(&mut self, hash: u64, pair: (K, V)) {
+    #[inline]
+    pub(crate) fn append_clone(&mut self, hash: u64, pair: (K, V), hint: usize) -> usize {
         assert!(self.len() < self.capacity());
-        let token = self.raw.vacancy(hash);
-        // SAFETY: Fresh vacancy in the pre-reserved destination.
-        unsafe { self.raw.insert_at(hash, token, pair) };
+        let token = match B::SLACK {
+            0 => Groups::clone_vacancy(self.raw.meta(), hash, hint),
+            _ => self.raw.vacancy(hash),
+        };
+        // SAFETY: Fresh vacancy in a pre-reserved destination. The next
+        // hint may reach the end of the table and is always revalidated.
+        unsafe { self.raw.insert_at(hash, token, pair) + 1 }
     }
 
     fn rebuild<E: From<ReserveError>>(

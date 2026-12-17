@@ -476,10 +476,11 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>>
             budget,
         )
         .map_err(|e| e.error())?;
+        let mut hint = 0;
         for (key, value) in self {
             let pair = (key.clone(), value.clone());
             let hash = target.builder.hash_one(&pair.0);
-            target.table.append_clone(hash, pair);
+            hint = target.table.append_clone(hash, pair, hint);
         }
         Ok(target)
     }
