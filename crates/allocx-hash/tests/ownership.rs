@@ -470,3 +470,64 @@ fn streaming_panic_keeps_the_prefix_and_does_not_poll_for_another_item() {
     drop(map);
     assert_eq!(a.inspect_stats().live_blocks(), Some(0));
 }
+
+#[test]
+fn insertion_only_build_preserves_first_key_across_growth_and_duplicate_panics() {
+    let a = model();
+    let switch = Cell::new(None);
+    let key = |id, name| Key {
+        id,
+        name,
+        panic: &switch,
+    };
+    let stream = || {
+        (0..35)
+            .map(|id| key(id, "first"))
+            .chain((0..35).rev().map(|id| key(id, "last")))
+    };
+    let map = HashMap::<_, _, _, Builder>::try_from_iter_in(
+        stream().enumerate().map(|(i, k)| (k, i)),
+        &a,
+    )
+    .ok()
+    .expect("map");
+    let set = HashSet::<_, _, Builder>::try_from_iter_in(stream(), &a)
+        .ok()
+        .expect("set");
+    assert_eq!((map.len(), set.len()), (35, 35));
+    for i in 0..35u64 {
+        let (stored, value) = map.get_key_value(&i).expect("stored map key");
+        assert_eq!(stored.name, "first");
+        assert_eq!(*value, 69 - i as usize);
+        assert_eq!(set.get(&i).expect("stored set key").name, "first");
+    }
+    drop((map, set));
+    for stage in ["hash", "eq"] {
+        let mut polled = 0;
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let input = stream().inspect(|k| {
+                    polled += 1;
+                    if k.name == "last" {
+                        switch.set(Some(stage));
+                    }
+                });
+                let _ = HashSet::<_, _, Builder>::try_from_iter_in(input, &a);
+            }))
+            .is_err()
+        );
+        switch.set(None);
+        assert_eq!(polled, 36);
+        assert_eq!(a.inspect_stats().live_blocks(), Some(0));
+    }
+    let panic = Cell::new(true);
+    let input = [(1, PanicDrop(&panic)), (1, PanicDrop(&panic))];
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            let _ = HashMap::<u64, _, _, Builder>::try_from_iter_in(input, &a);
+        }))
+        .is_err()
+    );
+    assert!(!panic.get());
+    assert_eq!(a.inspect_stats().live_blocks(), Some(0));
+}

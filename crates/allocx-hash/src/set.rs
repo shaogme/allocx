@@ -487,8 +487,15 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher + Default, B: Backend<K>> TryFromI
     ) -> Result<Self, Self::Error<I::IntoIter>> {
         let mut set = Self::with_hasher_in(S::default(), allocator);
         let mut remaining = input.into_iter();
-        if let Err(e) = set.try_extend(&mut remaining) {
-            return Err(CollectError::new(e.error(), set, e.into_value(), remaining));
+        for key in remaining.by_ref() {
+            if let Err(e) = set.map.collect_pair(key, ()) {
+                return Err(CollectError::new(
+                    e.error(),
+                    set,
+                    e.into_value().0,
+                    remaining,
+                ));
+            }
         }
         Ok(set)
     }

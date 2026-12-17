@@ -296,6 +296,16 @@ impl<K, V> Raw<K, V> {
         token
     }
 
+    // Caller holds a fresh vacancy in this exact, unchanged table and
+    // has verified capacity. No callback separates claim from publication.
+    #[inline]
+    unsafe fn insert_at(&mut self, hash: u64, token: usize, pair: (K, V)) -> usize {
+        let slot = self.claim(hash, token);
+        // SAFETY: The vacancy was claimed for this pair but not yet written.
+        unsafe { self.write(slot, pair) };
+        slot
+    }
+
     fn erase(&mut self, hit: Hit) -> usize {
         let mut debris = self.debris;
         #[cfg(feature = "tpht-chained")]
@@ -517,6 +527,38 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         self.raw.search(hash, |slot| eq(self.raw.pair(slot).0))
     }
 
+    // This constructor has never deleted a key. There can be duplicates,
+    // but no Swiss tombstones to find or remember during the walk.
+    #[inline]
+    pub(crate) fn find_build(&self, hash: u64, mut eq: impl FnMut(&K) -> bool) -> Search {
+        if B::SLACK != 0 || self.raw.geometry.slots() == 0 {
+            return self.find(hash, eq);
+        }
+        debug_assert_eq!(self.raw.debris, 0);
+        let query = Query::new(|slot| eq(self.raw.pair(slot).0), None);
+        Groups::insertion(self.raw.meta(), hash, query, false)
+    }
+
+    // The caller holds a fresh vacancy in an insertion-only table.
+    #[inline]
+    pub(crate) unsafe fn insert_build(
+        &mut self,
+        hash: u64,
+        token: usize,
+        pair: (K, V),
+        builder: &impl BuildHasher,
+    ) -> Result<usize, (ReserveError, (K, V))>
+    where
+        K: Hash,
+    {
+        if B::SLACK != 0 || self.len() >= self.capacity() {
+            // SAFETY: Forward the same vacancy without intervening edits.
+            return unsafe { self.insert(hash, token, pair, builder) };
+        }
+        // SAFETY: The caller supplied this vacancy and capacity is sufficient.
+        Ok(unsafe { self.raw.insert_at(hash, token, pair) })
+    }
+
     pub(crate) fn cursor_hit(&self, cursor: &mut Cursor) -> Option<Hit> {
         let g = self.raw.geometry;
         #[cfg(feature = "tpht-chained")]
@@ -636,23 +678,15 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             }
             self.raw.vacancy(hash)
         };
-        let slot = self.raw.claim(hash, slot_token);
-        // SAFETY: Vacant token was either unchanged or recomputed after
-        // growth. The claim and payload writes form one non-reentrant operation.
-        unsafe {
-            self.raw.write(slot, pair);
-        }
-        Ok(slot)
+        // SAFETY: The token either fit or was recomputed after successful growth.
+        Ok(unsafe { self.raw.insert_at(hash, slot_token, pair) })
     }
 
     pub(crate) fn append_clone(&mut self, hash: u64, pair: (K, V)) {
         assert!(self.len() < self.capacity());
         let token = self.raw.vacancy(hash);
-        let slot = self.raw.claim(hash, token);
-        // SAFETY: A freshly claimed slot in the pre-reserved destination.
-        unsafe {
-            self.raw.write(slot, pair);
-        }
+        // SAFETY: Fresh vacancy in the pre-reserved destination.
+        unsafe { self.raw.insert_at(hash, token, pair) };
     }
 
     fn rebuild<E: From<ReserveError>>(

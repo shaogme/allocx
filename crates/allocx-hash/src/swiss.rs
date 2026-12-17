@@ -135,6 +135,7 @@ impl Groups {
         hash: u64,
         mut query: Query<'_, impl FnMut(usize) -> bool>,
         vacant: Option<&mut usize>,
+        reuse_deleted: bool,
     ) -> Option<Hit> {
         let mut free = None;
         for (start, bytes) in Self::walk(ctrl, hash) {
@@ -152,7 +153,7 @@ impl Groups {
                 }
                 matches &= matches - 1;
             }
-            if vacant.is_some() && free.is_none() && bits.deleted != 0 {
+            if reuse_deleted && free.is_none() && bits.deleted != 0 {
                 free = Some(start + bits.deleted.trailing_zeros() as usize);
             }
             // EMPTY terminates only after *all* matches in this group.
@@ -172,7 +173,7 @@ impl Groups {
         hash: u64,
         query: Query<'_, impl FnMut(usize) -> bool>,
     ) -> Option<Hit> {
-        Self::search(ctrl, hash, query, None)
+        Self::search(ctrl, hash, query, None, false)
     }
 
     #[inline]
@@ -181,8 +182,18 @@ impl Groups {
         hash: u64,
         query: Query<'_, impl FnMut(usize) -> bool>,
     ) -> Search {
+        Self::insertion(ctrl, hash, query, true)
+    }
+
+    #[inline]
+    pub(crate) fn insertion(
+        ctrl: &[u8],
+        hash: u64,
+        query: Query<'_, impl FnMut(usize) -> bool>,
+        reuse_deleted: bool,
+    ) -> Search {
         let mut slot = 0;
-        match Self::search(ctrl, hash, query, Some(&mut slot)) {
+        match Self::search(ctrl, hash, query, Some(&mut slot), reuse_deleted) {
             Some(hit) => Search::Occupied(hit),
             None => Search::Vacant(slot),
         }

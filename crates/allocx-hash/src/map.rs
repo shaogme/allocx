@@ -494,8 +494,23 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<R
         key: K,
         value: V,
     ) -> Result<InsertOutcome<K, V>, MapInsertError<K, V>> {
+        self.insert_one::<false>(key, value)
+    }
+
+    // Only collection into a brand new table can skip tombstone discovery.
+    #[inline]
+    fn insert_one<const BUILD: bool>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> Result<InsertOutcome<K, V>, MapInsertError<K, V>> {
         let hash = self.builder.hash_one(&key);
-        match self.table.find(hash, |k| *k == key) {
+        let search = if BUILD {
+            self.table.find_build(hash, |k| *k == key)
+        } else {
+            self.table.find(hash, |k| *k == key)
+        };
+        match search {
             Search::Occupied(hit) => {
                 let old_value = replace(self.table.pair_mut(hit.slot).1, value);
                 Ok(InsertOutcome::Replaced {
@@ -505,11 +520,24 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<R
             }
             Search::Vacant(token) => {
                 // SAFETY: Fresh vacancy under the same exclusive borrow.
-                unsafe { self.table.insert(hash, token, (key, value), &self.builder) }
-                    .map_err(MapInsertError::from_pair)?;
+                unsafe {
+                    if BUILD {
+                        self.table
+                            .insert_build(hash, token, (key, value), &self.builder)
+                    } else {
+                        self.table.insert(hash, token, (key, value), &self.builder)
+                    }
+                }
+                .map_err(MapInsertError::from_pair)?;
                 Ok(InsertOutcome::Inserted)
             }
         }
+    }
+
+    #[inline]
+    pub(crate) fn collect_pair(&mut self, key: K, value: V) -> Result<(), PushError<(K, V)>> {
+        self.insert_one::<true>(key, value).map_err(|e| e.failure)?;
+        Ok(())
     }
 
     /// Gets the stored or vacant handle. Allocation is deferred to insertion.
@@ -586,8 +614,10 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher + Default, B: Backend<K>> TryFr
     ) -> Result<Self, Self::Error<I::IntoIter>> {
         let mut map = Self::with_hasher_in(S::default(), allocator);
         let mut remaining = input.into_iter();
-        if let Err(e) = map.try_extend(&mut remaining) {
-            return Err(CollectError::new(e.error(), map, e.into_value(), remaining));
+        for (key, value) in remaining.by_ref() {
+            if let Err(e) = map.collect_pair(key, value) {
+                return Err(CollectError::new(e.error(), map, e.into_value(), remaining));
+            }
         }
         Ok(map)
     }
