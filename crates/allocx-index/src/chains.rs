@@ -76,6 +76,20 @@ impl<const K: usize> Heads<K> {
         if slot >= links.class.len() || class >= K {
             return;
         }
+        let old = links.class[slot] as usize;
+        if old < K && links.prev[slot] == NONE && self.head[class] == NONE {
+            // Moving the source head to an empty destination leaves its
+            // predecessor unchanged. A singleton has no neighbors to repair.
+            let next = links.next[slot];
+            self.head[old] = next;
+            if next != NONE {
+                links.prev[next as usize] = NONE;
+                links.next[slot] = NONE;
+            }
+            self.head[class] = slot as u32;
+            links.class[slot] = class as u8;
+            return;
+        }
         self.detach(links, slot);
         let next = self.head[class];
         if next != NONE {

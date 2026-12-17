@@ -66,3 +66,43 @@ fn matches_fixed_queues_after_arbitrary_detach_and_reuse() {
         }
     }
 }
+
+#[test]
+fn moves_between_empty_and_populated_queues_preserve_links() {
+    let mut links = Links {
+        next: &mut [0; 4],
+        prev: &mut [0; 4],
+        class: &mut [0; 4],
+    };
+    let mut heads = Heads::<3>::initialize(&mut links).expect("valid columns");
+    let end = u32::MAX;
+    for slot in 0..4 {
+        heads.push(&mut links, 0, slot);
+    }
+
+    // Move the head of a longer source into an empty queue.
+    heads.push(&mut links, 1, 3);
+    assert_eq!(heads.front(0), Some(2));
+    assert_eq!(heads.front(1), Some(3));
+    assert_eq!(links.next, &[end, 0, 1, end]);
+    assert_eq!(links.prev, &[1, 2, end, end]);
+    assert_eq!(links.class, &[0, 0, 0, 1]);
+
+    // Move a singleton source into another empty queue.
+    heads.push(&mut links, 2, 3);
+    assert_eq!(heads.front(1), None);
+    assert_eq!(heads.front(2), Some(3));
+    assert_eq!(links.next, &[end, 0, 1, end]);
+    assert_eq!(links.prev, &[1, 2, end, end]);
+    assert_eq!(links.class, &[0, 0, 0, 2]);
+
+    // Move a middle member into a populated queue, then append a source head
+    // to the front of that same destination. Both old orders must survive.
+    heads.push(&mut links, 2, 1);
+    heads.push(&mut links, 2, 2);
+    assert_eq!(heads.front(0), Some(0));
+    assert_eq!(heads.front(2), Some(2));
+    assert_eq!(links.next, &[end, 3, 1, end]);
+    assert_eq!(links.prev, &[end, 2, end, 1]);
+    assert_eq!(links.class, &[0, 2, 2, 2]);
+}

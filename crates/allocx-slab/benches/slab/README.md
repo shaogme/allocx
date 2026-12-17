@@ -37,3 +37,19 @@ done
 - `handle` 含控制字段、源句柄及内联表。只加 `external_table` 才是句柄和外部目录合计；`table_minimum`、`table_reserved`、`control_in_handle` 不重复相加。不计量测试夹具、外部配额对象、System 舍入或计时器。
 
 `slab.refusal.v1` 不是计时样本。六次拒绝分别验证：借入表少 1 B、独立配额少 1 B、合法租约落在窗口外且整页返还、超出类、目录已满但源有页、源耗尽但目录有位。后三项在独立的单活块前态验证首尾标记、活请求字节不变和原槽可再使用。`returned` 是构造失败时收回的策略输入数，不是页数或字节。
+
+## LiveSlot 消费端轨迹
+
+`slab_dyn` 与原 `slab_ops` 独立，不替代其空间、拒绝和结构计数。在空闲核心（包括其 SMT 同胞）上，用仓库驱动写入新目录：
+
+```sh
+python3 scripts/bench.py run -p allocx-slab --bench slab_dyn --variant dyn \
+  --cpu 14 --size small --out /absolute/fresh-output
+python3 scripts/bench.py verify --input /absolute/fresh-output
+```
+
+`dyn-events` 在同一组计时案例上启用精确请求字节记账；与 `slab_ops` 的 `diagnostics` 不同，它不采结构计数。两种配置均不把失败或空间观测混入耗时。
+
+单活槽轨在 16 KiB 页上比较固定、混合请求和显式授权。授权轨请求 17 B，在 32 B 步长的槽中取得 25 B，并读写最后一个授权字节。raw/checked 复用同一个 LiveSlot；value 传回唯一记录；默认适配轨使用仅实现按值入口的包装，经真实 `&dyn Release` 发放和归还。其余轨覆盖保持部分占用的页、满页唯一空槽、Inline/Borrowed/Allocated 及窗口的随机跨页替换、冷增长/回收和同址续签。
+
+以上为绝对时间，不是当前实现与历史版本的配对比较。跨版本回归须冻结两端程序、核对输入与摘要并实测配对；静态轨或默认适配轨不能替代旧协议。
