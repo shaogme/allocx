@@ -17,12 +17,12 @@ assert_eq!(engine.count_byte(b"xx.z", b'x'), 2);
 * `Engine::scalar()` uses ordinary portable Rust (the optimizer may vectorize).
   `Engine::for_build()` uses the compilation target. The default always works
   on every CPU capable of executing **the binary itself**.
-* `runtime-dispatch` permits **explicit** [process initialization](Engine::initialize_for_process)
+* `runtime-dispatch` permits **explicit** process initialization with `Engine::initialize_for_process`
   on supported x86-64 hosts. Detection only qualifies implementations, not
   their speed. Until initialization completes, `Engine::current()` takes the
   build path. Existing handles never change.
 * Default slice operations use the narrow build baseline or portable code.
-  [Explicit candidates](Engine::with_candidates) and checked bindings let you
+  Explicit candidates (`Engine::with_candidates`) and checked bindings let you
   evaluate wider kernels without changing global policy. No register types
   are part of the public ABI. Neither equality nor search is constant-time.
 * The first lane is the least significant mask bit. All indices and lengths
@@ -50,7 +50,7 @@ Little-endian AArch64 uses NEON when enabled at compile time. Other targets
 always have the portable path. The fixed-size `Block16` never probes.
 
 A host opting into `runtime-dispatch` on x86-64 Linux (GNU/musl) or Windows
-(GNU/MSVC) must establish the [safety requirements](Engine::initialize_for_process)
+(GNU/MSVC) must establish the safety requirements of `Engine::initialize_for_process`
 **for the process lifetime** before calling the unsafe initializer. If CPUID may
 trap or the program can migrate to a weaker CPU, do not call it. One successful
 publication per linked copy covers all future `current()` handles. Qualification

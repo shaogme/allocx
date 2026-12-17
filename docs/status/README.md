@@ -27,6 +27,7 @@
 - [allocx-rc](allocx-rc.md)
 - [allocx-route](allocx-route.md)
 - [allocx-shard](allocx-shard.md)
+- [allocx-simd](allocx-simd.md)
 - [allocx-slab](allocx-slab.md)
 - [allocx-source](allocx-source.md)
 - [allocx-stats](allocx-stats.md)
