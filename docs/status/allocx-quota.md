@@ -66,7 +66,7 @@
 | JE-OPS | `crates/allocx-quota/tests/access.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --all-features --test access` | 86658d507c1285326a613ede8890c8f211d9448f | pass |
 | JE-FACADE | `crates/allocx/tests/sharded_access.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test sharded_access` | 86658d507c1285326a613ede8890c8f211d9448f | pass |
 | JE-MIRI | `crates/allocx/tests/sharded_access.rs`、`crates/allocx-quota/tests/access.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test sharded_access`；叶包另运行 access | 86658d507c1285326a613ede8890c8f211d9448f | pass |
-| JE-MODEL | `crates/allocx-quota/src/sharded/access/models.rs`、`tests/quota-access-loom/Cargo.toml` | model | x86_64-unknown-linux-gnu | `cargo test --locked --manifest-path tests/quota-access-loom/Cargo.toml -p allocx-quota-access-model --lib sharded::access::models` | 86658d507c1285326a613ede8890c8f211d9448f | pass |
+| JE-MODEL | `crates/allocx-quota/src/sharded/access/models.rs`、`tests/quota-access-loom/Cargo.toml` | model | x86_64-unknown-linux-gnu | `cargo test --locked --manifest-path tests/quota-access-loom/Cargo.toml -p allocx-quota-access-model --lib sharded::access::models` | 0648e281fce1f5aed91e798cab3968ef0dc2df04d20af7094b086a6106ca710b | pass |
 | GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | Base | `crates/allocx-quota/src/lib.rs:69-164` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
@@ -114,5 +114,7 @@ assert_eq!(snap.reservation().held, 0);
 七轴依次读 `overlap()`、`blocks()`、`transient()`、`retained()`、`metadata()`、`committed()`、`reservation()`；五项状态读 `stopped()`、`corrupt()`、`sequence()`、`counters_saturated()`、`bootstrap_bytes()`。这些调用不重新进入账本。`AxisSnapshot` 仍有 `held`、`pending`、`uncertain` 等字段，不能从这个副本推断当前是否可以退款。
 
 该实现中 `sequence` 与 `rejected` 到达 MAX 即保守标记；`attempted` 只有超过 MAX 才置 `attempted_overflow`。诊断上限与账本余额是两类量。`owner(index)` 必须结合代次和切面解释，不能用不同时刻的多次读取拼出同一张守恒表。
+
+JE-MODEL 的 revision 为所执行 models.rs 的 SHA-256；该用例将真实下游停在已预留、尚未交付的窗口，读者必须返回 Busy，并在放行后核取消及余额。普通 workspace 单测不把依赖 Observe 的原子换成 Loom，不能替代此独立命令。
 
 本页安全列如列出 `SAFE-QUOTA`，指[组件论证与缺口](../safety/accounting.md#SAFE-QUOTA)，不是单项安全签收。

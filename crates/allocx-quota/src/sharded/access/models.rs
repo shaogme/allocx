@@ -11,13 +11,19 @@ use allocx_core::{
 };
 use loom::{
     model::Builder,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
 };
 
 use crate::{QuotaLimits, ShardedQuota, SnapshotError, Watermarks};
 
 struct Slots;
+
+struct SuspendRefusal {
+    inner: Slots,
+    entered: mpsc::Sender<()>,
+    resume: Mutex<mpsc::Receiver<()>>,
+}
 
 struct Handoff(LiveBlock);
 
@@ -77,6 +83,29 @@ unsafe impl Release for Slots {
         }
         *current = unsafe { LiveBlock::issue(current.pointer(), next, next.ceiling().min(32)) };
         Ok(())
+    }
+}
+
+// SAFETY: A suspended attempt has not allocated or published anything.
+unsafe impl Allocate for SuspendRefusal {
+    fn try_allocate(&self, next: AllocGoal) -> Result<LiveBlock, AllocError> {
+        if next.request().layout().size() == 3 {
+            self.entered.send(()).expect("pending reached the backend");
+            self.resume
+                .lock()
+                .expect("receiver")
+                .recv()
+                .expect("resume");
+            return Err(AllocError::would_block());
+        }
+        self.inner.try_allocate(next)
+    }
+}
+
+// SAFETY: The successful path delegates to the same stable Slots instance.
+unsafe impl Release for SuspendRefusal {
+    unsafe fn release(&self, current: LiveBlock) {
+        unsafe { self.inner.release(current) }
     }
 }
 
@@ -159,9 +188,16 @@ fn loom_last_e_or_block_has_one_live_ticket_across_lanes() {
 fn loom_snapshot_rejects_staged_and_cancelled_credit_including_cache_transfers() {
     explore(2, || {
         let limits = QuotaLimits::new(8, 2);
+        let (entered, observe) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let inner = SuspendRefusal {
+            inner: Slots,
+            entered,
+            resume: Mutex::new(wait),
+        };
         let q = Arc::new(
             ShardedQuota::<_, 2>::try_with_access_limit(
-                Slots,
+                inner,
                 limits,
                 Watermarks::new(QuotaLimits::new(1, 0), limits),
                 8,
@@ -178,6 +214,11 @@ fn loom_snapshot_rejects_staged_and_cancelled_credit_including_cache_transfers()
                 AllocError::would_block()
             );
         });
+        observe
+            .recv()
+            .expect("the complete reservation is now pending");
+        assert_eq!(q.try_access_snapshot(), Err(SnapshotError::Busy));
+        resume.send(()).expect("allow cancellation");
         match q.try_access_snapshot() {
             Ok(s) => {
                 assert_eq!(s.live_accessible_bytes(), 0);
