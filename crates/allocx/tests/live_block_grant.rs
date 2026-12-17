@@ -20,8 +20,8 @@ use allocx::{
     buddy::{Buddy, BuddyOptions, Geometry, Inline64K},
     buffer::BufferSource,
     core::{
-        AllocError, AllocGoal, AllocRequest, Allocate, Domain, Endpoint, LiveBlock, OwnedBlock,
-        RawBuffer, Release, ReserveError, ResizeRange, Trim, TrimReport, Zeroed,
+        AllocError, AllocGoal, AllocRequest, Allocate, Domain, Endpoint, LiveBlock, LiveSlot,
+        OwnedBlock, RawBuffer, Release, ReserveError, ResizeRange, Trim, TrimReport, Zeroed,
         validate_resize_ranges,
     },
     quota::{Book, BudgetLimits, Overlap, Quota, QuotaLimits, QuotaStats},
@@ -433,6 +433,98 @@ fn admission_rolls_back_on_refusal_and_precommit_unwind() {
     drop(b);
     assert_eq!((trace.live(), trace.mismatches()), (0, 0));
     assert_eq!(q.stats(), QuotaStats::default());
+}
+
+#[test]
+fn reusable_slot_rolls_back_access_reservations_on_fallback_refuse_or_unwind() {
+    let mut memory = Storage::new();
+    let buddy = memory.buddy();
+    // The recorder deliberately has only the value entry points. Quota forwards
+    // through the default slot adapter and must not leak a pending reservation.
+    let upstream = GrantRecorder::<_, 1>::new(&buddy);
+    let quota = Quota::with_access_limit(&upstream, QuotaLimits::new(64, 1), 32);
+    let grant = goal(17, 32);
+    let mut slot = LiveSlot::new();
+
+    upstream.inject(GrantFault::Refuse(AllocError::unsupported_layout()));
+    assert_eq!(
+        slot.try_allocate_with(&quota, grant),
+        Err(AllocError::unsupported_layout())
+    );
+    assert!(slot.is_empty());
+    assert_eq!(quota.stats(), QuotaStats::default());
+
+    upstream.inject(GrantFault::Callback(|| {
+        panic!("injected before allocation")
+    }));
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            let _ = slot.try_allocate_with(&quota, grant);
+        }))
+        .is_err()
+    );
+    assert!(slot.as_record().is_none());
+    assert_eq!(quota.stats(), QuotaStats::default());
+    assert_eq!(upstream.live(), 0);
+
+    slot.try_allocate_with(&quota, grant)
+        .expect("full budget recovered");
+    let record = slot.as_record().expect("live");
+    assert_eq!(record.granted_len(), 32);
+    assert!(upstream.recognizes(record.pointer(), request(17), 32));
+    // SAFETY: This is the current record from this quota, with no live values.
+    unsafe { quota.release_from(&mut slot) };
+    assert!(slot.is_empty());
+    assert_eq!((upstream.live(), upstream.mismatches()), (0, 0));
+    assert_eq!(quota.stats(), QuotaStats::default());
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn direct_quota_and_stats_slots_bill_actual_grants_once() {
+    let mut memory = Storage::new();
+    let buddy = memory.buddy();
+    let quota = Quota::with_access_limit(&buddy, QuotaLimits::new(64, 3), 52);
+    let stats = Stats::with_access_tracking(&quota);
+    let endpoint: &dyn Release = &stats;
+    let mut a = LiveSlot::new();
+    let mut b = LiveSlot::new();
+    let mut c = LiveSlot::new();
+
+    a.try_allocate_with(endpoint, goal(17, 52))
+        .expect("first grant");
+    b.try_allocate_with(endpoint, goal(17, 52))
+        .expect("capped second grant");
+    assert_eq!(a.as_record().expect("first").granted_len(), 32);
+    assert_eq!(b.as_record().expect("second").granted_len(), 20);
+    assert_eq!(quota.stats().live_requested_bytes(), 34);
+    assert_eq!(quota.stats().live_accessible_bytes(), 52);
+    assert_eq!(stats.access_snapshot().live_bytes, Some(52));
+    assert_eq!(stats.access_snapshot().slack_bytes, Some(18));
+    assert_eq!(
+        c.try_allocate_with(endpoint, request(1).exact()),
+        Err(AllocError::quota_exceeded())
+    );
+    assert!(c.is_empty());
+
+    // SAFETY: The original dyn endpoint receives its own live slot.
+    unsafe { endpoint.release_from(&mut a) };
+    assert!(a.is_empty());
+    assert_eq!(quota.stats().live_accessible_bytes(), 20);
+    assert_eq!(stats.access_snapshot().live_bytes, Some(20));
+    a.try_allocate_with(endpoint, request(17).exact())
+        .expect("reuse");
+    assert_eq!(a.as_record().expect("exact").granted_len(), 17);
+    assert_eq!(stats.access_snapshot().live_bytes, Some(37));
+    // SAFETY: Both slots are current records from endpoint; neither owns values.
+    unsafe {
+        endpoint.release_from(&mut b);
+        endpoint.release_from(&mut a);
+    }
+    assert_eq!(quota.stats(), QuotaStats::default());
+    assert_eq!(stats.access_snapshot().live_bytes, Some(0));
+    assert_eq!(stats.access_snapshot().peak_bytes, Some(52));
+    assert_eq!(buddy.live_blocks(), 0);
 }
 
 #[test]

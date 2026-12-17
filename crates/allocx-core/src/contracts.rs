@@ -5,8 +5,8 @@ pub use error::{
     ErrorFlags, ReserveError,
 };
 
-use crate::{AllocGoal, InvalidCeiling, LiveBlock, replace_via_copy};
-use core::alloc::Layout;
+use crate::{AllocGoal, InvalidCeiling, LiveBlock, LiveSlot, replace_via_copy};
+use core::{alloc::Layout, num::NonZeroUsize};
 
 /// A validated, non-zero byte allocation request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,6 +56,30 @@ impl AllocRequest {
 pub unsafe trait Allocate {
     /// Allocates uninitialized storage; keep the record with its issuing domain.
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError>;
+
+    /// Issues the same allocation record directly into reusable slot storage.
+    ///
+    /// The defaults adapt the by-value protocol. A direct implementation can
+    /// stage request and length first and install the pointer on success.
+    ///
+    /// # Safety
+    /// The destination is vacant, exclusively borrowed and never inspected
+    /// while staged. An absent ceiling means exact; a present ceiling belongs
+    /// to this request and lies in [request size, isize::MAX]. On success the
+    /// same slot owns the one record. Refusal or precommit unwind must leave
+    /// it vacant; no fallible work or unwind may follow publication.
+    #[inline]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        // SAFETY: The caller provides a validated request and ceiling.
+        let goal = unsafe { AllocGoal::from_slot_args(request, ceiling) };
+        *slot = LiveSlot::from_record(self.try_allocate(goal)?);
+        Ok(())
+    }
 }
 
 /// Provides zero initialization of the entire returned prefix. Zero bits
@@ -108,6 +132,21 @@ pub unsafe trait Release: Allocate {
     /// See the [shared Core invariants](index.html#stable-invariant-identifiers).
     unsafe fn release(&self, current: LiveBlock);
 
+    /// Retires the record in this slot, leaving it vacant for reuse.
+    ///
+    /// Direct implementations need only clear the pointer and return the
+    /// original request; the by-value adapter is the same release operation.
+    ///
+    /// # Safety
+    /// The slot holds one unique current record for this exact domain, with
+    /// no aliases, outstanding initialized values or competing access. No
+    /// retirement work may allocate or unwind.
+    #[inline]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: The uniquely held slot is live and belongs to this domain.
+        unsafe { self.release(slot.take().unwrap_unchecked()) }
+    }
+
     /// Transfers the mapped representations as if all sources were read
     /// before any destination was written. Every success replaces the
     /// record and invalidates old views, even without an address change.
@@ -157,6 +196,17 @@ macro_rules! forward {
             fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
                 (**self).try_allocate(goal)
             }
+
+            #[inline]
+            unsafe fn try_allocate_into(
+                &self,
+                request: AllocRequest,
+                ceiling: Option<NonZeroUsize>,
+                slot: &mut LiveSlot,
+            ) -> Result<(), AllocError> {
+                // SAFETY: The caller provided the same unique vacant slot and goal.
+                unsafe { (**self).try_allocate_into(request, ceiling, slot) }
+            }
         }
 
         // SAFETY: Forward the complete transaction to its original issuer.
@@ -165,6 +215,12 @@ macro_rules! forward {
             unsafe fn release(&self, current: LiveBlock) {
                 // SAFETY: Same current record and domain.
                 unsafe { (**self).release(current) }
+            }
+
+            #[inline]
+            unsafe fn release_from(&self, slot: &mut LiveSlot) {
+                // SAFETY: Same unique live slot and issuing domain.
+                unsafe { (**self).release_from(slot) }
             }
 
             #[inline]

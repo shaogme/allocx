@@ -61,13 +61,14 @@ use core::{
     error::Error,
     fmt::{self, Debug, Display, Formatter},
     mem::size_of,
+    num::NonZeroUsize,
     ptr::NonNull,
 };
 
 use allocx_core::{
     AllocError, AllocGoal, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput,
-    LiveBlock, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport,
-    replace_via_copy, validate_resize_ranges,
+    LiveBlock, LiveSlot, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
+    TrimReport, replace_via_copy, validate_resize_ranges,
 };
 use allocx_index::Heads;
 
@@ -817,6 +818,27 @@ unsafe impl<A, I: Supply<A>, M: Factory<I>> Allocate for Engine<A, I, M> {
         // SAFETY: The occupied slot excludes its stride padding, header and neighbors.
         Ok(unsafe { LiveBlock::issue(pointer, goal, granted) })
     }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        if !self.supports(request) {
+            return Err(AllocError::unsupported_layout());
+        }
+        let bytes = request.layout().size();
+        let granted = ceiling.map_or(bytes, |limit| limit.get().min(self.options.slot_size));
+        // SAFETY: The caller guarantees an empty slot and validated ceiling.
+        // Layout validation and the class guarantee the planned prefix fits.
+        let pending = unsafe { slot.prepare(request, granted) };
+        let pointer = self.occupy_slot(bytes)?;
+        // SAFETY: This fresh occupied slot excludes page metadata and neighbors.
+        unsafe { pending.publish(pointer) };
+        Ok(())
+    }
 }
 
 // SAFETY: The original descriptor, not the client's address, supplies the
@@ -825,6 +847,13 @@ unsafe impl<A, I: Supply<A>, M: Factory<I>> Release for Engine<A, I, M> {
     #[inline(always)]
     unsafe fn release(&self, current: LiveBlock) {
         self.return_block(current.pointer(), current.request());
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: The caller transfers this domain's sole live owner. Retirement
+        // uses the original request and calls the same non-unwinding release.
+        unsafe { slot.retire_with(|pointer, request| self.return_block(pointer, request)) };
     }
 
     unsafe fn try_resize(

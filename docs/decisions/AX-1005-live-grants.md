@@ -66,7 +66,8 @@ Buddy 的 3,072 B 请求可以独占 4,096 B。已有的同阶原地改容能把
 | 字节 owner / 借用守卫 | `OwnedBlock<A>` 与 `BlockGuard<'a,A>` 共用生命周期，`into_raw_parts()` 同时交还完整句柄和票 |
 | 一个指针等于一块存储 | `try_into_exact` 对 g>r 返还原票；仅在 g=r 时消去冗余长度。固定布局还可把 `ExactBase` 与不可变布局见证分存，复原要证明唯一所有权、来源和精确布局 |
 
-实现者用 `LiveBlock::issue` 只签发自己可证明完整独占的字节；借来的用户切片、地址重查或估算的后端容量均不够。
+实现者用 `LiveBlock::issue` 或在 `LiveSlot` 中发布同一记录，只签发自己可证明
+完整独占的字节；借来的用户切片、地址重查或估算的后端容量均不够。
 `try_allocate_zeroed(R)` 只要精确块；`try_allocate_zeroed_goal(goal)` 对实际 g 全部清零。零比特不保证类型有效。
 带头和缓存仅在初始化时已确定的双向布局映射中转换唯一的精确票。线程缓存的客户票退休后，
 上游紧凑凭据在固定槽、原 class 和原域之间移动；固定布局链表、树边、引用计数控制块使用同一编码，不增加每边头。
@@ -83,6 +84,30 @@ Fallback、缓存、分片配额、Arena/Scope 均签发精确记录。Source/VM
 可替换锁仍无法提供稳定端点。
 String、Heap、Deque、Box、共享头、树和哈希继续只请求精确存储，均从申请点保票。
 Box 采用单值 `typed::OwnedValue`，以 T 的静态布局为见证，仅存持有端点和一个精确基址令牌，ZST 不占真实块。
+
+## 在同一个槽签发和归还
+
+跨 `dyn Release` 边界时，按值返回大票之后又按值归还，调用方可能必须把
+成功载荷复制到另一处。现在可用 `LiveSlot` 保存同一代的唯一票，不改 r、g
+或端点身份，也不向裸指针增加归还权限。
+
+- 空槽没有可见请求或长度。新请求与可选上限分开传；`None` 意为精确，不是
+  不限。支持直发的端点先暂存 r 与 g，完成可能拒绝的工作后只发布带来源的
+  指针。拒绝或提交前展开仍为空；暂存不免除后端清理任何尚未移交的资源。
+- `slot.try_allocate_with(endpoint, goal)` 在调用端点前检查空态。原始
+  `Allocate::try_allocate_into` 要求调用者证明独占空槽和合法上限；
+  `Release::release_from` 要求唯一活槽、原发行域和原精确请求。
+  归还清掉本代指针后按原请求释放，且不得分配或展开。若槽在两次操作间移动，
+  移动的是同一份票，不把槽地址变成分配域身份。
+- `as_record_mut` 独占借用已发布的记录，可用同一改容契约续签；成功后重新
+  借用，失败不影响旧票。`OwnedBlock`（包括 `BlockGuard`）负责自动归还；
+  原始槽和原始值票一样，直接丢弃不会替端点释放资源。
+- Buddy、Slab、Arena 和 Scope 直发并原槽退还；托管基准的 HostSystem 也走
+  此入口且只给精确大小。引用、DomainRef、Quota、Stats、ByLayout 和分配器锁
+  可转发同一槽，仍执行各自的预算、诊断或选路。未实现原槽方法的端点使用
+  默认值式适配，例如 ThreadCache、分片、Overlap 及带所有者头的 Fallback。
+  这些端点仍满足同一所有权规则，但不承诺不搬票；已有值式入口可保留。
+
 
 安全审查始于 [Core](../safety/core.md#SAFE-CORE)、[引擎](../safety/engines.md#SAFE-BUDDY)、
 [预算](../safety/accounting.md#SAFE-QUOTA)、[路由](../safety/routes.md#SAFE-SHARD)、

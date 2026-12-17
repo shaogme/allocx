@@ -1,12 +1,14 @@
 use core::{
     cell::UnsafeCell,
     marker::PhantomData,
+    num::NonZeroUsize,
     ops::{Deref, DerefMut},
 };
 
 use allocx_core::{
-    AllocError, AllocGoal, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    LiveBlock, MemoryStats, Release, ResizeRange, Trim, TrimError, TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, LiveSlot, MemoryStats, Release, ResizeRange, Trim, TrimError,
+    TrimReport,
 };
 use allocx_lock::{FifoRawMutex, RawMutex};
 
@@ -219,6 +221,17 @@ macro_rules! allocator_lock {
             fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
                 self.lock.lock().try_allocate(request)
             }
+
+            #[inline(always)]
+            unsafe fn try_allocate_into(
+                &self,
+                request: AllocRequest,
+                ceiling: Option<NonZeroUsize>,
+                slot: &mut LiveSlot,
+            ) -> Result<(), AllocError> {
+                // SAFETY: The same vacant slot and goal are forwarded under the lock.
+                unsafe { self.lock.lock().try_allocate_into(request, ceiling, slot) }
+            }
         }
 
         // SAFETY: The exact pointer and request are forwarded while the inner allocator is exclusively held.
@@ -227,6 +240,12 @@ macro_rules! allocator_lock {
             unsafe fn release(&self, current: LiveBlock) {
                 // SAFETY: The caller's release preconditions apply unchanged to the locked inner allocator.
                 unsafe { self.lock.lock().release(current) };
+            }
+
+            #[inline(always)]
+            unsafe fn release_from(&self, slot: &mut LiveSlot) {
+                // SAFETY: The same live record is retired under its issuing lock.
+                unsafe { self.lock.lock().release_from(slot) };
             }
 
             unsafe fn try_resize(

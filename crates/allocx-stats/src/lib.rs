@@ -30,12 +30,12 @@ mod atomic;
 ))]
 pub use atomic::{AtomicSnapshot, AtomicStats, PeakMode, SnapshotError, StatsInitError, StatsLane};
 
-use core::cell::Cell;
+use core::{cell::Cell, num::NonZeroUsize};
 
 use allocx_core::{
-    AllocError, AllocGoal, Allocate, ErrorFlags, InPlaceResize, Inspect, InspectNodeIndex,
-    InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
-    TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, ErrorFlags, InPlaceResize, Inspect,
+    InspectNodeIndex, InspectOutput, LiveBlock, LiveSlot, MemoryStats, MemoryStatsParts, Release,
+    ResizeRange, Trim, TrimError, TrimReport,
 };
 
 use errors::ERROR_COUNTER_SPECS;
@@ -303,6 +303,34 @@ impl<A: Release, const TRACK: usize> Stats<A, TRACK> {
         }
     }
 
+    #[inline(always)]
+    fn count_attempt(&self, result: Result<&LiveBlock, &AllocError>) {
+        let mut state = self.state.get();
+        match result {
+            Ok(current) => {
+                let requested = current.request().layout().size();
+                state.add_live(requested);
+                self.update_access(state.live_bytes, 0, current.granted_len() - requested);
+            }
+            Err(error) => {
+                StatsState::increment(
+                    &mut state.failed_requests,
+                    &mut state.failed_requests_saturated,
+                );
+                state.record_error_categories(error.flags());
+            }
+        }
+        self.state.set(state);
+    }
+
+    #[inline(always)]
+    fn count_retirement(&self, request: AllocRequest, before: usize) {
+        let mut state = self.state.get();
+        state.release_live(request.layout().size());
+        self.update_access(state.live_bytes, before - request.layout().size(), 0);
+        self.state.set(state);
+    }
+
     /// Returns the wrapped allocator.
     pub const fn inner(&self) -> &A {
         &self.inner
@@ -314,27 +342,26 @@ impl<A: Release, const TRACK: usize> Stats<A, TRACK> {
 unsafe impl<A: Release, const TRACK: usize> Allocate for Stats<A, TRACK> {
     #[inline(always)]
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
-        // SAFETY: Same domain and exact grant, no intermediate publication.
         let result = self.inner.try_allocate(goal);
-        let mut state = self.state.get();
-        match &result {
-            Ok(current) => {
-                state.add_live(current.request().layout().size());
-                self.update_access(
-                    state.live_bytes,
-                    0,
-                    current.granted_len() - current.request().layout().size(),
-                );
-            }
-            Err(error) => {
-                StatsState::increment(
-                    &mut state.failed_requests,
-                    &mut state.failed_requests_saturated,
-                );
-                state.record_error_categories(error.flags());
-            }
-        }
-        self.state.set(state);
+        self.count_attempt(result.as_ref());
+        result
+    }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        // SAFETY: The inner endpoint sees the original goal and vacant slot.
+        let result = unsafe { self.inner.try_allocate_into(request, ceiling, slot) };
+        let observed = match &result {
+            // SAFETY: Only a successful issuance is observed as a live record.
+            Ok(()) => Ok(unsafe { slot.as_record().unwrap_unchecked() }),
+            Err(error) => Err(error),
+        };
+        self.count_attempt(observed);
         result
     }
 }
@@ -348,10 +375,18 @@ unsafe impl<A: Release, const TRACK: usize> Release for Stats<A, TRACK> {
         let before = current.granted_len();
         // SAFETY: Consume this record once on the original endpoint.
         unsafe { self.inner.release(current) };
-        let mut state = self.state.get();
-        state.release_live(request.layout().size());
-        self.update_access(state.live_bytes, before - request.layout().size(), 0);
-        self.state.set(state);
+        self.count_retirement(request, before);
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: The original issuer of this slot is the wrapped endpoint.
+        let record = unsafe { slot.as_record().unwrap_unchecked() };
+        let request = record.request();
+        let before = record.granted_len();
+        // SAFETY: Same live record and exact domain, no outstanding values.
+        unsafe { self.inner.release_from(slot) };
+        self.count_retirement(request, before);
     }
 
     unsafe fn try_resize(

@@ -15,8 +15,8 @@ use allocx_buddy::{
 };
 use allocx_buffer::BufferSource;
 use allocx_core::{
-    AllocError, AllocGoal, AllocRequest, Allocate, BackendDomain, Lease, LiveBlock, Metadata,
-    Release, ResizeRange, Trim, TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, BackendDomain, Lease, LiveBlock, LiveSlot,
+    Metadata, Release, ResizeRange, Trim, TrimReport,
 };
 use allocx_index::{Directory, Fork};
 use allocx_quota::{Book, BudgetLimits};
@@ -269,6 +269,67 @@ fn deep_split_stays_inside_its_half_and_coalesces_at_the_live_peer() {
     assert_eq!(root.pointer().addr().get(), start);
     // SAFETY: This is the only remaining live owner of this domain.
     unsafe { buddy.release(root) };
+}
+
+#[test]
+fn live_slot_keeps_its_buddy_after_refusal_and_reissue() {
+    let mut data = Page::new();
+    let buddy =
+        Buddy::try_new_in(data.source(), geometry(12, 4, 1), Inline4K::new()).expect("single root");
+    let endpoint: &dyn Release = &buddy;
+    let old = request(17, 8);
+    let new = request(24, 8);
+    let bad = request(4097, 8).exact();
+    let mut slot = LiveSlot::new();
+    assert_eq!(
+        slot.try_allocate_with(endpoint, bad),
+        Err(AllocError::unsupported_layout())
+    );
+    assert!(slot.is_empty());
+
+    slot.try_allocate_with(endpoint, old.with_ceiling(31).expect("valid goal"))
+        .expect("bounded live slot");
+    let pointer = slot.pointer().expect("published");
+    assert_eq!(slot.as_record().expect("record").granted_len(), 31);
+    assert_eq!(
+        slot.try_allocate_with(endpoint, bad),
+        Err(AllocError::corrupt_state())
+    );
+    let neighbor = buddy.try_allocate(new.exact()).expect("next buddy");
+    assert_eq!(neighbor.pointer().addr().get(), pointer.addr().get() + 32);
+    let retained = [ResizeRange {
+        source_offset: 22,
+        destination_offset: 22,
+        len: 1,
+    }];
+    // SAFETY: The initialized bytes lie in distinct live buddies. Resizing
+    // the slot preserves byte 22, which starts beyond its original minimum.
+    unsafe {
+        pointer.add(22).write(5);
+        neighbor.pointer().write(8);
+        let block = slot.as_record_mut().expect("live record");
+        assert_eq!(
+            endpoint.try_resize(block, bad, &retained),
+            Err(AllocError::unsupported_layout())
+        );
+        endpoint
+            .try_resize(block, new.exact(), &retained)
+            .expect("same order");
+        assert_eq!(block.request(), new);
+        assert_eq!(block.granted_len(), 24);
+        assert_eq!(block.pointer(), pointer);
+        assert_eq!(block.pointer().add(22).read(), 5);
+        endpoint.release_from(&mut slot);
+        assert_eq!(neighbor.pointer().read(), 8);
+        buddy.release(neighbor);
+    }
+    assert!(slot.is_empty());
+    assert_eq!(buddy.live_blocks(), 0);
+    slot.try_allocate_with(endpoint, request(4096, 8).exact())
+        .expect("coalesced root in the same slot");
+    assert_eq!(slot.pointer(), Some(pointer));
+    // SAFETY: The slot owns the new whole root and nothing borrows it.
+    unsafe { endpoint.release_from(&mut slot) };
 }
 
 #[test]

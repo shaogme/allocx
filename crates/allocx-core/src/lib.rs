@@ -47,7 +47,10 @@ pub use recovery::{
     InsertErrorKind, PushError, RecoverBuild, RefCountError,
 };
 
-pub use live::{AllocGoal, ExactBase, ExactStorage, InvalidCeiling, LiveBlock, OwnedBlock};
+pub use live::{
+    AllocGoal, ExactBase, ExactStorage, InvalidCeiling, LiveBlock, LiveSlot, OwnedBlock,
+    SlotPublication,
+};
 
 use core::{
     mem::{MaybeUninit, replace},

@@ -25,11 +25,12 @@ use core::{
 #[cfg(feature = "host-allocator")]
 use std::{
     alloc::{GlobalAlloc, System},
+    num::NonZeroUsize,
     ptr::NonNull,
 };
 
 #[cfg(feature = "host-allocator")]
-use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
+use allocx_core::{AllocError, AllocGoal, AllocRequest, Allocate, LiveBlock, LiveSlot, Release};
 
 /// Pin the calling worker and verify a singleton affinity mask. CPU must be
 /// one of the controller's allowed CPUs, not a worker number.
@@ -124,6 +125,24 @@ unsafe impl Allocate for HostSystem {
         // SAFETY: One fresh allocation with exactly the requested layout.
         Ok(unsafe { LiveBlock::issue(ptr, goal, request.layout().size()) })
     }
+
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        _ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        let layout = *request.layout();
+        // SAFETY: The supplied slot is vacant; System never grants excess.
+        let staged = unsafe { slot.prepare(request, layout.size()) };
+        // SAFETY: The staged allocation request is validated and nonzero.
+        let pointer =
+            NonNull::new(unsafe { System.alloc(layout) }).ok_or_else(AllocError::exhausted)?;
+        // SAFETY: The original pointer owns the disjoint allocation and all
+        // potentially fallible work is complete. Only this pointer is published.
+        unsafe { staged.publish(pointer) };
+        Ok(())
+    }
 }
 
 #[cfg(feature = "host-allocator")]
@@ -135,5 +154,15 @@ unsafe impl Release for HostSystem {
         let request = current.request();
         // SAFETY: The caller supplied a live block of this exact layout from HostSystem.
         unsafe { System.dealloc(ptr.as_ptr(), *request.layout()) }
+    }
+
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: Take the live base out of its slot, then release through
+        // System with its exact original layout. No full record is moved.
+        unsafe {
+            slot.retire_with(|pointer, request| {
+                System.dealloc(pointer.as_ptr(), *request.layout());
+            });
+        }
     }
 }

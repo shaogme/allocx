@@ -1,8 +1,8 @@
-use core::ptr::eq;
+use core::{num::NonZeroUsize, ptr::eq};
 
 use crate::{
-    AllocError, AllocGoal, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    LiveBlock, Release, ResizeRange,
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, LiveSlot, Release, ResizeRange,
 };
 
 // These types are not re-exported; requiring a key also hides the method
@@ -134,6 +134,17 @@ unsafe impl<A: Release> Allocate for DomainRef<'_, A> {
     fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.root.endpoint.try_allocate(request)
     }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        // SAFETY: The same validated goal and vacant slot reach the anchored endpoint.
+        unsafe { self.root.endpoint.try_allocate_into(request, ceiling, slot) }
+    }
 }
 
 // SAFETY: All handles sharing a stamp use the identical outer endpoint for
@@ -143,6 +154,12 @@ unsafe impl<A: Release> Release for DomainRef<'_, A> {
     unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: The caller supplies unique ownership and the exact live request.
         unsafe { self.root.endpoint.release(current) }
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: This is the same original issuer for every handle from the anchor.
+        unsafe { self.root.endpoint.release_from(slot) }
     }
 
     unsafe fn try_resize(

@@ -1,13 +1,13 @@
 //! Opt-in capacity is a property of a live owner, never of an address.
 
 use core::{
-    mem::{ManuallyDrop, MaybeUninit},
+    mem::{ManuallyDrop, MaybeUninit, align_of, offset_of, size_of},
     num::NonZeroUsize,
     ptr::{self, NonNull},
     slice,
 };
 
-use crate::{AllocError, AllocRequest, Release, ResizeRange, validate_resize_ranges};
+use crate::{AllocError, AllocRequest, Allocate, Release, ResizeRange, validate_resize_ranges};
 
 /// Invalid ceiling: smaller than the request, or larger than isize::MAX.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,11 +42,51 @@ pub struct AllocGoal {
 /// ```
 #[must_use]
 #[derive(Debug)]
+#[repr(C)]
 pub struct LiveBlock {
-    pointer: NonNull<u8>,
     request: AllocRequest,
+    pointer: NonNull<u8>,
     granted: usize,
 }
+
+/// Reusable storage for one unique [LiveBlock], vacant until the base is published.
+///
+/// Vacant fields have no meaning. Failure and precommit unwind leave the same
+/// slot vacant, so the caller can retry. A live slot may be moved like a record;
+/// obtaining a pointer or a borrowed record never creates another owner. As
+/// with a standalone record, dropping a raw slot does not retire its block.
+/// Use [OwnedBlock] when automatic retirement is needed.
+///
+/// ```compile_fail,E0382
+/// use allocx_core::LiveSlot;
+/// let slot = LiveSlot::new();
+/// drop(slot);
+/// drop(slot);
+/// ```
+#[must_use]
+#[repr(C)]
+pub struct LiveSlot {
+    request: MaybeUninit<AllocRequest>,
+    pointer: Option<NonNull<u8>>,
+    granted: usize,
+}
+
+/// Staged fields of a still-vacant slot. Only the issuing endpoint may publish.
+///
+/// Dropping this handle does not install a record or roll back backend state;
+/// the endpoint remains responsible for releasing any uncommitted storage.
+#[must_use]
+pub struct SlotPublication<'a> {
+    slot: &'a mut LiveSlot,
+}
+
+const _: () = {
+    assert!(size_of::<LiveSlot>() == size_of::<LiveBlock>());
+    assert!(align_of::<LiveSlot>() == align_of::<LiveBlock>());
+    assert!(offset_of!(LiveSlot, request) == offset_of!(LiveBlock, request));
+    assert!(offset_of!(LiveSlot, pointer) == offset_of!(LiveBlock, pointer));
+    assert!(offset_of!(LiveSlot, granted) == offset_of!(LiveBlock, granted));
+};
 
 /// Single-word owning token for fixed-layout slots with an independent layout witness.
 /// Pointer views alone cannot be converted to tokens.
@@ -88,6 +128,177 @@ impl AllocGoal {
     /// Maximum permitted accessible byte count.
     pub const fn ceiling(self) -> usize {
         self.ceiling
+    }
+
+    /// Splits a validated goal into the register-sized pieces of the slot ABI.
+    /// Absence of a ceiling means exact; it never means unbounded.
+    #[inline]
+    pub const fn slot_args(self) -> (AllocRequest, Option<NonZeroUsize>) {
+        let ceiling = if self.ceiling == self.request.layout().size() {
+            None
+        } else {
+            NonZeroUsize::new(self.ceiling)
+        };
+        (self.request, ceiling)
+    }
+
+    /// Restores the goal in an implementation of the slot entry point.
+    ///
+    /// # Safety
+    /// These are the components of a valid goal: a present ceiling is at least
+    /// the request length and at most isize::MAX. Absence means exact.
+    #[inline]
+    pub const unsafe fn from_slot_args(
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+    ) -> Self {
+        Self {
+            request,
+            ceiling: match ceiling {
+                Some(ceiling) => ceiling.get(),
+                None => request.layout().size(),
+            },
+        }
+    }
+}
+
+impl LiveSlot {
+    /// Makes an empty slot without initializing a request or allocating storage.
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            request: MaybeUninit::uninit(),
+            pointer: None,
+            granted: 0,
+        }
+    }
+
+    /// Encodes the same unique live record in slot storage.
+    #[inline]
+    pub const fn from_record(record: LiveBlock) -> Self {
+        Self {
+            request: MaybeUninit::new(record.request),
+            pointer: Some(record.pointer),
+            granted: record.granted,
+        }
+    }
+
+    /// Tests whether a new record may be issued into this slot.
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.pointer.is_none()
+    }
+
+    /// A raw view of the base, not a separate release obligation.
+    #[inline]
+    pub const fn pointer(&self) -> Option<NonNull<u8>> {
+        self.pointer
+    }
+
+    /// Borrows the currently live record without copying it.
+    #[inline]
+    pub const fn as_record(&self) -> Option<&LiveBlock> {
+        if self.is_empty() {
+            None
+        } else {
+            // SAFETY: A non-null publication proves all fields are valid.
+            // Both C layouts coincide; the unique release right stays here.
+            Some(unsafe { &*(self as *const Self).cast::<LiveBlock>() })
+        }
+    }
+
+    /// Exclusively borrows the current record, e.g. for transactional resize.
+    /// A replacement record carries its own issuing domain.
+    #[inline]
+    pub fn as_record_mut(&mut self) -> Option<&mut LiveBlock> {
+        if self.is_empty() {
+            None
+        } else {
+            // SAFETY: The layouts and validity agree in the live state;
+            // LiveBlock cannot be emptied or overwritten except with another
+            // valid record. The exclusive borrow precludes publication.
+            Some(unsafe { &mut *(self as *mut Self).cast::<LiveBlock>() })
+        }
+    }
+
+    /// Removes the unique record, leaving this storage vacant.
+    #[inline]
+    pub fn take(&mut self) -> Option<LiveBlock> {
+        let pointer = self.pointer.take()?;
+        // SAFETY: Only a valid record could have installed a non-null pointer.
+        let request = unsafe { self.request.assume_init_read() };
+        Some(LiveBlock {
+            request,
+            pointer,
+            granted: self.granted,
+        })
+    }
+
+    /// Issues into an empty slot, checking the empty state before dispatch.
+    ///
+    /// Returns CorruptState without calling the endpoint if this slot already
+    /// holds a record. Refusal does not disturb any prior allocation or routing.
+    #[inline]
+    pub fn try_allocate_with<A: Allocate + ?Sized>(
+        &mut self,
+        allocator: &A,
+        goal: AllocGoal,
+    ) -> Result<(), AllocError> {
+        if !self.is_empty() {
+            return Err(AllocError::corrupt_state());
+        }
+        let (request, ceiling) = goal.slot_args();
+        // SAFETY: The slot is empty and the source goal already validated.
+        unsafe { allocator.try_allocate_into(request, ceiling, self) }
+    }
+
+    /// Stages the layout and length of an uncommitted record, leaving it vacant.
+    ///
+    /// # Safety
+    /// This slot must be empty. Supply the exact request and a grant authorized
+    /// by the original goal and the endpoint, to be backed by the eventual
+    /// publication. Never use an initialized length as the grant.
+    #[inline(always)]
+    pub unsafe fn prepare(&mut self, request: AllocRequest, granted: usize) -> SlotPublication<'_> {
+        self.request.write(request);
+        self.granted = granted;
+        SlotPublication { slot: self }
+    }
+
+    /// Clears the live pointer in place, then retires the exact request.
+    ///
+    /// # Safety
+    /// This is the complete, uniquely owned live record from the endpoint
+    /// performing retirement. No values or accessible borrows may remain.
+    /// The callback must retire the original storage exactly once under C5,
+    /// without allocating or unwinding. It is not a pointer-only release API.
+    #[inline(always)]
+    pub unsafe fn retire_with(&mut self, retire: impl FnOnce(NonNull<u8>, AllocRequest)) {
+        // SAFETY: The live state proves initialized metadata and a non-null
+        // pointer. Take only that pointer, not a copy from a borrowed owner.
+        let request = unsafe { self.request.assume_init_read() };
+        let pointer = unsafe { self.pointer.take().unwrap_unchecked() };
+        retire(pointer, request);
+    }
+}
+
+impl Default for LiveSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SlotPublication<'_> {
+    /// Publishes the proven live allocation as the final, infallible write.
+    ///
+    /// # Safety
+    /// The pointer carries exclusive, aligned provenance for the entire
+    /// staged grant from the issuing domain, with no other live record.
+    /// Publication commits the allocation under C1–C11. The endpoint must
+    /// have completed all fallible work and cannot unwind afterward.
+    #[inline(always)]
+    pub unsafe fn publish(self, pointer: NonNull<u8>) {
+        self.slot.pointer = Some(pointer);
     }
 }
 
@@ -244,7 +455,7 @@ impl ExactBase {
 /// fn missing_bound<A:Release>() {send::<OwnedBlock<A>>();}
 /// ```
 pub struct OwnedBlock<A: Release> {
-    live: Option<LiveBlock>,
+    live: LiveSlot,
     allocator: A,
 }
 
@@ -258,11 +469,11 @@ unsafe impl<A: Release + Sync> Sync for OwnedBlock<A> {}
 impl<A: Release> OwnedBlock<A> {
     /// Returns the original handle as well as the failure on refusal.
     pub fn try_new_in(goal: AllocGoal, allocator: A) -> Result<Self, (AllocError, A)> {
-        match allocator.try_allocate(goal) {
-            Ok(live) => Ok(Self {
-                live: Some(live),
-                allocator,
-            }),
+        let mut live = LiveSlot::new();
+        let (request, ceiling) = goal.slot_args();
+        // SAFETY: The new slot is vacant and the goal was validated.
+        match unsafe { allocator.try_allocate_into(request, ceiling, &mut live) } {
+            Ok(()) => Ok(Self { live, allocator }),
             Err(e) => Err((e, allocator)),
         }
     }
@@ -302,7 +513,7 @@ impl<A: Release> OwnedBlock<A> {
         goal: AllocGoal,
         keep_bytes: usize,
     ) -> Result<(), AllocError> {
-        let current = self.live.as_mut().expect("live owner");
+        let current = self.live.as_record_mut().expect("live owner");
         let ranges = [ResizeRange {
             source_offset: 0,
             destination_offset: 0,
@@ -314,7 +525,7 @@ impl<A: Release> OwnedBlock<A> {
     }
 
     fn record(&self) -> &LiveBlock {
-        self.live.as_ref().expect("live owner")
+        self.live.as_record().expect("live owner")
     }
 }
 
@@ -339,9 +550,8 @@ impl<A: Release> OwnedBlock<A> {
 
 impl<A: Release> Drop for OwnedBlock<A> {
     fn drop(&mut self) {
-        if let Some(current) = self.live.take() {
-            // SAFETY: The record is consumed once, before the endpoint drops.
-            unsafe { self.allocator.release(current) };
-        }
+        // SAFETY: A constructed owner always holds one live allocation,
+        // except when into_raw_parts bypasses Drop. The endpoint is unchanged.
+        unsafe { self.allocator.release_from(&mut self.live) };
     }
 }

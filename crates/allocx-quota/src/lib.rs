@@ -56,12 +56,12 @@ pub use sharded::{
     Watermarks,
 };
 
-use core::cell::Cell;
+use core::{cell::Cell, num::NonZeroUsize};
 
 use allocx_core::{
     AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
-    InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
-    TrimReport, validate_resize_ranges,
+    InspectOutput, LiveBlock, LiveSlot, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim,
+    TrimError, TrimReport, validate_resize_ranges,
 };
 
 #[cfg(test)]
@@ -360,6 +360,26 @@ unsafe impl<A: Release, const E: usize> Allocate for Quota<A, E> {
         reservation.commit(current.granted_len());
         Ok(current)
     }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        // SAFETY: Core supplies a valid pair. Reserve before calling the inner
+        // endpoint so an error or precommit unwind cancels the pending charge.
+        let goal = unsafe { AllocGoal::from_slot_args(request, ceiling) };
+        let reservation = self.reserve(0, 0, goal, 1)?;
+        let (request, ceiling) = reservation.goal.slot_args();
+        // SAFETY: Only the valid upper bound is lowered; this slot is vacant.
+        unsafe { self.inner.try_allocate_into(request, ceiling, slot)? };
+        // SAFETY: Successful issuance published the sole record. The commit
+        // below reads it and adjusts already-reserved accounting infallibly.
+        reservation.commit(unsafe { slot.as_record().unwrap_unchecked() }.granted_len());
+        Ok(())
+    }
 }
 
 // SAFETY: The original endpoint consumes the same unique record for
@@ -371,6 +391,17 @@ unsafe impl<A: Release, const E: usize> Release for Quota<A, E> {
         let granted = current.granted_len();
         // SAFETY: Same original record. Refund only after downstream release.
         unsafe { self.inner.release(current) };
+        self.update_live_after_release(request, granted);
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: The original record is live and belongs to this outer quota.
+        let record = unsafe { slot.as_record().unwrap_unchecked() };
+        let request = record.request();
+        let granted = record.granted_len();
+        // SAFETY: Release the same record before refunding that generation.
+        unsafe { self.inner.release_from(slot) };
         self.update_live_after_release(request, granted);
     }
 

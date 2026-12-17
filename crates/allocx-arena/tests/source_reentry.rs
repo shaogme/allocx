@@ -1,8 +1,12 @@
 use allocx_arena::{Arena, ScopeOutcome, TailReclaim};
 use allocx_buffer::BufferSource;
-use allocx_core::{AllocError, AllocRequest, Allocate, BackendDomain, Release, Trim, TrimReport};
+use allocx_core::{
+    AllocError, AllocRequest, Allocate, BackendDomain, LiveSlot, Release, ResizeRange, Trim,
+    TrimReport,
+};
 use allocx_source::{Extent, ExtentSource, SourceError};
 use core::{alloc::Layout, cell::Cell, mem::MaybeUninit, ptr::NonNull};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 struct Callback {
     data: NonNull<()>,
@@ -87,6 +91,77 @@ unsafe impl ExtentSource for Reentrant<'_> {
 
 fn request(bytes: usize) -> AllocRequest {
     AllocRequest::try_new(Layout::from_size_align(bytes, 8).expect("layout")).expect("size")
+}
+
+#[test]
+fn live_slots_keep_root_and_frame_counts_across_source_unwind() {
+    let mut region = Region([MaybeUninit::uninit(); 256]);
+    let base = region.0.as_ptr().addr();
+    let (a, b) = region.0.split_at_mut(128);
+    let hooks = Hooks(Cell::new(None));
+    let returns = Cell::new(0);
+    let source = Reentrant {
+        first: BufferSource::new(a),
+        second: BufferSource::new(b),
+        base,
+        hooks: &hooks,
+        returns: &returns,
+        fail: false,
+    };
+    let mut arena = Arena::<_, _, 2>::try_chunked_in(source, 7, TailReclaim)
+        .ok()
+        .expect("arena");
+    let mut root = LiveSlot::new();
+    root.try_allocate_with(&arena, request(16).exact())
+        .expect("root prefix");
+    let outcome = arena.try_scope(|scope| {
+        let mut tail = LiveSlot::new();
+        tail.try_allocate_with(scope, request(112).with_ceiling(128).expect("bounded"))
+            .expect("fill the rest of first chunk");
+        assert_eq!(tail.as_record().expect("frame receipt").granted_len(), 112);
+        let pointer = tail.pointer().expect("live tail");
+        let mut pending = LiveSlot::new();
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| hooks.during(
+                || panic!("before acquiring another chunk"),
+                || pending.try_allocate_with(scope, request(8).exact()),
+            )))
+            .is_err()
+        );
+        assert!(pending.is_empty());
+        assert_eq!(tail.pointer(), Some(pointer));
+        assert_eq!(returns.get(), 0);
+        let retained = ResizeRange {
+            source_offset: 0,
+            destination_offset: 0,
+            len: 1,
+        };
+        // SAFETY: Each record is paired with the scope that issued it.
+        // This resize preserves the one initialized byte and stays in place.
+        unsafe {
+            pointer.write(21);
+            let record = tail.as_record_mut().expect("original frame owner");
+            scope
+                .try_resize(record, request(104).exact(), &[retained])
+                .expect("resize tail after unwind");
+            assert_eq!(record.pointer(), pointer);
+            assert_eq!(record.request(), request(104));
+            assert_eq!(record.pointer().read(), 21);
+            pending
+                .try_allocate_with(scope, request(8).exact())
+                .expect("reuse the vacant slot");
+            scope.release_from(&mut pending);
+            scope.release_from(&mut tail);
+        }
+        assert!(tail.is_empty());
+    });
+    assert_eq!(outcome, Ok(ScopeOutcome::Rewound(())));
+    assert_eq!((arena.used(), arena.live_blocks()), (16, 1));
+    assert_eq!(arena.chunk_count(), 1);
+    // SAFETY: The root allocation has no references and never changed domains.
+    unsafe { arena.release_from(&mut root) };
+    assert!(root.is_empty());
+    assert_eq!(arena.live_blocks(), 0);
 }
 
 #[test]

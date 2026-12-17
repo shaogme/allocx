@@ -1,13 +1,15 @@
 use core::{
     cell::UnsafeCell,
     hint::spin_loop,
+    num::NonZeroUsize,
     ops::{Deref, DerefMut},
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use allocx_core::{
-    AllocError, AllocGoal, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    LiveBlock, MemoryStats, Release, ResizeRange, Trim, TrimError, TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, LiveSlot, MemoryStats, Release, ResizeRange, Trim, TrimError,
+    TrimReport,
 };
 
 #[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
@@ -79,6 +81,17 @@ unsafe impl<A: Allocate + Send> Allocate for SpinLock<A> {
     fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.lock().try_allocate(request)
     }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        // SAFETY: The same vacant slot and goal are forwarded under the lock.
+        unsafe { self.lock().try_allocate_into(request, ceiling, slot) }
+    }
 }
 
 // SAFETY: The exact pointer and request are forwarded while exclusive access to A is held.
@@ -87,6 +100,12 @@ unsafe impl<A: Release + Send> Release for SpinLock<A> {
     unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: The caller's release preconditions apply unchanged to the locked inner allocator.
         unsafe { self.lock().release(current) };
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: The same live record is retired under its issuing lock.
+        unsafe { self.lock().release_from(slot) };
     }
 
     unsafe fn try_resize(
@@ -215,6 +234,17 @@ unsafe impl<A: Allocate + Send> Allocate for ProfiledSpinLock<A> {
     fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.lock().try_allocate(request)
     }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        // SAFETY: The same vacant slot and goal are forwarded under the lock.
+        unsafe { self.lock().try_allocate_into(request, ceiling, slot) }
+    }
 }
 
 #[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
@@ -224,6 +254,12 @@ unsafe impl<A: Release + Send> Release for ProfiledSpinLock<A> {
     unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: The caller's release preconditions apply unchanged to the locked inner allocator.
         unsafe { self.lock().release(current) };
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: The same live record is retired under its issuing lock.
+        unsafe { self.lock().release_from(slot) };
     }
 
     unsafe fn try_resize(

@@ -5,11 +5,14 @@ use core::{
     ptr::NonNull,
     slice::from_ref,
 };
-use std::alloc::{alloc, dealloc};
+use std::{
+    alloc::{alloc, dealloc},
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 use allocx_core::{
-    AllocError, AllocGoal, AllocRequest, Allocate, BackendDomain, LiveBlock, Metadata, Page,
-    Release, ResizeRange, Trim, TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, BackendDomain, LiveBlock, LiveSlot, Metadata,
+    Page, Release, ResizeRange, Trim, TrimReport,
 };
 use allocx_index::Directory;
 use allocx_quota::{Book, BudgetLimits};
@@ -40,6 +43,7 @@ struct Heap;
 
 #[derive(Default)]
 struct Single {
+    before_acquire: Cell<Option<fn()>>,
     failure: Cell<Option<AllocError>>,
     calls: Cell<usize>,
     block: Cell<Option<(NonNull<u8>, AllocRequest)>>,
@@ -86,6 +90,9 @@ unsafe impl Allocate for Single {
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         let request = goal.request();
         self.calls.set(self.calls.get() + 1);
+        if let Some(callback) = self.before_acquire.take() {
+            callback();
+        }
         if let Some(error) = self.failure.take() {
             return Err(error);
         }
@@ -413,6 +420,70 @@ fn check_bytes(slab: &impl Inspect, live: usize, requested: usize) {
         assert_eq!(sum, Reading::Unavailable(Reason::Disabled));
         assert!(requested <= live * 25);
     }
+}
+
+#[test]
+fn live_slot_uses_slab_occupancy_and_rolls_back_page_callback_failures() {
+    let pages = Single::default();
+    let mut slab = Slab::try_indexed_in(&pages, compact(64), Inline::<1>::new())
+        .expect("single-page directory");
+    let old = request(17);
+    let goal = old.with_ceiling(40).expect("bounded request");
+    let mut slot = LiveSlot::new();
+    let backend = AllocError::backend(BackendDomain::POSIX_ERRNO, 12);
+    pages.failure.set(Some(backend));
+    assert_eq!(slot.try_allocate_with(&slab, goal), Err(backend));
+    assert!(slot.is_empty());
+    pages
+        .before_acquire
+        .set(Some(|| panic!("precommit page callback")));
+    assert!(catch_unwind(AssertUnwindSafe(|| slot.try_allocate_with(&slab, goal))).is_err());
+    assert!(slot.is_empty());
+    assert_eq!(slab.page_count(), 0);
+    assert_eq!(pages.returns.get(), 0);
+
+    slot.try_allocate_with(&slab, goal)
+        .expect("reuse after failure");
+    let record = slot.as_record().expect("live slot");
+    let pointer = record.pointer();
+    assert_eq!(record.request(), old);
+    assert_eq!(record.granted_len(), 25);
+    #[cfg(feature = "inspect-ext")]
+    check_bytes(&slab, 1, 17);
+    let mut other = LiveSlot::new();
+    assert_eq!(
+        other.try_allocate_with(&slab, goal),
+        Err(AllocError::metadata_exhausted())
+    );
+    assert!(other.is_empty());
+    let new = aligned_request(24, 8);
+    let retained = ResizeRange {
+        source_offset: 23,
+        destination_offset: 23,
+        len: 1,
+    };
+    // SAFETY: This is the only occupied slot; byte 23 is within its grant
+    // and is mapped to the same offset inside the new minimum.
+    unsafe {
+        pointer.add(23).write(13);
+        let record = slot.as_record_mut().expect("still live");
+        slab.try_resize(record, new.exact(), &[retained])
+            .expect("same slab slot");
+        assert_eq!(record.request(), new);
+        assert_eq!(record.granted_len(), 24);
+        assert_eq!(record.pointer(), pointer);
+        assert_eq!(record.pointer().add(23).read(), 13);
+        #[cfg(feature = "inspect-ext")]
+        check_bytes(&slab, 1, 24);
+        slab.release_from(&mut slot);
+    }
+    assert!(slot.is_empty());
+    #[cfg(feature = "inspect-ext")]
+    check_bytes(&slab, 0, 0);
+    assert_eq!((pages.calls.get(), pages.returns.get()), (3, 0));
+    assert_eq!(slab.try_trim(1), Ok(TrimReport::new(64, 1)));
+    assert_eq!(pages.returns.get(), 1);
+    assert!(!pages.mismatch.get());
 }
 
 #[test]

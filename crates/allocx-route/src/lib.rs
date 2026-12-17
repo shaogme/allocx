@@ -6,13 +6,14 @@ use core::{
     alloc::Layout,
     cell::Cell,
     mem::{align_of, size_of},
+    num::NonZeroUsize,
     ptr::{self, NonNull},
 };
 
 use allocx_core::{
     AllocError, AllocErrorKind, AllocGoal, AllocRequest, Allocate, ErrorFlags, InPlaceResize,
-    Inspect, InspectNodeIndex, InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release,
-    ResizeRange, replace_via_copy,
+    Inspect, InspectNodeIndex, InspectOutput, LiveBlock, LiveSlot, MemoryStats, MemoryStatsParts,
+    Release, ResizeRange, replace_via_copy,
 };
 
 /// Why a fixed layout route cannot be configured.
@@ -595,6 +596,23 @@ unsafe impl<A: Release, B: Release> Allocate for ByLayout<A, B> {
             self.secondary.try_allocate(goal)
         }
     }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        // SAFETY: Same slot and authorized goal, with the same exact predicate.
+        unsafe {
+            if self.selects_primary(request) {
+                self.primary.try_allocate_into(request, ceiling, slot)
+            } else {
+                self.secondary.try_allocate_into(request, ceiling, slot)
+            }
+        }
+    }
 }
 
 // SAFETY: The original endpoint consumes the same unique record for
@@ -608,6 +626,19 @@ unsafe impl<A: Release, B: Release> Release for ByLayout<A, B> {
                 self.primary.release(current)
             } else {
                 self.secondary.release(current)
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: Only the current exact layout selects the same issuer.
+        unsafe {
+            let request = slot.as_record().unwrap_unchecked().request();
+            if self.selects_primary(request) {
+                self.primary.release_from(slot)
+            } else {
+                self.secondary.release_from(slot)
             }
         }
     }
