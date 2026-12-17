@@ -255,25 +255,35 @@ impl<F: Copy> Entry<F> {
     }
 }
 
+// The common automatic case has no wide entries to inspect and every
+// baseline minimum equals its group size. Establish this once when the
+// immutable plan is bound, not at every invocation of a short operation.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Route {
+    Baseline,
+    Thresholds,
+    Candidates,
+}
+
 struct Row<F> {
     portable: Entry<F>,
-    base: Option<Entry<F>>,
+    // This is the portable entry itself on a scalar plan.
+    base: Entry<F>,
     trial: Option<Entry<F>>,
     medium: Option<Entry<F>>,
     wide: Option<Entry<F>>,
     unit: Unit,
-    automatic_above_base: bool,
 }
 
 impl<F: Copy> Row<F> {
     const fn new(unit: Unit, run: F) -> Self {
         Self {
             portable: Entry::new(Backend::Scalar, 1, Some(1), run),
-            base: None,
+            base: Entry::new(Backend::Scalar, 1, Some(1), run),
             trial: None,
             medium: None,
             wide: None,
-            automatic_above_base: false,
+
             unit,
         }
     }
@@ -291,13 +301,12 @@ impl<F: Copy> Row<F> {
         )
     ))]
     const fn baseline(&mut self, backend: Backend, width: usize, run: F, trial: F) {
-        self.base = Some(Entry::new(backend, width, Some(width), run));
+        self.base = Entry::new(backend, width, Some(width), run);
         self.trial = Some(Entry::new(backend, width, None, trial));
     }
 
     #[cfg(any(test, all(not(miri), target_arch = "x86_64")))]
     const fn add(&mut self, entry: Entry<F>) {
-        self.automatic_above_base |= entry.threshold.is_some();
         match entry.backend {
             Backend::Avx2 => self.medium = Some(entry),
             Backend::Avx512F | Backend::Avx512Bw => self.wide = Some(entry),
@@ -310,33 +319,55 @@ impl<F: Copy> Row<F> {
         if candidates {
             self.trial.as_ref()
         } else {
-            self.base.as_ref()
+            (self.base.backend != Backend::Scalar).then_some(&self.base)
         }
     }
 
+    const fn baseline_only(&self) -> bool {
+        if matches!(&self.wide,Some(e) if e.threshold.is_some())
+            || matches!(&self.medium,Some(e) if e.threshold.is_some())
+        {
+            return false;
+        }
+        matches!(self.base.threshold, Some(t) if t.get() == self.base.width)
+    }
+
     #[inline]
-    fn pick(&self, n: usize, candidates: bool) -> &Entry<F> {
-        // Materialize the automatic eligibility summary once, at compile
-        // time. Do not load experimental entries on a baseline-only call.
-        if candidates || self.automatic_above_base {
-            if let Some(e) = &self.wide
-                && e.fits(n, candidates)
-            {
-                return e;
-            }
-            if let Some(e) = &self.medium
-                && e.fits(n, candidates)
-            {
-                return e;
-            }
+    fn pick(&self, n: usize, route: Route) -> Entry<F> {
+        if route == Route::Baseline {
+            return if n >= self.base.width {
+                self.base
+            } else {
+                self.portable
+            };
+        }
+        *self.extended(n, route)
+    }
+
+    // Keep policy checks out of baseline loops, including loops that do
+    // not have enough loop-invariant registers for all experimental rows.
+    #[cold]
+    #[inline(never)]
+    fn extended(&self, n: usize, route: Route) -> &Entry<F> {
+        let candidates = route == Route::Candidates;
+        if let Some(e) = &self.wide
+            && e.fits(n, candidates)
+        {
+            return e;
+        }
+        if let Some(e) = &self.medium
+            && e.fits(n, candidates)
+        {
+            return e;
         }
         self.base(candidates)
             .filter(|e| e.fits(n, candidates))
             .unwrap_or(&self.portable)
     }
 
-    fn describe(&self, n: usize, candidates: bool) -> Selection {
-        let entry = self.pick(n, candidates);
+    fn describe(&self, n: usize, route: Route) -> Selection {
+        let candidates = route == Route::Candidates;
+        let entry = self.pick(n, route);
         let first = self
             .wide
             .as_ref()
@@ -486,7 +517,7 @@ impl Plan {
 #[derive(Clone, Copy)]
 pub struct Engine {
     plan: &'static Plan,
-    candidates: bool,
+    route: Route,
 }
 
 impl Engine {
@@ -494,34 +525,46 @@ impl Engine {
     pub const fn scalar() -> Self {
         Self {
             plan: &Plan::PORTABLE,
-            candidates: false,
+            route: Route::Baseline,
         }
+    }
+
+    // The route only skips redundant threshold checks. It can never
+    // manufacture permissions or add kernels to the plan.
+    const fn snapshot(plan: &'static Plan) -> Self {
+        let route = if plan.find.baseline_only()
+            && plan.count.baseline_only()
+            && plan.equal.baseline_only()
+            && plan.words.baseline_only()
+            && plan.xor.baseline_only()
+        {
+            Route::Baseline
+        } else {
+            Route::Thresholds
+        };
+        Self { plan, route }
     }
 
     // All callers must establish that every instruction in the selected
     // closure is legal throughout the program. Never accept a public ID here.
     unsafe fn qualified(profile: Profile) -> Self {
-        let plan = match profile {
+        match profile {
             #[cfg(all(not(miri), target_arch = "x86_64"))]
-            Profile::Avx512Bw => &Plan::BW,
+            Profile::Avx512Bw => Self::snapshot(&Plan::BW),
             #[cfg(all(not(miri), target_arch = "x86_64"))]
-            Profile::Avx512F => &Plan::F,
+            Profile::Avx512F => Self::snapshot(&Plan::F),
             #[cfg(all(not(miri), target_arch = "x86_64"))]
-            Profile::Avx2 => &Plan::AVX,
+            Profile::Avx2 => Self::snapshot(&Plan::AVX),
             #[cfg(all(not(miri), any(target_arch = "x86", target_arch = "x86_64")))]
-            Profile::Sse2 => &Plan::SSE,
+            Profile::Sse2 => Self::snapshot(&Plan::SSE),
             #[cfg(all(
                 not(miri),
                 target_arch = "aarch64",
                 target_endian = "little",
                 target_feature = "neon"
             ))]
-            Profile::Neon => &Plan::NEON,
-            _ => &Plan::PORTABLE,
-        };
-        Self {
-            plan,
-            candidates: false,
+            Profile::Neon => Self::snapshot(&Plan::NEON),
+            _ => Self::snapshot(&Plan::PORTABLE),
         }
     }
 
@@ -590,7 +633,7 @@ impl Engine {
     /// does not add eligibility or undo any previous restriction. On a
     /// baseline ISA it also opts bindings into the experimental loop.
     pub const fn with_candidates(mut self) -> Self {
-        self.candidates = true;
+        self.route = Route::Candidates;
         self
     }
 
@@ -604,25 +647,27 @@ impl Engine {
         // SAFETY: Both F and BW require the full AVX2 closure. The portable
         // profile has no hardware prerequisites.
         let mut restricted = unsafe { Self::qualified(profile) };
-        restricted.candidates = self.candidates;
+        if self.route == Route::Candidates {
+            restricted.route = Route::Candidates;
+        }
         restricted
     }
 
     /// Describe the complete-group path for this operation and element count.
     pub fn explain(self, op: Operation, n: usize) -> Selection {
         match op {
-            Operation::FindByte => self.plan.find.describe(n, self.candidates),
-            Operation::CountByte => self.plan.count.describe(n, self.candidates),
-            Operation::BytesEqual => self.plan.equal.describe(n, self.candidates),
-            Operation::FindU32 => self.plan.words.describe(n, self.candidates),
-            Operation::XorInto => self.plan.xor.describe(n, self.candidates),
+            Operation::FindByte => self.plan.find.describe(n, self.route),
+            Operation::CountByte => self.plan.count.describe(n, self.route),
+            Operation::BytesEqual => self.plan.equal.describe(n, self.route),
+            Operation::FindU32 => self.plan.words.describe(n, self.route),
+            Operation::XorInto => self.plan.xor.describe(n, self.route),
         }
     }
 
     /// First matching byte index.
     #[inline]
     pub fn find_byte(self, data: &[u8], key: u8) -> Option<usize> {
-        let entry = self.plan.find.pick(data.len(), self.candidates);
+        let entry = self.plan.find.pick(data.len(), self.route);
         // SAFETY: The row only contains qualified functions.
         unsafe { (entry.run)(data, key) }
     }
@@ -630,7 +675,7 @@ impl Engine {
     /// Number of matching bytes.
     #[inline]
     pub fn count_byte(self, data: &[u8], key: u8) -> usize {
-        let entry = self.plan.count.pick(data.len(), self.candidates);
+        let entry = self.plan.count.pick(data.len(), self.route);
         // SAFETY: The row only contains qualified functions.
         unsafe { (entry.run)(data, key) }
     }
@@ -638,7 +683,7 @@ impl Engine {
     /// First matching u32 index, in words, not bytes.
     #[inline]
     pub fn find_u32(self, data: &[u32], key: u32) -> Option<usize> {
-        let entry = self.plan.words.pick(data.len(), self.candidates);
+        let entry = self.plan.words.pick(data.len(), self.route);
         // SAFETY: The row only contains qualified functions.
         unsafe { (entry.run)(data, key) }
     }
@@ -649,7 +694,7 @@ impl Engine {
         if a.len() != b.len() {
             return false;
         }
-        let entry = self.plan.equal.pick(a.len(), self.candidates);
+        let entry = self.plan.equal.pick(a.len(), self.route);
         // SAFETY: Qualified functions and matching lengths.
         unsafe { (entry.run)(a, b) }
     }
@@ -660,7 +705,7 @@ impl Engine {
         if dst.len() != src.len() {
             return Err(LengthMismatch);
         }
-        let entry = self.plan.xor.pick(dst.len(), self.candidates);
+        let entry = self.plan.xor.pick(dst.len(), self.route);
         // SAFETY: Qualified functions; equal lengths and exclusive destination.
         unsafe { (entry.run)(dst, src) }
         Ok(())
@@ -668,27 +713,42 @@ impl Engine {
 
     /// Select a checked byte-search binding, independent of automatic cutoffs.
     pub fn bind_find(self, b: Backend) -> Result<FindByte, Unavailable> {
-        self.plan.find.bind(b, self.candidates).map(FindByte)
+        self.plan
+            .find
+            .bind(b, self.route == Route::Candidates)
+            .map(FindByte)
     }
 
     /// Select a checked byte-count binding.
     pub fn bind_count(self, b: Backend) -> Result<CountByte, Unavailable> {
-        self.plan.count.bind(b, self.candidates).map(CountByte)
+        self.plan
+            .count
+            .bind(b, self.route == Route::Candidates)
+            .map(CountByte)
     }
 
     /// Select a checked byte-equality binding.
     pub fn bind_equal(self, b: Backend) -> Result<EqualBytes, Unavailable> {
-        self.plan.equal.bind(b, self.candidates).map(EqualBytes)
+        self.plan
+            .equal
+            .bind(b, self.route == Route::Candidates)
+            .map(EqualBytes)
     }
 
     /// Select a checked word-search binding.
     pub fn bind_find_u32(self, b: Backend) -> Result<FindU32, Unavailable> {
-        self.plan.words.bind(b, self.candidates).map(FindU32)
+        self.plan
+            .words
+            .bind(b, self.route == Route::Candidates)
+            .map(FindU32)
     }
 
     /// Select a checked XOR binding.
     pub fn bind_xor(self, b: Backend) -> Result<XorInto, Unavailable> {
-        self.plan.xor.bind(b, self.candidates).map(XorInto)
+        self.plan
+            .xor
+            .bind(b, self.route == Route::Candidates)
+            .map(XorInto)
     }
 }
 
@@ -793,11 +853,13 @@ fn automatic_threshold_does_not_change_eligibility_or_group_geometry() {
         3
     }
     let mut row = Row::new(Unit::Byte, scalar as fn(&[u8], u8) -> usize);
+    assert!(row.baseline_only());
     row.add(Entry::new(Backend::Avx2, 32, Some(93), trial));
+    assert!(!row.baseline_only());
     for n in [0, 31, 32, 92, 93, 94, usize::MAX] {
-        let auto = row.describe(n, false);
+        let auto = row.describe(n, Route::Thresholds);
         let expected = if n >= 93 { 2 } else { 1 };
-        assert_eq!((row.pick(n, false).run)(&[], 0), expected);
+        assert_eq!((row.pick(n, Route::Thresholds).run)(&[], 0), expected);
         assert_eq!(auto.backend == Backend::Avx2, expected == 2);
         if n < 93 {
             let skip = auto.skipped.expect("not selected");
@@ -816,12 +878,18 @@ fn automatic_threshold_does_not_change_eligibility_or_group_geometry() {
     }
     row.add(Entry::new(Backend::Avx512Bw, 64, None, unpromoted));
     assert_eq!(
-        row.describe(94, false).skipped.expect("unpromoted").reason,
+        row.describe(94, Route::Thresholds)
+            .skipped
+            .expect("unpromoted")
+            .reason,
         Reason::Unpromoted
     );
-    assert_eq!((row.pick(94, false).run)(&[], 0), 2);
-    assert_eq!((row.pick(94, true).run)(&[], 0), 3);
-    assert_eq!(row.describe(94, true).backend, Backend::Avx512Bw);
-    assert_eq!(row.describe(94, true).tail, 30);
-    assert_eq!(row.describe(94, true).threshold, None);
+    assert_eq!((row.pick(94, Route::Thresholds).run)(&[], 0), 2);
+    assert_eq!((row.pick(94, Route::Candidates).run)(&[], 0), 3);
+    assert_eq!(
+        row.describe(94, Route::Candidates).backend,
+        Backend::Avx512Bw
+    );
+    assert_eq!(row.describe(94, Route::Candidates).tail, 30);
+    assert_eq!(row.describe(94, Route::Candidates).threshold, None);
 }
