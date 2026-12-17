@@ -214,12 +214,14 @@ impl<K, V> Raw<K, V> {
         let ctrl = &meta[..g.slots()];
         #[cfg(feature = "tpht-chained")]
         let ctrl = if g.heads() == 0 { ctrl } else { &[] };
-        let occupied = Groups::occupancy(ctrl);
+        let occupied = Groups::live_indices(ctrl);
         #[cfg(feature = "tpht-chained")]
-        let occupied = occupied.chain(Chains::occupancy(meta, g));
+        let occupied = occupied.chain(
+            Chains::occupancy(meta, g)
+                .enumerate()
+                .filter_map(|(i, b)| b.then_some(i)),
+        );
         occupied
-            .enumerate()
-            .filter_map(|(slot, live)| live.then_some(slot))
     }
 
     #[inline]
@@ -392,13 +394,19 @@ impl<K, V> Raw<K, V> {
         for i in sources.clone() {
             let record = remaining.next().ok_or(ReserveError::CapacityOverflow)?;
             let hash = builder.hash_one(self.pair(i).0);
-            let token = next.vacancy(hash);
-            let j = next.claim(hash, token);
+            let j = if next.geometry.grouped() {
+                Groups::plan_slot(next.meta_mut(), hash)
+            } else {
+                next.claim(hash, next.vacancy(hash))
+            };
             record.write(I::try_from(j).map_err(|_| ReserveError::CapacityOverflow)?);
         }
         if !remaining.as_slice().is_empty() {
             return Err(ReserveError::CapacityOverflow);
         }
+        // Swiss only stamped control bytes; no count or debris updates
+        // were needed per slot. Chained already counted each placement.
+        next.len = self.len;
         // The same bounded walk sees unchanged metadata. No more callbacks,
         // allocation, indexing assertions or fallible conversions after this point.
         for (i, record) in sources.zip(records) {

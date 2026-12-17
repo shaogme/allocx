@@ -97,8 +97,25 @@ impl Groups {
         ctrl.fill(EMPTY);
     }
 
-    pub(crate) fn occupancy(ctrl: &[u8]) -> impl Iterator<Item = bool> + Clone {
-        ctrl.iter().map(|&byte| byte < DELETED)
+    // The same frozen walk serves planning and commit. Every complete
+    // word yields unique slots in address order. For each word, 8*word + lane
+    // is bounded by ctrl.len() - 1, even with overflow checks enabled.
+    pub(crate) fn live_indices(ctrl: &[u8]) -> impl Iterator<Item = usize> + Clone {
+        use core::iter::from_fn;
+
+        let (words, tail) = ctrl.as_chunks::<8>();
+        assert!(tail.is_empty());
+        words.iter().enumerate().flat_map(|(word, &bytes)| {
+            let mut bits = Self::live_mask(bytes);
+            from_fn(move || {
+                if bits == 0 {
+                    return None;
+                }
+                let lane = bits.trailing_zeros() as usize / 8;
+                bits &= bits.wrapping_sub(1);
+                Some(word * 8 + lane)
+            })
+        })
     }
 
     pub(crate) fn live(ctrl: &[u8], slot: usize) -> bool {
@@ -223,6 +240,15 @@ impl Groups {
         panic!("Swiss occupancy invariant violated")
     }
 
+    // A new migration destination contains only live tags and EMPTY.
+    // It is not searchable: claiming a slot does not initialize its value.
+    #[inline]
+    pub(crate) fn plan_slot(ctrl: &mut [u8], hash: u64) -> usize {
+        let slot = Self::fresh_vacancy(ctrl, hash);
+        ctrl[slot] = Self::tag(hash);
+        slot
+    }
+
     pub(crate) fn place(ctrl: &mut [u8], slot: usize, hash: u64, deleted: &mut usize) {
         if ctrl[slot] == DELETED {
             *deleted -= 1;
@@ -319,5 +345,41 @@ fn erase_only_reuses_empty_in_its_own_group() {
                 usize::from(byte == DELETED) + usize::from(byte != EMPTY)
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn migration_walk_preserves_physical_order() {
+    let mut ctrl = [EMPTY; 3 * WIDTH];
+    for pattern in 0..=u8::MAX {
+        for (i, b) in ctrl.iter_mut().enumerate() {
+            *b = match i / 8 {
+                0 | 3 => EMPTY,
+                2 => DELETED,
+                _ if pattern & (1 << (i % 8)) != 0 => (i * 17 % 128) as u8,
+                _ if i % 2 == 0 => EMPTY,
+                _ => DELETED,
+            };
+        }
+        let walk = Groups::live_indices(&ctrl);
+        let expected = (0..ctrl.len()).filter(|&i| Groups::live(&ctrl, i));
+        assert!(walk.clone().eq(expected.clone()));
+        assert!(walk.eq(expected));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn migration_claims_the_first_empty_without_changing_placement() {
+    let mut ctrl = [EMPTY; 4 * WIDTH];
+    let mut reference = ctrl;
+    let mut deleted = 0;
+    for i in 0..56_u64 {
+        let hash = ((i * 33) << 57) | 3;
+        let slot = Groups::fresh_vacancy(&reference, hash);
+        assert_eq!(Groups::plan_slot(&mut ctrl, hash), slot);
+        Groups::place(&mut reference, slot, hash, &mut deleted);
+        assert_eq!(ctrl, reference);
     }
 }
