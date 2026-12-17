@@ -60,11 +60,10 @@ impl Masks {
                 deleted: 0,
             };
         }
-        let mut result = Self::scalar(bytes, tag);
-        if !reuse {
-            result.deleted = 0;
-        }
-        result
+        // Scalar probes keep the original three masks. The caller ignores
+        // deleted unless reuse is enabled, so no conditional clear is needed.
+        let _ = reuse;
+        Self::scalar(bytes, tag)
     }
 
     #[inline]
