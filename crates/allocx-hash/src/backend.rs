@@ -117,6 +117,43 @@ pub(crate) struct Hit {
     pub(crate) edge: usize,
 }
 
+// A physical slot is strictly below a usize slot count, even for ZSTs.
+// Unlike a narrow migration index, this word can represent absence too.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct BatchSlot(usize);
+
+impl BatchSlot {
+    #[inline]
+    pub(crate) fn new(hit: Option<Hit>) -> Self {
+        Self(hit.map_or(usize::MAX, |h| h.slot))
+    }
+
+    #[inline]
+    pub(crate) fn index(self) -> Option<usize> {
+        (self.0 != usize::MAX).then_some(self.0)
+    }
+
+    #[inline]
+    pub(crate) fn validate(slots: &[Self], check_live: impl Fn(usize)) -> Result<(), DuplicateHit> {
+        let mut seen = 0usize;
+        for (second, &slot) in slots.iter().enumerate() {
+            if let Some(i) = slot.index() {
+                check_live(i);
+                // Distinct slots can share a bit. Only an exact comparison
+                // may reject a batch; a clear bit rules out a duplicate.
+                let bit = 1usize.rotate_left(i as u32);
+                if seen & bit != 0
+                    && let Some(first) = slots[..second].iter().position(|&prev| prev == slot)
+                {
+                    return Err(DuplicateHit { first, second });
+                }
+                seen |= bit;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Search {
     Occupied(Hit),

@@ -12,7 +12,7 @@ use allocx_core::{
 };
 
 use crate::{
-    backend::{Backend, Cursor, DuplicateHit, Geometry, Hit, Query, Search},
+    backend::{Backend, BatchSlot, Cursor, DuplicateHit, Geometry, Hit, Query, Search},
     plan::{IndexPlan, Plan, Slot},
     swiss::Groups,
 };
@@ -497,16 +497,9 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
 
     pub(crate) fn disjoint_values_mut<const N: usize>(
         &mut self,
-        slots: [Option<usize>; N],
+        slots: [BatchSlot; N],
     ) -> Result<[Option<&mut V>; N], DuplicateHit> {
-        for (second, &slot) in slots.iter().enumerate() {
-            if let Some(i) = slot {
-                self.raw.check_live(i);
-                if let Some(first) = slots[..second].iter().position(|&prev| prev == slot) {
-                    return Err(DuplicateHit { first, second });
-                }
-            }
-        }
+        BatchSlot::validate(&slots, |i| self.raw.check_live(i))?;
 
         // SAFETY: All hits are in bounds, initialized and pairwise distinct by
         // physical slot, independent of user equality or hashing. ZST slots may
@@ -514,7 +507,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         // keeps storage fixed; only these individual values are projected from
         // one base pointer, with no subsequent callback or whole-pool reborrow.
         let values = self.raw.values.as_ptr();
-        Ok(slots.map(|slot| slot.map(|i| unsafe { &mut *values.add(i) })))
+        Ok(slots.map(|slot| slot.index().map(|i| unsafe { &mut *values.add(i) })))
     }
 
     #[inline]

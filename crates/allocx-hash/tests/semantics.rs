@@ -1,5 +1,6 @@
 use std::{
     alloc::Layout,
+    array,
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
     hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash, Hasher},
@@ -320,6 +321,50 @@ fn batches<B: Backend<u64>>() {
             first: 0,
             second: 1
         }
+    );
+}
+
+#[test]
+fn full_batch_retains_distinct_slots_across_word_collisions() {
+    const WIDTH: usize = usize::BITS as usize + 3;
+    let a = allocator();
+    let mut map = HashMap::<u64, u64, _, _>::with_hasher_in(Builder::default(), &a);
+    map.try_reserve(WIDTH).expect("reserve");
+    let keys = array::from_fn::<_, WIDTH, _>(|i| i as u64);
+    for &key in &keys {
+        map.try_insert(key, key).expect("fill");
+    }
+
+    // More hits than bits in one machine word force at least one collision.
+    let mut values = map
+        .try_get_disjoint_mut(keys.each_ref())
+        .expect("all physical slots distinct");
+    for value in values.iter_mut().rev() {
+        **value.as_mut().expect("present") += 7;
+    }
+    for (key, value) in keys.iter().zip(values) {
+        assert_eq!(*value.expect("present"), key + 7);
+    }
+
+    let mut requests = keys.each_ref();
+    requests[1] = &u64::MAX;
+    requests[2] = &u64::MAX;
+    requests[WIDTH - 2] = requests[3];
+    requests[WIDTH - 1] = requests[0];
+    assert_eq!(
+        map.try_get_disjoint_mut(requests),
+        Err(DuplicateHit {
+            first: 3,
+            second: WIDTH - 2,
+        })
+    );
+    assert_eq!(
+        map.try_get_disjoint_mut([&u64::MAX; WIDTH]),
+        Ok([const { None }; WIDTH])
+    );
+    assert_eq!(
+        map.get_many(keys.each_ref()).map(|v| v.copied()),
+        keys.map(|k| Some(k + 7))
     );
 }
 

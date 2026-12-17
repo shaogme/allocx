@@ -12,7 +12,7 @@ use allocx_core::{
 };
 
 use crate::{
-    backend::{Backend, Cursor, DuplicateHit, Hit, RebuildError, Search, Swiss},
+    backend::{Backend, BatchSlot, Cursor, DuplicateHit, Hit, RebuildError, Search, Swiss},
     entry::{Entry, TryEntryError},
     iter::{IntoIter, Iter, IterMut, Keys, Values, ValuesMut},
     storage::Table,
@@ -400,7 +400,7 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>>
     where
         K: Borrow<Q>,
     {
-        let slots = keys.map(|key| self.lookup(key).map(|hit| hit.slot));
+        let slots = keys.map(|key| BatchSlot::new(self.lookup(key)));
         self.table.disjoint_values_mut(slots)
     }
 
