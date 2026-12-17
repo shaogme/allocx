@@ -1,5 +1,8 @@
 use allocx_core::{BudgetError, ReserveError};
 
+#[cfg(feature = "simd")]
+use allocx_simd::Engine;
+
 #[cfg(feature = "tpht-chained")]
 use {
     crate::{map::HashMap, set::HashSet},
@@ -35,6 +38,10 @@ pub trait Sealed<K> {
     const SLACK: usize;
     /// Number of target keys per head.
     const PER_HEAD: usize;
+
+    /// Optional process initialization at the first successful construction.
+    #[cfg(feature = "simd")]
+    fn initialize() {}
 }
 
 /// Sealed algorithm selection. External implementations cannot change table invariants.
@@ -82,6 +89,12 @@ pub struct Diagnostics {
 impl<K> Sealed<K> for Swiss {
     const SLACK: usize = 0;
     const PER_HEAD: usize = 0;
+
+    #[cfg(feature = "simd")]
+    #[inline]
+    fn initialize() {
+        Engine::ensure_auto_initialized();
+    }
 }
 
 impl<K> Backend<K> for Swiss {}

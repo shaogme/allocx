@@ -2,14 +2,14 @@
 
 [清单](../../crates/allocx-simd/Cargo.toml) · [用法](../../crates/allocx-simd/README.md) · [安全论证](../safety/simd.md#SAFE-SIMD) · [基准](../benchmarks/README.md)
 
-独立的 `no_std` 生产包，默认无特性，没有生产或构建依赖。门面没有重新导出 SIMD；Hash 的可选 `simd` 依赖只使用静态定宽掩码。以下是实现状态，不是新增获批规范。工作区条款只约束依赖、打包与目标边界。
+独立的 `no_std` 生产包，默认无特性，没有生产或构建依赖。门面没有重新导出 SIMD；Hash 的可选 `simd` 在首次成功的 Swiss 构造时尝试安全初始化；查找仍只使用静态定宽掩码。以下是实现状态，不是新增获批规范。工作区条款只约束依赖、打包与目标边界。
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | SIMD01 | `U8x16 / U32x4 / Mask16 / Mask4` | 默认 | 数组转换、位运算、回绕加减、无符号比较、掩码首位、计数与选择；不承诺寄存器 ABI。 | present | exported | experimental | LANES,HOST,MIRI | WS-PRODUCTION | SAFE-SIMD |
 | SIMD02 | `Block16::BACKEND / match1 / match2 / match3 / Needles3 / Masks3` | 默认 | 一至三个精确掩码，针值可重复；编译基线 SSE2、小端 AArch64 NEON 或便携。 | present | exported | experimental | LANES,HOST,ARM | WS-TARGETS | SAFE-SIMD |
 | SIMD03 | `Engine::scalar / for_build / current` | 默认 | 不触发硬件探测；已有句柄保持不变。 | present | exported | experimental | ENGINE,THUMB,LINK,PKG | WS-PRODUCTION,WS-PACKAGE | SAFE-SIMD |
-| SIMD04 | `Engine::initialize_for_process / InitError` | 探测需 feature = "runtime-dispatch" 且宿主满足条件 | 调用方证明进程级前提；未接入目标返回 Unavailable，探测中返回 Busy，失败不重试。 | present | exported | experimental | INIT,HOST,MIRI,WIN | WS-TARGETS | SAFE-SIMD |
+| SIMD04 | `Engine::initialize_auto / initialization_status / initialize_on_qualified_host / InitOutcome / InitStatus / InitError / HostProbe / InitSource / BuildOnlyReason` | 动态路径需 feature = "runtime-dispatch"；其他目标保留构建基线 | 安全入口允许只封存基线；unsafe 入口需宿主证明进程级前提；已封存不可升级、探测中不等待、失败不重试。 | present | exported | experimental | INIT,HOST,MIRI,WIN | WS-TARGETS | SAFE-SIMD |
 | SIMD05 | `Engine::restrict / with_candidates / explain; Backend / Policy / Operation / Selection / Skipped / Mode / Reason / Unit` | 默认 | 策略不授予新资格。解释逻辑单位、组宽、可选自动门槛、余数、调用模式和首个被跳过的选项，不声称实际处理的元素数。 | present | exported | experimental | ENGINE,HOST,ARM,LEGACYCPU | WS-TARGETS | SAFE-SIMD |
 | SIMD06 | `Engine::find_byte / count_byte / find_u32` | 默认 | 返回首个元素索引或精确命中数。F 支持字搜索，字节搜索和计数另需 BW。 | present | exported | experimental | HOST,ARM,ASAN | WS-TARGETS | SAFE-SIMD |
 | SIMD07 | `Engine::bytes_equal / xor_into / LengthMismatch` | 默认 | 等值可早退，异长异或不写。F 支持异或，不依赖 BW；字节比较使用 AVX-512 时另需 BW。 | present | exported | experimental | HOST,ARM,ASAN | WS-TARGETS | SAFE-SIMD |
@@ -19,7 +19,7 @@
 
 自动路径的窄基线保持原门槛。首块优先和多块搜索、分流计数、成对比较和交错写入是显式候选；没有把实验结果写成跨机器保证。SSE2、NEON 在普通快照和候选快照上的绑定也区分两版内核。绑定继承当前许可；收窄另一个快照不会撤销它。
 
-Rust 1.100.1，x86_64 Linux 主机。默认和显式初始化分开验证。CPU 可用的 SSE2、AVX2、F、BW 绑定实际运行，16 道掩码穷举 65,536 种，长度 0…257、错位、四路计数 255 次前后、跨块命中、长段和页边界另有差分。NEON 和缺少 AVX 的 x86 环境是 QEMU 功能验证，不是原生性能证据。Windows、i686 只验证构建；Android、musl 与原生 AArch64 本轮没有实测。Miri 与 ASan 使用 nightly 995a63205。归档排除基准且不需要工作区开发依赖；源码目录本身仍继承工作区字段。
+下面使用提交 ef8e51c 的历史证据，不能替代新版初始化的对应验收。Rust 1.100.1，x86_64 Linux 主机。默认和显式初始化分开验证。CPU 可用的 SSE2、AVX2、F、BW 绑定实际运行，16 道掩码穷举 65,536 种，长度 0…257、错位、四路计数 255 次前后、跨块命中、长段和页边界另有差分。NEON 和缺少 AVX 的 x86 环境是 QEMU 功能验证，不是原生性能证据。Windows、i686 只验证构建；Android、musl 与原生 AArch64 本轮没有实测。Miri 与 ASan 使用 nightly 995a63205。归档排除基准且不需要工作区开发依赖；源码目录本身仍继承工作区字段。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |

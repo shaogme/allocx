@@ -102,7 +102,7 @@ allocx-vec = { path = "crates/allocx-vec", version = "0.3.0", default-features =
 allocx-string = { path = "crates/allocx-string", version = "0.3.0", default-features = false }
 allocx-deque = { path = "crates/allocx-deque", version = "0.3.0", default-features = false }
 allocx-binary-heap = { path = "crates/allocx-binary-heap", version = "0.3.0", default-features = false }
-allocx-simd = { path = "crates/allocx-simd", version = "=0.3.0", default-features = false }
+allocx-simd = { path = "crates/allocx-simd", version = "=0.4.0", default-features = false }
 allocx-hash = { path = "crates/allocx-hash", version = "0.3.0", default-features = false }
 allocx-bplus = { path = "crates/allocx-bplus", version = "0.3.0", default-features = false }
 allocx-box = { path = "crates/allocx-box", version = "0.3.0", default-features = false }
@@ -122,4 +122,4 @@ unreachable = "deny"
 panic_in_result_fn = "deny"
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn" }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(allocx_glibc_2_33)'] }

@@ -14,6 +14,8 @@
 
 **精确掩码是跨包安全前提。** [控制组](../../crates/allocx-hash/src/swiss.rs)在 `simd`、x86_64 且 [Block16::BACKEND](../../crates/allocx-simd/src/lanes.rs) 静态为 SSE2 时，只用 [SAFE-SIMD](simd.md#SAFE-SIMD) 的具体实现，依赖版本精确锁定。其他情形用私有标量逐字节比较。用户不能提供匹配器，切片分派、探测结果和 feature 合并不会改变这一证明。两种路径都保证位置 i 置位**当且仅当**该字节等于对应针值，不是“可能相等”。升级依赖或换算法必须重审该条件；不能直接用带假阳性的预筛选替换。
 
+打开既有 `simd` 时，第一张成功构造的 Swiss Map/Set 尝试 [安全 SIMD 初始化](simd.md#SAFE-SIMD)，跨类型共享同一已链接 SIMD 实例的缓存。零容量也算成功；失败的正容量构造和 Chained 不触发。没有每表状态，首组不读取运行时缓存。此阶段不将任何宽切片叶用于 Swiss：分配形状、探测顺序、EMPTY/DELETED 与槽活性证明不变。
+
 1. 把任意用户散列右移 57 位所得的标签必在 `0..0x80`，不可能是 `DELETED=0x80` 或 `EMPTY=0xff`。完整组才会参与比较。只有非零的 16 位掩码才能取最低位，所以得到的槽必在本组内。按位清除仅去掉已处理候选，不会引入空槽。已发布表的标签意味着键值已初始化，因而可把槽号交给 [live_pair](../../crates/allocx-hash/src/storage.rs)；调试断言只是回归探针，不是安全依据。
 2. 只读查询用标签和 EMPTY 两个掩码，插入可复用墓碑时再取 DELETED。即便先遇到 EMPTY，也先按槽序验证整组候选。新表规划只找 EMPTY，不用标签证明载荷活性。误报空位会导致覆盖或重复授权，和误报活位一样不允许。对照见[掩码差分](../../crates/allocx-simd/tests/contracts.rs)与[探测轨迹和页边界](../../crates/allocx-hash/src/invariants.rs)。
 

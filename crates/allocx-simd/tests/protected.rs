@@ -7,7 +7,9 @@
 
 use std::{env, process::Command, ptr::null_mut, slice::from_raw_parts_mut};
 
-use allocx_simd::{Backend, Block16, Engine, InitError, LengthMismatch, Needles3, Operation};
+use allocx_simd::{
+    Backend, Block16, Engine, HostProbe, InitError, LengthMismatch, Needles3, Operation,
+};
 
 unsafe extern "C" {
     fn getpagesize() -> i32;
@@ -97,9 +99,9 @@ const LONG: usize = 4 * 510 * 64 + 1;
 
 fn exercise(backend: Backend) {
     // SAFETY: Test deployments guarantee stable homogeneous CPU/OS state.
-    let e = match unsafe { Engine::initialize_for_process() } {
+    let e = match unsafe { Engine::initialize_on_qualified_host(HostProbe::LocalCpuid) } {
         Ok(e) => e,
-        Err(InitError::Unavailable) => Engine::for_build(),
+        Err(InitError::Unavailable | InitError::BuildOnly(_)) => Engine::for_build(),
         Err(e) => panic!("{e:?}"),
     };
     let mut left = Pages::new(LONG);
