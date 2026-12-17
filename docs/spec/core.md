@@ -4,7 +4,7 @@
 应用接口时还要看对应方法的 `# Safety`；[Core 状态表](../status/allocx-core.md) 和
 [Testkit 状态表](../status/allocx-testkit.md) 分别列生产接口与测试替身。
 
-> 迁移提示：[AX-1004](../decisions/AX-1004-typed-prefix.md) 尚未采用。此分支已用 `typed::OwnedPrefix` 取代下文所述的独立 `InitGuard`，调用前请核对[实现状态](../status/allocx-core.md)。
+> 迁移提示：[AX-1004](../decisions/AX-1004-typed-prefix.md) 尚未采用。此分支已用 `typed::Prefix` 取代下文所述的独立 `InitGuard`，调用前请核对[实现状态](../status/allocx-core.md)。[AX-1005 候选](../decisions/AX-1005-live-grants.md) 增加显式授权、单票 RawBuffer，以及布局有效但超过调用方上限的独立错误；它们不表示下列条款已获修订。
 
 <a id="CORE-REQUEST"></a>
 ## 请求以字节为单位

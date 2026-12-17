@@ -1,5 +1,7 @@
 # 集合的恢复边界
 
+> 当前候选的 Vec 在克隆时按源长度为目标重新签发，不复制旧授权；`try_clone_by_in` 保留失败元素位置或原预留错误。见 [AX-1005 的迁移边界](../decisions/AX-1005-live-grants.md)。这不改变下列其他容器的克隆与迭代约定。
+
 [哈希构造与续写示例](../status/allocx-hash.md)展示显式 builder 如何复用追加协议。
 
 <a id="COLL-HANDLE"></a>

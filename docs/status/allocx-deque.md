@@ -13,7 +13,9 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | deque.new | `D/L::new_in, NewIn, AllocatorAware, allocator, len, is_empty` | 基础 | 空构造持 A，不申请队列缓冲或链表哨兵。 | present | exported | unspecified | BASE | COLL-HANDLE | SAFE-DEQUE |
 | deque.cap | `D::capacity, try_with_capacity_in / TryWithCapacityIn` | 基础 | 按元素容量申请，失败给 ReserveError，不返 A。 | present | exported | unspecified | RING | SEQ-STORAGE | SAFE-DEQUE |
-| deque.reserve | `D::try_reserve / TryReserve` | 基础 | 失败保持环；无增长需求不强制连续化。 | present | exported | unspecified | RING | SEQ-RING | SAFE-DEQUE |
+| deque.policy | `D::try_with_capacity_with_policy_in, D::try_reserve_with` | 基础 | 传入的两项策略只作用于新的票；可用容量已足时不重签。 | present | exported | unspecified | GRANT | SEQ-RING | SAFE-DEQUE |
+| deque.grant | `D::allocation_request, requested_bytes, requested_capacity, granted_bytes, spare_capacity` | 基础 | 分开观察原布局、授权及元素容量；不暴露未初始化值。 | present | exported | unspecified | GRANT | SEQ-RING | SAFE-DEQUE |
+| deque.reserve | `D::try_reserve / TryReserve` | 基础 | 失败保持环；无增长需求不强制连续化。 | present | exported | unspecified | RING,GRANT,GRANT-MIRI | SEQ-RING | SAFE-DEQUE |
 | deque.ends | `D/L::try_push_front, try_push_back / TryPushFront, TryPushBack` | 基础 | 增长环或申请节点；失败以 PushError 交回输入。 | present | exported | unspecified | ENDS | SEQ-STORAGE,LIST-NODE | SAFE-DEQUE |
 | deque.pop | `D/L::pop_front, pop_back` | 基础 | 空为 None；成功移出 T，链表另归还节点。 | present | exported | unspecified | ENDS | SEQ-STORAGE,LIST-NODE | SAFE-DEQUE |
 | deque.get | `D::get, get_mut` | 基础 | 逻辑下标，越界 None。 | present | exported | unspecified | RING | SEQ-RING | SAFE-DEQUE |
@@ -47,6 +49,9 @@
 
 ## 证据
 
+环形队列的普通入口仍为精确签发；显式策略允许余量。绕回按实际授权的完整元素数取模。无需增长的预留不改形；增长失败保留原头部、取模和当前票。
+本组件沿用 `capacity()` 表示可用容量，不额外提供 `usable_capacity()` 别名；单独的 Vec 接口已切换到 `usable_capacity()`。性能对照未在本页签收。新增证据对应所列实现提交；原有行仍为历史快照。
+
 源码行号按 `344263e`。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 35 项通过（含文档测试）。
 `RUN` 只记录该测试集的运行结果，不代表每个泛型、功能组合、析构路径都实测。
 
@@ -66,5 +71,7 @@
 | THREAD | `crates/allocx-deque/src/vec_deque.rs:587`；`crates/allocx-deque/src/linked_list.rs:134,1068`；`crates/allocx-core/src/ownership.rs:88` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | PAN | `crates/allocx-deque/src/vec_deque.rs:130,138,542`；`crates/allocx-deque/src/linked_list.rs:490,498` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | RUN | `crates/allocx-deque/tests/deque.rs`；`crates/allocx-deque/tests/iterators.rs`；`crates/allocx-deque/tests/transfer.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-deque --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| GRANT | `crates/allocx-deque/tests/grant_policy.rs` | native | x86_64-unknown-linux-gnu | `cargo test -p allocx-deque --all-features --test grant_policy` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
+| GRANT-MIRI | `crates/allocx-deque/tests/grant_policy.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test -p allocx-deque --all-features --test grant_policy` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 
 本页安全列如列出 `SAFE-DEQUE`，指[组件论证与缺口](../safety/sequence.md#SAFE-DEQUE)，不是单项安全签收。

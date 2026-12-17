@@ -18,12 +18,12 @@
 | GRANT01 | `AllocGoal / InvalidCeiling / LiveBlock / OwnedBlock` | 基础 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：唯一 owner 保存原始指针、精确请求 R 和可访问 g；只经实际签发者归还。普通精确块与允许余量块走同一协议。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-REQUEST,CORE-OWNERSHIP | SAFE-CORE |
 | GRANT02 | `LiveBlock::{try_into_exact,rebind_exact} / ExactStorage / ExactBase` | 基础 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：仅等长时可压缩为精确票，分离见证或改绑布局后须按可逆映射恢复唯一记录。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-RESIZE | SAFE-CORE |
 | GRANT04 | `typed::OwnedValue::{try_new_in,allocator,get,get_mut,into_inner,try_clone_in}` | 基础 | 单值精确票由类型证明布局；先备槽再克隆，字段在析构展开时归还块。 | present | exported | experimental | OWNED-VALUE,OWNED-VALUE-MIRI | CORE-OWNERSHIP | SAFE-CORE |
-| GRANT03 | `typed::{Mode,Exact,Granted,PrefixImpl,Tail,Remainder} / DomainRef` | 静态模式 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：前缀与游标交接同一模式；默认 OwnedPrefix 固定为精确模式；域引用按能力转发。 | present | exported | experimental | GRANT,GRANT-MIRI | CORE-OWNERSHIP | SAFE-CORE |
+| GRANT03 | `typed::{Prefix,Tail,Remainder,ReservePolicy,Growth,GrantPolicy} / ExactOnly` | 基础 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：一个 RawBuffer 持槽，前缀及游标不分模式；ExactOnly 在发放时限幅，归还不改票。 | present | exported | experimental | PREFIX,PREFIX-MIRI | CORE-OWNERSHIP | SAFE-CORE |
 | SLOT01 | `LiveSlot / SlotPublication / Allocate::try_allocate_into / Release::release_from` | 基础 | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：预写精确请求与授权长度，成功后仅发布指针；归还清空同一槽。值式适配保留同一个原域和当前承诺。 | present | exported | experimental | SLOT,SLOT-MIRI | CORE-REQUEST,CORE-OWNERSHIP | SAFE-CORE |
 | K01 | `AllocRequest::{try_new,layout}`、`AllocRequestError` | 基础 | 有效 Layout 再拒绝零大小为 ZeroSize；保留精确布局 | present | exported | unspecified | K-BASE,K-TEST | CORE-REQUEST,C1 | SAFE-CORE |
 | K02 | `AllocError`、`AllocErrorKind`、`ErrorCause`、`ErrorFlags` | 基础 | 具名构造，kind 为末因；with_prior 合并首末、类别位和饱和 u16 次数，超过两个原因即截断 | present | exported | unspecified | K-ERR,K-TEST | CORE-ERROR | SAFE-CORE |
 | K03 | `BackendDomain`、`BackendError` | 基础 | 内置 UNKNOWN、POSIX_ERRNO、WINDOWS_LAST_ERROR、WASI_ERRNO；custom 仅接受 128 至 255，代码 i32。Display 可显示域和码 | present | exported | unspecified | K-ERR,K-TEST | CORE-ERROR | SAFE-CORE |
-| K04 | `ReserveError`、`From<AllocError>` | 基础 | CapacityOverflow 与 Alloc(原摘要) 分开，不携失败输入值 | present | exported | unspecified | K-ERR,K-TEST | CORE-REQUEST,CORE-ERROR | SAFE-CORE |
+| K04 | `ReserveError`、`From<AllocError>` | 基础 | CapacityOverflow、GrantCeilingTooSmall 与 Alloc(原摘要) 分开，不携失败输入值 | present | exported | unspecified | PREFIX,PREFIX-MIRI | CORE-REQUEST,CORE-ERROR | SAFE-CORE |
 | K05 | 旧 `AllocError::Exhausted` 等枚举变体 | 基础 | 已改为私有字段结构体。以 `AllocError::exhausted()` 构造，用非穷尽 AllocErrorKind 匹配类别 | removed | not-exported | n/a | K-ERR | CORE-ERROR | n/a |
 
 `Display` 的实际输出可见 [ErrorCause](../../crates/allocx-core/src/contracts/error.rs#L185-L199)
@@ -57,15 +57,15 @@
 | K19 | `RawBuffer::try_with_capacity` | `A: Release` | 失败只返 ReserveError，输入 A 被消耗 | present | exported | unspecified | K-RAW | CORE-OWNERSHIP | SAFE-CORE |
 | K20 | `RawBuffer::try_with_capacity_recovering_allocator` | `A: Release` | 失败返 (ReserveError,A)，成功记录实际存在的块及精确请求 | present | exported | unspecified | K-RAW,K-OWNTEST | CORE-OWNERSHIP,C5 | SAFE-CORE |
 | K21 | `RawBuffer::try_set_capacity` | `A: Release` | unsafe，完整前缀；转零容量须无活值，布局或分配错误不换块、容量和内容 | present | exported | unspecified | K-MOVE,K-OWNTEST | CORE-RESIZE,CORE-OWNERSHIP,C8 | SAFE-CORE |
-| K22 | `RawBuffer::try_set_capacity_circular` | `A: Release` | unsafe，提供真实头部与全部活值；有实际搬移时按逻辑序映射至多两段。同容量返回成功不线性化 | present | exported | unspecified | K-MOVE,K-OWNTEST | CORE-RESIZE,CORE-OWNERSHIP,C8 | SAFE-CORE |
+| K22 | `RawBuffer::try_set_capacity_circular` | `A: Release` | unsafe，提供真实头部与全部活值；有实际搬移时按逻辑序映射至多两段。原 exact 方法同精确布局时不线性化；显式重排版带新 grant，头非零且有值则源按旧 g 重映射 | present | exported | unspecified | PREFIX,PREFIX-MIRI | CORE-RESIZE,CORE-OWNERSHIP,C8 | SAFE-CORE |
 | K23 | `RawBuffer<T,A>: Send` | `T: Send, A: Release + Send` | 指针和端点一起移动，元素须可转送 | present | exported | unspecified | K-RAW | CORE-OWNERSHIP,C10 | SAFE-CORE |
 | K24 | `RawBuffer<T,A>: Sync` | `T: Sync, A: Release + Sync` | 共享访问不授予写入裸存储的权限 | present | exported | unspecified | K-RAW | CORE-OWNERSHIP,C10 | SAFE-CORE |
 | K25 | `InitGuard::new` | 基础 | 旧版接口，见 AX-1004 迁移说明 | removed | not-exported | n/a | K-INIT,K-PREFIX | CORE-OWNERSHIP | n/a |
 | K26 | `InitGuard::{try_push,initialized}`、Drop | 基础 | 旧版接口，见 AX-1004 迁移说明 | removed | not-exported | n/a | K-INIT,K-PREFIX | CORE-OWNERSHIP | n/a |
 | K27 | `InitGuard::disarm` | 基础 | 旧版接口，见 AX-1004 迁移说明 | removed | not-exported | n/a | K-INIT,K-PREFIX | CORE-OWNERSHIP | n/a |
-| K-P1 | `typed::OwnedPrefix::{new,try_with_capacity_recovering_allocator,try_one_in}` | 基础 | 从空、精确预留或一个值开始；申请失败恢复句柄及未写值 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
-| K-P2 | `len,is_empty,capacity,allocator,as_slice,as_mut_slice` | 基础 | 只借已初始化前缀，不能从外部设长度 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
-| K-P3 | `try_set_capacity` | 基础 | 容量不能小于长度；失败保留旧请求；成功只保留新请求 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
+| K-P1 | `typed::Prefix::{new,try_with_capacity_recovering_allocator,try_one_in}` | 基础 | 从空、精确预留或一个值开始；申请失败恢复句柄及未写值 | present | exported | experimental | PREFIX,PREFIX-MIRI | CORE-OWNERSHIP,C7 | SAFE-CORE |
+| K-P2 | `len,is_empty,usable_capacity,allocator,as_slice,as_mut_slice` | 基础 | 只借已初始化前缀，不能从外部设长度 | present | exported | experimental | PREFIX,PREFIX-MIRI | CORE-OWNERSHIP,C7 | SAFE-CORE |
+| K-P3 | `try_set_capacity` | 基础 | 容量不能小于长度；失败保留旧请求；成功只保留新请求 | present | exported | experimental | PREFIX,PREFIX-MIRI | CORE-OWNERSHIP,C7 | SAFE-CORE |
 | K-P4 | `try_push_reserved,insert_reserved,insert_copy_reserved,exchange_reserved` | 基础 | 不扩容，拒绝时不改双方；交换值，不交换块 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
 | K-P5 | `pop,remove,swap_remove,truncate,Drop` | 基础 | 移出不留第二份所有权；本体逆序清理，先退休再析构 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
 | K-P6 | `take_tail,typed::Tail` | 基础 | 独占借块；交接前先缩短父前缀；遗忘后父仍可复用 | present | exported | experimental | K-PREFIX,K-PT | CORE-OWNERSHIP,C7 | SAFE-CORE |
@@ -162,6 +162,8 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PREFIX-MIRI | `crates/allocx-core/tests/contracts.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-core --all-features --test contracts` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
+| PREFIX | `crates/allocx/tests/live_block_grant.rs`；`crates/allocx-core/tests/live_slot.rs`；`crates/allocx-vec/tests/ranges.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-core -p allocx-vec -p allocx --all-features --test typed --test live_slot --test live_block_grant --test ranges --test vec` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | GRANT-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
 | SLOT | `crates/allocx-core/tests/live_slot.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-core --all-features --test live_slot` | 189d192c4bb6b8d52c3260b342477dbb7333bfb1 | pass |

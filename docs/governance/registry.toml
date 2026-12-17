@@ -169,7 +169,7 @@ replace = ["DOMAIN-ENDPOINT"]
 [[rfc.change]]
 scope = "collection.sequence"
 amends = "carried:collection.sequence"
-replace = ["SEQ-STORAGE"]
+replace = ["SEQ-STORAGE", "SEQ-RANGE", "SEQ-RING"]
 
 [[rfc.change]]
 scope = "core.invariants"

@@ -18,7 +18,7 @@
 | cow.owned | `Cow::Owned, owned` | 基础 | 接管 O；可匹配移出，不要求自定义 O 一定含分配器字段。 | present | exported | unspecified | STATE | OWNER-COW | SAFE-COW |
 | cow.read | `Cow::is_borrowed, is_owned, Deref, AsRef` | 基础 | 观察判别态；读取得到 &B，拥有态经 Borrow。 | present | exported | unspecified | STATE,VIEW | OWNER-COW | SAFE-COW |
 | cow.convert | `Cow::try_to_mut` | 借用态 | 先建 O，再替换；返回 &mut O，错误保原态。 | present | exported | unspecified | EDIT,RUN | OWNER-COW | SAFE-COW |
-| cow.reuse | `Cow::try_to_mut` | 拥有态 | 直接借出 &mut O，不再调用转换。 | present | exported | unspecified | EDIT,RUN | OWNER-COW | SAFE-COW |
+| cow.reuse | `Cow::try_to_mut` | 拥有态 | 直接借出 &mut O，不再调用转换。 | present | exported | unspecified | EDIT,RUN,GRANT,GRANT-MIRI | OWNER-COW | SAFE-COW |
 | cow.error | `CowBuildError` | 基础 | Core BuildInError 别名；error 返回原因、allocator 返回句柄借用，into_parts 交还原因与句柄。 | present | exported | unspecified | ERR | OWNER-COW | SAFE-COW |
 | cow.drop | `Cow 字段清理` | 基础 | 只在拥有态销毁尚未取走的 O；借用态不销毁来源。 | present | exported | unspecified | STATE | OWNER-COW | SAFE-COW |
 | cow.send | `Send for Cow` | 基础 | B、A 均 Sync，O: Send；类型还须能传递借用变体。 | present | exported | unspecified | STATE | OWNER-COW | SAFE-COW |
@@ -26,6 +26,9 @@
 | cow.missing | `Clone, TryClone, DerefMut, to_mut, into_owned, try_into_owned` | 所有特性组合 | 转换可能失败；要取出已拥有值可匹配 Owned。 | absent | not-exported | n/a | VIEW,EDIT | n/a | n/a |
 
 ## 证据
+
+借用态始终没有自有票。物化字符串委托 String 的精确默认；物化切片委托 Vec 的已知长度和可接受余量默认。已有拥有态只借出原所有者。
+性能对照未在本页签收。新增证据对应所列实现提交；原有行仍为历史快照。
 
 源码行号按 `344263e`。本机用 rustc 1.100.1 在 `0b31a08` 分包执行全特性测试，合计 5 项通过（含文档测试）。
 `RUN` 只记录该测试集的运行结果，不代表每个泛型、功能组合、析构路径都实测。
@@ -40,5 +43,7 @@
 | EDIT | `crates/allocx-cow/src/lib.rs:71,78` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | ERR | `crates/allocx-cow/src/lib.rs:7`；`crates/allocx-core/src/recovery.rs:138,160` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | RUN | `crates/allocx-cow/tests/cow.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-cow --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| GRANT | `crates/allocx-cow/tests/grant_policy.rs` | native | x86_64-unknown-linux-gnu | `cargo test -p allocx-cow --all-features --test grant_policy` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
+| GRANT-MIRI | `crates/allocx-cow/tests/grant_policy.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test -p allocx-cow --all-features --test grant_policy` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 
 本页安全列如列出 `SAFE-COW`，指[组件论证与缺口](../safety/owners.md#SAFE-COW)，不是单项安全签收。
