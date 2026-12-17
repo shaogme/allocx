@@ -15,10 +15,12 @@ use std::{
     alloc::Layout,
     cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
-    ptr::{NonNull, eq},
+    ptr::eq,
 };
 
-use allocx_core::{AllocError, AllocRequest, Allocate, InPlaceResize, Release, ResizeRange};
+use allocx_core::{
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, LiveBlock, Release, ResizeRange,
+};
 use allocx_quota::{QuotaInitReason, QuotaLimits, ShardedQuota, Watermarks};
 use allocx_testkit::{
     AllocatorFactory, ConformanceOptions, ConformanceRunner, ModelAllocator, ModelConfig,
@@ -55,7 +57,7 @@ impl Failing<'_> {
 
 // SAFETY: The only injected unwind occurs before any block creation.
 unsafe impl Allocate for Failing<'_> {
-    fn try_allocate(&self, _: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, _: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.before_attempt();
         Err(AllocError::would_block())
     }
@@ -63,7 +65,7 @@ unsafe impl Allocate for Failing<'_> {
 
 // SAFETY: This allocator never creates a block.
 unsafe impl Release for Failing<'_> {
-    unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {}
+    unsafe fn release(&self, _: LiveBlock) {}
 }
 
 fn marks(bytes: usize, blocks: usize) -> Watermarks {
@@ -132,8 +134,10 @@ fn construction_checks_effective_bits_watermarks_and_returns_the_domain() {
         let empty =
             ShardedQuota::<_, 1>::try_new(&inner, limit, Watermarks::GLOBAL).expect("zero state");
         assert_eq!(
-            empty.try_allocate(request(1, 1)),
-            Err(AllocError::quota_exceeded())
+            empty
+                .try_allocate(request(1, 1).exact())
+                .expect_err("operation must reject this request"),
+            AllocError::quota_exceeded()
         );
         assert_eq!(
             empty.try_snapshot().expect("zero").global(),
@@ -141,8 +145,9 @@ fn construction_checks_effective_bits_watermarks_and_returns_the_domain() {
         );
     }
     assert_eq!(
-        q.try_allocate(request(isize::MAX as usize, 1)),
-        Err(AllocError::quota_exceeded())
+        q.try_allocate(request(isize::MAX as usize, 1).exact())
+            .expect_err("operation must reject this request"),
+        AllocError::quota_exceeded()
     );
 }
 
@@ -159,17 +164,17 @@ fn miss_refills_release_rebalances_and_exclusive_reclaim_is_not_trim() {
     )
     .expect("quota");
     let spec = request(64, 8);
-    let ptr = q.try_allocate(spec).expect("first");
+    let ptr = q.try_allocate(spec.exact()).expect("first");
     let sample = q.try_snapshot().expect("sample");
     assert_eq!(sample.cached(), QuotaLimits::new(16384, 32));
     assert_eq!(sample.live_requested_bytes(), 64);
     let second = q.lane(1).expect("second");
     // SAFETY: Same root; unique allocation with original request.
-    unsafe { second.release(ptr, spec) };
+    unsafe { second.release(ptr) };
     let idle = q.try_snapshot().expect("idle");
     assert_eq!(idle.live_blocks(), 0);
     assert_eq!(idle.cached(), QuotaLimits::new(16448, 33));
-    let ptr = second.try_allocate(spec).expect("local");
+    let ptr = second.try_allocate(spec.exact()).expect("local");
     assert_eq!(q.try_snapshot().expect("local").global(), idle.global());
     q.reclaim_idle().expect("maintenance");
     assert_eq!(
@@ -177,7 +182,7 @@ fn miss_refills_release_rebalances_and_exclusive_reclaim_is_not_trim() {
         QuotaLimits::new(0, 0)
     );
     // SAFETY: Reclaim moves only unused credit; this owner remains valid.
-    unsafe { q.release(ptr, spec) };
+    unsafe { q.release(ptr) };
 }
 
 #[test]
@@ -187,7 +192,7 @@ fn resize_charges_only_delta_and_failure_preserves_all_ranges() {
     let other = q.lane(1).expect("other");
     let old = request(8, 8);
     let big = request(32, 16);
-    let ptr = q.try_allocate(old).expect("allocate");
+    let mut ptr = q.try_allocate(old.exact()).expect("allocate");
     let ranges = [
         ResizeRange {
             source_offset: 0,
@@ -203,39 +208,45 @@ fn resize_charges_only_delta_and_failure_preserves_all_ranges() {
     // SAFETY: Each transition uses the current unique block, valid offsets
     // for the two initialized bytes, and its exact live request.
     unsafe {
-        ptr.write(0xA5);
-        ptr.add(4).write(0xB1);
+        ptr.pointer().write(0xA5);
+        ptr.pointer().add(4).write(0xB1);
+        // A second independent allocation is not a net resize.
         assert_eq!(
-            other.try_resize_via_allocate_copy_release(ptr, old, big, &ranges),
-            Err(AllocError::quota_exceeded())
+            other
+                .try_allocate(big.exact())
+                .expect_err("operation must reject this request"),
+            AllocError::quota_exceeded()
         );
         assert_eq!(
-            other.try_resize(ptr, old, request(24, 32), &ranges),
+            other.try_resize(&mut ptr, request(24, 32).exact(), &ranges),
             Err(AllocError::unsupported_layout())
         );
-        assert_eq!(ptr.read(), 0xA5);
-        assert_eq!(ptr.add(4).read(), 0xB1);
-        let ptr = other.try_resize(ptr, old, big, &ranges).expect("grow");
-        assert_eq!(ptr.read(), 0xB1);
-        assert_eq!(ptr.add(4).read(), 0xA5);
+        assert_eq!(ptr.pointer().read(), 0xA5);
+        assert_eq!(ptr.pointer().add(4).read(), 0xB1);
+        other
+            .try_resize(&mut ptr, big.exact(), &ranges)
+            .expect("grow");
+        assert_eq!(ptr.pointer().read(), 0xB1);
+        assert_eq!(ptr.pointer().add(4).read(), 0xA5);
         assert_eq!(q.try_snapshot().expect("grown").live_requested_bytes(), 32);
         assert_eq!(
-            q.try_resize_in_place(ptr, big, request(40, 16)),
+            q.try_resize_in_place(&mut ptr, request(40, 16).exact()),
             Err(AllocError::quota_exceeded())
         );
         let narrow = request(8, 16);
-        q.try_resize_in_place(ptr, big, narrow).expect("shrink");
+        q.try_resize_in_place(&mut ptr, narrow.exact())
+            .expect("shrink");
         other
-            .try_resize_in_place(ptr, narrow, big)
+            .try_resize_in_place(&mut ptr, big.exact())
             .expect("grow in place");
-        let ptr = q.try_resize(ptr, big, old, &ranges).expect("shrink");
-        assert_eq!(ptr.read(), 0xA5);
+        q.try_resize(&mut ptr, old.exact(), &ranges)
+            .expect("shrink");
+        assert_eq!(ptr.pointer().read(), 0xA5);
         let changed = request(8, 16);
-        let ptr = q
-            .try_resize(ptr, old, changed, &ranges)
+        q.try_resize(&mut ptr, changed.exact(), &ranges)
             .expect("alignment only");
-        assert_eq!(ptr.read(), 0xB1);
-        other.release(ptr, changed);
+        assert_eq!(ptr.pointer().read(), 0xB1);
+        other.release(ptr);
     }
     assert_eq!(q.try_snapshot().expect("released").live_blocks(), 0);
 }
@@ -247,14 +258,24 @@ fn rejection_skips_inner_while_errors_and_unwinds_recover_every_credit() {
         ShardedQuota::<_, 2>::try_new(Failing(&calls), QuotaLimits::new(16, 1), marks(8, 1))
             .expect("quota");
     assert_eq!(
-        quota.try_allocate(request(17, 1)),
-        Err(AllocError::quota_exceeded())
+        quota
+            .try_allocate(request(17, 1).exact())
+            .expect_err("operation must reject this request"),
+        AllocError::quota_exceeded()
     );
     assert_eq!(calls.get(), 0);
-    let unwind = catch_unwind(AssertUnwindSafe(|| quota.try_allocate(request(8, 1))));
+    let unwind = catch_unwind(AssertUnwindSafe(|| {
+        quota.try_allocate(request(8, 1).exact())
+    }));
     assert!(unwind.is_err());
-    let result = quota.lane(1).expect("second").try_allocate(request(16, 1));
-    assert_eq!(result, Err(AllocError::would_block()));
+    let result = quota
+        .lane(1)
+        .expect("second")
+        .try_allocate(request(16, 1).exact());
+    assert_eq!(
+        result.expect_err("operation must reject this request"),
+        AllocError::would_block()
+    );
     assert_eq!(calls.get(), 2);
     assert_eq!(
         quota.try_snapshot().expect("idle").live_requested_bytes(),
@@ -295,7 +316,7 @@ fn small_states<const N: usize>() {
                         let second = q.lane(j).expect("second");
                         for size in 1..=9 {
                             let req = request(size, 1);
-                            let ptr = first.try_allocate(req);
+                            let ptr = first.try_allocate(req.exact());
                             assert_eq!(ptr.is_ok(), size <= bytes && blocks > 0);
                             let Ok(mut ptr) = ptr else {
                                 continue;
@@ -304,25 +325,26 @@ fn small_states<const N: usize>() {
                             for next in (1..=9).rev() {
                                 let replacement = request(next, 1);
                                 // SAFETY: No initialized bytes; the current owner and exact request follow every success.
-                                let changed =
-                                    unsafe { second.try_resize(ptr, current, replacement, &[]) };
+                                let changed = unsafe {
+                                    second.try_resize(&mut ptr, replacement.exact(), &[])
+                                };
                                 assert_eq!(changed.is_ok(), next <= bytes);
-                                if let Ok(moved) = changed {
+                                if changed.is_ok() {
                                     current = replacement;
-                                    ptr = moved;
+                                    assert_eq!(ptr.request(), replacement);
                                 }
                                 let used = q.try_snapshot().expect("current owner");
                                 assert_eq!(used.live_requested_bytes(), current.layout().size());
                                 assert_eq!(used.live_blocks(), 1);
                             }
                             // SAFETY: The last successful replacement is the only live owner.
-                            unsafe { first.release(ptr, current) };
+                            unsafe { first.release(ptr) };
                             let used = q.try_snapshot().expect("post release");
                             assert_eq!(used.live_blocks(), 0);
-                            let ptr = first.try_allocate(req).expect("first fits again");
+                            let ptr = first.try_allocate(req.exact()).expect("first fits again");
                             for other in 1..=9 {
                                 let extra = request(other, 1);
-                                let result = second.try_allocate(extra);
+                                let result = second.try_allocate(extra.exact());
                                 assert_eq!(result.is_ok(), size + other <= bytes && blocks >= 2);
                                 let used = q.try_snapshot().expect("accounted");
                                 let combined = size + if result.is_ok() { other } else { 0 };
@@ -342,11 +364,11 @@ fn small_states<const N: usize>() {
                                 );
                                 if let Ok(p) = result {
                                     // SAFETY: Unique second owner returned in this root.
-                                    unsafe { first.release(p, extra) };
+                                    unsafe { first.release(p) };
                                 }
                             }
                             // SAFETY: The successful first allocation still has its original request.
-                            unsafe { second.release(ptr, req) };
+                            unsafe { second.release(ptr) };
                         }
                     }
                 }
@@ -374,7 +396,7 @@ fn detail_sharded_snapshot_reuses_the_same_read() {
     let q = ShardedQuota::<_, 2>::try_new(model(), QuotaLimits::new(16, 2), Watermarks::GLOBAL)
         .expect("quota");
     let req = request(8, 1);
-    let p = q.try_allocate(req).expect("charged");
+    let p = q.try_allocate(req.exact()).expect("charged");
     let mut nodes = [None; 2];
     let mut details = [None];
     let mut out = InspectOutput::with_diagnostics(
@@ -395,5 +417,5 @@ fn detail_sharded_snapshot_reuses_the_same_read() {
     assert_eq!(row.def, &SNAPSHOT);
     assert_eq!(row.value, Reading::Exact(1));
     // SAFETY: Same live address and exact request.
-    unsafe { q.release(p, req) };
+    unsafe { q.release(p) };
 }

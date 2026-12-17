@@ -5,7 +5,7 @@ use allocx_core::{Release, ReserveError};
 use crate::{
     node::{
         BoundaryRef, LeafPtr, MAX_INTERNAL_SEPARATORS, MAX_LEAF_ENTRIES, MIN_LEAF_ENTRIES,
-        NodeKind, NodePtr, ReservationPool,
+        NodeKind, ReservationPool,
     },
     ops::TreeOps,
     search::SearchPath,
@@ -194,7 +194,7 @@ impl<'a, K, V, A: Release> PreparedInsertion<'a, K, V, A> {
         } else {
             // SAFETY: The reservation pool was verified to contain one leaf node.
             let node = unsafe { reservations.take_validated(0) };
-            let Some(leaf) = node.leaf() else {
+            let Some(leaf) = node.view().leaf() else {
                 // SAFETY: The reservation is an empty internal node with unique ownership.
                 unsafe { node.release(self.editor.allocator()) };
                 return Err(PreparedInsertionError {
@@ -227,9 +227,9 @@ impl<'a, K, V, A: Release> PreparedInsertion<'a, K, V, A> {
         reservations: &mut ReservationPool<'a, K, V, A>,
     ) -> *mut V {
         // SAFETY: The reservation pool was verified to contain a leaf at index zero.
-        let right_node = unsafe { reservations.take_validated(0) };
+        let mut right_node = unsafe { reservations.take_validated(0) };
         // SAFETY: Reservation validation guarantees this node is a leaf.
-        let right_leaf = unsafe { right_node.leaf().unwrap_unchecked() };
+        let right_leaf = unsafe { right_node.view().leaf().unwrap_unchecked() };
         let inserted_in_left = self.index < MIN_LEAF_ENTRIES;
         let inserted_index = if inserted_in_left {
             self.index
@@ -242,8 +242,6 @@ impl<'a, K, V, A: Release> PreparedInsertion<'a, K, V, A> {
         } else {
             right_leaf.value_pointer(inserted_index)
         };
-        let mut left_node = NodePtr::from_leaf(leaf);
-        let mut right_node = NodePtr::from_leaf(right_leaf);
         // SAFETY: Splitting and inserting produced a live, non-empty right leaf.
         let mut right_boundary = unsafe { BoundaryRef::from_leaf(right_leaf) };
         let mut next_reservation = 1;
@@ -261,11 +259,10 @@ impl<'a, K, V, A: Release> PreparedInsertion<'a, K, V, A> {
                 // SAFETY: Every full ancestor has an internal sibling reservation in sequence.
                 let sibling_node = unsafe { reservations.take_validated(next_reservation) };
                 // SAFETY: Reservation validation guarantees each later reservation is internal.
-                let sibling = unsafe { sibling_node.internal().unwrap_unchecked() };
+                let sibling = unsafe { sibling_node.view().internal().unwrap_unchecked() };
                 // SAFETY: `parent` has just received its overflow child and `sibling` is empty.
                 let promoted_boundary = unsafe { TreeOps::split_internal(parent, sibling) };
-                left_node = NodePtr::from_internal(parent);
-                right_node = NodePtr::from_internal(sibling);
+                right_node = sibling_node;
                 right_boundary = promoted_boundary;
                 next_reservation += 1;
             } else {
@@ -273,7 +270,10 @@ impl<'a, K, V, A: Release> PreparedInsertion<'a, K, V, A> {
                     // SAFETY: Planning reserved an internal root after all sibling reservations.
                     let root_node = unsafe { reservations.take_validated(next_reservation) };
                     // SAFETY: Reservation validation guarantees the root node is internal.
-                    let root = unsafe { root_node.internal().unwrap_unchecked() };
+                    let root = unsafe { root_node.view().internal().unwrap_unchecked() };
+                    // The left half is still owned by the root slot. A splitting
+                    // insertion necessarily started with a nonempty tree.
+                    let left_node = self.editor.root_mut().take().expect("split root");
                     // SAFETY: A fresh reserved internal node has empty child and boundary slots.
                     unsafe {
                         root.write_child_unchecked(0, left_node);

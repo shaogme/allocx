@@ -2,10 +2,10 @@
 //! accounting always replays plain u64 instead. Count successful requests in
 //! the heap and batch domains, not std internals, oracle buffers or RSS.
 
-use std::{cell::Cell, cmp::Ordering, io::Result as IoResult, ptr::NonNull};
+use std::{cell::Cell, cmp::Ordering, io::Result as IoResult};
 
 use allocx_bench::{Datum, HostSystem, Observation, Output, Workload};
-use allocx_core::{AllocError, AllocRequest, Allocate, Release};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 
 use super::trajectory::{Case, Fixture, Op, Window};
 
@@ -127,15 +127,15 @@ pub(super) struct Meter {
 // SAFETY: forward the exact request to HostSystem or reject before acquiring
 // ownership. The bookkeeping itself is local, nonallocating and cannot unwind.
 unsafe impl Allocate for Meter {
-    fn try_allocate(&self, req: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         if self.deny.get() {
             self.rejected.set(self.rejected.get().saturating_add(1));
             return Err(AllocError::exhausted());
         }
-        let ptr = HostSystem.try_allocate(req)?;
+        let ptr = HostSystem.try_allocate(goal)?;
         let mut stats = self.total.get();
         stats.allocs = stats.allocs.saturating_add(1);
-        stats.live = stats.live.saturating_add(req.layout().size());
+        stats.live = stats.live.saturating_add(goal.request().layout().size());
         stats.peak = stats.peak.max(stats.live);
         self.total.set(stats);
         Ok(ptr)
@@ -145,9 +145,11 @@ unsafe impl Allocate for Meter {
 // SAFETY: the default resize traverses this same ledger. No domain change,
 // callbacks or panicking arithmetic during release.
 unsafe impl Release for Meter {
-    unsafe fn release(&self, ptr: NonNull<u8>, req: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let req = current.request();
+
         // SAFETY: caller supplies the original live request and pointer.
-        unsafe { HostSystem.release(ptr, req) };
+        unsafe { HostSystem.release(current) };
         let mut stats = self.total.get();
         stats.frees = stats.frees.saturating_add(1);
         stats.live = stats.live.saturating_sub(req.layout().size());

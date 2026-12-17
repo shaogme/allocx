@@ -2,7 +2,7 @@ use core::{mem::MaybeUninit, ptr};
 
 use crate::node::{
     BoundaryRef, InternalPtr, LeafPtr, MAX_INTERNAL_CHILDREN, MIN_INTERNAL_CHILDREN,
-    MIN_LEAF_ENTRIES, NodePtr,
+    MIN_LEAF_ENTRIES, NodeEdge,
 };
 
 #[cfg(feature = "diagnostics")]
@@ -63,14 +63,15 @@ impl TreeOps {
     pub(crate) unsafe fn insert_child<K, V>(
         parent: InternalPtr<K, V>,
         child_index: usize,
-        child: NodePtr<K, V>,
+        child: NodeEdge<K, V>,
         boundary: BoundaryRef<K, V>,
     ) {
         let old_len = parent.len();
         let old_child_count = old_len + 1;
         let insertion_index = child_index + 1;
         // SAFETY: The active child and boundary suffixes are initialized, their destinations fit
-        // the one-slot overflow capacity, and ptr::copy handles the overlapping right shift.
+        // the one-slot overflow capacity. The right shift moves all owning edges; the
+        // insertion immediately overwrites the vacated, logically uninitialized slot.
         unsafe {
             ptr::copy(
                 parent.child_base_pointer().add(insertion_index),
@@ -144,7 +145,7 @@ impl TreeOps {
     pub(crate) fn remove_internal_child<K, V>(
         parent: InternalPtr<K, V>,
         child_index: usize,
-    ) -> bool {
+    ) -> Option<NodeEdge<K, V>> {
         parent.remove_child(child_index)
     }
 
@@ -224,9 +225,7 @@ impl TreeOps {
         let current_len = current.len();
         // SAFETY: Current's active prefixes shift right by one within overflow capacity. The
         // transferred left child is moved into the vacated first slot and cleared at its source.
-        // SAFETY: The left sibling owns an initialized suffix slot at this index.
-        let Some(moved_child) = (unsafe { left.child_base_pointer().add(left_count - 1).read() })
-        else {
+        let Some(moved_child) = left.take_child(left_count - 1) else {
             return false;
         };
         unsafe {
@@ -236,7 +235,6 @@ impl TreeOps {
                 current_count,
             );
             current.child_base_pointer().write(Some(moved_child));
-            left.child_base_pointer().add(left_count - 1).write(None);
             ptr::copy(
                 current.boundary_base_pointer(),
                 current.boundary_base_pointer().add(1),
@@ -262,8 +260,7 @@ impl TreeOps {
         let current_len = current.len();
         // SAFETY: The right sibling has a non-empty initialized child prefix; its child and
         // boundary suffixes shift left by one, while current receives the removed first child.
-        // SAFETY: The right sibling owns an initialized first child slot.
-        let Some(moved_child) = (unsafe { right.child_base_pointer().read() }) else {
+        let Some(moved_child) = right.take_child(0) else {
             return false;
         };
         unsafe {

@@ -23,7 +23,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use allocx_core::{AllocError, AllocRequest, Allocate, BackendError, Release};
+use allocx_core::{AllocError, AllocRequest, Allocate, BackendError, ExactBase, Release};
 
 use platform::{NativeKey, Platform};
 
@@ -96,7 +96,7 @@ where
     A: Allocate + Release + Sync + 'static,
 {
     key: &'static LocalKey<T, A>,
-    request: AllocRequest,
+    token: UnsafeCell<Option<ExactBase>>,
     in_use: AtomicBool,
     value: UnsafeCell<MaybeUninit<T>>,
 }
@@ -122,7 +122,6 @@ where
 {
     key: &'static LocalKey<T, A>,
     pointer: NonNull<TlsState<T, A>>,
-    request: AllocRequest,
 }
 
 struct InitializationGuard<T, A>
@@ -132,7 +131,7 @@ where
 {
     key: &'static LocalKey<T, A>,
     pointer: NonNull<TlsState<T, A>>,
-    request: AllocRequest,
+
     initialized: bool,
     publish_attempted: bool,
     committed: bool,
@@ -244,7 +243,7 @@ where
                 };
             }
         };
-        let allocation = match self.allocator.try_allocate(request) {
+        let allocation = match self.allocator.try_allocate(request.exact()) {
             Ok(allocation) => allocation,
             Err(error) => {
                 return match sentinel.clear() {
@@ -254,12 +253,16 @@ where
             }
         };
 
-        let pointer = allocation.cast::<TlsState<T, A>>();
+        let pointer = allocation.pointer().cast::<TlsState<T, A>>();
+        let (token, _layout) = allocation
+            .try_into_exact()
+            .expect("exact TLS state")
+            .into_parts();
         // SAFETY: `allocation` has the exact non-zero state layout and correct alignment.
         unsafe {
             pointer.as_ptr().write(TlsState {
                 key: self,
-                request,
+                token: UnsafeCell::new(Some(token)),
                 in_use: AtomicBool::new(false),
                 value: UnsafeCell::new(MaybeUninit::uninit()),
             });
@@ -267,7 +270,6 @@ where
         let mut initialization = InitializationGuard {
             key: self,
             pointer,
-            request,
             initialized: false,
             publish_attempted: false,
             committed: false,
@@ -366,7 +368,6 @@ where
         // SAFETY: The callback is installed only on this key and receives its published state.
         let state = unsafe { pointer.as_ref() };
         let key = state.key;
-        let request = state.request;
         if Self::set_value(key.native.cleanup_index(), ptr::null_mut()).is_err() {
             key.native.poison();
             return;
@@ -393,8 +394,21 @@ where
         if Self::set_value(key.native.cleanup_index(), ptr::null_mut()).is_err() {
             key.native.poison();
         }
-        // SAFETY: This block came from the key's allocator with the exact stored request.
-        unsafe { key.allocator.release(pointer.cast(), request) };
+        // SAFETY: No further access after consuming the native slot and in_use.
+        unsafe { key.retire(pointer) };
+    }
+
+    unsafe fn retire(&self, pointer: NonNull<TlsState<T, A>>) {
+        // SAFETY: The detached context has exactly one cleanup owner.
+        let Some(token) = (unsafe { (*pointer.as_ref().token.get()).take() }) else {
+            return;
+        };
+        let Ok(request) = AllocRequest::try_new(Layout::new::<TlsState<T, A>>()) else {
+            return;
+        };
+        // SAFETY: Only this fixed type is stored in this slot, allocated
+        // exactly through the same key, with all accesses now ended.
+        unsafe { self.allocator.release(token.into_live(request)) };
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -451,11 +465,7 @@ where
             self.key.native.poison();
         }
         // SAFETY: The slot contains only null or the reentrancy sentinel, never this block.
-        unsafe {
-            self.key
-                .allocator
-                .release(self.pointer.cast(), self.request)
-        };
+        unsafe { self.key.retire(self.pointer) };
     }
 }
 
@@ -486,7 +496,6 @@ where
         let release = StateReleaseGuard {
             key: self.key,
             pointer: self.pointer,
-            request: self.request,
         };
         if self.initialized {
             self.initialized = false;

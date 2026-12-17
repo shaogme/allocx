@@ -1,6 +1,6 @@
 //! Pinned whole-trajectory timings. No per-operation clocks or counters.
 
-use core::{array::from_fn, hint::black_box, ptr::NonNull, sync::atomic::AtomicPtr};
+use core::{array::from_fn, hint::black_box, ptr::NonNull};
 use std::{
     io::{Error, Result},
     sync::{
@@ -13,14 +13,20 @@ use std::{
 
 use super::pool::{BACKING, BATCH, Driver, Engine, Fixture, Path};
 use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload, pin_current_worker};
-use allocx_core::AllocRequest;
+use allocx_core::{AllocRequest, LiveBlock};
 use allocx_shard::ProbePolicy;
 
-type Packet = [AtomicPtr<u8>; BATCH];
+type Packet = [Option<LiveBlock>; BATCH];
+
+struct Transfer(Packet);
+
+// SAFETY: Worker flights move the sole receipts for initialized u8 payloads.
+// All participants use the same Sync driver, scoped beyond the entire ring.
+unsafe impl Send for Transfer {}
 
 struct Link {
-    destination: SyncSender<Packet>,
-    source: Receiver<Packet>,
+    destination: SyncSender<Transfer>,
+    source: Receiver<Transfer>,
 }
 
 impl Link {
@@ -38,15 +44,14 @@ impl Link {
             .collect()
     }
 
-    // Transfer the unique handles, not integer addresses. AtomicPtr is a
-    // provenance-preserving Send carrier; only the receiving worker releases.
+    // Only the receiving worker owns and releases the transferred prefix.
     fn trade(&self, blocks: &mut Packet, count: usize) -> Result<()> {
-        let mut packet = from_fn(|_| AtomicPtr::default());
+        let mut packet = [const { None }; BATCH];
         packet[..count].swap_with_slice(&mut blocks[..count]);
         self.destination
-            .send(packet)
+            .send(Transfer(packet))
             .map_err(|_| Error::other("lost destination"))?;
-        let mut incoming = self
+        let Transfer(mut incoming) = self
             .source
             .recv()
             .map_err(|_| Error::other("lost source"))?;
@@ -160,12 +165,12 @@ impl Trace<'_> {
         let mut live = Vec::new();
         for lane in 0..self.shards {
             for req in self.engine.requests() {
-                live.push((pool.grab(lane, req).expect("warm"), req));
+                live.push(pool.grab(lane, req).expect("warm"));
             }
         }
-        for (ptr, req) in live {
+        for ptr in live {
             // SAFETY: One untouched successful grab of exactly req.
-            unsafe { pool.give(ptr, req) };
+            unsafe { pool.give(ptr) };
         }
     }
 }
@@ -210,41 +215,49 @@ impl Worker<'_> {
                         .grab(home, requests[i])
                         .expect("unexpected rejection");
                     if VERIFY {
-                        self.verify_owner(ptr, requests[i], id, cycle);
+                        self.verify_owner(ptr.pointer(), requests[i], id, cycle);
                     }
                     // SAFETY: Each successful nonempty grab is exclusively ours.
-                    unsafe { ptr.as_ptr().write(tags[i]) };
-                    AtomicPtr::new(ptr.as_ptr())
+                    unsafe { ptr.pointer().as_ptr().write(tags[i]) };
+                    Some(ptr)
                 });
                 if resize {
-                    let p = NonNull::new(*packet[0].get_mut()).expect("live");
+                    let p = packet[0].as_mut().expect("live");
                     // SAFETY: One initialized byte, this same pool, unique
                     // original request. Resize deliberately targets a new lane.
                     let next = (home + 1) % trace.shards;
-                    let grown = unsafe { self.driver.grow(next, p, requests[0], requests[6]) };
-                    *packet[0].get_mut() = grown.as_ptr();
+                    unsafe { self.driver.grow(next, p, requests[6]) };
                 }
                 if sent != 0 {
                     self.link.trade(&mut packet, sent)?;
                 }
                 for (i, slot) in black_box(packet).into_iter().enumerate() {
-                    let ptr = NonNull::new(slot.into_inner()).expect("live");
+                    let ptr = slot.expect("live");
                     let grown = resize && i == 0;
                     let request = if grown { requests[6] } else { requests[i] };
                     // SAFETY: Moved slot, exact same request position; the
                     // first byte was written before send or copied by resize.
-                    let byte = unsafe { ptr.as_ptr().read() };
+                    let byte = unsafe { ptr.pointer().as_ptr().read() };
                     if VERIFY {
                         let producer = if i < sent { previous } else { id };
                         if byte != trace.tag(producer, i) {
                             return Err(Error::other("worker payload mismatch"));
                         }
-                        self.verify_owner(ptr, request, producer + usize::from(grown), cycle);
+                        if ptr.request() != request || ptr.granted_len() != request.layout().size()
+                        {
+                            return Err(Error::other("worker block mismatch"));
+                        }
+                        self.verify_owner(
+                            ptr.pointer(),
+                            request,
+                            producer + usize::from(grown),
+                            cycle,
+                        );
                     }
                     sum += u64::from(byte);
                     // SAFETY: The original driver consumes the sole handle
                     // with its exact current request, never a guessed shard.
-                    unsafe { self.driver.give(ptr, request) };
+                    unsafe { self.driver.give(ptr) };
                 }
             }
         }

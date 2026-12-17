@@ -108,36 +108,47 @@ fn buddy_root_boundaries_failure_atomicity_and_complete_leases() {
     )
     .expect("two bitmap bytes");
     let r = request(128);
-    let first = buddy.try_allocate(r).expect("root");
+    let first = buddy.try_allocate(r.exact()).expect("root");
     // SAFETY: The first block remains live across every growth attempt.
-    unsafe { first.write(42) };
-    assert_eq!(buddy.try_allocate(r), Err(AllocError::exhausted()));
+    unsafe { first.pointer().write(42) };
+    assert_eq!(
+        buddy
+            .try_allocate(r.exact())
+            .expect_err("operation must reject this request"),
+        AllocError::exhausted()
+    );
     assert_eq!(buddy.root_count(), 1);
-    let second = buddy.try_allocate(r).expect("retry");
-    let third = buddy.try_allocate(r).expect("third");
-    assert_eq!(buddy.try_allocate(r), Err(AllocError::exhausted()));
+    let second = buddy.try_allocate(r.exact()).expect("retry");
+    let third = buddy.try_allocate(r.exact()).expect("third");
+    assert_eq!(
+        buddy
+            .try_allocate(r.exact())
+            .expect_err("operation must reject this request"),
+        AllocError::exhausted()
+    );
     assert_eq!(buddy.capacity(), 384);
     assert_eq!(buddy.try_trim(0), Ok(TrimReport::default()));
+    let second_address = second.pointer();
     // SAFETY: The middle root is independent of both neighbors.
-    unsafe { buddy.release(second, r) };
+    unsafe { buddy.release(second) };
     assert_eq!(buddy.try_trim(1), Ok(TrimReport::new(256, 1)));
-    let recycled = buddy.try_allocate(r).expect("reacquire");
-    assert_eq!(recycled, second);
+    let recycled = buddy.try_allocate(r.exact()).expect("reacquire");
+    assert_eq!(recycled.pointer(), second_address);
     // SAFETY: All three root allocations are still live, disjoint and unique.
     unsafe {
-        assert_eq!(first.read(), 42);
-        buddy.release(first, r);
-        buddy.release(recycled, r);
-        buddy.release(third, r);
+        assert_eq!(first.pointer().read(), 42);
+        buddy.release(first);
+        buddy.release(recycled);
+        buddy.release(third);
     }
     assert_eq!(buddy.try_trim(usize::MAX), Ok(TrimReport::new(768, 3)));
     assert_eq!(buddy.capacity(), 0);
-    let again = buddy.try_allocate(r).expect("grow from zero");
+    let again = buddy.try_allocate(r.exact()).expect("grow from zero");
     let SourceOutcome::Busy(buddy) = buddy.try_into_parts() else {
         panic!("live source escaped")
     };
     // SAFETY: The unique block follows its moved domain.
-    unsafe { buddy.release(again, r) };
+    unsafe { buddy.release(again) };
     assert!(matches!(buddy.try_into_parts(), SourceOutcome::Released(_)));
     assert_eq!(released.get(), 5);
 }
@@ -163,14 +174,16 @@ fn buddy_interleaved_orders_merge_within_one_root_only() {
     let r = request(16);
     let mut blocks = Vec::new();
     for _ in 0..64 {
-        blocks.push(buddy.try_allocate(r).expect("four full roots"));
+        blocks.push(Some(
+            buddy.try_allocate(r.exact()).expect("four full roots"),
+        ));
     }
     for group in [0, 2, 1, 3] {
         for i in (group..64).step_by(4).rev() {
             #[cfg(feature = "engine-diagnostics")]
             let before = buddy.membership_checks();
             // SAFETY: The four residue classes partition all live blocks.
-            unsafe { buddy.release(blocks[i], r) };
+            unsafe { buddy.release(blocks[i].take().expect("live block")) };
             #[cfg(feature = "engine-diagnostics")]
             assert!(buddy.membership_checks() - before <= 4);
         }
@@ -189,36 +202,43 @@ fn arena_trims_a_hole_and_preserves_both_neighbors() {
         .ok()
         .expect("pool");
     let r = request(96);
-    let a = arena.try_allocate(r).expect("first");
-    assert_eq!(arena.try_allocate(r), Err(AllocError::exhausted()));
-    assert_eq!(arena.used(), 96);
-    let b = arena.try_allocate(r).expect("middle");
-    let c = arena.try_allocate(r).expect("last");
+    let a = arena.try_allocate(r.exact()).expect("first");
     assert_eq!(
-        arena.try_allocate(request(129)),
-        Err(AllocError::unsupported_layout())
+        arena
+            .try_allocate(r.exact())
+            .expect_err("operation must reject this request"),
+        AllocError::exhausted()
+    );
+    assert_eq!(arena.used(), 96);
+    let b = arena.try_allocate(r.exact()).expect("middle");
+    let c = arena.try_allocate(r.exact()).expect("last");
+    assert_eq!(
+        arena
+            .try_allocate(request(129).exact())
+            .expect_err("operation must reject this request"),
+        AllocError::unsupported_layout()
     );
     // SAFETY: Live disjoint ranges; only b is returned before trim.
     unsafe {
-        a.write(7);
-        c.write(9);
-        arena.release(b, r);
+        a.pointer().write(7);
+        c.pointer().write(9);
+        arena.release(b);
     }
     assert_eq!(arena.try_trim(1), Ok(TrimReport::new(256, 1)));
     assert_eq!((arena.capacity(), arena.used()), (256, 192));
     // SAFETY: Only the middle chunk was returned.
     unsafe {
-        assert_eq!((a.read(), c.read()), (7, 9));
-        arena.release(c, r);
-        arena.release(a, r);
+        assert_eq!((a.pointer().read(), c.pointer().read()), (7, 9));
+        arena.release(c);
+        arena.release(a);
     }
     arena.try_reset().expect("empty");
     assert_eq!(arena.used(), 0);
     assert_eq!(arena.try_trim(usize::MAX), Ok(TrimReport::new(512, 2)));
     assert_eq!(arena.chunk_count(), 0);
-    let d = arena.try_allocate(r).expect("regrow");
+    let d = arena.try_allocate(r.exact()).expect("regrow");
     // SAFETY: d is the only current block.
-    unsafe { arena.release(d, r) };
+    unsafe { arena.release(d) };
     assert!(matches!(
         arena.try_into_source(),
         SourceOutcome::Released(_)
@@ -244,37 +264,47 @@ fn nested_scopes_rewind_spanning_chunks_and_run_only_typed_destructors() {
             .ok()
             .expect("pool");
     let r = request(96);
-    let base = arena.try_allocate(request(16)).expect("prior block");
+    let base = arena
+        .try_allocate(request(16).exact())
+        .expect("prior block");
     for _ in 0..6 {
         let result = arena.try_scope(|outer| {
-            let a = outer.try_allocate(r).expect("outer");
+            let a = outer.try_allocate(r.exact()).expect("outer");
             let child = outer.try_scope(|inner| {
-                assert_eq!(outer.try_allocate(r), Err(AllocError::would_block()));
+                assert_eq!(
+                    outer
+                        .try_allocate(r.exact())
+                        .expect_err("operation must reject this request"),
+                    AllocError::would_block()
+                );
                 assert_eq!(outer.try_scope(|_| ()), Err(AllocError::would_block()));
-                let b = inner.try_allocate(r).expect("child");
+                let b = inner.try_allocate(r.exact()).expect("child");
                 let nested = inner.try_scope(|third| {
-                    let extra = third.try_allocate(request(40)).expect("third chunk");
+                    let extra = third
+                        .try_allocate(request(40).exact())
+                        .expect("third chunk");
                     // SAFETY: This child owns the new block even before values is created.
-                    unsafe { third.release(extra, request(40)) };
+                    unsafe { third.release(extra) };
                     let mut values = DomainVec::new_in(third);
                     assert!(values.try_push(Mark(&drops)).is_ok());
                     37
                 });
                 assert_eq!(nested, Ok(ScopeOutcome::Rewound(37)));
+                let old = b.pointer();
                 // SAFETY: The first two frames can independently release their own blocks.
                 unsafe {
-                    outer.release(a, r);
-                    inner.release(b, r);
+                    outer.release(a);
+                    inner.release(b);
                 }
-                b
+                old
             });
             let Ok(ScopeOutcome::Rewound(old)) = child else {
                 panic!("child")
             };
-            let next = outer.try_allocate(r).expect("reuse");
-            assert_eq!(old, next);
+            let next = outer.try_allocate(r.exact()).expect("reuse");
+            assert_eq!(old, next.pointer());
             // SAFETY: Only the newly allocated block is released.
-            unsafe { outer.release(next, r) };
+            unsafe { outer.release(next) };
         });
         assert_eq!(result, Ok(ScopeOutcome::Rewound(())));
         assert_eq!((arena.used(), arena.live_blocks()), (16, 1));
@@ -283,9 +313,9 @@ fn nested_scopes_rewind_spanning_chunks_and_run_only_typed_destructors() {
     assert_eq!(drops.get(), 6);
     // SAFETY: This block predates all scopes and remains accessible.
     unsafe {
-        base.write(5);
-        assert_eq!(base.read(), 5);
-        arena.release(base, request(16));
+        base.pointer().write(5);
+        assert_eq!(base.pointer().read(), 5);
+        arena.release(base);
     }
     assert_eq!(arena.try_trim(usize::MAX), Ok(TrimReport::new(768, 3)));
 }
@@ -297,10 +327,12 @@ fn child_leak_cannot_be_cancelled_by_releasing_a_parent_block() {
         .ok()
         .expect("arena");
     let result = arena.try_scope(|outer| {
-        let a = outer.try_allocate(request(32)).expect("parent owner");
+        let a = outer
+            .try_allocate(request(32).exact())
+            .expect("parent owner");
         let child = outer.try_scope(|inner| {
             // SAFETY: The suspended parent still owns a.
-            unsafe { outer.release(a, request(32)) };
+            unsafe { outer.release(a) };
             let mut abandoned = DomainVec::new_in(inner);
             assert!(abandoned.try_push(8u64).is_ok());
             forget(abandoned);
@@ -336,16 +368,16 @@ fn panic_unwinds_frames_without_replaying_or_losing_the_parent() {
             });
         }));
         assert!(panic.is_err());
-        let p = parent.try_allocate(request(32)).expect("resumed");
+        let p = parent.try_allocate(request(32).exact()).expect("resumed");
         // SAFETY: p was allocated by this outer frame after the child unwound.
-        unsafe { parent.release(p, request(32)) };
+        unsafe { parent.release(p) };
     });
     assert_eq!(result, Ok(ScopeOutcome::Rewound(())));
     assert_eq!(arena.used(), 0);
     assert_eq!(drops.get(), 1);
     let panic = catch_unwind(AssertUnwindSafe(|| {
         let _ = arena.try_scope(|child| {
-            let _forgotten = child.try_allocate(request(8)).expect("raw");
+            let _forgotten = child.try_allocate(request(8).exact()).expect("raw");
             panic!("unpaired");
         });
     }));
@@ -375,29 +407,28 @@ fn window_masks_only_numeric_keys_and_returns_the_original_long_lease() {
     assert!(count > usize::BITS as usize && !count.is_multiple_of(usize::BITS as usize));
     let mut slots = Vec::new();
     for _ in 0..4 * count {
-        slots.push(slab.try_allocate(r).expect("slot"));
+        slots.push(slab.try_allocate(r.exact()).expect("slot"));
     }
     assert_eq!(slab.page_count(), 4);
     #[cfg(feature = "engine-diagnostics")]
     let before = slab.work().0;
-    for &p in &slots[count..2 * count] {
+    let address = slots[count].pointer();
+    for p in slots.drain(count..2 * count) {
         // SAFETY: Each slot on the second page is returned once.
-        unsafe { slab.release(p, r) };
+        unsafe { slab.release(p) };
     }
     #[cfg(feature = "engine-diagnostics")]
     assert_eq!(slab.work().0 - before, count);
     assert_eq!(slab.try_trim(1), Ok(TrimReport::new(256, 1)));
-    let again = slab.try_allocate(r).expect("recycled page");
-    assert_eq!(again, slots[count]);
+    let again = slab.try_allocate(r.exact()).expect("recycled page");
+    assert_eq!(again.pointer(), address);
     // SAFETY: The first new slot is the only owner on the reacquired page.
-    unsafe { slab.release(again, r) };
-    for (i, p) in slots.into_iter().enumerate() {
-        if !(count..2 * count).contains(&i) {
-            // SAFETY: These slots are still live on the other three pages.
-            unsafe {
-                p.write(13);
-                slab.release(p, r);
-            }
+    unsafe { slab.release(again) };
+    for p in slots {
+        // SAFETY: These slots are still live on the other three pages.
+        unsafe {
+            p.pointer().write(13);
+            slab.release(p);
         }
     }
     assert_eq!(slab.try_trim(usize::MAX), Ok(TrimReport::new(1024, 4)));
@@ -414,8 +445,13 @@ fn window_rejects_a_valid_lease_outside_its_budget_without_leaking() {
         WindowSlab::try_in_window(source, start + 256, slab_options(), SlabInline::<2>::new())
             .expect("valid narrower window");
     assert_eq!(
-        slab.try_allocate(AllocRequest::try_new(Layout::new::<u8>()).expect("byte")),
-        Err(AllocError::unsupported_layout())
+        slab.try_allocate(
+            AllocRequest::try_new(Layout::new::<u8>())
+                .expect("byte")
+                .exact()
+        )
+        .expect_err("operation must reject this request"),
+        AllocError::unsupported_layout()
     );
     assert_eq!(slab.page_count(), 0);
     assert_eq!(released.get(), 1);
@@ -441,10 +477,10 @@ fn vm_reclaims_only_after_whole_lease_return_and_closes_explicitly() {
     )
     .expect("vm roots");
     let r = request(1 << order);
-    let a = buddy.try_allocate(r).expect("first");
-    let b = buddy.try_allocate(r).expect("second");
+    let a = buddy.try_allocate(r.exact()).expect("first");
+    let b = buddy.try_allocate(r.exact()).expect("second");
     // SAFETY: b belongs to the second root and is uniquely returned.
-    unsafe { buddy.release(b, r) };
+    unsafe { buddy.release(b) };
     assert_eq!(
         buddy
             .try_reclaim_free(usize::MAX)
@@ -458,9 +494,9 @@ fn vm_reclaims_only_after_whole_lease_return_and_closes_explicitly() {
     assert_eq!(report.committed_bytes_remaining(), Some(1 << order));
     // SAFETY: Decommit cannot touch a leased page.
     unsafe {
-        a.write(29);
-        assert_eq!(a.read(), 29);
-        buddy.release(a, r);
+        a.pointer().write(29);
+        assert_eq!(a.pointer().read(), 29);
+        buddy.release(a);
     }
     let SourceOutcome::Released((source, _)) = buddy.try_into_parts() else {
         panic!("return")
@@ -490,12 +526,12 @@ fn tail_growth_after_a_middle_trim_uses_managed_bytes_not_the_long_lease() {
         Arena::<_, _, 2>::try_chunked_in(Pool::new(&mut storage, &released), 7, TailReclaim)
             .ok()
             .expect("pool");
-    let a = arena.try_allocate(request(96)).expect("first");
-    let b = arena.try_allocate(request(40)).expect("second");
+    let a = arena.try_allocate(request(96).exact()).expect("first");
+    let mut b = arena.try_allocate(request(40).exact()).expect("second");
     // SAFETY: Distinct live allocations. The second is retained across trim.
     unsafe {
-        b.write(42);
-        arena.release(a, request(96))
+        b.pointer().write(42);
+        arena.release(a)
     };
     assert_eq!((arena.used(), arena.capacity()), (136, 256));
     let mut nodes = [None; 1];
@@ -516,21 +552,22 @@ fn tail_growth_after_a_middle_trim_uses_managed_bytes_not_the_long_lease() {
     // SAFETY: Transfer only the initialized byte using exact current requests.
     unsafe {
         assert_eq!(
-            arena.try_resize(b, request(40), request(129), &ranges),
+            arena.try_resize(&mut b, request(129).exact(), &ranges),
             Err(AllocError::unsupported_layout())
         );
-        let grown = arena
-            .try_resize(b, request(40), request(128), &ranges)
+        let previous = b.pointer();
+        arena
+            .try_resize(&mut b, request(128).exact(), &ranges)
             .expect("whole managed chunk");
-        assert_eq!(grown.addr(), b.addr());
-        assert_eq!(grown.read(), 42);
-        arena.release(grown, request(128));
+        assert_eq!(previous, b.pointer());
+        assert_eq!(b.pointer().read(), 42);
+        arena.release(b);
     }
     assert_eq!(arena.used(), 0);
     assert_eq!(arena.try_trim(1), Ok(TrimReport::new(256, 1)));
     assert_eq!(released.get(), 2);
     let result = arena.try_scope(|frame| {
-        let prefix = frame.try_allocate(request(80)).expect("first");
+        let prefix = frame.try_allocate(request(80).exact()).expect("first");
         let mut v = DomainVec::new_in(frame);
         for i in 0..32_u32 {
             v.try_push(i).expect("cross chunk");
@@ -538,7 +575,7 @@ fn tail_growth_after_a_middle_trim_uses_managed_bytes_not_the_long_lease() {
         assert!(v.iter().copied().eq(0..32));
         assert_eq!(v.try_push(32).expect_err("too large").into_value(), 32);
         // SAFETY: The vector never overwrote this separate prefix.
-        unsafe { frame.release(prefix, request(80)) };
+        unsafe { frame.release(prefix) };
     });
     assert_eq!(result, Ok(ScopeOutcome::Rewound(())));
     assert_eq!((arena.used(), arena.chunk_count()), (0, 2));

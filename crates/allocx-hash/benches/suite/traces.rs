@@ -5,7 +5,7 @@ use allocx_hash::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 
 #[cfg(feature = "diagnostics")]
-use allocx_core::{AllocError, AllocRequest, Allocate, Release};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 #[cfg(feature = "diagnostics")]
 use std::{
     alloc::{alloc, dealloc},
@@ -26,18 +26,23 @@ pub(crate) struct Heap;
 // the same process allocator; no adjacent header or hidden size class.
 #[cfg(feature = "diagnostics")]
 unsafe impl Allocate for Heap {
-    fn try_allocate(&self, req: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         // SAFETY: Checked non-zero layout, null is returned as exhaustion.
-        NonNull::new(unsafe { alloc(*req.layout()) }).ok_or_else(AllocError::exhausted)
+        let pointer =
+            NonNull::new(unsafe { alloc(*request.layout()) }).ok_or_else(AllocError::exhausted)?;
+        // SAFETY: This allocator grants only the fresh allocation's exact layout.
+        Ok(unsafe { LiveBlock::issue(pointer, goal, request.layout().size()) })
     }
 }
 
 // SAFETY: The table returns ownership once, with its original exact request.
 #[cfg(feature = "diagnostics")]
 unsafe impl Release for Heap {
-    unsafe fn release(&self, ptr: NonNull<u8>, req: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
+        let request = block.request();
         // SAFETY: Forward that unchanged layout to the same global domain.
-        unsafe { dealloc(ptr.as_ptr(), *req.layout()) }
+        unsafe { dealloc(block.pointer().as_ptr(), *request.layout()) }
     }
 }
 

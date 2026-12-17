@@ -9,7 +9,7 @@ use core::{
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, BudgetCharge, BudgetHold, BudgetPort, Metadata, Release,
+    AllocError, AllocRequest, BudgetCharge, BudgetHold, BudgetPort, ExactBase, Metadata, Release,
 };
 use allocx_index::Links;
 
@@ -176,6 +176,10 @@ pub struct Fixed<I: Mode, const N: usize> {
 /// Stable exclusive bytes of the requested layout, valid until the matching
 /// release, including across moves. Acquisition failure transfers no block.
 pub unsafe trait Region {
+    type Base;
+
+    fn pointer(owner: &Self::Base) -> NonNull<u8>;
+
     fn capacity(&self) -> usize;
 
     const KIND: StorageKind;
@@ -184,16 +188,15 @@ pub unsafe trait Region {
         Ok(())
     }
 
-    fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure>;
+    fn acquire(&mut self, request: AllocRequest) -> Result<Self::Base, Failure>;
 
-    unsafe fn release(&mut self, base: NonNull<u8>, request: AllocRequest);
+    unsafe fn release(&mut self, base: Self::Base, request: AllocRequest);
 
     fn reserved(&self, request: AllocRequest) -> usize;
 }
 
 pub struct External<I: Mode, R: Region> {
-    region: Option<R>,
-    base: NonNull<u8>,
+    region: Option<(R, R::Base)>,
     request: AllocRequest,
     n: usize,
     next: usize,
@@ -419,6 +422,12 @@ impl Local for Borrowed<'_> {}
 // SAFETY: Borrowed carries the unique borrow. Binding checks the exact
 // length and alignment without adjusting the original pointer (C1,C7).
 unsafe impl Region for Borrowed<'_> {
+    type Base = NonNull<u8>;
+
+    fn pointer(owner: &Self::Base) -> NonNull<u8> {
+        *owner
+    }
+
     const KIND: StorageKind = StorageKind::Borrowed;
 
     fn capacity(&self) -> usize {
@@ -441,12 +450,12 @@ unsafe impl Region for Borrowed<'_> {
         Ok(())
     }
 
-    fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure> {
+    fn acquire(&mut self, request: AllocRequest) -> Result<Self::Base, Failure> {
         self.validate(request)?;
         Ok(self.base.cast())
     }
 
-    unsafe fn release(&mut self, _: NonNull<u8>, _: AllocRequest) {}
+    unsafe fn release(&mut self, _: Self::Base, _: AllocRequest) {}
 
     fn reserved(&self, _: AllocRequest) -> usize {
         self.len
@@ -468,15 +477,28 @@ impl<R: Release> Allocated<R> {
 // SAFETY: The policy preserves the allocating endpoint and request. The
 // constructor separately requires independence from the data domain.
 unsafe impl<A: Release> Region for Allocated<A> {
+    type Base = ExactBase;
+
+    fn pointer(owner: &Self::Base) -> NonNull<u8> {
+        owner.pointer()
+    }
+
     const KIND: StorageKind = StorageKind::Allocated;
 
     fn capacity(&self) -> usize {
         self.limit
     }
 
-    fn acquire(&mut self, request: AllocRequest) -> Result<NonNull<u8>, Failure> {
+    fn acquire(&mut self, request: AllocRequest) -> Result<Self::Base, Failure> {
         self.allocator
-            .try_allocate(request)
+            .try_allocate(request.exact())
+            .map(|block| {
+                block
+                    .try_into_exact()
+                    .expect("exact directory")
+                    .into_parts()
+                    .0
+            })
             .map_err(|error| Failure {
                 stage: InitStage::Metadata,
                 error,
@@ -484,10 +506,10 @@ unsafe impl<A: Release> Region for Allocated<A> {
             })
     }
 
-    unsafe fn release(&mut self, base: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&mut self, base: Self::Base, request: AllocRequest) {
         // SAFETY: This is the original domain, exact request and block;
         // no directory accesses remain (C5,C6).
-        unsafe { self.allocator.release(base, request) };
+        unsafe { self.allocator.release(base.into_live(request)) };
     }
 
     fn reserved(&self, request: AllocRequest) -> usize {
@@ -506,14 +528,14 @@ impl<I: Mode, R: Region> Factory<I> for R {
 
     fn bind(mut self, plan: Plan<I>) -> Result<Self::Bound, (Self, Failure)> {
         let request = AllocRequest::try_new(plan.layout).expect("nonempty checked directory");
-        let base = match self.acquire(request) {
+        let owner = match self.acquire(request) {
             Ok(base) => base,
             Err(error) => return Err((self, error)),
         };
         let n = plan.n;
+        let base = R::pointer(&owner);
         let table = External {
-            region: Some(self),
-            base,
+            region: Some((self, owner)),
             request,
             n,
             next: plan.next,
@@ -540,15 +562,15 @@ impl<I: Mode, R: Region> Factory<I> for R {
 
 impl<I: Mode, R: Region> External<I, R> {
     fn detach(&mut self) -> Option<R> {
-        let mut region = self.region.take()?;
+        let (mut region, owner) = self.region.take()?;
+        let base = R::pointer(&owner);
         // SAFETY: This is the last action on the initialized table. Only
         // owners can require drop. Dropping a descriptor never asserts the
         // page has been returned. No view survives into the release (C5–C7).
         unsafe {
-            let owners =
-                slice_from_raw_parts_mut(self.base.cast::<Option<I::Owner>>().as_ptr(), self.n);
+            let owners = slice_from_raw_parts_mut(base.cast::<Option<I::Owner>>().as_ptr(), self.n);
             drop_in_place(owners);
-            region.release(self.base, self.request);
+            region.release(owner, self.request);
         }
         Some(region)
     }
@@ -559,8 +581,8 @@ impl<I: Mode, R: Region> Store<I> for External<I, R> {
 
     #[inline]
     fn tables(&mut self) -> Tables<'_, I> {
-        assert!(self.region.is_some(), "detached directory");
-        let base = self.base.as_ptr();
+        let pointer = R::pointer(&self.region.as_ref().expect("detached directory").1);
+        let base = pointer.as_ptr();
         let n = self.n;
         // SAFETY: The checked plan used at bind supplied these exact offsets,
         // types and lengths. Only this borrow can lend columns, and they
@@ -573,7 +595,7 @@ impl<I: Mode, R: Region> Store<I> for External<I, R> {
                     prev: from_raw_parts_mut(base.add(self.prev).cast(), n),
                     class: from_raw_parts_mut(base.add(self.class), n),
                 },
-                radix: I::view(self.base, self.radix, n),
+                radix: I::view(pointer, self.radix, n),
             }
         }
     }
@@ -586,6 +608,7 @@ impl<I: Mode, R: Region> Store<I> for External<I, R> {
         self.region
             .as_ref()
             .expect("bound directory")
+            .0
             .reserved(self.request)
     }
 

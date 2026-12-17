@@ -4,8 +4,8 @@
 use core::{cell::Cell, ptr::NonNull, sync::atomic::AtomicUsize};
 
 use allocx_core::{
-    AllocError, AllocRequest, BlockGuard, BudgetCharge, BudgetError, BudgetHold, Inspect,
-    InspectNodeIndex, InspectOutput, Release, Unmetered,
+    AllocError, AllocRequest, BlockGuard, BudgetCharge, BudgetError, BudgetHold, ExactBase,
+    Inspect, InspectNodeIndex, InspectOutput, LiveBlock, Release, Unmetered,
 };
 
 use super::{
@@ -40,7 +40,7 @@ pub struct DrainReport {
 }
 
 pub(super) struct Local<const C: usize, const S: usize> {
-    entries: [[Cell<Option<NonNull<u8>>>; S]; C],
+    entries: [[Cell<Option<ExactBase>>; S]; C],
     counts: [Cell<usize>; C],
     credits: [Cell<usize>; C],
     blocks: Cell<usize>,
@@ -95,7 +95,7 @@ impl<const C: usize, const S: usize> Local<C, S> {
         self.blocks.get() == 0 && self.unused.get() == 0
     }
 
-    fn pop(&self, class: usize) -> Option<NonNull<u8>> {
+    fn pop(&self, class: usize) -> Option<ExactBase> {
         let index = self.counts[class].get().checked_sub(1)?;
         let base = self.entries[class][index].take()?;
         self.counts[class].set(index);
@@ -105,7 +105,7 @@ impl<const C: usize, const S: usize> Local<C, S> {
 
     // Slot capacity is checked before admission or prefetch. No other actor may
     // modify this class until after the operation releases its exclusive phase.
-    fn push(&self, class: usize, base: NonNull<u8>) {
+    fn push(&self, class: usize, base: ExactBase) {
         let index = self.counts[class].get();
         self.entries[class][index].set(Some(base));
         self.counts[class].set(index + 1);
@@ -143,10 +143,13 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         }
     }
 
-    unsafe fn release_normalized(&self, base: NonNull<u8>, class: ThreadCacheClass) {
+    unsafe fn release_normalized(&self, base: ExactBase, class: ThreadCacheClass) {
         // SAFETY: The exact normalized block has left the cache or was
         // returned directly by its sole live user.
-        unsafe { self.upstream.release(base, class.storage_request()) };
+        unsafe {
+            self.upstream
+                .release(base.into_live(class.storage_request()))
+        };
         // SAFETY: This prefix was admitted before obtaining this backing block.
         unsafe {
             self.metadata
@@ -294,11 +297,11 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         })
     }
 
-    fn pop_valid(&self, local: &Local<C, S>, index: usize) -> Option<NonNull<u8>> {
+    fn pop_valid(&self, local: &Local<C, S>, index: usize) -> Option<ExactBase> {
         let base = local.pop(index)?;
         // SAFETY: Exclusive custody of the cached backing block; its header was
         // initialized on admission, and contains only integers (all bit patterns valid).
-        let header = unsafe { &mut *base.as_ptr().cast::<ThreadCacheHeader>() };
+        let header = unsafe { &mut *base.pointer().as_ptr().cast::<ThreadCacheHeader>() };
         if header.checked_tag(index, HEADER_CACHED).is_none() {
             // Keep both the slot and the charge. Never reuse or free the damaged block.
             local.push(index, base);
@@ -321,11 +324,21 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         };
     }
 
-    fn payload(&self, base: NonNull<u8>, index: usize, tag: usize) -> NonNull<u8> {
-        Self::write_header(base, index, tag, HEADER_LIVE);
-        // SAFETY: The checked class prefix lies in this exact upstream request, and
-        // advancing by it preserves the payload alignment and allocation provenance.
-        unsafe { base.add(self.classes[index].prefix()) }
+    fn payload(
+        &self,
+        base: ExactBase,
+        index: usize,
+        tag: usize,
+        request: AllocRequest,
+    ) -> LiveBlock {
+        Self::write_header(base.pointer(), index, tag, HEADER_LIVE);
+        // SAFETY: This sole token carries the entire normalized allocation.
+        // The immutable index selected by the client layout determines its
+        // aligned prefix and exact upstream witness, including on bypass.
+        unsafe {
+            base.offset(self.classes[index].prefix() as isize)
+                .into_live(request)
+        }
     }
 
     // Uses empty tickets only on actual release. A speculative fill does not compete
@@ -351,7 +364,16 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
                 break;
             };
             Self::write_header(block.pointer(), index, 0, HEADER_CACHED);
-            local.push(index, block.into_raw_parts().0);
+            local.push(
+                index,
+                block
+                    .into_raw_parts()
+                    .1
+                    .try_into_exact()
+                    .expect("exact storage")
+                    .into_parts()
+                    .0,
+            );
             prefix.commit(amount);
             self.metrics.store(index, bytes);
             ticket.commit();
@@ -366,7 +388,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         &self,
         request: AllocRequest,
         current: Option<(&Local<C, S>, usize)>,
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<LiveBlock, AllocError> {
         self.allocate_instrumented(request, current, &NoClassEvents)
     }
 
@@ -375,12 +397,12 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         request: AllocRequest,
         current: Option<(&Local<C, S>, usize)>,
         events: &impl ClassInstrumentation<C>,
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<LiveBlock, AllocError> {
         if let Some((local, _)) = current {
             self.maintain(local);
         }
         let Some(i) = self.class_for(request) else {
-            return self.upstream.try_allocate(request);
+            return self.upstream.try_allocate(request.exact());
         };
         let mut tag = 0;
         let storage = self.classes[i].storage_request();
@@ -391,7 +413,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             }
             tag = registration;
             if let Some(base) = self.pop_valid(local, i) {
-                let payload = self.payload(base, i, tag);
+                let payload = self.payload(base, i, tag, request);
                 // Delivery is now infallible. A ticket can stay local OR be refunded.
                 self.metrics.consume(bytes);
                 if self.ledger.enabled()
@@ -428,16 +450,22 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         {
             self.prefill(local, i, self.policy.refill());
         }
-        let result = self.payload(main.pointer(), i, tag);
-        main.into_raw_parts();
+        let base = main
+            .into_raw_parts()
+            .1
+            .try_into_exact()
+            .expect("exact storage")
+            .into_parts()
+            .0;
+        let result = self.payload(base, i, tag, request);
         prefix.commit(amount);
         Ok(result)
     }
 
-    fn admit(&self, local: &Local<C, S>, index: usize, base: NonNull<u8>) -> bool {
+    fn admit(&self, local: &Local<C, S>, index: usize, base: ExactBase) -> Result<(), ExactBase> {
         let used = local.counts[index].get();
         if used >= S || local.poisoned() || self.maintenance_due(local) {
-            return false;
+            return Err(base);
         }
         let bytes = self.classes[index].storage_request().layout().size();
         if local.credits[index].get() != 0 {
@@ -451,7 +479,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
                 ticket = self.ledger.reserve(index, bytes);
             }
             let Some(ticket) = ticket else {
-                return false;
+                return Err(base);
             };
             if count > 1 {
                 local.add_credits(index, count - 1);
@@ -459,44 +487,41 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             }
             ticket.commit();
         }
-        Self::write_header(base, index, 0, HEADER_CACHED);
+        Self::write_header(base.pointer(), index, 0, HEADER_CACHED);
         local.push(index, base);
         self.metrics.store(index, bytes);
-        true
+        Ok(())
     }
 
     #[cfg(test)]
-    pub(super) unsafe fn release(
-        &self,
-        pointer: NonNull<u8>,
-        request: AllocRequest,
-        current: Option<(&Local<C, S>, usize)>,
-    ) {
+    pub(super) unsafe fn release(&self, block: LiveBlock, current: Option<(&Local<C, S>, usize)>) {
         // SAFETY: The test caller provides the original owner and request.
-        unsafe { self.release_instrumented(pointer, request, current, &NoClassEvents) }
+        unsafe { self.release_instrumented(block, current, &NoClassEvents) }
     }
 
     pub(super) unsafe fn release_instrumented(
         &self,
-        pointer: NonNull<u8>,
-        request: AllocRequest,
+        block: LiveBlock,
         current: Option<(&Local<C, S>, usize)>,
         events: &impl ClassInstrumentation<C>,
     ) {
         if let Some((local, _)) = current {
             self.maintain(local);
         }
-        let Some(index) = self.class_for(request) else {
+        let Some(index) = self.class_for(block.request()) else {
             // SAFETY: This exact request was forwarded without translation.
-            unsafe { self.upstream.release(pointer, request) };
+            unsafe { self.upstream.release(block) };
             return;
         };
         let class = self.classes[index];
         // SAFETY: The exact original request selects the unique class. C5 supplies
         // the original allocation pointer, not an address or a narrower reborrow.
-        let base = unsafe { pointer.sub(class.prefix()) };
+        let (payload, _) = block.try_into_exact().expect("exact client").into_parts();
+        // SAFETY: Reverse the displacement used by payload before accessing the
+        // protected prefix. No narrower payload reborrow supplies this token.
+        let mut base = unsafe { payload.offset(-(class.prefix() as isize)) };
         // SAFETY: The checked prefix covers the initialized integer-only header.
-        let header = unsafe { &mut *base.cast::<ThreadCacheHeader>().as_ptr() };
+        let header = unsafe { &mut *base.pointer().cast::<ThreadCacheHeader>().as_ptr() };
         let Some(tag) = header.checked_tag(index, HEADER_LIVE) else {
             self.metrics.corrupt();
             return;
@@ -504,9 +529,10 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         header.set_state(HEADER_RELEASED);
         if let Some((local, current_tag)) = current {
             if current_tag == tag {
-                if self.admit(local, index, base) {
-                    return;
-                }
+                base = match self.admit(local, index, base) {
+                    Ok(()) => return,
+                    Err(owner) => owner,
+                };
                 events.event(index, 6);
             } else {
                 self.metrics.foreign();
@@ -546,7 +572,9 @@ fn corrupt_cached_header_is_not_delivered_or_speculatively_refunded() {
     let r = Retention::<System, 1, 1>::new(&System, [class], Some(budget), CachePolicy::default());
     let table = Local::new();
     assert_eq!(r.prefill(&table, 0, 1), 1);
-    let base = table.entries[0][0].get().expect("local");
+    let owner = table.pop(0).expect("local");
+    let base = owner.pointer();
+    table.push(0, owner);
     // SAFETY: This test has exclusive custody and deliberately changes the state.
     unsafe {
         (*base.cast::<ThreadCacheHeader>().as_ptr()).set_state(HEADER_LIVE);
@@ -557,9 +585,10 @@ fn corrupt_cached_header_is_not_delivered_or_speculatively_refunded() {
     assert_eq!(r.snapshot().charged_bytes, Some(bytes));
     assert!(!r.flush_all(&table).complete);
     // Only this isolated test owns a separate proof of the original base.
-    assert_eq!(table.pop(0), Some(base));
+    let owner = table.pop(0).expect("quarantined");
+    assert_eq!(owner.pointer(), base);
     // SAFETY: No public pointer escaped; the original allocation is still live.
     unsafe {
-        System.release(base, class.storage_request());
+        System.release(owner.into_live(class.storage_request()));
     }
 }

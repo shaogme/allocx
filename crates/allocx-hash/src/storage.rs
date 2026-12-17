@@ -8,7 +8,7 @@ use core::{
 
 use allocx_core::{
     AllocRequest, BlockGuard, BudgetCharge, BudgetError, BudgetHold, BudgetPort, BuildInError,
-    Rebuild, Release, ReserveError,
+    ExactStorage, Rebuild, Release, ReserveError,
 };
 
 use crate::{
@@ -34,14 +34,14 @@ use allocx_core::{InspectNodeIndex, InspectOutput};
 #[cfg(feature = "tpht-chained")]
 use crate::tpht::Chains;
 
-// All three pointers refer to disjoint regions of one exact allocation.
-// Empty tables have no block. Only the metadata is initialized wholesale.
+// The exact token's base is the key array. Values and metadata are views
+// into disjoint regions of the same allocation. Empty tables have no token.
 struct Raw<K, V> {
-    keys: NonNull<K>,
+    storage: Option<ExactStorage>,
+    keys: PhantomData<K>,
     values: NonNull<V>,
     metadata: NonNull<u8>,
     geometry: Geometry,
-    request: Option<AllocRequest>,
     len: usize,
     debris: usize,
     #[cfg(all(feature = "tpht-chained", feature = "diagnostics"))]
@@ -56,12 +56,12 @@ pub(crate) struct ViewMut<'a, K, V> {
     raw: &'a mut Raw<K, V>,
 }
 
-struct ReleaseGuard<'a, A: Release, P: BudgetPort<Rebuild>> {
+// Owns a detached table through all user callbacks. Only published tables
+// carry a committed metadata charge; candidates are covered by BudgetHold.
+struct ReleaseGuard<'a, K, V, A: Release, P: BudgetPort<Rebuild>> {
+    raw: Raw<K, V>,
     alloc: &'a A,
-    budget: &'a P,
-    geometry: Geometry,
-    base: NonNull<u8>,
-    request: Option<AllocRequest>,
+    budget: Option<&'a P>,
 }
 
 pub(crate) struct Table<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> {
@@ -97,21 +97,25 @@ unsafe impl<
 {
 }
 
-impl<A: Release, P: BudgetPort<Rebuild>> Drop for ReleaseGuard<'_, A, P> {
+impl<K, V, A: Release, P: BudgetPort<Rebuild>> ReleaseGuard<'_, K, V, A, P> {
+    fn into_raw(mut self) -> Raw<K, V> {
+        take(&mut self.raw)
+    }
+}
+
+impl<K, V, A: Release, P: BudgetPort<Rebuild>> Drop for ReleaseGuard<'_, K, V, A, P> {
     fn drop(&mut self) {
-        if let Some(request) = self.request.take() {
+        if let Some(storage) = self.raw.storage.take() {
             // SAFETY: The guard holds the exact detached block. All payload access
             // ended before this point, including when an element destructor panicked.
-            unsafe {
-                self.alloc.release(self.base, request);
-            }
-            // Only published blocks reach this guard. Their geometry passed
-            // Plan::new; trailing alignment is not part of the control area.
-            if let Ok(bytes) = self.geometry.meta_len() {
+            unsafe { self.alloc.release(storage.into_live()) };
+            let Some(budget) = self.budget else { return };
+            // Published geometry passed Plan::new; trailing alignment is not part of the control area.
+            if let Ok(bytes) = self.raw.geometry.meta_len() {
                 // SAFETY: The exact block backing this charge was just returned.
-                unsafe { self.budget.release(BudgetCharge::metadata(bytes)) };
+                unsafe { budget.release(BudgetCharge::metadata(bytes)) };
             } else {
-                self.budget.corrupt();
+                budget.corrupt();
             }
         }
     }
@@ -120,11 +124,11 @@ impl<A: Release, P: BudgetPort<Rebuild>> Drop for ReleaseGuard<'_, A, P> {
 impl<K, V> Default for Raw<K, V> {
     fn default() -> Self {
         Self {
-            keys: NonNull::dangling(),
+            storage: None,
+            keys: PhantomData,
             values: NonNull::dangling(),
             metadata: NonNull::dangling(),
             geometry: Geometry::default(),
-            request: None,
             len: 0,
             debris: 0,
             #[cfg(all(feature = "tpht-chained", feature = "diagnostics"))]
@@ -134,38 +138,53 @@ impl<K, V> Default for Raw<K, V> {
 }
 
 impl<K, V> Raw<K, V> {
-    // SAFETY contract for the caller: plan is for these K/V and this guard,
-    // which must outlive every access unless disarmed into an owning Table.
-    unsafe fn init<A: Release>(plan: Plan, guard: &BlockGuard<'_, A>) -> Self {
-        let base = guard.pointer();
-        let mut raw = Self {
-            keys: base.cast(),
-            // SAFETY: The checked layout offsets locate aligned non-overlapping arrays.
-            values: unsafe { base.add(plan.values()) }.cast(),
-            // SAFETY: Nonempty metadata follows both possibly zero-sized arrays.
-            metadata: unsafe { base.add(plan.metadata()) },
-            geometry: plan.geometry(),
-            request: Some(plan.request()),
-            len: 0,
-            debris: 0,
-            #[cfg(all(feature = "tpht-chained", feature = "diagnostics"))]
-            spill_placements: 0,
+    // Caller provides the checked plan for K/V and this exact guard. Transfer
+    // the whole token before initializing or exposing any candidate views.
+    unsafe fn init<A: Release, P: BudgetPort<Rebuild>>(
+        plan: Plan,
+        guard: BlockGuard<'_, A>,
+    ) -> ReleaseGuard<'_, K, V, A, P> {
+        let (alloc, block) = guard.into_raw_parts();
+        let storage = block.try_into_exact().expect("exact table allocation");
+        debug_assert_eq!(storage.request(), plan.request());
+        let base = storage.pointer();
+        let mut guard = ReleaseGuard {
+            alloc,
+            budget: None,
+            raw: Self {
+                storage: Some(storage),
+                // SAFETY: The checked layout places aligned non-overlapping arrays.
+                values: unsafe { base.add(plan.values()) }.cast(),
+                // SAFETY: Metadata follows both possibly zero-sized arrays.
+                metadata: unsafe { base.add(plan.metadata()) },
+                geometry: plan.geometry(),
+                ..Self::default()
+            },
         };
         let n = plan.request().layout().size() - plan.metadata();
         // SAFETY: Initialize metadata and trailing alignment padding before forming slices.
-        unsafe {
-            raw.metadata.as_ptr().write_bytes(0, n);
-        }
-        raw.reset();
-        raw
+        unsafe { guard.raw.metadata.as_ptr().write_bytes(0, n) };
+        guard.raw.reset();
+        guard
+    }
+
+    fn request(&self) -> Option<AllocRequest> {
+        self.storage.as_ref().map(ExactStorage::request)
+    }
+
+    #[inline]
+    fn keys(&self) -> NonNull<K> {
+        self.storage
+            .as_ref()
+            .map_or_else(NonNull::dangling, |s| s.pointer().cast())
     }
 
     #[inline]
     fn meta_len(&self) -> usize {
         #[cfg(feature = "tpht-chained")]
         if self.geometry.heads() != 0 {
-            return self.request.map_or(0, |r| {
-                r.layout().size() - (self.metadata.addr().get() - self.keys.addr().get())
+            return self.request().map_or(0, |r| {
+                r.layout().size() - (self.metadata.addr().get() - self.keys().addr().get())
             });
         }
         // Swiss has exactly one control byte per slot. Even when the
@@ -340,7 +359,7 @@ impl<K, V> Raw<K, V> {
     unsafe fn write(&self, slot: usize, pair: (K, V)) {
         // SAFETY: Caller provides a reserved, unwritten slot in both regions.
         unsafe {
-            self.keys.as_ptr().add(slot).write(pair.0);
+            self.keys().as_ptr().add(slot).write(pair.0);
             self.values.as_ptr().add(slot).write(pair.1);
         }
     }
@@ -349,7 +368,7 @@ impl<K, V> Raw<K, V> {
         // SAFETY: Caller owns both initialized fields and retires them exactly once.
         unsafe {
             (
-                self.keys.as_ptr().add(slot).read(),
+                self.keys().as_ptr().add(slot).read(),
                 self.values.as_ptr().add(slot).read(),
             )
         }
@@ -362,7 +381,7 @@ impl<K, V> Raw<K, V> {
     fn pair(&self, i: usize) -> (&K, &V) {
         self.check_live(i);
         // SAFETY: Only published tables use pair; occupancy tracks initialization.
-        unsafe { (&*self.keys.as_ptr().add(i), &*self.values.as_ptr().add(i)) }
+        unsafe { (&*self.keys().as_ptr().add(i), &*self.values.as_ptr().add(i)) }
     }
 
     fn pair_mut(&mut self, i: usize) -> (&K, &mut V) {
@@ -370,7 +389,7 @@ impl<K, V> Raw<K, V> {
         // SAFETY: Published live slot, exclusive access, disjoint K and V.
         unsafe {
             (
-                &*self.keys.as_ptr().add(i),
+                &*self.keys().as_ptr().add(i),
                 &mut *self.values.as_ptr().add(i),
             )
         }
@@ -417,25 +436,18 @@ impl<K, V> Raw<K, V> {
         }
         Ok(())
     }
-
-    // Caller must hold a detached block from this exact domain, and must
-    // not use the block after the guard releases it.
-    unsafe fn guard<'a, A: Release, P: BudgetPort<Rebuild>>(
-        &self,
-        alloc: &'a A,
-        budget: &'a P,
-    ) -> ReleaseGuard<'a, A, P> {
-        ReleaseGuard {
-            alloc,
-            budget,
-            geometry: self.geometry,
-            base: self.keys.cast(),
-            request: self.request,
-        }
-    }
 }
 
 impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, P> {
+    // The input is detached from this table, never an uncommitted candidate.
+    fn detached(&self, raw: Raw<K, V>) -> ReleaseGuard<'_, K, V, A, P> {
+        ReleaseGuard {
+            raw,
+            alloc: &self.alloc,
+            budget: Some(&self.budget),
+        }
+    }
+
     pub(crate) fn empty(alloc: A, budget: P) -> Self {
         Self {
             raw: Raw::default(),
@@ -459,14 +471,9 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             Ok(raw) => raw,
             Err(error) => return Err(BuildInError::new(error, (alloc, budget))),
         };
-        Ok(Self {
-            raw,
-            alloc,
-            budget,
-            backend: PhantomData,
-            #[cfg(feature = "diagnostic-events")]
-            events: [EventCount::ZERO; 3],
-        })
+        let mut table = Self::empty(alloc, budget);
+        table.raw = raw;
+        Ok(table)
     }
 
     fn allocate(n: usize, alloc: &A, budget: &P) -> Result<Raw<K, V>, ReserveError> {
@@ -477,10 +484,9 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             .map_err(|e| ReserveError::Alloc(e.alloc_error()))?;
         let guard = BlockGuard::try_new(alloc, plan.request()).map_err(ReserveError::Alloc)?;
         // SAFETY: Plan computed for K/V and handed over with its own allocation.
-        let raw = unsafe { Raw::init(plan, &guard) };
-        guard.into_raw_parts();
+        let candidate = unsafe { Raw::init::<A, P>(plan, guard) };
         pending.commit(metadata);
-        Ok(raw)
+        Ok(candidate.into_raw())
     }
 
     pub(crate) fn allocator(&self) -> &A {
@@ -633,8 +639,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     {
         if self.len() == 0 {
             let old = take(&mut self.raw);
-            // SAFETY: Stored allocation was detached empty from this table.
-            drop(unsafe { old.guard(&self.alloc, &self.budget) });
+            drop(self.detached(old));
             return Ok(());
         }
         let plan = Plan::new::<K, V, B>(self.len())?;
@@ -715,35 +720,19 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     where
         K: Hash,
     {
-        let index = IndexPlan::new(self.len(), plan.geometry().slots())?;
-        let scratch = index.as_ref().map_or(0, |i| i.request().layout().size());
-        // S covers the *additional* blocks while the old allocation exists,
-        // even if it contains no entries. M covers control bytes and scratch.
-        let transient = if self.raw.request.is_some() {
-            plan.request()
-                .layout()
-                .size()
-                .checked_add(scratch)
-                .ok_or(ReserveError::CapacityOverflow)?
-        } else {
-            0
-        };
-        let control = plan.geometry().meta_len()?;
-        let metadata = control
-            .checked_add(scratch)
-            .ok_or(ReserveError::CapacityOverflow)?;
+        let costs = plan.rebuild(self.len(), self.raw.request().is_some())?;
         #[cfg(feature = "diagnostic-events")]
-        let old_size = self.raw.request.map(|r| r.layout().size());
+        let old_size = self.raw.request().map(|r| r.layout().size());
         #[cfg(feature = "diagnostic-events")]
         if let Some(old) = old_size {
-            self.events[0].observe_peak(old.checked_add(transient));
+            self.events[0].observe_peak(old.checked_add(costs.transient));
             self.events[1].observe_peak(Some(old));
         }
         // Arm before both block guards: unwind returns both allocations before
         // refunding S and M. After the first move there is no new admission.
         let pending = self
             .budget
-            .try_hold(BudgetCharge::rebuild(transient, metadata))
+            .try_hold(BudgetCharge::rebuild(costs.transient, costs.metadata))
             .map_err(denied)?;
         let guard =
             BlockGuard::try_new(&self.alloc, plan.request()).map_err(ReserveError::Alloc)?;
@@ -753,13 +742,13 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         }
         // SAFETY: Matching plan and block. The tentative metadata is never
         // exposed as an initialized table until transfer completes.
-        let mut next = unsafe { Raw::init(plan, &guard) };
-        let mapping = if let Some(index) = index {
+        let mut next = unsafe { Raw::init::<A, P>(plan, guard) };
+        let mapping = if let Some(index) = costs.index {
             let map =
                 BlockGuard::try_new(&self.alloc, index.request()).map_err(ReserveError::Alloc)?;
             #[cfg(feature = "diagnostic-events")]
             if let Some(old) = old_size {
-                self.events[1].observe_peak(old.checked_add(transient));
+                self.events[1].observe_peak(old.checked_add(costs.transient));
             }
             let slots = map.pointer().as_ptr();
             // SAFETY: IndexPlan selected both the request and its element
@@ -767,11 +756,18 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             // Both guards remain armed if planning fails or Hash unwinds.
             unsafe {
                 match index {
-                    IndexPlan::U16(_) => self.raw.transfer(&mut next, slots.cast::<u16>(), builder),
+                    IndexPlan::U16(_) => {
+                        self.raw
+                            .transfer(&mut next.raw, slots.cast::<u16>(), builder)
+                    }
                     #[cfg(target_pointer_width = "64")]
-                    IndexPlan::U32(_) => self.raw.transfer(&mut next, slots.cast::<u32>(), builder),
+                    IndexPlan::U32(_) => {
+                        self.raw
+                            .transfer(&mut next.raw, slots.cast::<u32>(), builder)
+                    }
                     IndexPlan::Word(_) => {
-                        self.raw.transfer(&mut next, slots.cast::<usize>(), builder)
+                        self.raw
+                            .transfer(&mut next.raw, slots.cast::<usize>(), builder)
                     }
                 }?;
             }
@@ -779,12 +775,11 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         } else {
             None
         };
-        let old = replace(&mut self.raw, next);
-        guard.into_raw_parts();
-        // SAFETY: All live pairs have moved to the published replacement.
-        drop(unsafe { old.guard(&self.alloc, &self.budget) });
+        let old = replace(&mut self.raw, next.into_raw());
+        // All live pairs have moved to the published replacement.
+        drop(self.detached(old));
         drop(mapping);
-        pending.commit(BudgetCharge::metadata(control));
+        pending.commit(BudgetCharge::metadata(costs.control));
         #[cfg(feature = "diagnostic-events")]
         if old_size.is_some() {
             self.events[2].add(1);
@@ -797,9 +792,10 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     }
 
     fn retire_all(&mut self, keep_block: bool) {
-        let mut old = take(&mut self.raw);
-        // SAFETY: old is detached and only restored after disarming the guard.
-        let mut guard = unsafe { old.guard(&self.alloc, &self.budget) };
+        let old = take(&mut self.raw);
+        // The guard owns the detached table until disarmed or dropped.
+        let mut guard = self.detached(old);
+        let old = &mut guard.raw;
         for i in 0..old.geometry.slots() {
             if !needs_drop::<(K, V)>() || old.len == 0 {
                 break;
@@ -813,8 +809,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         }
         if keep_block {
             old.reset();
-            guard.request = None;
-            self.raw = old;
+            self.raw = guard.into_raw();
         }
     }
 
@@ -847,7 +842,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     #[cfg(feature = "diagnostics")]
     pub(crate) fn diagnostics(&self) -> Diagnostics {
         let g = self.raw.geometry;
-        let bytes = self.raw.request.map_or(0, |r| r.layout().size());
+        let bytes = self.raw.request().map_or(0, |r| r.layout().size());
         #[cfg(feature = "tpht-chained")]
         if g.heads() != 0 {
             let (marked_heads, longest_chain) = Chains::lengths(self.raw.meta(), g);
@@ -881,7 +876,7 @@ impl<'a, K, V> View<'a, K, V> {
     pub(crate) unsafe fn live_pair(&self, i: usize) -> (&'a K, &'a V) {
         let r = self.raw;
         // SAFETY: Published table and live slot, under the original shared borrow.
-        unsafe { (&*r.keys.as_ptr().add(i), &*r.values.as_ptr().add(i)) }
+        unsafe { (&*r.keys().as_ptr().add(i), &*r.values.as_ptr().add(i)) }
     }
 
     pub(crate) fn next(&self, cursor: &mut usize) -> Option<(&'a K, &'a V)> {
@@ -900,7 +895,7 @@ impl<'a, K, V> ViewMut<'a, K, V> {
         // is reborrowed. The table cannot be edited until the iterator expires.
         unsafe {
             Some((
-                &*self.raw.keys.as_ptr().add(slot),
+                &*self.raw.keys().as_ptr().add(slot),
                 &mut *self.raw.values.as_ptr().add(slot),
             ))
         }
@@ -951,7 +946,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
                 len: self.len(),
                 capacity: self.capacity(),
                 slots: g.slots(),
-                backing: self.raw.request.map_or(0, |r| r.layout().size()),
+                backing: self.raw.request().map_or(0, |r| r.layout().size()),
                 deleted: (!chained).then_some(self.raw.debris),
                 #[cfg(feature = "diagnostic-events")]
                 events: self.events,

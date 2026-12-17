@@ -61,12 +61,14 @@ use core::{
     error::Error,
     fmt::{self, Debug, Display, Formatter},
     mem::size_of,
+    num::NonZeroUsize,
     ptr::NonNull,
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport, validate_resize_ranges,
+    AllocError, AllocGoal, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput,
+    LiveBlock, LiveSlot, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
+    TrimReport, replace_via_copy, validate_resize_ranges,
 };
 use allocx_index::Heads;
 
@@ -589,7 +591,55 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
             && request.layout().align() <= self.options.slot_align
     }
 
-    fn same_slot(
+    #[inline(never)]
+    fn return_block(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        if self.supports(request) {
+            self.state.borrow_mut().release(
+                pointer.addr().get(),
+                self.options.slab_size,
+                &self.page,
+                request.layout().size(),
+            );
+        }
+    }
+
+    fn renew(
+        &self,
+        address: usize,
+        old: AllocRequest,
+        new: AllocRequest,
+    ) -> Result<NonNull<u8>, AllocError> {
+        #[cfg(not(feature = "diagnostic-events"))]
+        let _ = (old, new);
+        // Match allocation's reentry gate without calling the provider.
+        let upstream = self
+            .upstream
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        if upstream.is_none() {
+            return Err(AllocError::corrupt_state());
+        }
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        let slot = state
+            .live_slot(address, self.options, &self.page)
+            .ok_or(AllocError::corrupt_state())?;
+        // No occupancy transition or data movement. Diagnostic loss stays
+        // sticky and never causes a validated owner transfer to fail.
+        #[cfg(feature = "diagnostic-events")]
+        {
+            let c = &mut state.control;
+            c.requests = c
+                .requests
+                .and_then(|n| n.checked_sub(old.layout().size()))
+                .and_then(|n| n.checked_add(new.layout().size()));
+        }
+        Ok(slot)
+    }
+
+    fn stationary_slot(
         &self,
         address: usize,
         old: AllocRequest,
@@ -607,10 +657,29 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
         {
             return Ok(false);
         }
-        validate_resize_ranges(old, new, ranges)?;
         Ok(true)
     }
 
+    #[inline(never)]
+    fn occupy_slot(&self, bytes: usize) -> Result<NonNull<u8>, AllocError> {
+        let mut borrow = self
+            .upstream
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        let upstream = borrow.as_mut().ok_or(AllocError::corrupt_state())?;
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(i) = state.available() {
+                return state.occupy(i, &self.page, bytes);
+            }
+            if state.control.count == state.control.limit {
+                return Err(AllocError::metadata_exhausted());
+            }
+        }
+        self.acquire_page(upstream, bytes)
+    }
+
+    #[cold]
     fn acquire_page(&self, upstream: &mut A, bytes: usize) -> Result<NonNull<u8>, AllocError> {
         // Upstream code may release an existing slot via a shared alias.
         // Do not borrow the state, or a view into any column, across callbacks.
@@ -732,81 +801,81 @@ unsafe impl<A: Send, I: Supply<A>, M: Factory<I> + Send> Send for Engine<A, I, M
 // SAFETY: Mode and policy constructors establish exclusive pages and a
 // disjoint directory. The layout and occupied bits preserve C1–C4,C7,C11.
 unsafe impl<A, I: Supply<A>, M: Factory<I>> Allocate for Engine<A, I, M> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    #[inline(always)]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if !self.supports(request) {
             return Err(AllocError::unsupported_layout());
         }
-        let mut borrow = self
-            .upstream
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?;
-        let upstream = borrow.as_mut().ok_or(AllocError::corrupt_state())?;
-        {
-            let mut state = self.state.borrow_mut();
-            if let Some(i) = state.available() {
-                return state.occupy(i, &self.page, request.layout().size());
-            }
-            if state.control.count == state.control.limit {
-                return Err(AllocError::metadata_exhausted());
-            }
+        let bytes = request.layout().size();
+        let pointer = self.occupy_slot(bytes)?;
+        let ceiling = goal.ceiling();
+        let granted = if ceiling == bytes {
+            bytes
+        } else {
+            ceiling.min(self.options.slot_size)
+        };
+        // SAFETY: The occupied slot excludes its stride padding, header and neighbors.
+        Ok(unsafe { LiveBlock::issue(pointer, goal, granted) })
+    }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        if !self.supports(request) {
+            return Err(AllocError::unsupported_layout());
         }
-        self.acquire_page(upstream, request.layout().size())
+        let bytes = request.layout().size();
+        let granted = ceiling.map_or(bytes, |limit| limit.get().min(self.options.slot_size));
+        // SAFETY: The caller guarantees an empty slot and validated ceiling.
+        // Layout validation and the class guarantee the planned prefix fits.
+        let pending = unsafe { slot.prepare(request, granted) };
+        let pointer = self.occupy_slot(bytes)?;
+        // SAFETY: This fresh occupied slot excludes page metadata and neighbors.
+        unsafe { pending.publish(pointer) };
+        Ok(())
     }
 }
 
 // SAFETY: The original descriptor, not the client's address, supplies the
 // page pointer. C5 selects an occupied slot; release never calls upstream.
 unsafe impl<A, I: Supply<A>, M: Factory<I>> Release for Engine<A, I, M> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        if self.supports(request) {
-            self.state.borrow_mut().release(
-                pointer.addr().get(),
-                self.options.slab_size,
-                &self.page,
-                request.layout().size(),
-            );
-        }
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
+        self.return_block(current.pointer(), current.request());
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: The caller transfers this domain's sole live owner. Retirement
+        // uses the original request and calls the same non-unwinding release.
+        unsafe { slot.retire_with(|pointer, request| self.return_block(pointer, request)) };
     }
 
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        let address = pointer.addr().get();
-        if !self.same_slot(address, old, new, ranges)? {
-            // SAFETY: The exact unique owner and mapping pass unchanged to
-            // the helper, which validates before allocation and copying.
-            return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
-        }
-        // Match allocation's reentry gate without calling the provider.
-        let upstream = self
-            .upstream
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?;
-        if upstream.is_none() {
-            return Err(AllocError::corrupt_state());
-        }
-        let mut state = self
-            .state
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?;
-        let slot = state
-            .live_slot(address, self.options, &self.page)
-            .ok_or(AllocError::corrupt_state())?;
-        // No occupancy transition or data movement. Diagnostic loss stays
-        // sticky and never causes a validated owner transfer to fail.
-        #[cfg(feature = "diagnostic-events")]
-        {
-            let c = &mut state.control;
-            c.requests = c
-                .requests
-                .and_then(|n| n.checked_sub(old.layout().size()))
-                .and_then(|n| n.checked_add(new.layout().size()));
-        }
-        Ok(slot)
+    ) -> Result<(), AllocError> {
+        let address = current.pointer().addr().get();
+        let old = current.request();
+        let new = goal.request();
+        if !self.stationary_slot(address, old, new, ranges)? {
+            // SAFETY: No mutation yet. Transfer the same record and mapping.
+            return unsafe { replace_via_copy(self, current, goal, ranges) };
+        };
+        validate_resize_ranges(current, goal, ranges)?;
+        let pointer = self.renew(address, old, new)?;
+        // SAFETY: Every preserved byte remains stationary, and renewal
+        // derived this fresh base from the full backing allocation.
+        *current =
+            unsafe { LiveBlock::issue(pointer, goal, goal.ceiling().min(self.options.slot_size)) };
+        Ok(())
     }
 }
 
@@ -908,11 +977,11 @@ fn resize_checks_slot_evidence_before_commit_and_keeps_lost_diagnostics_unknown(
     .expect("page and hole");
     let old = AllocRequest::try_new(Layout::new::<[u8; 17]>()).expect("old request");
     let new = AllocRequest::try_new(Layout::new::<[u8; 24]>()).expect("new request");
-    let owner = slab.try_allocate(old).expect("first slot");
-    let a = owner.addr().get();
+    let mut owner = slab.try_allocate(old.exact()).expect("first slot");
+    let a = owner.pointer().addr().get();
     let layout = &slab.page;
     let state = slab.state.get_mut();
-    assert_eq!(state.live_slot(a, options, layout), Some(owner));
+    assert_eq!(state.live_slot(a, options, layout), Some(owner.pointer()));
     for bad in [base, a + 1, a + layout.stride(), base + 127, a + 128] {
         assert_eq!(state.live_slot(bad, options, layout), None);
     }
@@ -922,13 +991,13 @@ fn resize_checks_slot_evidence_before_commit_and_keeps_lost_diagnostics_unknown(
         len: 0,
     };
     assert_eq!(
-        slab.same_slot(a, old, new, &[invalid]),
+        validate_resize_ranges(&owner, new.exact(), &[invalid]),
         Err(AllocError::corrupt_state())
     );
     let busy = slab.state.borrow_mut();
     // SAFETY: This is the untouched owner. Failed reentry must not commit.
     assert_eq!(
-        unsafe { slab.try_resize(owner, old, new, &[]) },
+        unsafe { slab.try_resize(&mut owner, new.exact(), &[]) },
         Err(AllocError::would_block())
     );
     #[cfg(feature = "diagnostic-events")]
@@ -941,15 +1010,13 @@ fn resize_checks_slot_evidence_before_commit_and_keeps_lost_diagnostics_unknown(
     // SAFETY: Only the diagnostic sum is inconsistent; the block and its
     // exact request are still valid and there are no initialized values.
     unsafe {
-        let p = slab
-            .try_resize(owner, old, new, &[])
+        slab.try_resize(&mut owner, new.exact(), &[])
             .expect("diagnostic underflow is not a resize failure");
         #[cfg(feature = "diagnostic-events")]
         assert_eq!(slab.state.get_mut().control.requests, None);
-        let q = slab
-            .try_resize(p, new, old, &[])
+        slab.try_resize(&mut owner, old.exact(), &[])
             .expect("unavailable diagnostics stay unavailable");
-        slab.release(q, old);
+        slab.release(owner);
     }
     #[cfg(feature = "diagnostic-events")]
     assert_eq!(slab.state.get_mut().control.requests, None);
@@ -977,9 +1044,9 @@ fn close_detects_incomplete_retirement_and_preserves_progress() {
     )
     .expect("one lease plus hole");
     let r = AllocRequest::try_new(Layout::new::<u8>()).expect("byte");
-    let p = slab.try_allocate(r).expect("one occupied slot");
+    let p = slab.try_allocate(r.exact()).expect("one occupied slot");
     // SAFETY: Return the sole live slot before injecting a private accounting error.
-    unsafe { slab.release(p, r) };
+    unsafe { slab.release(p) };
     slab.state.get_mut().control.count += 1;
     let CloseOutcome::Failed(mut engine, error) = slab.try_into_parts() else {
         panic!("missing registered page")

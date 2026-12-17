@@ -17,7 +17,7 @@ use crate::{
     filter::{ExtractIf, Filter},
     iter::{Evacuation, IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
     merge::Merge,
-    node::NodePtr,
+    node::{NodeEdge, NodePtr},
     ops::TreeEditor,
     search::TreeSearch,
     storage::TreeStorage,
@@ -80,7 +80,7 @@ pub enum RangeError {
 
 /// An ordered map backed by nodes in an explicitly supplied allocator domain.
 pub struct BTreeMap<K, V, A: Release> {
-    root: Option<NodePtr<K, V>>,
+    root: Option<NodeEdge<K, V>>,
     len: usize,
     height: usize,
     allocator: A,
@@ -153,6 +153,10 @@ impl<K: Ord, V, A: Release> TryFromIterIn for BTreeMap<K, V, A> {
 }
 
 impl<K, V, A: Release> BTreeMap<K, V, A> {
+    fn root_view(&self) -> Option<NodePtr<K, V>> {
+        self.root.as_ref().map(NodeEdge::view)
+    }
+
     /// Creates an empty map without requesting node storage.
     pub fn new_in(allocator: A) -> Self {
         Self {
@@ -181,7 +185,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     /// Returns live node counts, tree height, and leaf/internal occupancy in a diagnostics build.
     #[cfg(feature = "diagnostics")]
     pub fn diagnostic_structure(&self) -> BTreeStructure {
-        BTreeDiagnostics::measure_tree(self.root, self.height)
+        BTreeDiagnostics::measure_tree(self.root_view(), self.height)
     }
 
     /// Reports each lookup step in root-to-terminal order, without retaining a path.
@@ -193,7 +197,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     where
         K: Borrow<Q>,
     {
-        TreeSearch::inspect(self.root, query, visit);
+        TreeSearch::inspect(self.root_view(), query, visit);
     }
 
     /// Builds a map from an iterator using a fresh default allocator handle.
@@ -241,7 +245,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     where
         K: Borrow<Q>,
     {
-        let (node, index) = TreeSearch::find(self.root, key)?;
+        let (node, index) = TreeSearch::find(self.root_view(), key)?;
         // SAFETY: `find` returns a live initialized value slot in this shared map.
         Some(unsafe { &*node.value(index) })
     }
@@ -251,7 +255,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     where
         K: Borrow<Q>,
     {
-        let (node, index) = TreeSearch::find(self.root, key)?;
+        let (node, index) = TreeSearch::find(self.root_view(), key)?;
         // SAFETY: `find` returns live initialized key and value slots in this map.
         Some(unsafe { (&*node.key(index), &*node.value(index)) })
     }
@@ -261,7 +265,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     where
         K: Borrow<Q>,
     {
-        let (node, index) = TreeSearch::find(self.root, key)?;
+        let (node, index) = TreeSearch::find(self.root_view(), key)?;
         // SAFETY: `&mut self` excludes other access and this is one initialized value slot.
         Some(unsafe { &mut *node.value_pointer(index) })
     }
@@ -271,7 +275,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     where
         K: Borrow<Q>,
     {
-        TreeSearch::find(self.root, key).is_some()
+        TreeSearch::find(self.root_view(), key).is_some()
     }
 
     /// Looks up `key` once and caches the path for a possible insertion.
@@ -316,7 +320,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
 
     /// Returns the pair with the smallest key, if the map is not empty.
     pub fn first_key_value(&self) -> Option<(&K, &V)> {
-        let mut node = self.root?;
+        let mut node = self.root_view()?;
         while !node.is_leaf() {
             node = node.child(0)?;
         }
@@ -329,7 +333,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
 
     /// Returns the pair with the largest key, if the map is not empty.
     pub fn last_key_value(&self) -> Option<(&K, &V)> {
-        let mut node = self.root?;
+        let mut node = self.root_view()?;
         while !node.is_leaf() {
             node = node.child(node.len())?;
         }
@@ -350,12 +354,12 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
 
     /// Returns a double-ended iterator over pairs in key order.
     pub fn iter(&self) -> Iter<'_, K, V> {
-        Iter::new(self.root, self.len)
+        Iter::new(self.root_view(), self.len)
     }
 
     /// Returns a double-ended iterator with mutable access to values in key order.
     pub fn iter_mut(&mut self) -> IterMut<'_, K, V> {
-        IterMut::new(self.root, self.len)
+        IterMut::new(self.root_view(), self.len)
     }
 
     /// Returns an iterator over keys in key order.
@@ -382,7 +386,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
         Q: Ord + ?Sized,
         R: RangeBounds<Q>,
     {
-        Range::new(self.root, bounds)
+        Range::new(self.root_view(), bounds)
     }
 
     /// Returns a double-ended iterator with mutable access to values selected by bounds.
@@ -392,7 +396,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
         Q: Ord + ?Sized,
         R: RangeBounds<Q>,
     {
-        RangeMut::new(self.root, bounds)
+        RangeMut::new(self.root_view(), bounds)
     }
 
     /// Clones the map into a new, explicitly supplied allocator domain.
@@ -411,7 +415,7 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
         K: Clone,
         V: Clone,
     {
-        let root = match self.root {
+        let root = match self.root_view() {
             Some(root) => Some(TreeStorage::clone_subtree(&allocator, root)?),
             None => None,
         };
@@ -1081,8 +1085,8 @@ mod tests {
     }
 
     fn validate<K: Ord, V, A: Release>(map: &BTreeMap<K, V, A>) {
-        assert_eq!(map.root.is_none(), map.len == 0);
-        if let Some(root) = map.root {
+        assert_eq!(map.root_view().is_none(), map.len == 0);
+        if let Some(root) = map.root_view() {
             let mut facts = TreeFacts { leaf_depth: None };
             let entries = validate_node(
                 root,
@@ -1197,7 +1201,7 @@ mod tests {
             for key in 0..MAX_KEYS as i32 {
                 assert!(map.try_insert(key, key * 3).is_ok());
             }
-            let Some(root_before) = map.root else {
+            let Some(root_before) = map.root_view() else {
                 panic!("the full tree must have a root");
             };
             let live_blocks_before = inner_stats(map.allocator()).live_blocks();
@@ -1208,7 +1212,7 @@ mod tests {
                 Err(error) => error,
             };
             assert_eq!(error.into_inputs(), (full_key, full_key * 3));
-            let Some(root_after) = map.root else {
+            let Some(root_after) = map.root_view() else {
                 panic!("a failed insertion must preserve the root");
             };
             assert_same_shape(root_before, root_after);
@@ -1257,7 +1261,7 @@ mod tests {
                 map.try_insert(k, k).expect("build");
                 oracle.insert(k, k);
             }
-            let root = map.root.expect("root");
+            let root = map.root_view().expect("root");
             assert_eq!(root.len(), MAX_KEYS);
             let leaf = root.child(edge).expect("target child");
             let first = edge as i32 * 8 * 32;
@@ -1305,7 +1309,7 @@ mod tests {
                 for k in 0..count {
                     map.try_insert(k, k).expect("build");
                 }
-                let root = map.root;
+                let root = map.root_view();
                 let live = inner_stats(map.allocator()).live_blocks();
                 let error = map.try_insert(count, -1).expect_err("fail this allocation");
                 assert_eq!(error.into_inputs(), (count, -1));
@@ -1314,9 +1318,9 @@ mod tests {
                 assert!(map.iter().eq(base.iter()));
                 assert_eq!(inner_stats(map.allocator()).live_blocks(), live);
                 if let Some(previous) = root {
-                    let current = map.root.expect("nonempty");
+                    let current = map.root_view().expect("nonempty");
                     assert!(previous.ptr_eq(current));
-                    assert_same_shape(current, base.root.expect("same input"));
+                    assert_same_shape(current, base.root_view().expect("same input"));
                 }
                 validate(&map);
                 map.try_insert(count, -1).expect("retry");
@@ -1336,7 +1340,7 @@ mod tests {
             oracle.insert(k, v);
         }
         let requests = map.allocator().requests_seen();
-        let root = map.root.expect("split root");
+        let root = map.root_view().expect("split root");
         assert_eq!(map.height, 1);
 
         // The last slot needs neither a shift nor a repair. Then both
@@ -1356,7 +1360,7 @@ mod tests {
             assert!(map.iter().map(|(k, (v, _))| (k, v)).eq(oracle.iter()));
             assert_eq!(map.allocator().requests_seen(), requests);
             if step == 0 {
-                assert!(map.root.expect("same root").ptr_eq(root));
+                assert!(map.root_view().expect("same root").ptr_eq(root));
             } else {
                 assert_eq!(map.height, 0);
             }
@@ -1463,7 +1467,7 @@ mod tests {
         let mut consumed_path = SearchPath::new();
         for path in [&mut reverse_path, &mut consumed_path] {
             assert!(matches!(
-                TreeSearch::search(map.root, &256, path),
+                TreeSearch::search(map.root_view(), &256, path),
                 SearchResult::Vacant { .. }
             ));
         }
@@ -1504,7 +1508,7 @@ mod tests {
         };
         assert_eq!(clone.height, source.height);
         assert!(source.iter().eq(clone.iter()));
-        let (Some(source_root), Some(clone_root)) = (source.root, clone.root) else {
+        let (Some(source_root), Some(clone_root)) = (source.root_view(), clone.root_view()) else {
             panic!("non-empty tree clone must have a root");
         };
         assert_same_shape(source_root, clone_root);
@@ -1814,14 +1818,14 @@ mod tests {
                 assert!(map.try_insert(key, key).is_ok());
             }
             let before = inner_stats(map.allocator()).live_blocks();
-            let root = map.root.expect("full root");
+            let root = map.root_view().expect("full root");
             let Entry::Vacant(entry) = map.try_entry(count).expect("vacant") else {
                 panic!("key absent")
             };
             let error = entry.try_insert(-1).expect_err("fail selected reservation");
             assert_eq!(error.into_inputs(), (count, -1));
             assert_eq!(inner_stats(map.allocator()).live_blocks(), before);
-            assert!(map.root.is_some_and(|node| node.ptr_eq(root)));
+            assert!(map.root_view().is_some_and(|node| node.ptr_eq(root)));
             assert!(map.keys().copied().eq(0..count));
             validate(&map);
             let Entry::Vacant(entry) = map.try_entry(count).expect("retry") else {
@@ -1981,8 +1985,8 @@ mod tests {
                 let Ok(mut other) = BTreeMap::try_from_sorted_slots_in(&mut slots, &b) else {
                     panic!("second tree")
                 };
-                let old = map.root.expect("source root");
-                let second = other.root.expect("second root");
+                let old = map.root_view().expect("source root");
+                let second = other.root_view().expect("second root");
                 let a_before = a.inspect_stats();
                 let b_before = b.inspect_stats();
                 let succeeded = if operation == 2 {
@@ -2013,8 +2017,8 @@ mod tests {
                     break;
                 }
                 attempts += 1;
-                assert!(old.ptr_eq(map.root.expect("source remains")));
-                assert!(second.ptr_eq(other.root.expect("second remains")));
+                assert!(old.ptr_eq(map.root_view().expect("source remains")));
+                assert!(second.ptr_eq(other.root_view().expect("second remains")));
                 assert!(
                     map.iter()
                         .map(|(&k, &v)| (k, v))

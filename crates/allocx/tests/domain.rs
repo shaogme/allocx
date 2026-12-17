@@ -16,8 +16,8 @@ use std::{
 use allocx::{
     cache::{Cache, CacheClass},
     core::{
-        AllocError, AllocRequest, Allocate, Domain, Inspect, InspectNodeIndex, InspectOutput,
-        MemoryStats, MemoryStatsParts, Release, Trim, prove_same_domain,
+        AllocError, AllocGoal, AllocRequest, Allocate, Domain, Inspect, InspectNodeIndex,
+        InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release, Trim, prove_same_domain,
     },
     deque::{LinkedList, TransferError},
     quota::{Quota, QuotaLimits, ShardedQuota, Watermarks},
@@ -44,18 +44,25 @@ impl Heap {
 
 // SAFETY: Test storage uses System with nonzero layouts; live ranges are disjoint.
 unsafe impl Allocate for Heap {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         // SAFETY: The request is a valid nonempty layout.
         let block = NonNull::new(unsafe { System.alloc(*request.layout()) })
             .ok_or_else(AllocError::exhausted)?;
         self.0.fetch_add(1, Ordering::Relaxed);
-        Ok(block)
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(block, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 // SAFETY: The original pointer and exact request are returned to System once.
 unsafe impl Release for Heap {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
+
         // SAFETY: The caller guarantees unique ownership and an exact live request.
         unsafe { System.dealloc(pointer.as_ptr(), *request.layout()) };
         self.0.fetch_sub(1, Ordering::Relaxed);
@@ -123,14 +130,14 @@ fn full_resize_uses_net_growth_and_one_logical_owner() {
     let new = AllocRequest::try_new(Layout::new::<[u8; 64]>()).expect("new");
     let first = root.handle();
     let second = root.handle();
-    let p = first.try_allocate(old).expect("one slot");
+    let mut p = first.try_allocate(old.exact()).expect("one slot");
     // SAFETY: No initialized bytes. Both handles share the same complete endpoint.
-    let p = unsafe { second.try_resize(p, old, new, &[]) }.expect("net growth fits");
+    unsafe { second.try_resize(&mut p, new.exact(), &[]) }.expect("net growth fits");
     assert_eq!(first.inspect_stats().live_requested_bytes(), Some(64));
     assert_eq!(pipeline.inner().stats().live_requested_bytes(), 64);
     assert_eq!(pipeline.inner().stats().live_blocks(), 1);
     // SAFETY: The successful resize left exactly this one current allocation.
-    unsafe { first.release(p, new) };
+    unsafe { first.release(p) };
     assert_eq!(heap.live(), 0);
     assert_eq!(pipeline.inner().stats().live_blocks(), 0);
 }

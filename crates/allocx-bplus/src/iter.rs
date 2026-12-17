@@ -9,7 +9,11 @@ use core::{borrow::Borrow, iter::FusedIterator, marker::PhantomData, ops::RangeB
 
 use allocx_core::Release;
 
-use crate::{map::RangeError, node::NodePtr, storage::TreeStorage};
+use crate::{
+    map::RangeError,
+    node::{NodeEdge, NodePtr},
+    storage::TreeStorage,
+};
 
 struct RawIter<K, V> {
     front: Option<Position<K, V>>,
@@ -103,17 +107,17 @@ impl<K, V> Clone for RawIter<K, V> {
 // Traversal uses headers and owning edges only, never consumed key bytes.
 pub(crate) struct Evacuation<'a, K, V, A: Release> {
     allocator: &'a A,
-    root: Option<NodePtr<K, V>>,
+    root: Option<NodeEdge<K, V>>,
     cursor: RawIter<K, V>,
 }
 
 impl<'a, K, V, A: Release> Evacuation<'a, K, V, A> {
-    pub(crate) fn detach(allocator: &'a A, root: &mut Option<NodePtr<K, V>>, len: usize) -> Self {
+    pub(crate) fn detach(allocator: &'a A, root: &mut Option<NodeEdge<K, V>>, len: usize) -> Self {
         let root = root.take();
         Self {
             allocator,
+            cursor: RawIter::new(root.as_ref().map(NodeEdge::view), len),
             root,
-            cursor: RawIter::new(root, len),
         }
     }
 

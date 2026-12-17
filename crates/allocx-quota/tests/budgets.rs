@@ -2,14 +2,13 @@ use core::{
     alloc::Layout,
     mem::{forget, size_of},
     num::NonZeroUsize,
-    ptr::NonNull,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BudgetAxis, BudgetCharge, BudgetCut, BudgetError,
-    BudgetHold, BudgetPort, Endpoint, InPlaceResize, InspectOutput, Lease, Metadata, Page, Rebuild,
-    Release, ResizeRange, Vm,
+    AllocError, AllocGoal, AllocRequest, Allocate, BudgetAxis, BudgetCharge, BudgetCut,
+    BudgetError, BudgetHold, BudgetPort, Endpoint, InPlaceResize, InspectOutput, Lease, LiveBlock,
+    Metadata, Page, Rebuild, Release, ResizeRange, Vm,
 };
 use allocx_quota::{Book, BudgetLimits, NoStageResize, Overlap, Quota, RequestedBudget};
 use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
@@ -215,7 +214,7 @@ fn moving_growing_shrinking_and_same_size_reorders_always_cover_both_blocks() {
                     let q = Quota::new(alloc, RequestedBudget::new(before.max(after), 1));
                     let old = request(before);
                     let new = request(after);
-                    let ptr = q.try_allocate(old).expect("old");
+                    let mut ptr = q.try_allocate(old.exact()).expect("old");
                     let ranges = [
                         ResizeRange {
                             source_offset: 0,
@@ -235,12 +234,12 @@ fn moving_growing_shrinking_and_same_size_reorders_always_cover_both_blocks() {
                     ];
                     // SAFETY: Two initialized bytes exchanged in distinct ranges.
                     let result = unsafe {
-                        ptr.write(17);
-                        ptr.add(1).write(29);
-                        q.try_resize(ptr, old, new, &ranges)
+                        ptr.pointer().write(17);
+                        ptr.pointer().add(1).write(29);
+                        q.try_resize(&mut ptr, new.exact(), &ranges)
                     };
                     if cap >= before + after && blocks == 2 && stage >= after {
-                        let moved = result.expect("fits");
+                        result.expect("fits");
                         assert_eq!(q.stats().live_requested_bytes(), after);
                         let final_state = book.snapshot();
                         assert_eq!(final_state.overlap().peak_held, before + after);
@@ -248,9 +247,9 @@ fn moving_growing_shrinking_and_same_size_reorders_always_cover_both_blocks() {
                         assert_eq!(final_state.transient().peak_charged, after);
                         // SAFETY: Successful move published two initialized bytes.
                         unsafe {
-                            assert_eq!(moved.read(), 29);
-                            assert_eq!(moved.add(1).read(), 17);
-                            q.release(moved, new);
+                            assert_eq!(ptr.pointer().read(), 29);
+                            assert_eq!(ptr.pointer().add(1).read(), 17);
+                            q.release(ptr);
                         }
                     } else {
                         assert_eq!(result, Err(AllocError::quota_exceeded()));
@@ -258,9 +257,9 @@ fn moving_growing_shrinking_and_same_size_reorders_always_cover_both_blocks() {
                         assert_eq!(q.stats().live_requested_bytes(), before);
                         // SAFETY: A failed move preserves the original initialized bytes.
                         unsafe {
-                            assert_eq!(ptr.read(), 17);
-                            assert_eq!(ptr.add(1).read(), 29);
-                            q.release(ptr, old);
+                            assert_eq!(ptr.pointer().read(), 17);
+                            assert_eq!(ptr.pointer().add(1).read(), 29);
+                            q.release(ptr);
                         }
                     }
                     assert_eq!(book.snapshot().overlap().charged, 0);
@@ -272,7 +271,7 @@ fn moving_growing_shrinking_and_same_size_reorders_always_cover_both_blocks() {
 }
 
 #[test]
-fn explicit_helper_does_not_infer_a_transaction_and_rejects_invalid_ranges_first() {
+fn overlap_rejects_invalid_ranges_before_admission_and_cannot_skip_staging() {
     let book = Book::<1>::new(
         BudgetLimits::unlimited()
             .with_overlap(160, 2)
@@ -282,7 +281,7 @@ fn explicit_helper_does_not_infer_a_transaction_and_rejects_invalid_ranges_first
     let a = Overlap::new(&leaf, book.bind::<Endpoint>().expect("slot"));
     let old = request(64);
     let new = request(96);
-    let ptr = a.try_allocate(old).expect("old");
+    let mut ptr = a.try_allocate(old.exact()).expect("old");
     let invalid = [ResizeRange {
         source_offset: usize::MAX,
         destination_offset: 1,
@@ -290,21 +289,19 @@ fn explicit_helper_does_not_infer_a_transaction_and_rejects_invalid_ranges_first
     }];
     // SAFETY: Helper checks invalid arithmetic; no typed value is transferred.
     assert_eq!(
-        unsafe { a.try_resize_via_allocate_copy_release(ptr, old, new, &invalid) },
+        unsafe { a.try_resize(&mut ptr, new.exact(), &invalid) },
         Err(AllocError::corrupt_state())
     );
     assert_eq!(leaf.requests_seen(), 1);
     // SAFETY: Unique live owner, no surviving payload.
     assert_eq!(
-        unsafe { a.try_resize(ptr, old, new, &[]) },
+        unsafe { a.try_resize(&mut ptr, new.exact(), &[]) },
         Err(AllocError::quota_exceeded())
     );
-    // SAFETY: Same request after refusal. The helper exposes two ordinary allocations.
-    let moved =
-        unsafe { a.try_resize_via_allocate_copy_release(ptr, old, new, &[]) }.expect("O only");
-    assert_eq!(book.snapshot().overlap().peak_charged, 160);
-    // SAFETY: Return the published replacement.
-    unsafe { a.release(moved, new) };
+    assert_eq!(book.snapshot().overlap().peak_charged, 64);
+    assert_eq!(leaf.requests_seen(), 1);
+    // SAFETY: The only live record remains the original, not a replacement.
+    unsafe { a.release(ptr) };
 }
 
 #[test]
@@ -313,10 +310,10 @@ fn downstream_error_preserves_old_and_only_successful_allocations_raise_held_pea
     let leaf = FaultInjectingAllocator::new(model(), NonZeroUsize::new(2));
     let a = Overlap::new(leaf, book.bind::<Endpoint>().expect("slot"));
     let old = request(64);
-    let ptr = a.try_allocate(old).expect("old");
+    let mut ptr = a.try_allocate(old.exact()).expect("old");
     // SAFETY: No typed payload must survive the move.
     assert_eq!(
-        unsafe { a.try_resize(ptr, old, request(96), &[]) },
+        unsafe { a.try_resize(&mut ptr, request(96).exact(), &[]) },
         Err(AllocError::exhausted())
     );
     let state = book.snapshot();
@@ -324,7 +321,7 @@ fn downstream_error_preserves_old_and_only_successful_allocations_raise_held_pea
     assert_eq!(state.overlap().peak_charged, 160);
     assert_eq!(state.transient().charged, 0);
     // SAFETY: Original pointer is still live.
-    unsafe { a.release(ptr, old) };
+    unsafe { a.release(ptr) };
     let p = book.bind::<Endpoint>();
     assert!(matches!(p, Err(BudgetError::MetadataExhausted)));
     drop(a);
@@ -343,15 +340,15 @@ struct Prefix(ModelAllocator);
 
 // SAFETY: Transparent model allocator forwarding.
 unsafe impl Allocate for Prefix {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.0.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate(goal)
     }
 }
 
 // SAFETY: Same unique block and original request.
 unsafe impl Release for Prefix {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
-        unsafe { self.0.release(ptr, request) }
+    unsafe fn release(&self, current: LiveBlock) {
+        unsafe { self.0.release(current) }
     }
 }
 
@@ -359,11 +356,10 @@ unsafe impl Release for Prefix {
 unsafe impl InPlaceResize for Prefix {
     unsafe fn try_resize_in_place(
         &self,
-        ptr: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        goal: AllocGoal,
     ) -> Result<(), AllocError> {
-        unsafe { self.0.try_resize_in_place(ptr, old, new) }
+        unsafe { self.0.try_resize_in_place(current, goal) }
     }
 }
 
@@ -381,15 +377,20 @@ fn proven_prefix_only_changes_the_delta_even_if_moving_is_disabled() {
     let a = Overlap::new(Prefix(model()), book.bind::<Endpoint>().expect("slot"));
     let old = request(64);
     let new = request(96);
-    let ptr = a.try_allocate(old).expect("old");
+    let mut ptr = a.try_allocate(old.exact()).expect("old");
     // SAFETY: Same address, live owner, uninitialized suffix.
     unsafe {
-        ptr.write(13);
-        a.try_resize_in_place(ptr, old, new).expect("fits delta");
-        assert_eq!(ptr.read(), 13);
-        assert!(a.try_resize_in_place(ptr, new, request(97)).is_err());
-        a.try_resize_in_place(ptr, new, old).expect("shrink");
-        a.release(ptr, old);
+        ptr.pointer().write(13);
+        a.try_resize_in_place(&mut ptr, new.exact())
+            .expect("fits delta");
+        assert_eq!(ptr.pointer().read(), 13);
+        assert!(
+            a.try_resize_in_place(&mut ptr, request(97).exact())
+                .is_err()
+        );
+        a.try_resize_in_place(&mut ptr, old.exact())
+            .expect("shrink");
+        a.release(ptr);
     }
     let state = book.snapshot();
     assert_eq!(state.overlap().peak_held, 96);

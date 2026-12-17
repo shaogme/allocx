@@ -8,8 +8,8 @@ use std::{
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BackendDomain, RawBuffer, Release, ResizeRange, Trim,
-    TrimError, TrimReport, Zeroed, validate_resize_ranges,
+    AllocError, AllocGoal, AllocRequest, Allocate, BackendDomain, LiveBlock, RawBuffer, Release,
+    ResizeRange, Trim, TrimError, TrimReport, Zeroed, validate_resize_ranges,
 };
 use allocx_shard::{ConfigError, FixedHome, HomeHint, ProbePolicy, ShardedAllocator, Window};
 
@@ -55,7 +55,8 @@ impl<'a> Endpoint<'a> {
 // SAFETY: The sole slot has a stable aligned exclusive backing. Successful
 // calls mark it occupied until the exact allocation is returned.
 unsafe impl Allocate for Endpoint<'_> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         let calls = &self.oracle.attempts;
         calls.set(calls.get().wrapping_mul(10).wrapping_add(self.id + 1));
         if let Some(error) = self.oracle.errors[self.id].get() {
@@ -69,14 +70,17 @@ unsafe impl Allocate for Endpoint<'_> {
             return Err(AllocError::exhausted());
         }
         live.set(Some(request));
-        Ok(self.base)
+        // SAFETY: The only slot is aligned, large enough and marked live.
+        Ok(unsafe { LiveBlock::issue(self.base, goal, goal.ceiling().min(128)) })
     }
 }
 
 // SAFETY: The originating endpoint is the only one which can make its slot
 // reusable. It checks the complete request and never touches payload bytes.
 unsafe impl Release for Endpoint<'_> {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
+        let request = block.request();
+        let ptr = block.pointer();
         let live = &self.oracle.live[self.id];
         if self.base != ptr || live.get() != Some(request) {
             let faults = &self.oracle.mismatches;
@@ -190,10 +194,13 @@ fn construction_checks_empty_bad_indices_limits_and_returns_inputs() {
         )))
     );
     let req = request(128, 128);
-    let block = root.try_allocate(req).expect("whole slot");
-    assert_eq!(root.try_allocate(req), Err(AllocError::exhausted()));
+    let block = root.try_allocate(req.exact()).expect("whole slot");
+    assert_eq!(
+        root.try_allocate(req.exact()).err(),
+        Some(AllocError::exhausted())
+    );
     // SAFETY: Unique allocation from the recovered endpoint.
-    unsafe { root.release(block, req) };
+    unsafe { root.release(block) };
     assert_eq!(oracle.mismatches.get(), 0);
 }
 
@@ -205,21 +212,21 @@ fn placement_hints_are_not_ownership_or_release_callbacks() {
     let root = build(&mut bytes, &oracle, &hint, RING);
     let req = request(5, 4);
     hint.next.set(usize::MAX);
-    let first = root.try_allocate(req).expect("first");
+    let first = root.try_allocate(req.exact()).expect("first");
     assert_eq!(oracle.attempts.get(), 1 + usize::MAX % 3);
     hint.fail.set(true);
-    assert!(catch_unwind(AssertUnwindSafe(|| root.try_allocate(req))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| root.try_allocate(req.exact()))).is_err());
     assert_eq!(oracle.attempts.get(), 1 + usize::MAX % 3);
     let second = root
         .lane(2)
         .expect("lane")
-        .try_allocate(req)
+        .try_allocate(req.exact())
         .expect("second");
     let moved = root;
     // SAFETY: After moving the root, both live blocks are still unique.
     unsafe {
-        moved.lane(1).expect("lane").release(first, req);
-        moved.release(second, req);
+        moved.lane(1).expect("lane").release(first);
+        moved.release(second);
     }
     assert_eq!(oracle.releases.get(), (1 + usize::MAX % 3) * 10 + 3);
     assert_eq!(hint.calls.get(), 2);
@@ -247,19 +254,22 @@ fn ring_order_and_error_history_never_probe_non_exhaustion() {
         AllocError::would_block().with_prior(exhausted),
     ] {
         oracle.errors[0].set(Some(stop));
-        assert_eq!(root.try_allocate(req), Err(stop.with_prior(exhausted)));
+        assert_eq!(
+            root.try_allocate(req.exact()).err(),
+            Some(stop.with_prior(exhausted))
+        );
         assert_eq!(oracle.attempts.replace(0), 31);
     }
     oracle.errors[0].set(Some(exhausted));
-    let ptr = root.try_allocate(req).expect("third candidate");
+    let ptr = root.try_allocate(req.exact()).expect("third candidate");
     assert_eq!(oracle.attempts.replace(0), 312);
     assert_eq!(
-        root.try_allocate(req),
-        Err(exhausted.with_prior(exhausted.with_prior(exhausted)))
+        root.try_allocate(req.exact()).err(),
+        Some(exhausted.with_prior(exhausted.with_prior(exhausted)))
     );
     assert_eq!(oracle.attempts.replace(0), 312);
     // SAFETY: Unique successful allocation from the last candidate.
-    unsafe { root.lane(0).expect("lane").release(ptr, req) };
+    unsafe { root.lane(0).expect("lane").release(ptr) };
     assert_eq!(oracle.releases.get(), 2);
     assert_eq!(oracle.mismatches.get(), 0);
 }
@@ -272,16 +282,19 @@ fn resize_keeps_old_owner_on_failure_and_copies_only_mapped_bytes_on_success() {
     let root = build(&mut bytes, &oracle, &hint, ProbePolicy::OnlyHome);
     let old = request(8, 2);
     let new = request(32, 32);
-    let ptr = root.try_allocate(old).expect("source");
+    let mut ptr = root
+        .try_allocate(old.with_ceiling(32).expect("ceiling"))
+        .expect("source");
+    assert_eq!(ptr.granted_len(), old.layout().size());
     let sentinel = root
         .lane(2)
         .expect("lane")
-        .try_allocate(old)
+        .try_allocate(old.exact())
         .expect("neighbor");
     // SAFETY: Two disjoint live blocks of eight bytes each, uniquely held.
     unsafe {
-        ptr.cast::<[u8; 8]>().write(*b"abcdefgh");
-        sentinel.cast::<[u8; 8]>().write(*b"12345678");
+        ptr.pointer().cast::<[u8; 8]>().write(*b"abcdefgh");
+        sentinel.pointer().cast::<[u8; 8]>().write(*b"12345678");
     }
     hint.next.set(1);
     let mappings = [
@@ -321,14 +334,14 @@ fn resize_keeps_old_owner_on_failure_and_copies_only_mapped_bytes_on_success() {
         },
     ] {
         assert_eq!(
-            validate_resize_ranges(old, new, &[invalid]),
+            validate_resize_ranges(&ptr, new.exact(), &[invalid]),
             Err(AllocError::corrupt_state())
         );
     }
     assert!(
         validate_resize_ranges(
-            old,
-            new,
+            &ptr,
+            new.exact(),
             &[
                 ResizeRange {
                     source_offset: 0,
@@ -346,8 +359,8 @@ fn resize_keeps_old_owner_on_failure_and_copies_only_mapped_bytes_on_success() {
     );
     assert!(
         validate_resize_ranges(
-            old,
-            new,
+            &ptr,
+            new.exact(),
             &[
                 ResizeRange {
                     source_offset: 0,
@@ -366,16 +379,23 @@ fn resize_keeps_old_owner_on_failure_and_copies_only_mapped_bytes_on_success() {
     assert_eq!(hint.calls.get(), 1);
     oracle.errors[1].set(Some(AllocError::quota_exceeded()));
     // SAFETY: The initialized bytes map to valid, disjoint destinations.
-    let result = unsafe { root.try_resize(ptr, old, new, &mappings) };
+    let result = unsafe { root.try_resize(&mut ptr, new.exact(), &mappings) };
     assert_eq!(result, Err(AllocError::quota_exceeded()));
     // SAFETY: Failure left all eight initialized bytes live and unchanged.
-    assert_eq!(unsafe { ptr.cast::<[u8; 8]>().read() }, *b"abcdefgh");
+    assert_eq!(
+        unsafe { ptr.pointer().cast::<[u8; 8]>().read() },
+        *b"abcdefgh"
+    );
     assert_eq!(oracle.releases.get(), 0);
     oracle.errors[1].set(None);
     // SAFETY: Same live source, mapping and ownership after failure.
-    let dst = unsafe { root.try_resize(ptr, old, new, &mappings) }.expect("migration");
+    unsafe { root.try_resize(&mut ptr, new.exact(), &mappings) }.expect("migration");
+    let dst = ptr;
     assert_eq!(oracle.releases.get(), 1);
-    assert_eq!(dst.addr().get(), root.window(1).expect("second").start());
+    assert_eq!(
+        dst.pointer().addr().get(),
+        root.window(1).expect("second").start()
+    );
     let zeroed = root
         .lane(0)
         .expect("lane")
@@ -383,13 +403,13 @@ fn resize_keeps_old_owner_on_failure_and_copies_only_mapped_bytes_on_success() {
         .expect("zero");
     // SAFETY: Read only initialized ranges and release each live block once.
     unsafe {
-        assert_eq!(dst.cast::<[u8; 4]>().read(), *b"efgh");
-        assert_eq!(dst.add(12).cast::<[u8; 4]>().read(), *b"abcd");
-        assert_eq!(zeroed.cast::<[u8; 8]>().read(), [0; 8]);
-        assert_eq!(sentinel.cast::<[u8; 8]>().read(), *b"12345678");
-        root.release(dst, new);
-        root.release(sentinel, old);
-        root.release(zeroed, old);
+        assert_eq!(dst.pointer().cast::<[u8; 4]>().read(), *b"efgh");
+        assert_eq!(dst.pointer().add(12).cast::<[u8; 4]>().read(), *b"abcd");
+        assert_eq!(zeroed.pointer().cast::<[u8; 8]>().read(), [0; 8]);
+        assert_eq!(sentinel.pointer().cast::<[u8; 8]>().read(), *b"12345678");
+        root.release(dst);
+        root.release(sentinel);
+        root.release(zeroed);
     }
     assert_eq!(oracle.releases.get(), 1231);
     assert_eq!(oracle.mismatches.get(), 0);

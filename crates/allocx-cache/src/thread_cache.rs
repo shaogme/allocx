@@ -28,15 +28,14 @@ use self::{
     retention::Retention,
 };
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, BudgetCharge, BudgetError, BudgetHold, Inspect,
-    InspectNodeIndex, InspectOutput, Release, Unmetered,
+    AllocError, AllocGoal, Allocate, BudgetCharge, BudgetError, BudgetHold, Inspect,
+    InspectNodeIndex, InspectOutput, LiveBlock, Release, Unmetered,
 };
 use core::{
     cell::UnsafeCell,
     error::Error,
     fmt::{self, Display, Formatter},
     mem::{MaybeUninit, size_of},
-    ptr::NonNull,
     sync::atomic::{AtomicU8, Ordering},
 };
 
@@ -356,10 +355,10 @@ unsafe impl<
     E: ClassInstrumentation<C>,
 > Allocate for ThreadCache<A, C, S, P, E>
 {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         let access = self.controller.enter().ok();
         self.controller.retention().allocate_instrumented(
-            request,
+            goal.request(),
             access.as_ref().map(Access::view),
             &self.events,
         )
@@ -376,13 +375,12 @@ unsafe impl<
     E: ClassInstrumentation<C>,
 > Release for ThreadCache<A, C, S, P, E>
 {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         let access = self.controller.enter().ok();
         // SAFETY: Caller guarantees the unique live allocation and exact original request.
         unsafe {
             self.controller.retention().release_instrumented(
-                pointer,
-                request,
+                block,
                 access.as_ref().map(Access::view),
                 &self.events,
             )

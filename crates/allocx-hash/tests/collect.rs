@@ -4,10 +4,9 @@
 use std::{
     cell::Cell,
     hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher},
-    ptr::NonNull,
 };
 
-use allocx_core::{AllocError, AllocRequest, Allocate, Release};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 use allocx_hash::{HashMap, HashSet};
 use allocx_testkit::{ModelAllocator, ModelConfig, TraceEvent, TracingAllocator};
 
@@ -69,16 +68,16 @@ impl Default for Domain {
 
 // SAFETY: The underlying model owns all blocks and checks each request.
 unsafe impl Allocate for Domain {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.0.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate(goal)
     }
 }
 
 // SAFETY: Every release is forwarded to the instance that issued the block.
 unsafe impl Release for Domain {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         // SAFETY: Caller supplies this domain's live block and exact request.
-        unsafe { self.0.release(ptr, request) }
+        unsafe { self.0.release(block) }
     }
 }
 

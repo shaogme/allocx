@@ -1,15 +1,12 @@
 //! Instrumentation for the single-worker capacity process only. The timing
 //! build has neither these endpoint wrappers nor the extent counter.
 
-use core::{
-    ptr::NonNull,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
-};
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::pool::ROOT;
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, Release, Trim,
-    TrimError, TrimReport,
+    AllocError, AllocGoal, Allocate, Inspect, InspectNodeIndex, InspectOutput, LiveBlock, Release,
+    Trim, TrimError, TrimReport,
 };
 
 struct Counters {
@@ -92,10 +89,10 @@ impl<A> Metered<A> {
 // SAFETY: The adapter neither changes requests nor manufactures pointers.
 // It has no fallback, publication protocol or independent ownership.
 unsafe impl<A: Allocate> Allocate for Metered<A> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         let counters = &SLOTS[self.slot];
         counters.attempts.fetch_add(1, Relaxed);
-        let result = self.inner.try_allocate(request);
+        let result = self.inner.try_allocate(goal);
         if result.is_err() {
             counters.rejected.fetch_add(1, Relaxed);
         }
@@ -106,13 +103,11 @@ unsafe impl<A: Allocate> Allocate for Metered<A> {
 // SAFETY: Same stable upstream, exact request and unchanged provenance.
 // Addresses check the fixture invariant, never determine the release path.
 unsafe impl<A: Release> Release for Metered<A> {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
-        let address = ptr.addr().get();
-        assert!(
-            (self.start..=self.start + self.bytes - request.layout().size()).contains(&address)
-        );
+    unsafe fn release(&self, block: LiveBlock) {
+        let address = block.pointer().addr().get();
+        assert!((self.start..=self.start + self.bytes - block.granted_len()).contains(&address));
         // SAFETY: Caller gave us this endpoint's live unique block and layout.
-        unsafe { self.inner.release(ptr, request) };
+        unsafe { self.inner.release(block) };
         SLOTS[self.slot].released.fetch_add(1, Relaxed);
     }
 }

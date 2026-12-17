@@ -1,4 +1,4 @@
-use core::ptr::{self, NonNull};
+use core::ptr;
 
 use std::{
     cell::{Cell, RefCell},
@@ -8,7 +8,7 @@ use std::{
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, RefCountError, Release, ReserveError, TryClone,
+    AllocError, AllocGoal, Allocate, LiveBlock, RefCountError, Release, ReserveError, TryClone,
 };
 use allocx_rc::{CyclicError, MakeMutError, Rc, Weak};
 use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
@@ -26,16 +26,16 @@ impl Drop for CountingAllocator<'_> {
 
 // SAFETY: Allocation requests are forwarded unchanged to the model allocator.
 unsafe impl Allocate for CountingAllocator<'_> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.inner.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.inner.try_allocate(goal)
     }
 }
 
 // SAFETY: Every block is released once in the same wrapped allocation domain.
 unsafe impl Release for CountingAllocator<'_> {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         // SAFETY: The caller's exact block and ownership guarantees apply to the wrapped allocator.
-        unsafe { self.inner.release(ptr, request) };
+        unsafe { self.inner.release(block) };
     }
 }
 
@@ -478,19 +478,19 @@ impl Drop for Reentrant {
 // SAFETY: The callback runs before requesting any storage. Successful requests
 // are forwarded unchanged to the model, which owns the allocation domain.
 unsafe impl Allocate for Reentrant {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         if let Some(callback) = &self.before {
             callback();
         }
-        self.inner.try_allocate(request)
+        self.inner.try_allocate(goal)
     }
 }
 
 // SAFETY: The original exact layout and pointer go to the same model domain.
 unsafe impl Release for Reentrant {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         // SAFETY: The caller guarantees unique access to the exact live block.
-        unsafe { self.inner.release(ptr, request) };
+        unsafe { self.inner.release(block) };
     }
 }
 

@@ -140,20 +140,21 @@ impl Trace {
         let mut points = vec![self.observe(&buddy, "bound", (0, 0), (1, 0))];
         let whole = Pool::request(self.large);
         let leaf = Pool::request(self.small);
-        let big = [(); ROOTS - 1].map(|_| buddy.try_allocate(whole).expect("large request"));
+        let big =
+            [(); ROOTS - 1].map(|_| buddy.try_allocate(whole.exact()).expect("large request"));
         let mut blocks = Vec::with_capacity(self.order.len());
         for index in 0..self.order.len() {
-            let ptr = buddy.try_allocate(leaf).expect("leaf request");
-            assert_eq!(ptr.addr().get() % PAGE, index * LEAF);
+            let ptr = buddy.try_allocate(leaf.exact()).expect("leaf request");
+            assert_eq!(ptr.pointer().addr().get() % PAGE, index * LEAF);
             // SAFETY: We own this nonempty request until taking it exactly once below.
-            unsafe { ptr.write(index as u8) };
+            unsafe { ptr.pointer().write(index as u8) };
             blocks.push(Some(ptr));
         }
         points.push(self.observe(&buddy, "filled", (big.len(), blocks.len()), (ROOTS, 0)));
         let units = buddy.live_blocks() as u64;
         for ptr in big {
             // SAFETY: This exact root-class request is live in buddy; no alias survives.
-            unsafe { buddy.release(ptr, whole) };
+            unsafe { buddy.release(ptr) };
         }
         let mut digest = mix(whole.layout().size() as u64, leaf.layout().size());
         let mut returned = 0;
@@ -169,10 +170,10 @@ impl Trace {
             // SAFETY: The unique initialized leaf is still live, including after
             // trimming other roots. Release once in the original domain/layout.
             unsafe {
-                let byte = ptr.read() as usize;
+                let byte = ptr.pointer().read() as usize;
                 assert_eq!(byte, slot);
                 digest = mix(digest, byte);
-                buddy.release(ptr, leaf);
+                buddy.release(ptr);
             }
             #[cfg(feature = "diagnostics")]
             if i + 1 == self.order.len() {

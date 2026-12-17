@@ -1,6 +1,6 @@
 use core::ptr::NonNull;
 
-use allocx_core::AllocRequest;
+use allocx_core::{AllocGoal, AllocRequest};
 
 use crate::ConfigError;
 
@@ -35,14 +35,25 @@ pub enum RegistrationError {
 // Private module; only validated maps can be installed in a domain. There is
 // deliberately no way to borrow a live map separately or to replace it.
 pub trait Routing {
-    fn record(
+    fn bound_goal(&self, goal: AllocGoal) -> AllocGoal {
+        goal
+    }
+
+    fn record_span(
         &self,
         owner: usize,
         ptr: NonNull<u8>,
         request: AllocRequest,
+        granted: usize,
     ) -> Result<(), RegistrationError>;
 
-    fn take(&self, ptr: NonNull<u8>, request: AllocRequest, shard_count: usize) -> Option<usize>;
+    fn take_span(
+        &self,
+        ptr: NonNull<u8>,
+        request: AllocRequest,
+        granted: usize,
+        shard_count: usize,
+    ) -> Option<usize>;
 }
 
 impl Window {
@@ -63,11 +74,13 @@ impl Window {
     }
 
     #[inline]
-    fn covers(self, addr: usize, req: AllocRequest) -> bool {
+    fn covers(self, addr: usize, req: AllocRequest, granted: usize) -> bool {
         // The exclusive upper bound was checked when binding the map.
-        addr >= self.start
+        granted >= req.layout().size()
+            && addr.is_multiple_of(req.layout().align())
+            && addr >= self.start
             && addr
-                .checked_add(req.layout().size())
+                .checked_add(granted)
                 .is_some_and(|end| end <= self.start + self.bytes)
     }
 }
@@ -119,17 +132,24 @@ impl<const N: usize> Windows<N> {
 }
 
 impl<const N: usize> Routing for Windows<N> {
+    // The original unsafe constructor proves request coverage only.
+    fn bound_goal(&self, goal: AllocGoal) -> AllocGoal {
+        AllocGoal::exact(goal.request())
+    }
+
     #[inline]
-    fn record(
+    fn record_span(
         &self,
         owner: usize,
         ptr: NonNull<u8>,
         request: AllocRequest,
+        granted: usize,
     ) -> Result<(), RegistrationError> {
-        if self.ranges.get(owner).is_some_and(|w| {
-            (ptr.addr().get() & (request.layout().align() - 1)) == 0
-                && w.covers(ptr.addr().get(), request)
-        }) {
+        if self
+            .ranges
+            .get(owner)
+            .is_some_and(|w| w.covers(ptr.addr().get(), request, granted))
+        {
             Ok(())
         } else {
             Err(RegistrationError::Outside)
@@ -137,16 +157,60 @@ impl<const N: usize> Routing for Windows<N> {
     }
 
     #[inline]
-    fn take(&self, ptr: NonNull<u8>, request: AllocRequest, _: usize) -> Option<usize> {
+    fn take_span(
+        &self,
+        ptr: NonNull<u8>,
+        request: AllocRequest,
+        granted: usize,
+        _: usize,
+    ) -> Option<usize> {
         let addr = ptr.addr().get();
         if N == 1 {
-            return self.ranges[0].covers(addr, request).then_some(0);
+            return self.ranges[0].covers(addr, request, granted).then_some(0);
         }
         let index = self.locate(addr)?;
         self.ranges
             .get(index)?
-            .covers(addr, request)
+            .covers(addr, request, granted)
             .then_some(index)
+    }
+}
+
+/// Full grant confinement, available only from the controlled pool factories.
+#[cfg(feature = "pools")]
+pub struct GrantWindows<const N: usize>(Windows<N>);
+
+#[cfg(feature = "pools")]
+impl<const N: usize> GrantWindows<N> {
+    pub(crate) fn from_pools(owners: Windows<N>) -> Self {
+        Self(owners)
+    }
+
+    pub(crate) fn window(&self, id: usize) -> Option<Window> {
+        self.0.window(id)
+    }
+}
+
+#[cfg(feature = "pools")]
+impl<const N: usize> Routing for GrantWindows<N> {
+    fn record_span(
+        &self,
+        owner: usize,
+        ptr: NonNull<u8>,
+        request: AllocRequest,
+        granted: usize,
+    ) -> Result<(), RegistrationError> {
+        self.0.record_span(owner, ptr, request, granted)
+    }
+
+    fn take_span(
+        &self,
+        ptr: NonNull<u8>,
+        request: AllocRequest,
+        granted: usize,
+        shard_count: usize,
+    ) -> Option<usize> {
+        self.0.take_span(ptr, request, granted, shard_count)
     }
 }
 
@@ -157,6 +221,21 @@ mod tests {
     use allocx_core::AllocRequest;
 
     use super::{ConfigError, RegistrationError, Routing, Window, Windows};
+
+    #[test]
+    fn windows_validate_full_authority_and_alignment_without_dereferencing() {
+        let mut region = [0u8; 32];
+        let base = NonNull::from(&mut region[0]);
+        let owner = Windows::validate([Window::new(base.addr().get(), 17)]).expect("valid");
+        let request = AllocRequest::try_new(Layout::new::<[u8; 17]>()).expect("bytes");
+        assert!(owner.record_span(0, base, request, 17).is_ok());
+        assert!(matches!(
+            owner.record_span(0, base, request, 25),
+            Err(RegistrationError::Outside)
+        ));
+        assert_eq!(owner.take_span(base, request, 25, 1), None);
+        assert_eq!(owner.take_span(base, request, 17, 1), Some(0));
+    }
 
     #[test]
     fn reject_bad_geometry_without_installing_endpoints() {
@@ -204,9 +283,9 @@ mod tests {
                     let expected = layout.iter().position(|&(start, len)| {
                         (offset..offset + size).all(|i| (start..start + len).contains(&i))
                     });
-                    assert_eq!(owner.take(p, request, 3), expected);
+                    assert_eq!(owner.take_span(p, request, size, 3), expected);
                     for i in 0..3 {
-                        let registered = owner.record(i, p, request);
+                        let registered = owner.record_span(i, p, request, size);
                         if expected == Some(i) {
                             assert!(registered.is_ok());
                         } else {

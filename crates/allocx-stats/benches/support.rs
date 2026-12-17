@@ -4,7 +4,6 @@ use std::{
     env,
     io::{Error, Result as IoResult},
     process::ExitCode,
-    ptr::NonNull,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
@@ -12,8 +11,8 @@ use allocx_bench::{
     BenchConfig, HostSystem, Observation, Output, Stage, Workload, pin_current_worker,
 };
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    Release,
+    AllocError, AllocGoal, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput,
+    LiveBlock, MemoryStats, Release,
 };
 
 pub const BYTES: usize = 64;
@@ -147,13 +146,13 @@ impl<const AUDIT: bool, const INJECT: bool> Host<AUDIT, INJECT> {
 
 // SAFETY: The successful allocation is forwarded unchanged. Auditing cannot fail.
 unsafe impl<const AUDIT: bool, const INJECT: bool> Allocate for Host<AUDIT, INJECT> {
-    fn try_allocate(&self, req: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         // Only Inspect setup uses this explicit failure fixture. The outer
         // request fails once but records both distinct error categories.
-        if INJECT && req.layout().size() == 1 {
+        if INJECT && goal.request().layout().size() == 1 {
             return Err(AllocError::quota_exceeded().with_prior(AllocError::exhausted()));
         }
-        let ptr = HostSystem.try_allocate(req)?;
+        let ptr = HostSystem.try_allocate(goal)?;
         if AUDIT {
             self.allocations.fetch_add(1, Relaxed);
         }
@@ -163,9 +162,9 @@ unsafe impl<const AUDIT: bool, const INJECT: bool> Allocate for Host<AUDIT, INJE
 
 // SAFETY: A successful request is released exactly once in the original System domain.
 unsafe impl<const AUDIT: bool, const INJECT: bool> Release for Host<AUDIT, INJECT> {
-    unsafe fn release(&self, ptr: NonNull<u8>, req: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: Caller supplies the unique live owner and its exact request.
-        unsafe { HostSystem.release(ptr, req) };
+        unsafe { HostSystem.release(current) };
         if AUDIT {
             self.releases.fetch_add(1, Relaxed);
         }

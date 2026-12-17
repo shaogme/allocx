@@ -2,13 +2,13 @@ use core::{
     alloc::Layout,
     array::from_fn,
     mem::{MaybeUninit, size_of_val},
-    ptr::NonNull,
 };
 
 use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline};
 use allocx_buffer::BufferSource;
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectOutput, Release, ResizeRange, Trim,
+    AllocError, AllocRequest, Allocate, Inspect, InspectOutput, LiveBlock, Release, ResizeRange,
+    Trim,
 };
 use allocx_shard::{FixedHome, ProbePolicy, ShardedAllocator, Window};
 use allocx_slab::{Inline as PageTable, Slab, SlabOptions};
@@ -140,19 +140,13 @@ impl Snapshot {
 // One virtual call in every timed arm. The benchmark never manufactures
 // allocator pointers from addresses or uses home to choose a release endpoint.
 pub(crate) trait Driver: Sync {
-    fn grab(&self, home: usize, req: AllocRequest) -> Result<NonNull<u8>, AllocError>;
+    fn grab(&self, home: usize, req: AllocRequest) -> Result<LiveBlock, AllocError>;
 
     /// Caller transfers unique ownership of an exact successful grab.
-    unsafe fn give(&self, p: NonNull<u8>, req: AllocRequest);
+    unsafe fn give(&self, p: LiveBlock);
 
     /// The same unique ownership rule; the first byte must be initialized.
-    unsafe fn grow(
-        &self,
-        home: usize,
-        p: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-    ) -> NonNull<u8>;
+    unsafe fn grow(&self, home: usize, p: &mut LiveBlock, new: AllocRequest);
 
     fn snapshot(&self) -> Vec<Snapshot>;
 
@@ -168,25 +162,19 @@ const KEEP: [ResizeRange; 1] = [ResizeRange {
 struct Global<A>(AllocMutex<A>);
 
 impl<A: Trim + Inspect + Send> Driver for Global<A> {
-    fn grab(&self, _: usize, req: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.0.try_allocate(req)
+    fn grab(&self, _: usize, req: AllocRequest) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate(req.exact())
     }
 
-    unsafe fn give(&self, p: NonNull<u8>, req: AllocRequest) {
+    unsafe fn give(&self, p: LiveBlock) {
         // SAFETY: All grabs went through this same endpoint.
-        unsafe { self.0.release(p, req) };
+        unsafe { self.0.release(p) };
     }
 
-    unsafe fn grow(
-        &self,
-        _: usize,
-        p: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-    ) -> NonNull<u8> {
+    unsafe fn grow(&self, _: usize, p: &mut LiveBlock, new: AllocRequest) {
         // SAFETY: Same allocation domain, unique live block, exact old request,
         // and one initialized byte represented by the sole range.
-        unsafe { self.0.try_resize(p, old, new, &KEEP) }.expect("resize")
+        unsafe { self.0.try_resize(p, new.exact(), &KEEP) }.expect("resize")
     }
 
     fn snapshot(&self) -> Vec<Snapshot> {
@@ -206,22 +194,20 @@ impl<A: Trim + Inspect + Send> Driver for Global<A> {
 struct Serial<A, const N: usize>(Mutex<ShardedAllocator<A, N>>);
 
 impl<A: Trim + Inspect + Send, const N: usize> Driver for Serial<A, N> {
-    fn grab(&self, home: usize, req: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.0.lock().lane(home).expect("lane").try_allocate(req)
+    fn grab(&self, home: usize, req: AllocRequest) -> Result<LiveBlock, AllocError> {
+        self.0
+            .lock()
+            .lane(home)
+            .expect("lane")
+            .try_allocate(req.exact())
     }
 
-    unsafe fn give(&self, p: NonNull<u8>, req: AllocRequest) {
+    unsafe fn give(&self, p: LiveBlock) {
         // SAFETY: The exclusive lock covers the same stable set of shards.
-        unsafe { self.0.lock().release(p, req) };
+        unsafe { self.0.lock().release(p) };
     }
 
-    unsafe fn grow(
-        &self,
-        home: usize,
-        p: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
-    ) -> NonNull<u8> {
+    unsafe fn grow(&self, home: usize, p: &mut LiveBlock, new: AllocRequest) {
         // SAFETY: Same allocation domain, unique live block, exact old request,
         // and one initialized byte represented by the sole range.
         unsafe {
@@ -229,7 +215,7 @@ impl<A: Trim + Inspect + Send, const N: usize> Driver for Serial<A, N> {
                 .lock()
                 .lane(home)
                 .expect("lane")
-                .try_resize(p, old, new, &KEEP)
+                .try_resize(p, new.exact(), &KEEP)
         }
         .expect("resize")
     }
@@ -261,29 +247,28 @@ struct Recorded<'a, A, const N: usize, const K: usize>(
 macro_rules! distributed {
     ($mode:ty $(, $k:ident)?) => {
         impl<A: Trim + Inspect + Sync, const N: usize $(, const $k: usize)?> Driver for $mode {
-            fn grab(&self, home: usize, req: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-                self.0.lane(home).expect("lane").try_allocate(req)
+            fn grab(&self, home: usize, req: AllocRequest) -> Result<LiveBlock, AllocError> {
+                self.0.lane(home).expect("lane").try_allocate(req.exact())
             }
 
-            unsafe fn give(&self, p: NonNull<u8>, req: AllocRequest) {
+            unsafe fn give(&self, p: LiveBlock) {
                 // SAFETY: The root owns all lanes, including the original issuer.
-                unsafe { self.0.release(p, req) };
+                unsafe { self.0.release(p) };
             }
 
             unsafe fn grow(
                 &self,
                 home: usize,
-                p: NonNull<u8>,
-                old: AllocRequest,
+                p: &mut LiveBlock,
                 new: AllocRequest,
-            ) -> NonNull<u8> {
+            ) {
                 // SAFETY: Same allocation domain, unique live block, exact old request,
                 // and one initialized byte represented by the sole range.
                 unsafe {
                     self.0
                         .lane(home)
                         .expect("lane")
-                        .try_resize(p, old, new, &KEEP)
+                        .try_resize(p, new.exact(), &KEEP)
                 }
                 .expect("resize")
             }

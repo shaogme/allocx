@@ -1,7 +1,5 @@
-use std::ptr::NonNull;
-
 use allocx::{
-    core::{AllocError, AllocRequest, Allocate, Release, Trim, TrimError, TrimReport},
+    core::{AllocError, AllocGoal, Allocate, LiveBlock, Release, Trim, TrimError, TrimReport},
     quota::{Quota, QuotaLane, ShardedQuota},
     stats::{AtomicStats, Stats, StatsLane},
 };
@@ -10,14 +8,14 @@ struct Leaf;
 
 // SAFETY: No successful allocations.
 unsafe impl Allocate for Leaf {
-    fn try_allocate(&self, _: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, _: AllocGoal) -> Result<LiveBlock, AllocError> {
         Err(AllocError::exhausted())
     }
 }
 
 // SAFETY: No live blocks.
 unsafe impl Release for Leaf {
-    unsafe fn release(&self, _: NonNull<u8>, _: AllocRequest) {}
+    unsafe fn release(&self, _: LiveBlock) {}
 }
 
 // SAFETY: No storage is reclaimed.

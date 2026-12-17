@@ -15,7 +15,7 @@ use allocx_core::Release;
 
 use crate::{
     map::RangeError,
-    node::{MAX_HEIGHT, MAX_KEYS, NodePtr},
+    node::{MAX_HEIGHT, MAX_KEYS, NodeEdge, NodePtr},
     storage::TreeStorage,
 };
 
@@ -253,18 +253,18 @@ impl<K, V> Cursor<K, V> {
 // Traversal uses headers and owning edges only, never consumed key bytes.
 pub(crate) struct Evacuation<'a, K, V, A: Release> {
     allocator: &'a A,
-    root: Option<NodePtr<K, V>>,
+    root: Option<NodeEdge<K, V>>,
     cursor: Cursor<K, V>,
     remaining: usize,
 }
 
 impl<'a, K, V, A: Release> Evacuation<'a, K, V, A> {
-    pub(crate) fn detach(allocator: &'a A, root: &mut Option<NodePtr<K, V>>, len: usize) -> Self {
+    pub(crate) fn detach(allocator: &'a A, root: &mut Option<NodeEdge<K, V>>, len: usize) -> Self {
         let root = root.take();
         Self {
             allocator,
+            cursor: Cursor::edge::<false>(root.as_ref().map(NodeEdge::view)),
             root,
-            cursor: Cursor::edge::<false>(root),
             remaining: len,
         }
     }

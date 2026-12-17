@@ -1,21 +1,19 @@
-use core::ptr::NonNull;
-
 use allocx_classes::{SizeClass, SizeClasses};
-use allocx_core::{AllocError, AllocRequest, Allocate, Release};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 use allocx_route::{ByLayout, Fallback, FallbackPolicy, LayoutBounds};
 
 struct FailingAllocator;
 
 // SAFETY: This fixture only returns allocation errors and never creates live blocks.
 unsafe impl Allocate for FailingAllocator {
-    fn try_allocate(&self, _request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, _: AllocGoal) -> Result<LiveBlock, AllocError> {
         Err(AllocError::exhausted())
     }
 }
 
 // SAFETY: The failing allocator cannot create a pointer requiring release.
 unsafe impl Release for FailingAllocator {
-    unsafe fn release(&self, _pointer: NonNull<u8>, _request: AllocRequest) {}
+    unsafe fn release(&self, _: LiveBlock) {}
 }
 
 fn main() {

@@ -6,3 +6,4 @@
 - [AX-1002：LIFO waiter 来源边界](AX-1002-lock-provenance.md)
 - [AX-1003：正式性能政策](AX-1003-bench-policy.md)
 - [AX-1004：存储和已初始化前缀一起移交](AX-1004-typed-prefix.md)
+- [AX-1005：活块容量授权，仍按精确请求归还](AX-1005-live-grants.md)

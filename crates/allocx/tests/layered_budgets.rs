@@ -29,7 +29,10 @@ use allocx::{
         CacheBudget, CacheConfig, CachePolicy, OwnerRegistry, ThreadCacheClass,
         ThreadCacheInitError, ThreadCacheStorage,
     },
-    core::{AllocError, AllocRequest, Allocate, BudgetError, Endpoint, Metadata, Release},
+    core::{
+        AllocError, AllocGoal, AllocRequest, Allocate, BudgetError, Endpoint, LiveBlock, Metadata,
+        Release,
+    },
     quota::{
         BudgetLimits, Overlap, Port, Quota, QuotaLimits, ShardedQuota, Shared, SharedBook,
         Watermarks,
@@ -46,7 +49,7 @@ struct Paused {
     resume: AtomicBool,
 }
 
-struct Transfer(NonNull<u8>);
+struct Transfer(LiveBlock);
 
 type Meta = Port<'static, Metadata, 2, Shared>;
 type BoundHeap = Overlap<Heap, Port<'static, Endpoint, 2, Shared>>;
@@ -58,43 +61,53 @@ unsafe impl Send for Transfer {}
 
 impl Transfer {
     fn finish(self, a: &impl Release, request: AllocRequest) {
+        assert_eq!(self.0.request(), request);
         // SAFETY: Only the original endpoint and initialized byte travel with this owner.
-        let byte = unsafe { self.0.read() };
-        unsafe { a.release(self.0, request) };
+        let byte = unsafe { self.0.pointer().read() };
+        unsafe { a.release(self.0) };
         assert_eq!(byte, 45);
     }
 }
 
 // SAFETY: Exact nonzero allocations are paired with the host heap.
 unsafe impl Allocate for Heap {
-    fn try_allocate(&self, r: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        NonNull::new(unsafe { System.alloc(*r.layout()) }).ok_or_else(AllocError::exhausted)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let r = goal.request();
+        let pointer =
+            NonNull::new(unsafe { System.alloc(*r.layout()) }).ok_or_else(AllocError::exhausted)?;
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 // SAFETY: The same endpoint receives the exact original live owner.
 unsafe impl Release for Heap {
-    unsafe fn release(&self, p: NonNull<u8>, r: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let r = current.request();
+        let p = current.pointer();
+
         unsafe { System.dealloc(p.as_ptr(), *r.layout()) };
     }
 }
 
 // SAFETY: The pause changes only release timing.
 unsafe impl Allocate for Paused {
-    fn try_allocate(&self, r: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        Heap.try_allocate(r)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        Heap.try_allocate(goal)
     }
 }
 
 // SAFETY: Delay before the original, once-only release. No allocation while paused.
 unsafe impl Release for Paused {
-    unsafe fn release(&self, p: NonNull<u8>, r: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         if !self.entered.swap(true, Ordering::AcqRel) {
             while !self.resume.load(Ordering::Acquire) {
                 thread::yield_now();
             }
         }
-        unsafe { Heap.release(p, r) };
+        unsafe { Heap.release(current) };
     }
 }
 
@@ -122,22 +135,25 @@ fn moving_release_keeps_both_overlapping_blocks_and_staging_until_acceptance() {
     let result = thread::scope(|scope| {
         let worker = scope.spawn(|| {
             let lane = q.lane(0).expect("lane");
-            let ptr = lane.try_allocate(old).expect("old");
+            let mut ptr = lane.try_allocate(old.exact()).expect("old");
             // SAFETY: Unique allocation, no initialized survivors.
-            let moved = unsafe { lane.try_resize(ptr, old, new, &[]) }.expect("move");
-            unsafe { moved.write(45) };
-            Transfer(moved)
+            unsafe { lane.try_resize(&mut ptr, new.exact(), &[]) }.expect("move");
+            unsafe { ptr.pointer().write(45) };
+            Transfer(ptr)
         });
         while !pause.entered.load(Ordering::Acquire) {
             thread::yield_now();
         }
         let snapshot = book.snapshot();
-        let denied = other.try_allocate(request(1));
+        let denied = other.try_allocate(request(1).exact());
         pause.resume.store(true, Ordering::Release);
         assert_eq!(snapshot.overlap().held, 160);
         assert_eq!(snapshot.blocks().held, 2);
         assert_eq!(snapshot.transient().pending, 96);
-        assert_eq!(denied, Err(AllocError::quota_exceeded()));
+        assert_eq!(
+            denied.expect_err("operation must reject this request"),
+            AllocError::quota_exceeded()
+        );
         worker.join().expect("thread")
     });
     assert_eq!(q.try_snapshot().expect("Q").live_requested_bytes(), 96);
@@ -196,32 +212,32 @@ fn cached_backings_and_idle_credits_do_not_alias_live_or_prefix_charges() {
         assert_eq!(state.charged_bytes, Some(retained + credit));
     };
     cache.try_register_current_thread().expect("registered");
-    let x = q.try_allocate(r).expect("first");
+    let x = q.try_allocate(r.exact()).expect("first");
     check(37, 0, 0);
     // SAFETY: Matching unique return; only its cache admission changes.
-    unsafe { q.release(x, r) };
+    unsafe { q.release(x) };
     check(0, bytes, bytes);
-    let y = q.try_allocate(r).expect("hit");
+    let y = q.try_allocate(r.exact()).expect("hit");
     check(37, 0, 2 * bytes);
     // SAFETY: Return the reissued sole block.
-    unsafe { q.release(y, r) };
+    unsafe { q.release(y) };
     check(0, bytes, bytes);
     cache.try_flush_current_thread().expect("flush");
     check(0, 0, 0);
-    let late = q.try_allocate(r).expect("old registration");
+    let late = q.try_allocate(r.exact()).expect("old registration");
     let _ = cache.retire_current_thread().expect("retired");
     cache
         .try_register_current_thread()
         .expect("new registration");
     // SAFETY: Late return is still bound to the original cache and exact request.
-    unsafe { q.release(late, r) };
+    unsafe { q.release(late) };
     check(0, 0, 0);
     let _ = cache.retire_current_thread().expect("retired");
     // An unclassified request with exactly the backing layout is not a prefix.
     let raw = config().classes[0].storage_request();
-    let plain = cache.try_allocate(raw).expect("bypass");
+    let plain = cache.try_allocate(raw.exact()).expect("bypass");
     assert_eq!(BOOK.snapshot().metadata().held, fixed);
-    unsafe { cache.release(plain, raw) };
+    unsafe { cache.release(plain) };
     check(0, 0, 0);
 }
 

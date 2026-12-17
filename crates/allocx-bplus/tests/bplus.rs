@@ -20,8 +20,8 @@ use std::{
 
 use allocx_bplus::{BPlusTreeMap, BPlusTreeSet, InsertOutcome, RangeError, SetInsertOutcome};
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectCounter, InspectNode, InspectOutput,
-    MemoryStats, Release, ReserveError,
+    AllocError, AllocGoal, Allocate, Inspect, InspectCounter, InspectNode, InspectOutput,
+    LiveBlock, MemoryStats, Release, ReserveError,
 };
 use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
 
@@ -103,36 +103,39 @@ impl Ord for CountedKey {
 
 // SAFETY: System allocation preserves the exact non-zero layout and returns independent live blocks.
 unsafe impl Allocate for CountingAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         // SAFETY: AllocRequest contains a valid non-zero layout accepted by the global allocator.
         let pointer = unsafe { alloc(*request.layout()) };
         let pointer = NonNull::new(pointer).ok_or_else(AllocError::exhausted)?;
         self.allocations.fetch_add(1, AtomicOrdering::Relaxed);
-        Ok(pointer)
+        // SAFETY: This allocator grants only the fresh allocation's exact layout.
+        Ok(unsafe { LiveBlock::issue(pointer, goal, request.layout().size()) })
     }
 }
 
 // SAFETY: Each released pointer is paired with the exact layout used by Allocate.
 unsafe impl Release for CountingAllocator {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
+        let request = block.request();
         self.releases.fetch_add(1, AtomicOrdering::Relaxed);
         // SAFETY: The tree releases each live block once with its original allocation request.
-        unsafe { dealloc(pointer.as_ptr(), *request.layout()) };
+        unsafe { dealloc(block.pointer().as_ptr(), *request.layout()) };
     }
 }
 
 // SAFETY: The shared wrapper delegates allocation to the same counting allocator instance.
 unsafe impl Allocate for SharedCountingAllocator {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        self.inner.try_allocate(request)
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.inner.try_allocate(goal)
     }
 }
 
 // SAFETY: Each block is returned to the exact allocator instance that originally allocated it.
 unsafe impl Release for SharedCountingAllocator {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
         // SAFETY: The map retains a shared owner of the same counting allocator until release.
-        unsafe { self.inner.release(pointer, request) };
+        unsafe { self.inner.release(block) };
     }
 }
 

@@ -1,10 +1,10 @@
 //! Paired arms differ only in where they bind the same native table.
 
-use std::{hint::black_box, io::Result, mem::MaybeUninit, ptr::NonNull};
+use std::{hint::black_box, io::Result, mem::MaybeUninit};
 
 use allocx_bench::{BenchConfig, Comparison, Datum, HostSystem, Output, Stage, Workload};
 use allocx_buddy::{Allocated, Borrowed, Buddy, Geometry, Metadata};
-use allocx_core::{AllocRequest, Allocate, Release, Trim};
+use allocx_core::{AllocRequest, Allocate, LiveBlock, Release, Trim};
 
 use super::pool::{Backing, Engine, LEAF, LEAVES, PAGE, Page, Pool, ROOTS, Table};
 
@@ -199,11 +199,7 @@ fn result(observed: usize, bytes: usize) -> Datum {
     }
 }
 
-fn prepare<M: Metadata>(
-    buddy: &mut Engine<'_, M>,
-    op: Op,
-    req: AllocRequest,
-) -> Option<NonNull<u8>> {
+fn prepare<M: Metadata>(buddy: &mut Engine<'_, M>, op: Op, req: AllocRequest) -> Option<LiveBlock> {
     if matches!(op, Op::Trim) {
         assert_eq!(
             buddy
@@ -214,10 +210,12 @@ fn prepare<M: Metadata>(
         );
     }
     if matches!(op, Op::Hit) {
-        let pin = buddy.try_allocate(req).expect("pinned left sibling");
-        assert_eq!(pin.addr().get() % PAGE, 0);
+        let pin = buddy
+            .try_allocate(req.exact())
+            .expect("pinned left sibling");
+        assert_eq!(pin.pointer().addr().get() % PAGE, 0);
         // SAFETY: Exclusive first byte of a newly allocated nonempty block.
-        unsafe { pin.write(0xA5) };
+        unsafe { pin.pointer().write(0xA5) };
         Some(pin)
     } else {
         None
@@ -234,56 +232,57 @@ fn cycle<M: Metadata>(
     let mut observed = 0;
     if matches!(op, Op::Trim) {
         for _ in 0..n {
-            let blocks =
-                [(); ROOTS].map(|_| black_box(buddy.try_allocate(req).expect("whole root")));
+            let blocks = [(); ROOTS]
+                .map(|_| black_box(buddy.try_allocate(req.exact()).expect("whole root")));
             for block in blocks {
                 // SAFETY: Each distinct block is returned once to this engine with its request.
-                unsafe { buddy.release(block, req) };
+                unsafe { buddy.release(block) };
             }
             observed =
                 black_box(buddy.try_trim(usize::MAX).expect("release all roots")).bytes_released();
         }
     } else if matches!(op, Op::Scatter) {
         // One stack scratch array per batch; no process heap or random draw in the loop.
-        let mut slots = [None; LEAVES];
+        let mut slots = [const { None }; LEAVES];
         for _ in 0..n {
             for slot in &mut slots[..order.len()] {
-                *slot = Some(black_box(buddy.try_allocate(req).expect("batch leaf")));
+                *slot = Some(black_box(
+                    buddy.try_allocate(req.exact()).expect("batch leaf"),
+                ));
             }
             for &index in order {
                 let ptr = slots[index].take().expect("unique permutation");
-                observed = ptr.addr().get() % PAGE;
+                observed = ptr.pointer().addr().get() % PAGE;
                 // SAFETY: Taking a live slot consumes exactly one block in this domain.
-                unsafe { buddy.release(ptr, req) };
+                unsafe { buddy.release(ptr) };
             }
         }
     } else {
         for _ in 0..n {
-            let ptr = black_box(buddy.try_allocate(black_box(req)).expect("hot leaf"));
-            observed = ptr.addr().get() % PAGE;
+            let ptr = black_box(
+                buddy
+                    .try_allocate(black_box(req).exact())
+                    .expect("hot leaf"),
+            );
+            observed = ptr.pointer().addr().get() % PAGE;
             // SAFETY: This is the only release of this successful request in this engine.
-            unsafe { buddy.release(ptr, req) };
+            unsafe { buddy.release(ptr) };
         }
     }
     result(observed, req.layout().size())
 }
 
 /// # Safety
-/// The pin must be the initialized leaf returned by prepare on this engine for req.
-unsafe fn finish<M: Metadata>(
-    buddy: Engine<'_, M>,
-    pin: Option<NonNull<u8>>,
-    req: AllocRequest,
-    op: Op,
-) {
+/// The pin must be the initialized leaf returned by prepare on this engine.
+unsafe fn finish<M: Metadata>(buddy: Engine<'_, M>, pin: Option<LiveBlock>, op: Op) {
     assert_eq!(buddy.root_count(), usize::from(!matches!(op, Op::Trim)));
     assert_eq!(buddy.live_blocks(), usize::from(pin.is_some()));
     if let Some(pin) = pin {
         // SAFETY: prepare retained this exact block, wrote its first byte
         // and no cycle had authority to release it.
         unsafe {
-            assert_eq!(pin.read(), 0xA5);
-            buddy.release(pin, req);
+            assert_eq!(pin.pointer().read(), 0xA5);
+            buddy.release(pin);
         }
     }
     Pool::close(buddy);
@@ -336,8 +335,8 @@ fn compare<P: Policy>(
     // SAFETY: The two engines retain their own respective initialized pins;
     // cycle never receives either pin or changes the request.
     unsafe {
-        finish(a, pin_a, req, op);
-        finish(b, pin_b, req, op);
+        finish(a, pin_a, op);
+        finish(b, pin_b, op);
     }
     Ok(())
 }

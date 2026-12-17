@@ -19,6 +19,8 @@ struct Record {
     ptr: AtomicPtr<u8>,
     request: AllocRequest,
     owner: usize,
+    // Matching evidence, never an independent release capability.
+    granted: usize,
 }
 
 /// One fixed-capacity bucket in the experimental address directory.
@@ -90,11 +92,12 @@ impl<'a, const K: usize> OwnerTable<'a, K> {
 }
 
 impl<const K: usize> Routing for OwnerTable<'_, K> {
-    fn record(
+    fn record_span(
         &self,
         owner: usize,
         ptr: NonNull<u8>,
         request: AllocRequest,
+        granted: usize,
     ) -> Result<(), RegistrationError> {
         let mut slots = self.bucket(ptr).slots.lock();
         let mut vacant = None;
@@ -114,16 +117,24 @@ impl<const K: usize> Routing for OwnerTable<'_, K> {
             ptr: AtomicPtr::new(ptr.as_ptr()),
             request,
             owner,
+            granted,
         });
         Ok(())
     }
 
-    fn take(&self, ptr: NonNull<u8>, request: AllocRequest, shard_count: usize) -> Option<usize> {
+    fn take_span(
+        &self,
+        ptr: NonNull<u8>,
+        request: AllocRequest,
+        granted: usize,
+        shard_count: usize,
+    ) -> Option<usize> {
         let mut slots = self.bucket(ptr).slots.lock();
         for slot in slots.iter_mut() {
             if slot.as_ref().is_some_and(|entry| {
                 entry.ptr.load(Ordering::Relaxed) == ptr.as_ptr()
                     && entry.request == request
+                    && entry.granted == granted
                     && entry.owner < shard_count
             }) {
                 return slot.take().map(|record| record.owner);
@@ -145,18 +156,25 @@ impl<'a, const K: usize, P: BudgetPort<Metadata>> BudgetedOwnerTable<'a, K, P> {
 
 impl<const K: usize, P: BudgetPort<Metadata>> Routing for BudgetedOwnerTable<'_, K, P> {
     #[inline]
-    fn record(
+    fn record_span(
         &self,
         owner: usize,
         ptr: NonNull<u8>,
         request: AllocRequest,
+        granted: usize,
     ) -> Result<(), RegistrationError> {
-        self.inner.record(owner, ptr, request)
+        self.inner.record_span(owner, ptr, request, granted)
     }
 
     #[inline]
-    fn take(&self, ptr: NonNull<u8>, request: AllocRequest, shard_count: usize) -> Option<usize> {
-        self.inner.take(ptr, request, shard_count)
+    fn take_span(
+        &self,
+        ptr: NonNull<u8>,
+        request: AllocRequest,
+        granted: usize,
+        shard_count: usize,
+    ) -> Option<usize> {
+        self.inner.take_span(ptr, request, granted, shard_count)
     }
 }
 
@@ -180,6 +198,25 @@ mod tests {
     use super::{Bucket, BudgetedOwnerTable, ConfigError, OwnerTable, RegistrationError, Routing};
 
     #[test]
+    fn address_is_unique_but_removal_requires_the_complete_span() {
+        let mut byte = 0u8;
+        let p = NonNull::from(&mut byte);
+        let request = AllocRequest::try_new(Layout::new::<u8>()).expect("byte");
+        let mut buckets = [Bucket::<1>::new()];
+        let map = OwnerTable::bind(&mut buckets).expect("empty");
+        assert!(map.record_span(0, p, request, 1).is_ok());
+        assert!(matches!(
+            map.record_span(1, p, request, 2),
+            Err(RegistrationError::Duplicate)
+        ));
+        assert_eq!(map.take_span(p, request, 2, 2), None);
+        assert_eq!(map.take_span(p, request, 1, 2), Some(0));
+        assert!(map.record_span(1, p, request, 2).is_ok());
+        assert_eq!(map.take_span(p, request, 1, 2), None);
+        assert_eq!(map.take_span(p, request, 2, 2), Some(1));
+    }
+
+    #[test]
     fn duplicate_is_not_full_and_mismatched_request_cannot_erase_a_record() {
         let mut byte = 0_u8;
         let p = NonNull::from(&mut byte);
@@ -188,13 +225,13 @@ mod tests {
         let mut buckets = [Bucket::<1>::new()];
         {
             let map = OwnerTable::bind(&mut buckets).expect("empty");
-            assert!(map.record(2, p, request).is_ok());
+            assert!(map.record_span(2, p, request, 1).is_ok());
             assert!(matches!(
-                map.record(1, p, request),
+                map.record_span(1, p, request, 1),
                 Err(RegistrationError::Duplicate)
             ));
-            assert_eq!(map.take(p, other, 3), None);
-            assert_eq!(map.take(p, request, 2), None);
+            assert_eq!(map.take_span(p, other, 2, 3), None);
+            assert_eq!(map.take_span(p, request, 1, 2), None);
         }
         assert_eq!(
             OwnerTable::bind(&mut buckets).err(),
@@ -236,7 +273,7 @@ mod tests {
                 let i = op % 2;
                 let p = pointers[i];
                 if op < 2 {
-                    let outcome = map.record(step as usize, p, request);
+                    let outcome = map.record_span(step as usize, p, request, 1);
                     match oracle {
                         None => {
                             assert!(outcome.is_ok());
@@ -253,7 +290,7 @@ mod tests {
                     } else {
                         None
                     };
-                    assert_eq!(map.take(p, request, depth as usize), expected);
+                    assert_eq!(map.take_span(p, request, 1, depth as usize), expected);
                 }
             }
         }

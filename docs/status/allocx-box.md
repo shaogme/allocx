@@ -18,7 +18,7 @@
 | box.take | `Box::into_inner` | 基础 | 移出 T，清状态后销毁空壳与句柄；仅正常返回时交付 T。 | present | exported | unspecified | TAKE,RUN | OWNER-BOX | SAFE-BOX |
 | box.clone-in | `Box::try_clone_in, TryCloneIn` | 基础 | T: Clone；先备目标槽再复制，申请错误只返 ReserveError，不返 B。 | present | exported | unspecified | COPY | OWNER-BOX | SAFE-BOX |
 | box.clone | `Box::try_clone, TryClone` | 基础 | 另需 A: Clone；在复制出的句柄上建立独立载荷。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-BOX |
-| box.drop | `Box` 字段析构 | 基础 | 无显式 Drop impl。OwnedPrefix 先减长度再析构，RawBuffer 归还块；零尺寸仍析构值。 | present | exported | unspecified | TAKE,PT | OWNER-BOX,COLL-UNWIND | SAFE-BOX |
+| box.drop | `Box` 字段析构 | 基础 | 无显式 Drop impl。OwnedValue 销毁唯一值，ValueStorage 字段在正常或展开时归还块；零尺寸仍析构值。 | present | exported | unspecified | TAKE,PT | OWNER-BOX,COLL-UNWIND | SAFE-BOX |
 | box.send | `Send for Box` | 基础 | T、A 均须 Send，独占所有权连同句柄一起走。 | present | exported | unspecified | THREAD | OWNER-BOX | SAFE-BOX |
 | box.sync | `Sync for Box` | 基础 | T、A 均须 Sync；共享访问不提供无保护写。 | present | exported | unspecified | THREAD | OWNER-BOX | SAFE-BOX |
 | box.missing | `Box<dyn Trait, A>, Box<[T], A>, into_raw, from_raw, Clone` | 所有特性组合 | 无非定长载荷、裸部件往返及本体 Clone；门面包装器不改变此项。 | absent | not-exported | n/a | NEW,COPY | n/a | n/a |

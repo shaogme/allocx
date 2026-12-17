@@ -43,3 +43,39 @@ T = max(本机页长, next_power_of_two(2O))。预留 3T 地址，给两段 T �
 主动回收必须返回 0。trim 归还整段但不降低激活量，reclaim 才能将其降至 0，
 最后关闭并销毁 VM，验证账本清空。`committed` 不是 RSS，`vm_metadata`
 只计传入的 PageState 切片，不含内核页表、夹具及账本本身。
+
+## Live grants: completed build and separate refusal boundaries
+
+```sh
+python3 scripts/bench.py run -p allocx --bench live_grants --variant buddy-slab \
+  --part growth --size small --out /tmp/allocx-grants-run
+python3 scripts/bench.py verify --input /tmp/allocx-grants-run
+```
+
+The fixed smoke/small matrix compares a grant vector to ordinary doubling
+(`default`) and per-item exact reserve (`exact`) with the **same values**.
+The extra space-only `grant-exact-control` caps the first grant and uses
+exact reserve so its requests and refusal point match `exact`. Each trace
+starts at 128 × 24 bytes; the seven stops bracket usable and geometric
+boundaries. The two small-payload traces instead start at three slots and
+end at 64 values (byte or 64-byte aligned). Direct Buddy and
+Quota → FixedPools<1> → AllocMutex → Buddy use private 64 KiB roots.
+The latter intentionally stages a new registration even within one order.
+
+One logical timing unit is vector construction plus the whole append
+sequence. A batch reuses its endpoint, not its vector. Fixture preparation,
+prefix checks, digest and destruction are outside each clock span.
+Pressure and single-slot Slab run **only** on the space and failure tracks.
+The 15 background blocks of 4096 bytes are not charged to the vector's
+live-request field. Failure steps are zero-based and cause identifies the
+policy as well as the actual error. A rejected reserve has not consumed an
+item; only a failing push returns one. Refusal never competes on elapsed time.
+
+The untimed pass separately counts successful resize transitions and
+address changes. Copied bytes count the complete initialized prefix at each
+move, including representation padding, not cache traffic. The retained
+peak is the fixed backing root, not RSS. The size of a one-entry directory
+bucket is a type measurement, not an allocation by the windowed pool.
+Suite binary size includes every arm and the harness, not per-arm code size.
+Use the driver's paired controls and noise classification; no default
+strategy change follows from these exploratory timings.

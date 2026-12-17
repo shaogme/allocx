@@ -5,7 +5,7 @@ use std::{
 };
 
 use allocx_btree::BTreeMap;
-use allocx_core::{AllocError, AllocRequest, Allocate, Release};
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 
 pub const BATCH: usize = 4_096;
 
@@ -26,20 +26,23 @@ impl Heap {
 // SAFETY: the non-empty request is forwarded to the process allocator,
 // with no headers or transformations to size, alignment or pointer.
 unsafe impl Allocate for Heap {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         // SAFETY: an AllocRequest contains a valid, non-zero layout.
         let addr =
             NonNull::new(unsafe { alloc(*request.layout()) }).ok_or(AllocError::exhausted())?;
         self.0.set(self.0.get() + request.layout().size());
-        Ok(addr)
+        // SAFETY: This allocator grants only the fresh allocation's exact layout.
+        Ok(unsafe { LiveBlock::issue(addr, goal, request.layout().size()) })
     }
 }
 
 // SAFETY: use precisely the same global allocator and the original layout.
 unsafe impl Release for Heap {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, block: LiveBlock) {
+        let request = block.request();
         // SAFETY: caller hands back a live, unique block with the exact request.
-        unsafe { dealloc(ptr.as_ptr(), *request.layout()) };
+        unsafe { dealloc(block.pointer().as_ptr(), *request.layout()) };
         self.0.set(self.0.get() - request.layout().size());
     }
 }

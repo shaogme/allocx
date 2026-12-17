@@ -3,7 +3,6 @@ use std::{
     cell::Cell,
     hint::black_box,
     io::{Error, Result as IoResult},
-    ptr::NonNull,
     slice::from_raw_parts,
     time::Duration,
 };
@@ -11,8 +10,8 @@ use std::{
 use super::{Job, Load, State};
 use allocx_bench::{Datum, HostSystem, Output, Stage};
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    Release, ResizeRange,
+    AllocError, AllocGoal, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput,
+    LiveBlock, MemoryStats, Release, ResizeRange,
 };
 
 #[cfg(not(feature = "inspect-ext"))]
@@ -37,8 +36,8 @@ struct Audit {
 // SAFETY: HostSystem owns each fresh block. Only a successful call changes
 // the independent test ledger. The wrapper serializes all ledger accesses.
 unsafe impl Allocate for Audit {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
-        let ptr = HostSystem.try_allocate(request)?;
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let ptr = HostSystem.try_allocate(goal)?;
         self.acquired.set(self.acquired.get().saturating_add(1));
         Ok(ptr)
     }
@@ -47,9 +46,9 @@ unsafe impl Allocate for Audit {
 // SAFETY: The matching endpoint forwards the exact unique live request;
 // recording the return neither allocates nor unwinds.
 unsafe impl Release for Audit {
-    unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: Audit forwards its own unique HostSystem allocation unchanged.
-        unsafe { HostSystem.release(ptr, request) };
+        unsafe { HostSystem.release(current) };
         self.returned.set(self.returned.get().saturating_add(1));
     }
 }
@@ -86,30 +85,31 @@ fn replay<A: Release + Sync, const CHECK: bool>(
     let (state, elapsed) = job.parallel(iterations, |_, tag, count| {
         let mut result = State::default();
         for _ in 0..count {
-            let original = endpoint.try_allocate(old).map_err(Error::other)?;
+            let mut original = endpoint.try_allocate(old.exact()).map_err(Error::other)?;
             // SAFETY: This worker uniquely owns all bytes of the fresh block.
-            unsafe { original.as_ptr().write_bytes(tag, bytes) };
-            let (ptr, exact) = if grow {
+            unsafe { original.pointer().as_ptr().write_bytes(tag, bytes) };
+            let ptr = if grow {
                 // SAFETY: No live references. One fully initialized, in-bounds
                 // old prefix is mapped to the same offset in the new block.
-                match unsafe { endpoint.try_resize(black_box(original), old, new, &ranges) } {
-                    Ok(ptr) => (ptr, new),
+                match unsafe { endpoint.try_resize(black_box(&mut original), new.exact(), &ranges) }
+                {
+                    Ok(()) => original,
                     Err(err) => {
                         // SAFETY: Failed resize preserves the old ownership.
-                        unsafe { endpoint.release(original, old) };
+                        unsafe { endpoint.release(original) };
                         return Err(Error::other(err));
                     }
                 }
             } else {
-                (original, old)
+                original
             };
             // SAFETY: Both paths preserve the initialized prefix. No slice
             // outlives the block. Budget the full scan only in preflight.
-            let data = unsafe { from_raw_parts(black_box(ptr).as_ptr(), bytes) };
+            let data = unsafe { from_raw_parts(black_box(ptr.pointer()).as_ptr(), bytes) };
             let valid = !CHECK || data.iter().all(|&byte| byte == tag);
             result.sum += u64::from(data[bytes - 1]);
             // SAFETY: Exact final request and original, shared release endpoint.
-            unsafe { endpoint.release(ptr, exact) };
+            unsafe { endpoint.release(ptr) };
             if !valid {
                 return Err(Error::other("wrapper corrupted allocation contents"));
             }

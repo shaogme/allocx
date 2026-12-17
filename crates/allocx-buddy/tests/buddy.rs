@@ -124,21 +124,24 @@ fn caller_buffer_preserves_provenance_and_satisfies_large_alignment() {
     let layout = request(13, 256);
     assert_eq!(buddy.capacity(), 1024);
 
-    let pointer = match buddy.try_allocate(layout) {
+    let pointer = match buddy.try_allocate(layout.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the over-aligned block must fit"),
     };
-    let address = pointer.as_ptr() as usize;
-    assert_eq!(pointer.as_ptr().align_offset(256), 0);
+    let address = pointer.pointer().as_ptr() as usize;
+    assert_eq!(pointer.pointer().as_ptr().align_offset(256), 0);
     assert!(address >= start);
     assert!(address + layout.layout().size() <= start + 1024);
 
     let moved_buddy = buddy;
     // SAFETY: Buddy returned a live writable block covering the exact request.
     unsafe {
-        pointer.as_ptr().write_bytes(0xA5, layout.layout().size());
-        assert_eq!(pointer.as_ptr().read(), 0xA5);
-        moved_buddy.release(pointer, layout);
+        pointer
+            .pointer()
+            .as_ptr()
+            .write_bytes(0xA5, layout.layout().size());
+        assert_eq!(pointer.pointer().as_ptr().read(), 0xA5);
+        moved_buddy.release(pointer);
     }
     assert_eq!(moved_buddy.live_blocks(), 0);
 }
@@ -155,35 +158,35 @@ fn split_exhaust_coalesce_and_reuse_the_single_root() {
         Err(_) => panic!("the caller buffer must fit"),
     };
     let sixty_four = request(64, 16);
-    let first = match buddy.try_allocate(sixty_four) {
+    let first = match buddy.try_allocate(sixty_four.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the first block must fit"),
     };
-    let second = match buddy.try_allocate(sixty_four) {
+    let second = match buddy.try_allocate(sixty_four.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the second block must fit"),
     };
-    let third = match buddy.try_allocate(sixty_four) {
+    let third = match buddy.try_allocate(sixty_four.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the third block must fit"),
     };
-    let fourth = match buddy.try_allocate(sixty_four) {
+    let fourth = match buddy.try_allocate(sixty_four.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the fourth block must fit"),
     };
     assert_eq!(buddy.live_blocks(), 4);
     assert_eq!(
-        buddy.try_allocate(request(16, 16)),
-        Err(AllocError::exhausted())
+        buddy.try_allocate(request(16, 16).exact()).err(),
+        Some(AllocError::exhausted())
     );
 
     // SAFETY: Both pointers are unique live blocks allocated with this exact request.
     unsafe {
-        buddy.release(first, sixty_four);
-        buddy.release(second, sixty_four);
+        buddy.release(first);
+        buddy.release(second);
     }
     let one_twenty_eight = request(128, 16);
-    let merged = match buddy.try_allocate(one_twenty_eight) {
+    let merged = match buddy.try_allocate(one_twenty_eight.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("adjacent free buddies must coalesce"),
     };
@@ -191,16 +194,16 @@ fn split_exhaust_coalesce_and_reuse_the_single_root() {
 
     // SAFETY: These are the unique live allocations and each request matches its allocation.
     unsafe {
-        buddy.release(merged, one_twenty_eight);
-        buddy.release(third, sixty_four);
-        buddy.release(fourth, sixty_four);
+        buddy.release(merged);
+        buddy.release(third);
+        buddy.release(fourth);
     }
     assert_eq!(buddy.live_blocks(), 0);
-    let root = match buddy.try_allocate(request(256, 256)) {
+    let root = match buddy.try_allocate(request(256, 256).exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("all released buddies must merge into the root"),
     };
-    assert_eq!(root.as_ptr().align_offset(256), 0);
+    assert_eq!(root.pointer().as_ptr().align_offset(256), 0);
 }
 
 #[test]
@@ -215,28 +218,28 @@ fn unsupported_and_exhausted_requests_leave_existing_blocks_unchanged() {
         Err(_) => panic!("the caller buffer must fit"),
     };
     let live_request = request(64, 16);
-    let live = match buddy.try_allocate(live_request) {
+    let live = match buddy.try_allocate(live_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the live block must fit"),
     };
-    let second = match buddy.try_allocate(live_request) {
+    let second = match buddy.try_allocate(live_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the second live block must fit"),
     };
     assert_eq!(
-        buddy.try_allocate(request(256, 16)),
-        Err(AllocError::unsupported_layout())
+        buddy.try_allocate(request(256, 16).exact()).err(),
+        Some(AllocError::unsupported_layout())
     );
     assert_eq!(
-        buddy.try_allocate(request(16, 16)),
-        Err(AllocError::exhausted())
+        buddy.try_allocate(request(16, 16).exact()).err(),
+        Some(AllocError::exhausted())
     );
     assert_eq!(buddy.live_blocks(), 2);
 
     // SAFETY: Both pointers are unique live blocks for this exact request.
     unsafe {
-        buddy.release(live, live_request);
-        buddy.release(second, live_request);
+        buddy.release(live);
+        buddy.release(second);
     }
     assert_eq!(buddy.live_blocks(), 0);
 }
@@ -308,12 +311,12 @@ fn drop_returns_the_extent_only_when_no_blocks_remain_live() {
             Err(_) => panic!("the caller buffer must fit"),
         };
         let block_request = request(16, 16);
-        let block = match buddy.try_allocate(block_request) {
+        let block = match buddy.try_allocate(block_request.exact()) {
             Ok(pointer) => pointer,
             Err(_) => panic!("the block must fit"),
         };
         // SAFETY: This is the unique live block from this buddy and request.
-        unsafe { buddy.release(block, block_request) };
+        unsafe { buddy.release(block) };
         drop(buddy);
     }
     assert_eq!(releases.get(), 1);
@@ -331,7 +334,7 @@ fn drop_returns_the_extent_only_when_no_blocks_remain_live() {
         Ok(buddy) => buddy,
         Err(_) => panic!("the caller buffer must fit"),
     };
-    let _block = match buddy.try_allocate(request(16, 16)) {
+    let _block = match buddy.try_allocate(request(16, 16).exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the block must fit"),
     };
@@ -349,7 +352,7 @@ fn inspect_reports_root_capacity_and_exact_live_block_count() {
     )
     .unwrap_or_else(|_| panic!("the caller buffer must fit"));
     let _block = buddy
-        .try_allocate(request(16, 16))
+        .try_allocate(request(16, 16).exact())
         .unwrap_or_else(|error| panic!("the block must fit: {error}"));
     let mut nodes = [None; 1];
     let mut counters = [None; 0];
@@ -409,16 +412,18 @@ fn detail_scans_maps_once_and_accounts_levels() {
     )
     .expect("buddy");
     let small = request(9, 1);
-    let p = buddy.try_allocate(small).expect("leaf");
+    let mut p = buddy.try_allocate(small.exact()).expect("leaf");
+    let before = p.pointer();
     let req = request(16, 16);
     // SAFETY: No live payload. Growing this leaf must not affect split,
     // merge or free-list metrics.
-    let grown = unsafe { buddy.try_resize(p, small, req, &[]) }.expect("same order");
-    assert_eq!(grown, p);
+    unsafe { buddy.try_resize(&mut p, req.exact(), &[]) }.expect("same order");
+    assert_eq!(p.pointer(), before);
+    let mut grown = Some(p);
     for released in [false, true] {
         if released {
             // SAFETY: Single live block and its latest request.
-            unsafe { buddy.release(grown, req) }
+            unsafe { buddy.release(grown.take().expect("live")) }
         }
         let defs = [LARGEST_BLOCK, FREE_BLOCKS, FREE_BYTES, SPLITS, MERGES];
         let mut nodes = [None];

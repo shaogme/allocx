@@ -1,9 +1,9 @@
 //! Test-only storage. Every resize preserves all initialized bytes of its old block.
-use std::{alloc::Layout, hint::black_box, mem::MaybeUninit, ptr::NonNull, slice::from_raw_parts};
+use std::{alloc::Layout, hint::black_box, mem::MaybeUninit, slice::from_raw_parts};
 
 use allocx_arena::{Arena, TailPolicy};
 use allocx_buffer::BufferSource;
-use allocx_core::{AllocRequest, Release, ResizeRange};
+use allocx_core::{AllocRequest, BlockGuard, Release};
 use allocx_source::{Extent, ExtentSource, SourceError};
 
 pub(super) const STEP: usize = 8;
@@ -39,48 +39,31 @@ impl Linear {
 /// RAII owner tied to the endpoint. In the negative case forgetting this
 /// owner is intentional: no subsequent code can recover or reuse its pointer.
 pub(super) struct Block<'a, A: Release> {
-    owner: &'a A,
-    pointer: NonNull<u8>,
-    layout: AllocRequest,
+    block: BlockGuard<'a, A>,
     tag: u8,
 }
 
 impl<'a, A: Release> Block<'a, A> {
     pub(super) fn new(owner: &'a A, size: usize, tag: u8) -> Self {
         let layout = request(size);
-        let pointer = owner.try_allocate(layout).expect("sized fixture");
+        let block = BlockGuard::try_new(owner, layout).expect("sized fixture");
         // SAFETY: We exclusively own the whole block, with no outstanding views.
-        unsafe { pointer.as_ptr().write_bytes(tag, size) };
-        Self {
-            owner,
-            pointer,
-            layout,
-            tag,
-        }
+        unsafe { block.pointer().as_ptr().write_bytes(tag, size) };
+        Self { block, tag }
     }
 
     pub(super) fn address(&self) -> usize {
-        self.pointer.addr().get()
+        self.block.pointer().addr().get()
     }
 
     pub(super) fn grow(&mut self) -> bool {
-        let size = self.layout.layout().size();
+        let size = self.block.request().layout().size();
         let next = request(size + STEP);
-        let prefix = ResizeRange {
-            source_offset: 0,
-            destination_offset: 0,
-            len: size,
-        };
         let before = self.address();
-        // SAFETY: Exact original domain and request. The entire initialized
-        // prefix fits both requests and there are no outstanding views.
-        let pointer = unsafe {
-            self.owner
-                .try_resize(self.pointer, self.layout, next, &[prefix])
-        }
-        .expect("fixture fits even without tail reuse");
-        self.pointer = pointer;
-        self.layout = next;
+        self.block
+            .try_resize_prefix(next.exact(), size)
+            .expect("fixture fits even without tail reuse");
+        let pointer = self.block.pointer();
         let marker = self.tag.wrapping_add((size / STEP) as u8);
         // SAFETY: The newly added suffix is within the successful resize.
         unsafe { pointer.as_ptr().add(size).write_bytes(marker, STEP) };
@@ -92,8 +75,8 @@ impl<'a, A: Release> Block<'a, A> {
         // view cannot escape this method or span another resize/release.
         let bytes = unsafe {
             from_raw_parts(
-                black_box(self.pointer.as_ptr()),
-                self.layout.layout().size(),
+                black_box(self.block.pointer().as_ptr()),
+                self.block.request().layout().size(),
             )
         };
         if CHECK {
@@ -103,13 +86,6 @@ impl<'a, A: Release> Block<'a, A> {
             }
         }
         u64::from(bytes[0]) << 8 | u64::from(bytes[bytes.len() - 1])
-    }
-}
-
-impl<A: Release> Drop for Block<'_, A> {
-    fn drop(&mut self) {
-        // SAFETY: Unique block with its current exact request and original domain.
-        unsafe { self.owner.release(self.pointer, self.layout) };
     }
 }
 

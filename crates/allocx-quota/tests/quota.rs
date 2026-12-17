@@ -7,8 +7,8 @@ use core::{
 
 use allocx_cache::{Cache, CacheClass};
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    MemoryStats, MemoryStatsParts, Release, ResizeRange,
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release, ResizeRange,
 };
 use allocx_quota::{Quota, QuotaLimits};
 use allocx_sync::SpinLock;
@@ -36,7 +36,8 @@ impl InspectableLeaf {
 
 // SAFETY: The leaf returns its single stable range at most once and validates every request bound.
 unsafe impl Allocate for InspectableLeaf {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         if request.layout().size() > 64 || request.layout().align() > 16 {
             return Err(AllocError::unsupported_layout());
         }
@@ -46,13 +47,19 @@ unsafe impl Allocate for InspectableLeaf {
         let pointer = unsafe { (*self.storage.get()).0.as_mut_ptr().cast::<u8>() };
         let pointer = NonNull::new(pointer).ok_or(AllocError::corrupt_state())?;
         self.live_request.set(Some(request));
-        Ok(pointer)
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 // SAFETY: A valid caller supplies the unique pointer and exact request previously returned here.
 unsafe impl Release for InspectableLeaf {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
+
         let expected = unsafe { (*self.storage.get()).0.as_mut_ptr().cast::<u8>() };
         if pointer.as_ptr() == expected && self.live_request.get() == Some(request) {
             self.live_request.set(None);
@@ -119,27 +126,29 @@ fn quota_enforces_both_limits_and_reuses_released_budget() {
     let first = request(8, 8);
     let second = request(16, 8);
     let pointer = quota
-        .try_allocate(first)
+        .try_allocate(first.exact())
         .unwrap_or_else(|error| panic!("allocation failed: {error}"));
     let second_pointer = quota
-        .try_allocate(second)
+        .try_allocate(second.exact())
         .unwrap_or_else(|error| panic!("allocation failed: {error}"));
     assert_eq!(quota.stats().live_requested_bytes(), 24);
     assert_eq!(
-        quota.try_allocate(request(1, 1)),
-        Err(AllocError::quota_exceeded())
+        quota
+            .try_allocate(request(1, 1).exact())
+            .expect_err("operation must reject this request"),
+        AllocError::quota_exceeded()
     );
     // SAFETY: Both blocks are uniquely owned and use the exact requests accepted by quota.
     unsafe {
-        quota.release(pointer, first);
-        quota.release(second_pointer, second);
+        quota.release(pointer);
+        quota.release(second_pointer);
     }
     assert_eq!(quota.stats().live_blocks(), 0);
     let reused = quota
-        .try_allocate(second)
+        .try_allocate(second.exact())
         .unwrap_or_else(|error| panic!("released budget must be reusable: {error}"));
     // SAFETY: This is the unique block returned by quota with `second`.
-    unsafe { quota.release(reused, second) };
+    unsafe { quota.release(reused) };
 }
 
 #[test]
@@ -148,23 +157,23 @@ fn inner_failure_and_resize_failure_roll_back_reservations() {
     let quota = Quota::new(inner, QuotaLimits::new(64, 2));
     let old = request(8, 8);
     let unsupported = request(16, 16);
-    let pointer = quota
-        .try_allocate(old)
+    let mut pointer = quota
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("allocation failed: {error}"));
     // SAFETY: The exact live block is forwarded; ModelAllocator rejects only the unsupported alignment.
     assert_eq!(
-        unsafe { quota.try_resize(pointer, old, unsupported, &[]) },
+        unsafe { quota.try_resize(&mut pointer, unsupported.exact(), &[]) },
         Err(AllocError::unsupported_layout())
     );
     assert_eq!(quota.stats().live_requested_bytes(), 8);
     let remainder = request(56, 8);
     let second = quota
-        .try_allocate(remainder)
+        .try_allocate(remainder.exact())
         .unwrap_or_else(|error| panic!("resize reservation must roll back: {error}"));
     // SAFETY: Each exact request is released once from the same quota domain.
     unsafe {
-        quota.release(pointer, old);
-        quota.release(second, remainder);
+        quota.release(pointer);
+        quota.release(second);
     }
     assert_eq!(quota.stats(), Default::default());
 }
@@ -176,46 +185,47 @@ fn resize_capabilities_commit_or_reject_the_live_request_budget_transactionally(
     let grown = request(24, 8);
     let too_large = request(40, 8);
     let shrunk = request(16, 8);
-    let pointer = quota
-        .try_allocate(old)
+    let mut pointer = quota
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("initial allocation failed: {error}"));
     // SAFETY: The live block covers one initialized byte and remains uniquely owned.
-    unsafe { pointer.as_ptr().write(0xA7) };
+    unsafe { pointer.pointer().as_ptr().write(0xA7) };
     // SAFETY: Quota reserves the exact net growth before forwarding to the model resize.
     let range = [ResizeRange {
         source_offset: 0,
         destination_offset: 0,
         len: 1,
     }];
-    let pointer = unsafe { quota.try_resize(pointer, old, grown, &range) }
+    unsafe { quota.try_resize(&mut pointer, grown.exact(), &range) }
         .unwrap_or_else(|error| panic!("growth within quota must succeed: {error}"));
     assert_eq!(quota.stats().live_requested_bytes(), 24);
     // SAFETY: The over-limit growth is rejected before the inner allocation is changed.
     assert_eq!(
-        unsafe { quota.try_resize(pointer, grown, too_large, &range) },
+        unsafe { quota.try_resize(&mut pointer, too_large.exact(), &range) },
         Err(AllocError::quota_exceeded())
     );
     // SAFETY: Failed resize preserves the initialized byte and the old owner.
-    assert_eq!(unsafe { pointer.as_ptr().read() }, 0xA7);
+    assert_eq!(unsafe { pointer.pointer().as_ptr().read() }, 0xA7);
     // SAFETY: A shrink updates quota accounting only after inner resize succeeds.
-    let pointer = unsafe { quota.try_resize(pointer, grown, shrunk, &range) }
+    unsafe { quota.try_resize(&mut pointer, shrunk.exact(), &range) }
         .unwrap_or_else(|error| panic!("shrink must commit: {error}"));
     assert_eq!(quota.stats().live_requested_bytes(), 16);
     // SAFETY: The resulting pointer is uniquely owned with the new request.
-    unsafe { quota.release(pointer, shrunk) };
+    unsafe { quota.release(pointer) };
 
     let old = request(8, 8);
     let grown = request(16, 8);
-    let pointer = quota
-        .try_allocate(old)
+    let mut pointer = quota
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("released quota must be available: {error}"));
-    let address = pointer;
+    let address = pointer.pointer();
     // SAFETY: In-place growth is within quota and delegates the exact live owner.
-    unsafe { quota.try_resize_in_place(pointer, old, grown) }
+    unsafe { quota.try_resize_in_place(&mut pointer, grown.exact()) }
         .unwrap_or_else(|error| panic!("in-place growth must succeed: {error}"));
     assert_eq!(quota.stats().live_requested_bytes(), 16);
     // SAFETY: In-place resize preserves the address and updates the original block's request.
-    unsafe { quota.release(address, grown) };
+    assert_eq!(address, pointer.pointer());
+    unsafe { quota.release(pointer) };
 }
 
 #[test]
@@ -229,7 +239,7 @@ fn inspect_reports_quota_cache_lock_and_leaf_as_separate_nodes() {
     let quota = Quota::new(cache, QuotaLimits::new(32, 2));
     let client_request = request(8, 8);
     let pointer = quota
-        .try_allocate(client_request)
+        .try_allocate(client_request.exact())
         .unwrap_or_else(|error| panic!("allocation failed: {error}"));
     let mut nodes = [None; 4];
     let mut counters = [None; 5];
@@ -291,7 +301,7 @@ fn inspect_reports_quota_cache_lock_and_leaf_as_separate_nodes() {
         Some(16)
     );
     // SAFETY: This is the unique block returned by the inspected quota tree with the original request.
-    unsafe { quota.release(pointer, client_request) };
+    unsafe { quota.release(pointer) };
     assert_eq!(quota.inspect_stats().live_blocks(), Some(0));
 }
 
@@ -300,8 +310,10 @@ fn maximum_limits_handle_near_layout_max_without_wrapping() {
     let quota = Quota::new(model(64, 8), QuotaLimits::new(usize::MAX, usize::MAX));
     let request = request(isize::MAX as usize, 1);
     assert_eq!(
-        quota.try_allocate(request),
-        Err(AllocError::unsupported_layout())
+        quota
+            .try_allocate(request.exact())
+            .expect_err("operation must reject this request"),
+        AllocError::unsupported_layout()
     );
     assert_eq!(quota.stats().live_requested_bytes(), 0);
     assert_eq!(quota.stats().live_blocks(), 0);

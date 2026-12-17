@@ -162,21 +162,24 @@ fn retained_growth_reserves_the_offer_and_releases_only_after_acceptance() {
         assert_eq!(book.snapshot().retained().held, 128);
         assert_eq!(book.snapshot().retained().charged, 128);
         let r = request(128, 8);
-        let a = arena.try_allocate(r).expect("space available");
+        let a = arena.try_allocate(r.exact()).expect("space available");
         let pages = if limit < 320 {
-            assert_eq!(arena.try_allocate(r), Err(AllocError::quota_exceeded()));
+            assert_eq!(
+                arena.try_allocate(r.exact()).err(),
+                Some(AllocError::quota_exceeded())
+            );
             assert_eq!(events.taken.get(), 1);
             1
         } else {
-            let b = arena.try_allocate(r).expect("space available");
+            let b = arena.try_allocate(r.exact()).expect("space available");
             assert_eq!(events.taken.get(), 2);
             assert_eq!(book.snapshot().retained().peak_charged, 320);
             // SAFETY: Exact owner and request for the second tail block.
-            unsafe { arena.release(b, r) };
+            unsafe { arena.release(b) };
             2
         };
         // SAFETY: Exact owner and request for the first block.
-        unsafe { arena.release(a, r) };
+        unsafe { arena.release(a) };
         arena.try_reset().expect("idle");
         assert_eq!(book.snapshot().retained().held, pages * 128);
         book.stop_admission();

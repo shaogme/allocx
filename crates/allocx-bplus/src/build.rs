@@ -4,8 +4,8 @@
 
 use crate::{
     node::{
-        BoundaryRef, LeafPtr, MAX_HEIGHT, MAX_INTERNAL_CHILDREN, MAX_LEAF_ENTRIES, NodeKind,
-        NodePtr, ReservedNode,
+        BoundaryRef, LeafPtr, MAX_HEIGHT, MAX_INTERNAL_CHILDREN, MAX_LEAF_ENTRIES, NodeEdge,
+        NodeKind, NodePtr, ReservedNode,
     },
     storage::TreeStorage,
 };
@@ -49,12 +49,12 @@ struct Share {
 }
 
 pub(crate) struct Built<K, V> {
-    pub(crate) root: Option<NodePtr<K, V>>,
+    pub(crate) root: Option<NodeEdge<K, V>>,
     pub(crate) height: usize,
 }
 
 pub(crate) struct Forest<'a, K, V, A: Release> {
-    root: Option<NodePtr<K, V>>,
+    root: Option<NodeEdge<K, V>>,
     allocator: &'a A,
     height: usize,
     leaves: Share,
@@ -179,17 +179,22 @@ impl<'a, K, V, A: Release> Forest<'a, K, V, A> {
         let mut first = Self::reserve_level(allocator, below)?;
         let root = shell.node();
         let internal = root.internal().ok_or(ReserveError::CapacityOverflow)?;
-        if !internal.write_child(0, first.root.ok_or(ReserveError::CapacityOverflow)?) {
+        if let Err(edge) =
+            internal.write_child(0, first.root.take().ok_or(ReserveError::CapacityOverflow)?)
+        {
+            first.root = Some(edge);
             return Err(ReserveError::CapacityOverflow);
         }
-        first.root = None;
         tree.root = Some(shell.into_node());
         for index in 1..children {
             let mut child = Self::reserve_level(allocator, below)?;
-            if !internal.write_child(index, child.root.ok_or(ReserveError::CapacityOverflow)?) {
+            if let Err(edge) = internal.write_child(
+                index,
+                child.root.take().ok_or(ReserveError::CapacityOverflow)?,
+            ) {
+                child.root = Some(edge);
                 return Err(ReserveError::CapacityOverflow);
             }
-            child.root = None;
             internal.set_len(index);
         }
         Ok(tree)
@@ -203,7 +208,7 @@ impl<'a, K, V, A: Release> Forest<'a, K, V, A> {
         mut self,
         mut next: impl FnMut() -> Option<(K, V)>,
     ) -> Result<Built<K, V>, ReserveError> {
-        if let Some(root) = self.root {
+        if let Some(root) = self.root.as_ref().map(NodeEdge::view) {
             Self::fill_node(root, &mut self.leaves, &mut None, &mut next)
                 .ok_or(ReserveError::CapacityOverflow)?;
         }

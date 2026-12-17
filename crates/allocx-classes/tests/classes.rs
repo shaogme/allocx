@@ -11,8 +11,8 @@ use std::{
 
 use allocx_classes::{ClassTableError, SizeClass, SizeClasses};
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    Release, ResizeRange,
+    AllocError, AllocGoal, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput,
+    LiveBlock, MemoryStats, Release, ResizeRange,
 };
 use allocx_testkit::{
     AllocatorFactory, ConformanceOptions, ConformanceRunner, ModelAllocator, ModelConfig,
@@ -143,7 +143,8 @@ fn table_error<'backend, 'activity, const N: usize>(
 
 // SAFETY: System allocation returns a unique block for each successful call.
 unsafe impl Allocate for TestAllocator<'_> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let request = goal.request();
         self.activity
             .allocations
             .set(self.activity.allocations.get() + 1);
@@ -155,13 +156,20 @@ unsafe impl Allocate for TestAllocator<'_> {
         }
         // SAFETY: AllocRequest always contains a valid non-zero Layout.
         let pointer = unsafe { alloc(*request.layout()) };
-        NonNull::new(pointer).ok_or(AllocError::exhausted())
+        let pointer = NonNull::new(pointer).ok_or(AllocError::exhausted())?;
+        {
+            // SAFETY: The fresh disjoint allocation meets the exact layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
+        }
     }
 }
 
 // SAFETY: The caller supplies the exact pointer/request pair returned by this backend.
 unsafe impl Release for TestAllocator<'_> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
+        let request = current.request();
+        let pointer = current.pointer();
+
         self.activity.releases.set(self.activity.releases.get() + 1);
         self.activity
             .last_release
@@ -305,53 +313,53 @@ fn routes_by_smallest_compatible_size_then_alignment_and_releases_original_reque
     };
 
     let first_request = request(12, 8);
-    let first_pointer = match router.try_allocate(first_request) {
+    let first_pointer = match router.try_allocate(first_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("first class must allocate"),
     };
     assert_eq!(first_activity.last_allocation.get(), Some((12, 8)));
     // SAFETY: This is the unique block returned for first_request.
-    unsafe { router.release(first_pointer, first_request) };
+    unsafe { router.release(first_pointer) };
     assert_eq!(first_activity.last_release.get(), Some((12, 8)));
 
     let second_request = request(8, 16);
-    let second_pointer = match router.try_allocate(second_request) {
+    let second_pointer = match router.try_allocate(second_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("alignment-specific class must allocate"),
     };
     assert_eq!(second_activity.last_allocation.get(), Some((8, 16)));
     // SAFETY: This is the unique block returned for second_request.
-    unsafe { router.release(second_pointer, second_request) };
+    unsafe { router.release(second_pointer) };
     assert_eq!(second_activity.last_release.get(), Some((8, 16)));
 
     let third_request = request(30, 16);
-    let third_pointer = match router.try_allocate(third_request) {
+    let third_pointer = match router.try_allocate(third_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("larger compatible class must allocate"),
     };
     assert_eq!(third_activity.last_allocation.get(), Some((30, 16)));
     // SAFETY: This is the unique block returned for third_request.
-    unsafe { router.release(third_pointer, third_request) };
+    unsafe { router.release(third_pointer) };
     assert_eq!(third_activity.last_release.get(), Some((30, 16)));
 
     let large_request = request(33, 16);
-    let large_pointer = match router.try_allocate(large_request) {
+    let large_pointer = match router.try_allocate(large_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("large-object backend must allocate"),
     };
     assert_eq!(large_activity.last_allocation.get(), Some((33, 16)));
     // SAFETY: This is the unique block returned for large_request.
-    unsafe { router.release(large_pointer, large_request) };
+    unsafe { router.release(large_pointer) };
     assert_eq!(large_activity.last_release.get(), Some((33, 16)));
 
     let over_aligned_request = request(8, 32);
-    let over_aligned_pointer = match router.try_allocate(over_aligned_request) {
+    let over_aligned_pointer = match router.try_allocate(over_aligned_request.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("over-aligned objects must route to the large backend"),
     };
     assert_eq!(large_activity.last_allocation.get(), Some((8, 32)));
     // SAFETY: This is the unique block returned for over_aligned_request.
-    unsafe { router.release(over_aligned_pointer, over_aligned_request) };
+    unsafe { router.release(over_aligned_pointer) };
     assert_eq!(large_activity.last_release.get(), Some((8, 32)));
     assert_eq!(first_activity.allocations.get(), 1);
     assert_eq!(second_activity.allocations.get(), 1);
@@ -369,13 +377,13 @@ fn empty_table_routes_every_request_to_large_backend() {
         Err(_) => panic!("an empty class table is valid"),
     };
     let original = request(3, 2);
-    let pointer = match router.try_allocate(original) {
+    let pointer = match router.try_allocate(original.exact()) {
         Ok(pointer) => pointer,
         Err(_) => panic!("the large backend must receive every request"),
     };
     assert_eq!(large_activity.last_allocation.get(), Some((3, 2)));
     // SAFETY: This is the unique block returned by the large backend for original.
-    unsafe { router.release(pointer, original) };
+    unsafe { router.release(pointer) };
     assert_eq!(large_activity.last_release.get(), Some((3, 2)));
 }
 
@@ -400,8 +408,10 @@ fn selected_backend_error_is_returned_without_trying_large_backend() {
         Err(_) => panic!("valid class must be accepted"),
     };
     assert_eq!(
-        router.try_allocate(request(8, 8)),
-        Err(AllocError::unsupported_layout())
+        router
+            .try_allocate(request(8, 8).exact())
+            .expect_err("operation must reject this request"),
+        AllocError::unsupported_layout()
     );
     assert_eq!(class_activity.allocations.get(), 1);
     assert_eq!(large_activity.allocations.get(), 0);
@@ -482,29 +492,29 @@ fn moving_resize_routes_new_request_and_releases_old_owner_after_copy() {
     .unwrap_or_else(|_| panic!("valid class table must be accepted"));
     let old = request(8, 8);
     let new = request(32, 8);
-    let pointer = router
-        .try_allocate(old)
+    let mut pointer = router
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("class allocation failed: {error}"));
     // SAFETY: The unique old allocation covers the initialized eight-byte prefix.
-    unsafe { pointer.as_ptr().write_bytes(0x72, 8) };
+    unsafe { pointer.pointer().as_ptr().write_bytes(0x72, 8) };
     // SAFETY: Resize obtains the large-backend replacement before releasing the class owner.
     let ranges = [ResizeRange {
         source_offset: 0,
         destination_offset: 0,
         len: 8,
     }];
-    let moved = unsafe { router.try_resize(pointer, old, new, &ranges) }
+    unsafe { router.try_resize(&mut pointer, new.exact(), &ranges) }
         .unwrap_or_else(|error| panic!("router resize failed: {error}"));
     // SAFETY: Successful resize preserves the initialized prefix.
     assert!(
-        unsafe { from_raw_parts(moved.as_ptr(), 8) }
+        unsafe { from_raw_parts(pointer.pointer().as_ptr(), 8) }
             .iter()
             .all(|byte| *byte == 0x72)
     );
     assert_eq!(class_activity.releases.get(), 1);
     assert_eq!(large_activity.allocations.get(), 1);
     // SAFETY: The moved pointer is owned by the large backend for the new request.
-    unsafe { router.release(moved, new) };
+    unsafe { router.release(pointer) };
     assert_eq!(large_activity.releases.get(), 1);
 }
 
@@ -528,11 +538,11 @@ fn moving_resize_failure_keeps_the_old_backend_owner_live() {
     .unwrap_or_else(|_| panic!("valid class table must be accepted"));
     let old = request(8, 8);
     let new = request(32, 8);
-    let pointer = router
-        .try_allocate(old)
+    let mut pointer = router
+        .try_allocate(old.exact())
         .unwrap_or_else(|error| panic!("class allocation failed: {error}"));
     // SAFETY: The unique old allocation covers the initialized eight-byte prefix.
-    unsafe { pointer.as_ptr().write_bytes(0xD1, 8) };
+    unsafe { pointer.pointer().as_ptr().write_bytes(0xD1, 8) };
     let ranges = [ResizeRange {
         source_offset: 0,
         destination_offset: 0,
@@ -540,18 +550,18 @@ fn moving_resize_failure_keeps_the_old_backend_owner_live() {
     }];
     // SAFETY: Failed replacement allocation must leave the original allocation untouched.
     assert_eq!(
-        unsafe { router.try_resize(pointer, old, new, &ranges) },
+        unsafe { router.try_resize(&mut pointer, new.exact(), &ranges) },
         Err(AllocError::exhausted())
     );
     // SAFETY: The failed resize preserves the original initialized bytes and pointer owner.
     assert!(
-        unsafe { from_raw_parts(pointer.as_ptr(), 8) }
+        unsafe { from_raw_parts(pointer.pointer().as_ptr(), 8) }
             .iter()
             .all(|byte| *byte == 0xD1)
     );
     assert_eq!(class_activity.releases.get(), 0);
     // SAFETY: The old request still selects its original class backend.
-    unsafe { router.release(pointer, old) };
+    unsafe { router.release(pointer) };
     assert_eq!(class_activity.releases.get(), 1);
 }
 

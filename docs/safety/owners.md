@@ -5,7 +5,7 @@
 <a id="SAFE-BOX"></a>
 ## Box：写入、取出和销毁各只有一次
 
-[单槽构造与投影](../../crates/allocx-box/src/lib.rs#L49-L110)先为值取存储，失败把值和句柄一起交回。由私有构造点保证 OwnedPrefix 长度为一，申请成功后才调用用户 Clone，展开时目标为空前缀，此后仅按对应借用投影。ZST 不要求真实块，但仍需要对齐的槽和一次逻辑析构。`into_inner` 只读出一次并取消原槽的析构责任；[字段清理](../../crates/allocx-core/src/prefix.rs#L200-L206)先缩短前缀再运行用户析构，由 RawBuffer 字段处理请求和块。若句柄析构致使原本要返回的局部值被清理，那不是从原槽重析构。不能保证遗忘或二次 panic 后继续清理。
+[单槽构造与投影](../../crates/allocx-box/src/lib.rs)先为值取存储，失败把值和句柄一起交回。由 [OwnedValue](../../crates/allocx-core/src/value.rs) 的私有构造点保证只有一个已初始化值，精确请求由 `Layout::new::<T>()` 唯一恢复，非零值保留唯一的 ExactBase 和原句柄。申请成功后才调用用户 Clone，展开时目标只归还存储。ZST 不签票，但仍需要对齐的槽和一次逻辑析构。`into_inner` 抑制原字段析构后只读出一次值并转移一次存储；正常析构则先销毁值，ValueStorage 在正常或展开时归还块。若句柄析构致使原本要返回的局部值被清理，那不是从原槽重析构。不能保证遗忘或二次 panic 后继续清理。
 
 `Send` 要求值与句柄都可移动，`Sync` 要求二者都可共享；裸指针本身不给线程许可。克隆的目标申请失败不能套用直接构造的句柄返还保证。见 [Box 用例](../../crates/allocx-box/tests/box.rs)；仅覆盖实际实例化的类型与端点。
 
@@ -38,3 +38,5 @@
 - [末强与末弱](../../crates/allocx-arc/src/lib.rs#L717-L751)分别 Release 减计数，取得末票才用 Acquire 栅栏观察先前访问。强归零不等于可以释放控制块。[最终归还及手写线程界](../../crates/allocx-arc/src/lib.rs#L825-L867)依赖 `T: Send + Sync`、`A: Release + Send` 及普通共享路径不任意暴露 `&A`；省略句柄的[写时复制](../../crates/allocx-arc/src/lib.rs#L260-L275)另要求 `A: Clone + Sync`。新增访问器不能直接沿用这份论证。
 
 复核 [Arc 用例](../../crates/allocx-arc/tests/arc.rs) 和 [Loom 交错](../../crates/allocx-arc/src/lib.rs#L648-L680)。[Weak 读数](../../crates/allocx-arc/src/lib.rs#L433)也有析构窗口；并发时更不能将分次观测拼成独占证明。模型只验证指定交错，不能替代目标原子能力或真实析构链的检查。
+
+AX-1005 下，Rc、Arc 的控制块保留精确令牌，固定控制块类型提供布局证据。最后的强引用负责值，最后的弱引用才取走令牌和句柄；弱引用存在时禁止把单独的 payload 地址重新签发为票。

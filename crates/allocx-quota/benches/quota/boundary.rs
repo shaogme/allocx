@@ -3,7 +3,6 @@
 
 use std::{
     io::{Error, Result},
-    ptr::NonNull,
     thread::scope,
 };
 
@@ -11,7 +10,9 @@ use allocx_bench::{
     BenchConfig, Comparison, Datum, Failure, HostSystem, Observation, Output, Stage, Workload,
     pin_current_worker,
 };
-use allocx_core::{AllocError, Allocate, Endpoint, InspectOutput, InspectReport, Release};
+use allocx_core::{
+    AllocError, Allocate, Endpoint, InspectOutput, InspectReport, LiveBlock, Release,
+};
 use allocx_quota::{
     Book, BudgetLimits, BudgetSnapshot, Overlap, Quota, QuotaLimits, ShardedQuota, Watermarks,
 };
@@ -45,14 +46,15 @@ fn refused(
     }
 }
 
-fn reject_growth<A: Release>(alloc: &A, ptr: NonNull<u8>, old: usize, new: usize) -> u8 {
+fn reject_growth<A: Release>(alloc: &A, ptr: &mut LiveBlock, old: usize, new: usize) -> u8 {
     // SAFETY: All callers pass a unique owner from this domain, its
     // original size/alignment, and exactly one initialized byte at offset 0.
-    let result =
-        unsafe { alloc.try_resize(ptr, Suite::request(old), Suite::request(new), &PRESERVE) };
+    assert_eq!(ptr.request(), Suite::request(old));
+    // SAFETY: No aliases remain and the prefix is uniquely owned.
+    let result = unsafe { alloc.try_resize(ptr, Suite::request(new).exact(), &PRESERVE) };
     assert_eq!(result, Err(AllocError::quota_exceeded()));
     // SAFETY: A failed resize leaves the original owner and its marker live.
-    unsafe { ptr.read() }
+    unsafe { ptr.pointer().read() }
 }
 
 fn sharded(old: usize, refusals: &mut Vec<Failure<'static>>) {
@@ -61,22 +63,26 @@ fn sharded(old: usize, refusals: &mut Vec<Failure<'static>>) {
     let mut root = ShardedQuota::<_, 2>::try_new(HostSystem, limits, marks).expect("two lanes");
     let first = root.lane(0).expect("allocate lane");
     let second = root.lane(1).expect("retirement lane");
-    let ptr = first.try_allocate(Suite::request(old)).expect("one block");
+    let mut ptr = first
+        .try_allocate(Suite::request(old).exact())
+        .expect("one block");
     // SAFETY: The unique fresh request contains at least one byte.
-    unsafe { ptr.write(old as u8) };
+    unsafe { ptr.pointer().write(old as u8) };
     let before = root.try_snapshot().expect("live owner");
     assert_eq!(
         (before.live_requested_bytes(), before.live_blocks()),
         (old, 1)
     );
     assert_eq!(
-        second.try_allocate(Suite::request(1)),
-        Err(AllocError::quota_exceeded())
+        second
+            .try_allocate(Suite::request(1).exact())
+            .expect_err("operation must reject this request"),
+        AllocError::quota_exceeded()
     );
     let after = root.try_snapshot().expect("block refusal");
     assert_eq!(after.live_blocks(), 1);
     // SAFETY: The refused allocation did not touch the original marker.
-    let marker = unsafe { ptr.read() };
+    let marker = unsafe { ptr.pointer().read() };
     refusals.push(refused(
         1,
         "sharded.blocks",
@@ -84,7 +90,7 @@ fn sharded(old: usize, refusals: &mut Vec<Failure<'static>>) {
         after.live_requested_bytes(),
         marker,
     ));
-    let marker = reject_growth(&second, ptr, old, old + 9);
+    let marker = reject_growth(&second, &mut ptr, old, old + 9);
     let after = root.try_snapshot().expect("byte refusal");
     assert_eq!(after.live_blocks(), 1);
     refusals.push(refused(
@@ -95,7 +101,7 @@ fn sharded(old: usize, refusals: &mut Vec<Failure<'static>>) {
         marker,
     ));
     // SAFETY: The same root owns both lanes. Neither refusal consumed ptr.
-    unsafe { second.release(ptr, Suite::request(old)) };
+    unsafe { second.release(ptr) };
     root.reclaim_idle().expect("drain both lanes");
     assert_eq!(root.snapshot_mut().expect("drained").global(), limits);
 }
@@ -111,19 +117,23 @@ fn probe(old: usize) -> Evidence {
     );
     let endpoint = Overlap::new(HostSystem, book.bind::<Endpoint>().expect("one slot"));
     let quota = Quota::new(endpoint, QuotaLimits::new(new + 1, 1));
-    let ptr = quota.try_allocate(Suite::request(old)).expect("initial");
+    let mut ptr = quota
+        .try_allocate(Suite::request(old).exact())
+        .expect("initial");
     // SAFETY: The newly allocated block is nonempty and uniquely held.
-    unsafe { ptr.write(old as u8) };
+    unsafe { ptr.pointer().write(old as u8) };
     let live = quota.stats();
     assert_eq!((live.live_requested_bytes(), live.live_blocks()), (old, 1));
     let before = book.snapshot();
     assert_eq!(
-        quota.try_allocate(Suite::request(1)),
-        Err(AllocError::quota_exceeded())
+        quota
+            .try_allocate(Suite::request(1).exact())
+            .expect_err("operation must reject this request"),
+        AllocError::quota_exceeded()
     );
     assert_eq!(quota.stats(), live);
     // SAFETY: The original block remains live and contains its first byte.
-    let marker = unsafe { ptr.read() };
+    let marker = unsafe { ptr.pointer().read() };
     refusals.push(refused(
         1,
         "logical.blocks",
@@ -131,7 +141,7 @@ fn probe(old: usize) -> Evidence {
         quota.stats().live_requested_bytes(),
         marker,
     ));
-    let marker = reject_growth(&quota, ptr, old, new + 2);
+    let marker = reject_growth(&quota, &mut ptr, old, new + 2);
     assert_eq!(quota.stats(), live);
     assert_eq!(book.snapshot(), before);
     refusals.push(refused(
@@ -143,7 +153,7 @@ fn probe(old: usize) -> Evidence {
     ));
 
     // Logical admission succeeds, but the inner transient cut refuses by one.
-    let marker = reject_growth(&quota, ptr, old, new + 1);
+    let marker = reject_growth(&quota, &mut ptr, old, new + 1);
     assert_eq!(quota.stats(), live);
     let denied = book.snapshot();
     assert_eq!(denied.transient().rejected, 1);
@@ -162,11 +172,10 @@ fn probe(old: usize) -> Evidence {
 
     // SAFETY: All rejections preserved the exact request and the initialized
     // first byte. A successful resize transfers that byte to its replacement.
-    let replacement =
-        unsafe { quota.try_resize(ptr, Suite::request(old), Suite::request(new), &PRESERVE) }
-            .expect("retry fits both overlap and staging");
+    unsafe { quota.try_resize(&mut ptr, Suite::request(new).exact(), &PRESERVE) }
+        .expect("retry fits both overlap and staging");
     // SAFETY: The copied byte is initialized in the unique replacement.
-    assert_eq!(unsafe { replacement.read() } as usize, old);
+    assert_eq!(unsafe { ptr.pointer().read() } as usize, old);
     assert_eq!(quota.stats().live_requested_bytes(), new);
     assert_eq!(quota.stats().live_blocks(), 1);
     let settled = book.snapshot();
@@ -195,7 +204,7 @@ fn probe(old: usize) -> Evidence {
     assert_eq!((short.nodes_written(), short.counters_written()), (1, 1));
     assert_eq!(book.snapshot(), settled);
     // SAFETY: Replacement belongs to this endpoint and exact new layout.
-    unsafe { quota.release(replacement, Suite::request(new)) };
+    unsafe { quota.release(ptr) };
     assert_eq!(quota.stats(), Default::default());
     book.stop_admission();
     assert!(book.is_drained());

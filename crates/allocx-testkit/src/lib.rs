@@ -3,6 +3,7 @@
 mod capabilities;
 mod conformance;
 mod fault;
+mod grants;
 mod model;
 mod trace;
 
@@ -11,6 +12,7 @@ pub use conformance::{
     AllocatorFactory, CaseFailure, ConformanceOptions, ConformanceReport, ConformanceRunner,
 };
 pub use fault::FaultInjectingAllocator;
+pub use grants::{GrantFault, GrantRecorder};
 pub use model::{ModelAllocator, ModelConfig, ModelFactory};
 pub use trace::{TraceEvent, TraceSnapshot, TracingAllocator};
 

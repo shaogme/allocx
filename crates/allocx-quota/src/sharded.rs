@@ -3,11 +3,12 @@ mod ledger;
 pub use allocx_observe::SnapshotError;
 pub use ledger::{QuotaInitReason, QuotaSnapshot, Watermarks};
 
-use core::{fmt, ptr::NonNull};
+use core::fmt;
 
 use allocx_core::{
-    AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
-    MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport,
+    AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
+    TrimReport, validate_resize_ranges,
 };
 use allocx_observe::Observer;
 
@@ -169,13 +170,13 @@ impl<A: Release, const N: usize> QuotaLane<'_, A, N> {
 // SAFETY: Reservations do not touch existing blocks. Only the unmodified
 // result of one successful allocation is ever committed (C1–C4, C7, C10–C11).
 unsafe impl<A: Release, const N: usize> Allocate for QuotaLane<'_, A, N> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
         let _write = self.owner.observer.write(self.index);
         let guard = self
             .owner
             .ledger
-            .reserve(self.index, request.layout().size(), 1)?;
-        let pointer = self.owner.inner.try_allocate(request)?;
+            .reserve(self.index, request.request().layout().size(), 1)?;
+        let pointer = self.owner.inner.try_allocate(request.request().exact())?;
         guard.commit();
         Ok(pointer)
     }
@@ -184,10 +185,11 @@ unsafe impl<A: Release, const N: usize> Allocate for QuotaLane<'_, A, N> {
 // SAFETY: All lanes borrow the very same inner domain. Only the paired logical
 // allowance is movable between shards, never a storage owner (C5–C8, C10).
 unsafe impl<A: Release, const N: usize> Release for QuotaLane<'_, A, N> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         let _write = self.owner.observer.write(self.index);
+        let request = current.request();
         // SAFETY: The exact request and unique live owner are unchanged.
-        unsafe { self.owner.inner.release(pointer, request) };
+        unsafe { self.owner.inner.release(current) };
         self.owner
             .ledger
             .give_back(self.index, request.layout().size(), 1);
@@ -195,14 +197,18 @@ unsafe impl<A: Release, const N: usize> Release for QuotaLane<'_, A, N> {
 
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
-        self.resize(old, new, || {
+    ) -> Result<(), AllocError> {
+        validate_resize_ranges(current, next, ranges)?;
+        self.resize(current.request(), next.request(), || {
             // SAFETY: The unique owner and simultaneous mapping are forwarded exactly once.
-            unsafe { self.owner.inner.try_resize(pointer, old, new, ranges) }
+            unsafe {
+                self.owner
+                    .inner
+                    .try_resize(current, next.request().exact(), ranges)
+            }
         })
     }
 }
@@ -211,40 +217,42 @@ unsafe impl<A: Release, const N: usize> Release for QuotaLane<'_, A, N> {
 unsafe impl<A: InPlaceResize, const N: usize> InPlaceResize for QuotaLane<'_, A, N> {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
-        self.resize(old, new, || {
+        self.resize(current.request(), next.request(), || {
             // SAFETY: Caller supplies the unique block with the exact old request.
-            unsafe { self.owner.inner.try_resize_in_place(pointer, old, new) }
+            unsafe {
+                self.owner
+                    .inner
+                    .try_resize_in_place(current, next.request().exact())
+            }
         })
     }
 }
 
 // SAFETY: Lane zero always exists and preserves all inner contracts.
 unsafe impl<A: Release, const N: usize> Allocate for ShardedQuota<A, N> {
-    fn try_allocate(&self, request: AllocRequest) -> Result<NonNull<u8>, AllocError> {
+    fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.first().try_allocate(request)
     }
 }
 
 // SAFETY: No independent allocation domains exist inside this root.
 unsafe impl<A: Release, const N: usize> Release for ShardedQuota<A, N> {
-    unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
+    unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: Ownership and exact request are passed to the same domain.
-        unsafe { self.first().release(pointer, request) }
+        unsafe { self.first().release(current) }
     }
 
     unsafe fn try_resize(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
         ranges: &[ResizeRange],
-    ) -> Result<NonNull<u8>, AllocError> {
+    ) -> Result<(), AllocError> {
         // SAFETY: The lane is an equivalent handle; mapping and requests are unchanged.
-        unsafe { self.first().try_resize(pointer, old, new, ranges) }
+        unsafe { self.first().try_resize(current, next, ranges) }
     }
 }
 
@@ -252,12 +260,11 @@ unsafe impl<A: Release, const N: usize> Release for ShardedQuota<A, N> {
 unsafe impl<A: InPlaceResize, const N: usize> InPlaceResize for ShardedQuota<A, N> {
     unsafe fn try_resize_in_place(
         &self,
-        pointer: NonNull<u8>,
-        old: AllocRequest,
-        new: AllocRequest,
+        current: &mut LiveBlock,
+        next: AllocGoal,
     ) -> Result<(), AllocError> {
         // SAFETY: Same owner, same requests, same domain.
-        unsafe { self.first().try_resize_in_place(pointer, old, new) }
+        unsafe { self.first().try_resize_in_place(current, next) }
     }
 }
 

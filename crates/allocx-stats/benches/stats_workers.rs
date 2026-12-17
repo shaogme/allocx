@@ -164,10 +164,10 @@ impl Team<'_> {
                 "live-wave imbalance",
             )?;
             if let Some(block) = blocks.pop() {
-                let (ptr, req) = block.into_raw_parts();
+                let (_, ptr) = block.into_raw_parts();
                 // SAFETY: This is the paired release handle of the same AtomicStats,
                 // and the popped guard gives unique ownership and the exact request.
-                unsafe { lanes[blocks.len()].1.release(ptr, req) };
+                unsafe { lanes[blocks.len()].1.release(ptr) };
             }
         }
         host.check(n)?;

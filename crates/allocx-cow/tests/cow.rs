@@ -82,7 +82,7 @@ fn slice_conversion_clones_values_into_the_allocator() {
 fn allocation_failure_keeps_the_borrowed_value_and_returns_the_allocator() {
     let allocator = allocator(16);
     let request = request(16, 1);
-    let blocker = match allocator.try_allocate(request) {
+    let blocker = match allocator.try_allocate(request.exact()) {
         Ok(blocker) => blocker,
         Err(_) => panic!("the blocker must occupy the test region"),
     };
@@ -99,7 +99,7 @@ fn allocation_failure_keeps_the_borrowed_value_and_returns_the_allocator() {
     assert_eq!(value.as_ref(), "a longer string");
 
     // SAFETY: The blocker is the unique live allocation for this exact request.
-    unsafe { allocator.release(blocker, request) };
+    unsafe { allocator.release(blocker) };
     drop(value);
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
 }
