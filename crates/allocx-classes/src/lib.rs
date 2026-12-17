@@ -7,12 +7,13 @@ pub use allocx_core::InspectableRelease;
 use core::{
     error::Error,
     fmt::{self, Debug, Display, Formatter},
-    ptr::{self, NonNull},
+    ptr::NonNull,
 };
 
 use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
     Release, ResizeRange,
+    grant::{GrantEndpoint, GrantGoal, RawGrant},
 };
 
 /// An allocation backend and the requests it can serve.
@@ -63,6 +64,7 @@ impl<'a, const N: usize, A: Release + ?Sized> SizeClasses<'a, N, A> {
     /// Validates a strictly ordered class table and stores its large-object backend.
     ///
     /// # Safety
+    /// Disjointness covers full accessible spans, including grants if enabled.
     /// If this returns `Ok`, every pair of simultaneously live allocations returned by any class
     /// backend or the large-object backend must cover disjoint byte ranges. This includes the old
     /// and replacement blocks that coexist during a moving resize.
@@ -89,16 +91,21 @@ impl<'a, const N: usize, A: Release + ?Sized> SizeClasses<'a, N, A> {
         Ok(Self { classes, large })
     }
 
-    fn class_for(&self, request: AllocRequest) -> Option<&SizeClass<'a, A>> {
+    fn class_for(&self, request: AllocRequest) -> Option<usize> {
         let layout = request.layout();
-        self.classes
-            .iter()
-            .find(|class| layout.size() <= class.slot_size && layout.align() <= class.slot_align)
+        self.classes.iter().position(|class| {
+            layout.size() <= class.slot_size && layout.align() <= class.slot_align
+        })
     }
 
     fn backend(&self, request: AllocRequest) -> &A {
-        match self.class_for(request) {
-            Some(class) => &*class.allocator,
+        self.at(self.class_for(request))
+    }
+
+    // Compare immutable table positions, not addresses of possibly zero-sized handles.
+    fn at(&self, index: Option<usize>) -> &A {
+        match index {
+            Some(index) => &*self.classes[index].allocator,
             None => &*self.large,
         }
     }
@@ -128,14 +135,13 @@ unsafe impl<const N: usize, A: Release + ?Sized> Release for SizeClasses<'_, N, 
         new: AllocRequest,
         ranges: &[ResizeRange],
     ) -> Result<NonNull<u8>, AllocError> {
-        let old_backend = self.backend(old);
-        let new_backend = self.backend(new);
-        if !ptr::eq(old_backend, new_backend) {
+        let previous = self.class_for(old);
+        if previous != self.class_for(new) {
             // SAFETY: The wrapper helper routes replacement allocation and old release by request.
             return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
         }
         // SAFETY: The same backend owns the old block and receives the complete range mapping.
-        unsafe { old_backend.try_resize(pointer, old, new, ranges) }
+        unsafe { self.at(previous).try_resize(pointer, old, new, ranges) }
     }
 }
 
@@ -167,6 +173,36 @@ impl<const N: usize, A: Release + Inspect + ?Sized> Inspect for SizeClasses<'_, 
             MemoryStats::default(),
         ) {
             self.large.inspect(output, Some(large_node));
+        }
+    }
+}
+
+// SAFETY: Both retirement and allocation use the exact request's route;
+// presence of optional bytes cannot select another backend.
+unsafe impl<const N: usize, A: GrantEndpoint + ?Sized> GrantEndpoint for SizeClasses<'_, N, A> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        // SAFETY: Forward all grant obligations without transforming the record.
+        unsafe { self.backend(goal.request()).try_allocate_grant(goal) }
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        // SAFETY: The exact request reproduces the original immutable route.
+        unsafe { self.backend(current.request()).release_grant(current) };
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        let previous = self.class_for(current.request());
+        if previous == self.class_for(goal.request()) {
+            // SAFETY: Same backend, same unique record, unchanged mapping.
+            unsafe { self.at(previous).try_resize_grant(current, goal, ranges) }
+        } else {
+            // SAFETY: Replace through the complete route, then retire by R.
+            unsafe { current.resize_via_copy(self, goal, ranges) }
         }
     }
 }

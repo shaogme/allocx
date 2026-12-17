@@ -12,6 +12,7 @@ use core::{
 use allocx_core::{
     AllocError, AllocErrorKind, AllocRequest, Allocate, ErrorFlags, InPlaceResize, Inspect,
     InspectNodeIndex, InspectOutput, MemoryStats, MemoryStatsParts, Release, ResizeRange,
+    grant::{GrantEndpoint, GrantGoal, RawGrant},
 };
 
 /// Why a fixed layout route cannot be configured.
@@ -243,6 +244,7 @@ impl<A: Release, B: Release> ByLayout<A, B> {
     /// Creates a route whose immutable bounds select the primary backend.
     ///
     /// # Safety
+    /// Disjointness covers full accessible spans, including grants if enabled.
     /// While the route is in use, every pair of simultaneously live allocations returned by its
     /// primary and secondary backends must cover disjoint byte ranges. This includes the old and
     /// replacement blocks that coexist during a moving resize.
@@ -627,4 +629,50 @@ fn route_counters_saturate_without_wrapping() {
     assert_eq!(stats.secondary_recoveries(), 1);
     assert!(!stats.secondary_recoveries_saturated());
     assert!(stats.counters_saturated());
+}
+
+// SAFETY: The immutable predicate is a request rule, not an access budget.
+// A cross-route move must hold both grants until copying has completed.
+unsafe impl<A: GrantEndpoint, B: GrantEndpoint> GrantEndpoint for ByLayout<A, B> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        // SAFETY: Unmodified issuance to the endpoint selected by R.
+        unsafe {
+            if self.selects_primary(goal.request()) {
+                self.primary.try_allocate_grant(goal)
+            } else {
+                self.secondary.try_allocate_grant(goal)
+            }
+        }
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        // SAFETY: R, not g, selects the exact issuing endpoint.
+        unsafe {
+            if self.selects_primary(current.request()) {
+                self.primary.release_grant(current)
+            } else {
+                self.secondary.release_grant(current)
+            }
+        }
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        let old = self.selects_primary(current.request());
+        // SAFETY: Delegate the complete mapping only for the same endpoint,
+        // or perform full replacement through the wrapper on a route change.
+        unsafe {
+            if old != self.selects_primary(goal.request()) {
+                current.resize_via_copy(self, goal, ranges)
+            } else if old {
+                self.primary.try_resize_grant(current, goal, ranges)
+            } else {
+                self.secondary.try_resize_grant(current, goal, ranges)
+            }
+        }
+    }
 }

@@ -36,6 +36,7 @@ use allocx_core::{
     AllocError, AllocRequest, Allocate, ErrorFlags, InPlaceResize, Inspect, InspectNodeIndex,
     InspectOutput, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
     TrimReport,
+    grant::{GrantEndpoint, GrantGoal, RawGrant},
 };
 
 use errors::ERROR_COUNTER_SPECS;
@@ -81,8 +82,22 @@ mod errors {
     ];
 }
 
+/// Accessible bytes across ordinary and grant owners. These are independent
+/// diagnostics, never an admission budget or a claim about physical storage.
+/// Disabled or saturated readings are unavailable, not zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AccessSnapshot {
+    /// Sum of authorized byte counts; ordinary blocks contribute their request.
+    pub live_bytes: Option<usize>,
+    /// Extra bytes beyond exact requests.
+    pub slack_bytes: Option<usize>,
+    /// High water mark for authorized bytes.
+    pub peak_bytes: Option<usize>,
+}
+
 #[derive(Clone, Copy)]
 struct StatsState {
+    access: AccessSnapshot,
     live_bytes: usize,
     live_blocks: usize,
     peak_live_bytes: usize,
@@ -111,6 +126,11 @@ impl StatsState {
     const fn empty() -> Self {
         Self {
             live_bytes: 0,
+            access: AccessSnapshot {
+                live_bytes: Some(0),
+                slack_bytes: Some(0),
+                peak_bytes: Some(0),
+            },
             live_blocks: 0,
             peak_live_bytes: 0,
             failed_requests: 0,
@@ -178,6 +198,17 @@ impl StatsState {
         }
     }
 
+    fn access_change(&mut self, before: usize, after: usize) {
+        let current = self
+            .access
+            .live_bytes
+            .and_then(|n| n.checked_sub(before))
+            .and_then(|n| n.checked_add(after));
+        self.access.live_bytes = current;
+        self.access.peak_bytes = self.access.peak_bytes.zip(current).map(|(p, n)| p.max(n));
+        self.access.slack_bytes = current.and_then(|n| n.checked_sub(self.live_bytes));
+    }
+
     fn core_saturated(self) -> bool {
         self.live_bytes_saturated
             || self.live_blocks_saturated
@@ -214,6 +245,11 @@ impl<A: Release> Stats<A> {
         }
     }
 
+    /// Independent local access accounting. Does not affect Inspect totals.
+    pub fn access_snapshot(&self) -> AccessSnapshot {
+        self.state.get().access
+    }
+
     /// Returns the wrapped allocator.
     pub const fn inner(&self) -> &A {
         &self.inner
@@ -228,6 +264,7 @@ unsafe impl<A: Release> Allocate for Stats<A> {
             Ok(pointer) => {
                 let mut state = self.state.get();
                 state.add_live(request.layout().size());
+                state.access_change(0, request.layout().size());
                 self.state.set(state);
                 Ok(pointer)
             }
@@ -253,6 +290,7 @@ unsafe impl<A: Release> Release for Stats<A> {
         unsafe { self.inner.release(pointer, request) };
         let mut state = self.state.get();
         state.release_live(request.layout().size());
+        state.access_change(request.layout().size(), 0);
         self.state.set(state);
     }
 
@@ -268,6 +306,7 @@ unsafe impl<A: Release> Release for Stats<A> {
             Ok(pointer) => {
                 let mut state = self.state.get();
                 state.resize_live(old.layout().size(), new.layout().size());
+                state.access_change(old.layout().size(), new.layout().size());
                 self.state.set(state);
                 Ok(pointer)
             }
@@ -284,6 +323,66 @@ unsafe impl<A: Release> Release for Stats<A> {
     }
 }
 
+// SAFETY: One outer event per operation. The original grant and mapping
+// are forwarded intact; diagnostic state cannot reject a committed move.
+unsafe impl<A: GrantEndpoint> GrantEndpoint for Stats<A> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        // SAFETY: Same domain and exact grant, no intermediate publication.
+        let result = unsafe { self.inner.try_allocate_grant(goal) };
+        let mut state = self.state.get();
+        match &result {
+            Ok(current) => {
+                state.add_live(current.request().layout().size());
+                state.access_change(0, current.granted_len());
+            }
+            Err(error) => {
+                StatsState::increment(
+                    &mut state.failed_requests,
+                    &mut state.failed_requests_saturated,
+                );
+                state.record_error_categories(error.flags());
+            }
+        }
+        self.state.set(state);
+        result
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        let request = current.request();
+        let before = current.granted_len();
+        // SAFETY: Consume this record once on the original endpoint.
+        unsafe { self.inner.release_grant(current) };
+        let mut state = self.state.get();
+        state.release_live(request.layout().size());
+        state.access_change(before, 0);
+        self.state.set(state);
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        let old = current.request();
+        let before = current.granted_len();
+        // SAFETY: The inner endpoint owns the complete transaction.
+        let result = unsafe { self.inner.try_resize_grant(current, goal, ranges) };
+        let mut state = self.state.get();
+        if result.is_ok() {
+            state.resize_live(old.layout().size(), current.request().layout().size());
+            state.access_change(before, current.granted_len());
+        } else {
+            StatsState::increment(
+                &mut state.resize_failures,
+                &mut state.resize_failures_saturated,
+            );
+        }
+        self.state.set(state);
+        result
+    }
+}
+
 // SAFETY: Local request accounting changes only after the inner address-preserving operation succeeds.
 unsafe impl<A: InPlaceResize> InPlaceResize for Stats<A> {
     unsafe fn try_resize_in_place(
@@ -297,6 +396,7 @@ unsafe impl<A: InPlaceResize> InPlaceResize for Stats<A> {
             Ok(()) => {
                 let mut state = self.state.get();
                 state.resize_live(old.layout().size(), new.layout().size());
+                state.access_change(old.layout().size(), new.layout().size());
                 self.state.set(state);
                 Ok(())
             }

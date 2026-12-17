@@ -66,7 +66,9 @@ use core::{
 
 use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport, validate_resize_ranges,
+    MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport,
+    grant::{GrantEndpoint, GrantGoal, RawGrant},
+    validate_grant_ranges, validate_resize_ranges,
 };
 use allocx_index::Heads;
 
@@ -589,7 +591,68 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
             && request.layout().align() <= self.options.slot_align
     }
 
+    fn return_block(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        if self.supports(request) {
+            self.state.borrow_mut().release(
+                pointer.addr().get(),
+                self.options.slab_size,
+                &self.page,
+                request.layout().size(),
+            );
+        }
+    }
+
+    fn renew(
+        &self,
+        address: usize,
+        old: AllocRequest,
+        new: AllocRequest,
+    ) -> Result<NonNull<u8>, AllocError> {
+        #[cfg(not(feature = "diagnostic-events"))]
+        let _ = (old, new);
+        // Match allocation's reentry gate without calling the provider.
+        let upstream = self
+            .upstream
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        if upstream.is_none() {
+            return Err(AllocError::corrupt_state());
+        }
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        let slot = state
+            .live_slot(address, self.options, &self.page)
+            .ok_or(AllocError::corrupt_state())?;
+        // No occupancy transition or data movement. Diagnostic loss stays
+        // sticky and never causes a validated owner transfer to fail.
+        #[cfg(feature = "diagnostic-events")]
+        {
+            let c = &mut state.control;
+            c.requests = c
+                .requests
+                .and_then(|n| n.checked_sub(old.layout().size()))
+                .and_then(|n| n.checked_add(new.layout().size()));
+        }
+        Ok(slot)
+    }
+
     fn same_slot(
+        &self,
+        address: usize,
+        old: AllocRequest,
+        new: AllocRequest,
+        ranges: &[ResizeRange],
+    ) -> Result<bool, AllocError> {
+        let stationary = self.stationary_slot(address, old, new, ranges)?;
+        if stationary {
+            validate_resize_ranges(old, new, ranges)?;
+        }
+        Ok(stationary)
+    }
+
+    fn stationary_slot(
         &self,
         address: usize,
         old: AllocRequest,
@@ -607,7 +670,6 @@ impl<A, I: Supply<A>, M: Factory<I>> Engine<A, I, M> {
         {
             return Ok(false);
         }
-        validate_resize_ranges(old, new, ranges)?;
         Ok(true)
     }
 
@@ -758,14 +820,7 @@ unsafe impl<A, I: Supply<A>, M: Factory<I>> Allocate for Engine<A, I, M> {
 // page pointer. C5 selects an occupied slot; release never calls upstream.
 unsafe impl<A, I: Supply<A>, M: Factory<I>> Release for Engine<A, I, M> {
     unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        if self.supports(request) {
-            self.state.borrow_mut().release(
-                pointer.addr().get(),
-                self.options.slab_size,
-                &self.page,
-                request.layout().size(),
-            );
-        }
+        self.return_block(pointer, request);
     }
 
     unsafe fn try_resize(
@@ -781,32 +836,49 @@ unsafe impl<A, I: Supply<A>, M: Factory<I>> Release for Engine<A, I, M> {
             // the helper, which validates before allocation and copying.
             return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
         }
-        // Match allocation's reentry gate without calling the provider.
-        let upstream = self
-            .upstream
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?;
-        if upstream.is_none() {
-            return Err(AllocError::corrupt_state());
-        }
-        let mut state = self
-            .state
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?;
-        let slot = state
-            .live_slot(address, self.options, &self.page)
-            .ok_or(AllocError::corrupt_state())?;
-        // No occupancy transition or data movement. Diagnostic loss stays
-        // sticky and never causes a validated owner transfer to fail.
-        #[cfg(feature = "diagnostic-events")]
-        {
-            let c = &mut state.control;
-            c.requests = c
-                .requests
-                .and_then(|n| n.checked_sub(old.layout().size()))
-                .and_then(|n| n.checked_add(new.layout().size()));
-        }
-        Ok(slot)
+        self.renew(address, old, new)
+    }
+}
+
+// SAFETY: Only slot payload, never stride padding, is granted.
+// Full provenance comes from the held lease, including on same-address
+// renewal. Both release paths route by the original exact request.
+unsafe impl<A, I: Supply<A>, M: Factory<I>> GrantEndpoint for Engine<A, I, M> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        let request = goal.request();
+
+        let pointer = self.try_allocate(request)?;
+        // SAFETY: The whole allocation is exclusively occupied until release.
+        Ok(unsafe {
+            RawGrant::from_raw_parts(pointer, request, goal.ceiling().min(self.options.slot_size))
+        })
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        self.return_block(current.pointer(), current.request());
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        let address = current.pointer().addr().get();
+        let old = current.request();
+        let new = goal.request();
+        if !self.stationary_slot(address, old, new, ranges)? {
+            // SAFETY: No mutation yet. Transfer the same record and mapping.
+            return unsafe { current.resize_via_copy(self, goal, ranges) };
+        };
+        validate_grant_ranges(current, goal, ranges)?;
+        let pointer = self.renew(address, old, new)?;
+        // SAFETY: Every preserved byte remains stationary, and renewal
+        // derived this fresh base from the full backing allocation.
+        *current = unsafe {
+            RawGrant::from_raw_parts(pointer, new, goal.ceiling().min(self.options.slot_size))
+        };
+        Ok(())
     }
 }
 

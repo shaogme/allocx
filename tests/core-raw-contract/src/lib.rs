@@ -2,7 +2,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use allocx_core::{
-    AllocError, AllocRequest, BlockGuard, RawBuffer, Release, ReserveError, typed::OwnedPrefix,
+    AllocError, AllocRequest, BlockGuard, RawBuffer, Release, ReserveError,
+    grant::{GrantEndpoint, GrantGoal, GrantedBlock},
+    typed::{Granted, OwnedPrefix, PrefixImpl},
 };
 
 /// Exercises the Core raw ownership API from an independent `no_std` consumer.
@@ -24,4 +26,23 @@ pub fn exercise<A: Release>(allocator: A, request: AllocRequest) -> Result<usize
         return Err(ReserveError::Alloc(AllocError::corrupt_state()));
     }
     Ok(capacity)
+}
+
+/// Exercises the optional protocol from an external no_std consumer.
+/// Both owner and endpoint remain paired on success and failure.
+pub fn exercise_grant<A: GrantEndpoint>(
+    allocator: &A,
+    goal: GrantGoal,
+) -> Result<usize, ReserveError> {
+    let mut bytes = GrantedBlock::try_new_in(goal, allocator)
+        .map_err(|(error, _)| ReserveError::from(error))?;
+    let last = bytes.granted_len() - 1;
+    bytes.bytes_mut()[last].write(5);
+    drop(bytes);
+    let mut owner = PrefixImpl::<u8, _, Granted>::new(allocator);
+    owner.try_set_capacity_with_ceiling(1, 16)?;
+    owner
+        .try_push_reserved(42)
+        .map_err(|_| ReserveError::CapacityOverflow)?;
+    Ok(owner.into_remainder().count())
 }

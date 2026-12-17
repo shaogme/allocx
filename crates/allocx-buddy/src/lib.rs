@@ -48,7 +48,9 @@ use core::{
 
 use allocx_core::{
     AllocError, AllocRequest, Allocate, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
-    MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport, validate_resize_ranges,
+    MemoryStatsParts, Release, ResizeRange, Trim, TrimError, TrimReport,
+    grant::{GrantEndpoint, GrantGoal, RawGrant},
+    validate_grant_ranges, validate_resize_ranges,
 };
 use allocx_source::{ExtentSource, PurgeStep, ReclaimFree, SourceError, SourceOutcome};
 use engine::State;
@@ -249,7 +251,48 @@ impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
         Ok((usize::BITS - (size - 1).leading_zeros()).max(self.geometry.options().min_order))
     }
 
+    fn return_block(&self, pointer: NonNull<u8>, request: AllocRequest) {
+        if let Ok(order) = self.order(request) {
+            self.state
+                .borrow_mut()
+                .view(self.geometry.options())
+                .release(pointer.addr().get(), order);
+        }
+    }
+
+    fn renew(&self, address: usize, order: u32) -> Result<NonNull<u8>, AllocError> {
+        // Reject acquisition/return reentry just like allocation. No source
+        // callback is needed and all surviving bytes stay in place (C8).
+        let source = self
+            .source
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?;
+        if source.is_none() {
+            return Err(AllocError::corrupt_state());
+        }
+        self.state
+            .try_borrow_mut()
+            .map_err(|_| AllocError::would_block())?
+            .view(self.geometry.options())
+            .live_block(address, order)
+            .ok_or(AllocError::corrupt_state())
+    }
+
     fn same_order(
+        &self,
+        address: usize,
+        old: AllocRequest,
+        new: AllocRequest,
+        ranges: &[ResizeRange],
+    ) -> Result<Option<u32>, AllocError> {
+        let stationary = self.stationary_order(address, old, new, ranges)?;
+        if stationary.is_some() {
+            validate_resize_ranges(old, new, ranges)?;
+        }
+        Ok(stationary)
+    }
+
+    fn stationary_order(
         &self,
         address: usize,
         old: AllocRequest,
@@ -265,7 +308,6 @@ impl<S: ExtentSource, M: Metadata> Buddy<S, M> {
         {
             return Ok(None);
         }
-        validate_resize_ranges(old, new, ranges)?;
         Ok(Some(order))
     }
 
@@ -427,12 +469,7 @@ unsafe impl<S: ExtentSource, M: Metadata> Allocate for Buddy<S, M> {
 unsafe impl<S: ExtentSource, M: Metadata> Release for Buddy<S, M> {
     #[inline]
     unsafe fn release(&self, pointer: NonNull<u8>, request: AllocRequest) {
-        if let Ok(order) = self.order(request) {
-            self.state
-                .borrow_mut()
-                .view(self.geometry.options())
-                .release(pointer.addr().get(), order);
-        }
+        self.return_block(pointer, request);
     }
 
     unsafe fn try_resize(
@@ -448,21 +485,48 @@ unsafe impl<S: ExtentSource, M: Metadata> Release for Buddy<S, M> {
             // mapping once and moves the exact owner, including on shrink.
             return unsafe { self.try_resize_via_allocate_copy_release(pointer, old, new, ranges) };
         };
-        // Reject acquisition/return reentry just like allocation. No source
-        // callback is needed and all surviving bytes stay in place (C8).
-        let source = self
-            .source
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?;
-        if source.is_none() {
-            return Err(AllocError::corrupt_state());
-        }
-        self.state
-            .try_borrow_mut()
-            .map_err(|_| AllocError::would_block())?
-            .view(self.geometry.options())
-            .live_block(address, order)
-            .ok_or(AllocError::corrupt_state())
+        self.renew(address, order)
+    }
+}
+
+// SAFETY: The entire selected order is excluded from free lists.
+// Full provenance comes from the held lease, including on same-address
+// renewal. Both release paths route by the original exact request.
+unsafe impl<S: ExtentSource, M: Metadata> GrantEndpoint for Buddy<S, M> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        let request = goal.request();
+        let order = self.order(request)?;
+        let pointer = self.try_allocate(request)?;
+        // SAFETY: The whole allocation is exclusively occupied until release.
+        Ok(unsafe {
+            RawGrant::from_raw_parts(pointer, request, goal.ceiling().min(1usize << order))
+        })
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        self.return_block(current.pointer(), current.request());
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        let address = current.pointer().addr().get();
+        let old = current.request();
+        let new = goal.request();
+        let Some(order) = self.stationary_order(address, old, new, ranges)? else {
+            // SAFETY: No mutation yet. Transfer the same record and mapping.
+            return unsafe { current.resize_via_copy(self, goal, ranges) };
+        };
+        validate_grant_ranges(current, goal, ranges)?;
+        let pointer = self.renew(address, order)?;
+        // SAFETY: Every preserved byte remains stationary, and renewal
+        // derived this fresh base from the full backing allocation.
+        *current =
+            unsafe { RawGrant::from_raw_parts(pointer, new, goal.ceiling().min(1usize << order)) };
+        Ok(())
     }
 }
 

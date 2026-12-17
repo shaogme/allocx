@@ -2,7 +2,7 @@ use core::{iter::FusedIterator, ops::Range};
 
 use allocx_core::{
     Release, ReserveError,
-    typed::{Remainder, Tail},
+    typed::{Exact, Mode, Remainder, Tail},
 };
 
 /// An invalid half-open vector range.
@@ -53,17 +53,17 @@ pub enum SpliceError {
 ///     let _ = drain.next();
 /// }
 /// ```
-pub struct Drain<'a, T, A: Release> {
-    inner: Tail<'a, T, A>,
+pub struct Drain<'a, T, A: Release, M: Mode<A> = Exact> {
+    inner: Tail<'a, T, A, M>,
 }
 
-impl<'a, T, A: Release> Drain<'a, T, A> {
-    pub(super) fn new(inner: Tail<'a, T, A>) -> Self {
+impl<'a, T, A: Release, M: Mode<A>> Drain<'a, T, A, M> {
+    pub(super) fn new(inner: Tail<'a, T, A, M>) -> Self {
         Self { inner }
     }
 }
 
-impl<T, A: Release> Iterator for Drain<'_, T, A> {
+impl<T, A: Release, M: Mode<A>> Iterator for Drain<'_, T, A, M> {
     type Item = T;
 
     fn next(&mut self) -> Option<T> {
@@ -75,28 +75,28 @@ impl<T, A: Release> Iterator for Drain<'_, T, A> {
     }
 }
 
-impl<T, A: Release> DoubleEndedIterator for Drain<'_, T, A> {
+impl<T, A: Release, M: Mode<A>> DoubleEndedIterator for Drain<'_, T, A, M> {
     fn next_back(&mut self) -> Option<T> {
         self.inner.next_back()
     }
 }
 
-impl<T, A: Release> ExactSizeIterator for Drain<'_, T, A> {}
+impl<T, A: Release, M: Mode<A>> ExactSizeIterator for Drain<'_, T, A, M> {}
 
-impl<T, A: Release> FusedIterator for Drain<'_, T, A> {}
+impl<T, A: Release, M: Mode<A>> FusedIterator for Drain<'_, T, A, M> {}
 
 /// An owning, double-ended iterator that releases its backing block on drop.
-pub struct IntoIter<T, A: Release> {
-    inner: Remainder<T, A>,
+pub struct IntoIter<T, A: Release, M: Mode<A> = Exact> {
+    inner: Remainder<T, A, M>,
 }
 
-impl<T, A: Release> IntoIter<T, A> {
-    pub(super) fn new(inner: Remainder<T, A>) -> Self {
+impl<T, A: Release, M: Mode<A>> IntoIter<T, A, M> {
+    pub(super) fn new(inner: Remainder<T, A, M>) -> Self {
         Self { inner }
     }
 }
 
-impl<T, A: Release> Iterator for IntoIter<T, A> {
+impl<T, A: Release, M: Mode<A>> Iterator for IntoIter<T, A, M> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -108,12 +108,12 @@ impl<T, A: Release> Iterator for IntoIter<T, A> {
     }
 }
 
-impl<T, A: Release> DoubleEndedIterator for IntoIter<T, A> {
+impl<T, A: Release, M: Mode<A>> DoubleEndedIterator for IntoIter<T, A, M> {
     fn next_back(&mut self) -> Option<Self::Item> {
         self.inner.next_back()
     }
 }
 
-impl<T, A: Release> ExactSizeIterator for IntoIter<T, A> {}
+impl<T, A: Release, M: Mode<A>> ExactSizeIterator for IntoIter<T, A, M> {}
 
-impl<T, A: Release> FusedIterator for IntoIter<T, A> {}
+impl<T, A: Release, M: Mode<A>> FusedIterator for IntoIter<T, A, M> {}

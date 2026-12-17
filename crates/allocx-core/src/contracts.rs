@@ -98,7 +98,8 @@ pub struct ResizeRange {
 
 /// # Safety
 /// Implementations must preserve allocation-domain identity and uphold C5–C6 for every block
-/// returned by this allocation domain. Safe operations through any shared
+/// returned by this allocation domain through ordinary allocation. None
+/// of these methods may consume a live grant, even an exact-length one. Safe operations through any shared
 /// alias must preserve the complete release and resize endpoint, including
 /// routing, accounting and synchronization, for each live block (C5).
 /// See the [shared Core invariants](index.html#stable-invariant-identifiers).

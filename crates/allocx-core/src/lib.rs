@@ -6,11 +6,13 @@ mod budget;
 mod capabilities;
 mod contracts;
 mod domain;
+mod grants;
 mod inspect;
 #[cfg(feature = "inspect-ext")]
 mod metrics;
 mod ownership;
 mod prefix;
+mod prefix_storage;
 mod recovery;
 
 pub use budget::{
@@ -44,9 +46,17 @@ pub use recovery::{
     InsertErrorKind, PushError, RecoverBuild, RefCountError,
 };
 
+/// Opt-in authority over a live block; independent from ordinary release.
+pub mod grant {
+    pub use crate::grants::{GrantEndpoint, GrantGoal, GrantedBlock, InvalidCeiling, RawGrant};
+}
+
 /// Owners of a contiguous initialized prefix and its detached ranges.
 pub mod typed {
-    pub use crate::prefix::{OwnedPrefix, Remainder, Tail};
+    pub use crate::{
+        prefix::{OwnedPrefix, PrefixImpl, Remainder, Tail},
+        prefix_storage::{Exact, Granted, Mode},
+    };
 }
 
 /// Optional diagnostics sidecar. Coordinates are local to this capture;
@@ -169,6 +179,25 @@ pub fn validate_resize_ranges(
     new: AllocRequest,
     ranges: &[ResizeRange],
 ) -> Result<(), AllocError> {
+    validate_bounds(old.layout().size(), new.layout().size(), ranges)
+}
+
+/// Check a simultaneous transfer from the entire old authorization to
+/// the guaranteed new request. Does not prove ownership or value validity.
+pub fn validate_grant_ranges(
+    old: &grant::RawGrant,
+    new: grant::GrantGoal,
+    ranges: &[ResizeRange],
+) -> Result<(), AllocError> {
+    validate_bounds(old.granted_len(), new.request().layout().size(), ranges)
+}
+
+#[inline]
+fn validate_bounds(
+    source: usize,
+    destination: usize,
+    ranges: &[ResizeRange],
+) -> Result<(), AllocError> {
     for (index, range) in ranges.iter().enumerate() {
         let Some(source_end) = range.source_offset.checked_add(range.len) else {
             return Err(AllocError::corrupt_state());
@@ -176,7 +205,7 @@ pub fn validate_resize_ranges(
         let Some(destination_end) = range.destination_offset.checked_add(range.len) else {
             return Err(AllocError::corrupt_state());
         };
-        if source_end > old.layout().size() || destination_end > new.layout().size() {
+        if source_end > source || destination_end > destination {
             return Err(AllocError::corrupt_state());
         }
         if range.len == 0 {

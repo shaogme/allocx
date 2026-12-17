@@ -10,10 +10,11 @@ use allocx_core::{
     AllocError, AllocRequest, Allocate, ErrorFlags, InPlaceResize, Inspect, InspectNodeIndex,
     InspectOutput, MemoryStats, MemoryStatsParts, Release, ResizeRange, Trim, TrimError,
     TrimReport,
+    grant::{GrantEndpoint, GrantGoal, RawGrant},
 };
 use allocx_observe::{Observer, Padded};
 
-use crate::errors::ERROR_COUNTER_SPECS;
+use crate::{AccessSnapshot, errors::ERROR_COUNTER_SPECS};
 
 #[cfg(feature = "quota-lanes")]
 use allocx_quota::{QuotaLane, ShardedQuota};
@@ -62,6 +63,7 @@ struct Count {
 /// A coherent node-local result, including the same failure categories as Stats.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AtomicSnapshot {
+    access: AccessSnapshot,
     stats: MemoryStats,
     events: [Count; EVENTS],
 }
@@ -72,6 +74,7 @@ struct Counter {
 }
 
 struct Record {
+    access: AtomicUsize,
     bytes: AtomicUsize,
     blocks: AtomicUsize,
     failures: Counter,
@@ -88,6 +91,7 @@ struct Accounting<const N: usize> {
     observer: Observer<N>,
     records: [Padded<Record>; N],
     peak: Option<Peak>,
+    access_peak: Option<Peak>,
 }
 
 /// Atomic statistics with explicit lane selection. An allocation may be
@@ -131,6 +135,12 @@ impl Count {
 }
 
 impl AtomicSnapshot {
+    /// Complete access totals under the same validated snapshot. Peaks
+    /// update independently from request peaks, and may be unavailable.
+    pub const fn access_snapshot(&self) -> AccessSnapshot {
+        self.access
+    }
+
     /// Live, peak and failed-request totals. Peak is None in the local-only mode.
     pub const fn stats(&self) -> MemoryStats {
         self.stats
@@ -197,6 +207,7 @@ impl Record {
     const fn new() -> Self {
         Self {
             bytes: AtomicUsize::new(0),
+            access: AtomicUsize::new(0),
             blocks: AtomicUsize::new(0),
             failures: Counter::new(),
             events: [const { Counter::new() }; EVENTS],
@@ -279,6 +290,20 @@ impl Peak {
 
 impl<const N: usize> Accounting<N> {
     fn change(&self, record: &Record, before: usize, after: usize) {
+        self.request_change(record, before, after);
+        self.access_change(record, before, after);
+    }
+
+    fn access_change(&self, record: &Record, before: usize, after: usize) {
+        if before != after {
+            record.access.fetch_add(after.wrapping_sub(before), SeqCst);
+            if let Some(peak) = &self.access_peak {
+                peak.change(before, after);
+            }
+        }
+    }
+
+    fn request_change(&self, record: &Record, before: usize, after: usize) {
         if before == after {
             return;
         }
@@ -294,12 +319,14 @@ impl<const N: usize> Accounting<N> {
 
     fn read(&self) -> AtomicSnapshot {
         let mut bytes = 0_usize;
+        let mut accessible = 0_usize;
         let mut blocks = 0_usize;
         let mut failures = Count::default();
         let mut events = [Count::default(); EVENTS];
         for lane in &self.records {
             let data = lane.get();
             bytes = bytes.wrapping_add(data.bytes.load(SeqCst));
+            accessible = accessible.wrapping_add(data.access.load(SeqCst));
             blocks = blocks.wrapping_add(data.blocks.load(SeqCst));
             failures.add(&data.failures);
             for (total, event) in events.iter_mut().zip(&data.events) {
@@ -317,7 +344,21 @@ impl<const N: usize> Accounting<N> {
                 || events.iter().any(|e| e.saturated),
             ..MemoryStatsParts::default()
         });
-        AtomicSnapshot { stats, events }
+        let access = AccessSnapshot {
+            live_bytes: Some(accessible),
+            slack_bytes: accessible.checked_sub(bytes),
+            peak_bytes: self
+                .access_peak
+                .as_ref()
+                .map(Peak::read)
+                .filter(|p| !p.saturated)
+                .map(|p| p.value),
+        };
+        AtomicSnapshot {
+            stats,
+            events,
+            access,
+        }
     }
 
     fn try_snapshot(&self) -> Result<AtomicSnapshot, SnapshotError> {
@@ -349,6 +390,10 @@ impl<A: Release, const N: usize> AtomicStats<A, N> {
             accounting: Accounting {
                 observer: Observer::new(),
                 records: [const { Padded::new(Record::new()) }; N],
+                access_peak: match mode {
+                    PeakMode::Off => None,
+                    PeakMode::Exact => Some(Peak::new()),
+                },
                 peak,
             },
         })
@@ -368,6 +413,10 @@ impl<A: Release, const N: usize> AtomicStats<A, N> {
             accounting: Accounting {
                 observer: Observer::new(),
                 records: [const { Padded::new(Record::new()) }; N],
+                access_peak: match mode {
+                    PeakMode::Off => None,
+                    PeakMode::Exact => Some(Peak::new()),
+                },
                 peak,
             },
         })
@@ -482,6 +531,90 @@ unsafe impl<A: InPlaceResize, const N: usize> InPlaceResize for StatsLane<'_, A,
             // SAFETY: Only the original inner domain handles the request.
             unsafe { self.inner.try_resize_in_place(pointer, old, new) }
         })
+    }
+}
+
+// SAFETY: The observer covers the entire forwarded operation. Requests
+// and access are separately charged from the same original grant.
+unsafe impl<A: GrantEndpoint, const N: usize> GrantEndpoint for StatsLane<'_, A, N> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        let _write = self.accounting.observer.write(self.index);
+        let record = self.accounting.records[self.index].get();
+        // SAFETY: Forward the complete result through the original lane.
+        let result = unsafe { self.inner.try_allocate_grant(goal) };
+        match &result {
+            Ok(current) => {
+                self.accounting
+                    .request_change(record, 0, current.request().layout().size());
+                self.accounting
+                    .access_change(record, 0, current.granted_len());
+                record.blocks.fetch_add(1, SeqCst);
+            }
+            Err(error) => record.failed(*error),
+        }
+        result
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        let _write = self.accounting.observer.write(self.index);
+        let record = self.accounting.records[self.index].get();
+        let old = current.request();
+        let before = current.granted_len();
+        // SAFETY: The issuing domain is shared by all lanes.
+        unsafe { self.inner.release_grant(current) };
+        self.accounting
+            .request_change(record, old.layout().size(), 0);
+        self.accounting.access_change(record, before, 0);
+        record.blocks.fetch_sub(1, SeqCst);
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        let _write = self.accounting.observer.write(self.index);
+        let record = self.accounting.records[self.index].get();
+        let old = current.request();
+        let before = current.granted_len();
+        // SAFETY: One complete mapping; no change to the underlying domain.
+        let result = unsafe { self.inner.try_resize_grant(current, goal, ranges) };
+        if result.is_ok() {
+            self.accounting.request_change(
+                record,
+                old.layout().size(),
+                current.request().layout().size(),
+            );
+            self.accounting
+                .access_change(record, before, current.granted_len());
+        } else {
+            record.events[RESIZE].increment();
+        }
+        result
+    }
+}
+
+// SAFETY: Root calls use lane zero with the same immutable endpoint.
+unsafe impl<A: GrantEndpoint, const N: usize> GrantEndpoint for AtomicStats<A, N> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        // SAFETY: Forward the complete grant.
+        unsafe { self.first().try_allocate_grant(goal) }
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        // SAFETY: All lanes accept the same grants.
+        unsafe { self.first().release_grant(current) };
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        // SAFETY: Unchanged owner and mapping.
+        unsafe { self.first().try_resize_grant(current, goal, ranges) }
     }
 }
 
@@ -641,6 +774,7 @@ fn opposite_lane_residues_cancel_across_word_and_small_width_wraps() {
         observer: Observer::new(),
         records: [const { Padded::new(Record::new()) }; 2],
         peak: None,
+        access_peak: None,
     };
     let out = state.records[0].get();
     let back = state.records[1].get();

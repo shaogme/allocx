@@ -110,3 +110,63 @@ decision = "decisions/AX-1004-typed-prefix.md"
 scope = "core"
 amends = "carried:core"
 replace = ["CORE-OWNERSHIP"]
+
+[[rfc]]
+id = "AX-1005"
+state = "proposed"
+decision = "decisions/AX-1005-live-grants.md"
+
+[[rfc.change]]
+scope = "core"
+amends = "carried:core"
+replace = ["CORE-REQUEST", "CORE-RESIZE", "CORE-OWNERSHIP"]
+
+[[rfc.change]]
+scope = "engine.buddy"
+amends = "carried:engine.buddy"
+replace = ["BUDDY-ALLOCATE", "BUDDY-COALESCE"]
+
+[[rfc.change]]
+scope = "engine.slab"
+amends = "carried:engine.slab"
+replace = ["SLAB-SLOTS"]
+
+[[rfc.change]]
+scope = "budgets.quota"
+amends = "carried:budgets.quota"
+replace = ["QUOTA-ADMIT", "QUOTA-RESIZE"]
+
+[[rfc.change]]
+scope = "budgets.endpoint"
+amends = "carried:budgets.endpoint"
+replace = ["OVERLAP-MOVE"]
+
+[[rfc.change]]
+scope = "sharding.owner"
+amends = "carried:sharding.owner"
+replace = ["SHARD-WINDOW", "SHARD-POOLS", "SHARD-TABLE", "SHARD-RETURN"]
+
+[[rfc.change]]
+scope = "routing.layout"
+amends = "carried:routing.layout"
+replace = ["ROUTE-SEPARATION", "ROUTE-RESIZE"]
+
+[[rfc.change]]
+scope = "inspection.statistics"
+amends = "carried:inspection.statistics"
+replace = ["STATS-BOUNDARY", "STATS-PEAK"]
+
+[[rfc.change]]
+scope = "locking"
+amends = "carried:locking"
+replace = ["LOCK-ENDPOINT"]
+
+[[rfc.change]]
+scope = "domain"
+amends = "carried:domain"
+replace = ["DOMAIN-ENDPOINT"]
+
+[[rfc.change]]
+scope = "collection.sequence"
+amends = "carried:collection.sequence"
+replace = ["SEQ-STORAGE"]

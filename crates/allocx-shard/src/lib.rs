@@ -45,6 +45,9 @@ pub use policy::{BuildError, ConfigError, FixedHome, HomeHint, ProbePolicy};
 pub use windows::{Window, Windows};
 
 #[cfg(feature = "pools")]
+pub use windows::GrantWindows;
+
+#[cfg(feature = "pools")]
 pub use pools::{BuddyPool, FixedPools, PoolError, SlabPool};
 
 #[cfg(feature = "owner-table")]
@@ -55,12 +58,15 @@ use core::ptr::NonNull;
 use allocx_core::{
     AllocError, AllocRequest, Allocate, BlockGuard, ErrorFlags, Inspect, InspectNodeIndex,
     InspectOutput, MemoryStats, Release, Trim, TrimError, TrimReport,
+    grant::{GrantEndpoint, GrantGoal, GrantedBlock, RawGrant},
 };
 
 use windows::{RegistrationError, Routing};
 
 #[cfg(feature = "owner-table")]
 use allocx_core::{BudgetPort, Metadata};
+#[cfg(feature = "owner-table")]
+use core::mem::forget;
 
 /// Independent endpoints with fixed ownership metadata. No global lock is
 /// added; sharing requires the actual endpoints and placement hint to be Sync.
@@ -119,22 +125,6 @@ impl<A: Release, const N: usize, H: HomeHint> ShardedAllocator<A, N, H> {
             // supplies domain continuity and cross-endpoint separation.
             Ok(owners) => Ok(unsafe { Self::bind_windows(shards, home, owners, policy) }),
             Err(cause) => Err(BuildError::new(cause, shards, home)),
-        }
-    }
-
-    // SAFETY: Corresponding windows, disjoint storage and domain continuity
-    // as in try_windows, and a probe policy checked for this nonzero N.
-    pub(crate) unsafe fn bind_windows(
-        shards: [A; N],
-        home: H,
-        owners: Windows<N>,
-        policy: ProbePolicy,
-    ) -> Self {
-        Self {
-            shards,
-            home,
-            owners,
-            policy,
         }
     }
 
@@ -230,6 +220,22 @@ impl<'a, A: Release, const N: usize, H: HomeHint, const K: usize, P: BudgetPort<
 }
 
 impl<A, const N: usize, H, M> ShardedAllocator<A, N, H, M> {
+    // SAFETY: As for try_windows. Only a controlled factory may supply a
+    // GrantWindows proof covering the entire payload of each issued grant.
+    pub(crate) unsafe fn bind_windows(
+        shards: [A; N],
+        home: H,
+        owners: M,
+        policy: ProbePolicy,
+    ) -> Self {
+        ShardedAllocator {
+            shards,
+            home,
+            owners,
+            policy,
+        }
+    }
+
     /// Overrides the first candidate for new allocations. An invalid index
     /// fails, rather than silently selecting a different shard.
     pub fn lane(&self, id: usize) -> Option<ShardLane<'_, A, N, H, M>> {
@@ -372,6 +378,108 @@ unsafe impl<A: Release, const N: usize, H: HomeHint, M: Routing> Release
     unsafe fn release(&self, ptr: NonNull<u8>, request: AllocRequest) {
         // SAFETY: All lanes share the root's exact C5-C6 obligations.
         unsafe { self.root.release_owned(ptr, request) };
+    }
+}
+
+#[cfg(feature = "pools")]
+impl<A, const N: usize, H> ShardedAllocator<A, N, H, GrantWindows<N>> {
+    /// Immutable complete backing interval for a fixed-pool shard.
+    pub fn window(&self, id: usize) -> Option<Window> {
+        self.owners.window(id)
+    }
+}
+
+impl<A: GrantEndpoint, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
+    fn grant_from(&self, mut index: usize, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        let goal = self.owners.grant_goal(goal);
+        let mut remaining = self.policy.attempts();
+        let mut prior = None;
+        loop {
+            match GrantedBlock::try_new_in(goal, &self.shards[index]) {
+                Ok(guard) => {
+                    let result = self.register_grant(index, guard);
+                    return match prior {
+                        None => result,
+                        Some(error) => result.map_err(|e| e.with_prior(error)),
+                    };
+                }
+                Err((e, _)) => {
+                    let error = match prior {
+                        Some(prev) => e.with_prior(prev),
+                        None => e,
+                    };
+                    if remaining <= 1 || error.flags() != ErrorFlags::EXHAUSTED {
+                        return Err(error);
+                    }
+                    prior = Some(error);
+                    remaining -= 1;
+                    index = if index == N - 1 { 0 } else { index + 1 };
+                }
+            }
+        }
+    }
+
+    fn register_grant(
+        &self,
+        index: usize,
+        guard: GrantedBlock<&A>,
+    ) -> Result<RawGrant, AllocError> {
+        match self
+            .owners
+            .record_span(index, guard.pointer(), guard.request(), guard.granted_len())
+        {
+            // SAFETY: The same root now has the route and accepts the
+            // obligation. No metadata lock remains held.
+            Ok(()) => Ok(unsafe { guard.into_raw_grant() }),
+            Err(RegistrationError::Outside) => Err(AllocError::corrupt_state()),
+            #[cfg(feature = "owner-table")]
+            Err(RegistrationError::Full) => Err(AllocError::metadata_exhausted()),
+            #[cfg(feature = "owner-table")]
+            Err(RegistrationError::Duplicate) => {
+                // Broken endpoint: isolate instead of freeing a live alias.
+                forget(guard);
+                Err(AllocError::corrupt_state())
+            }
+        }
+    }
+}
+
+// SAFETY: The immutable routing proof limits the ceiling before issuance.
+// Register the actual complete span on its actual shard; replacement uses
+// both registrations simultaneously, never a destructive remove-and-retry.
+unsafe impl<A: GrantEndpoint, const N: usize, H: HomeHint, M: Routing> GrantEndpoint
+    for ShardedAllocator<A, N, H, M>
+{
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        self.grant_from(self.home.hint(goal.request()) % N, goal)
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        let owner = self.owners.take_span(
+            current.pointer(),
+            current.request(),
+            current.granted_len(),
+            N,
+        );
+        if let Some(endpoint) = owner.and_then(|i| self.shards.get(i)) {
+            // SAFETY: Exact match, record removed before address reuse.
+            unsafe { endpoint.release_grant(current) };
+        }
+    }
+}
+
+// SAFETY: A lane changes only placement of newly issued grants. Current
+// records always return through the root that issued them.
+unsafe impl<A: GrantEndpoint, const N: usize, H: HomeHint, M: Routing> GrantEndpoint
+    for ShardLane<'_, A, N, H, M>
+{
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        self.root.grant_from(self.id, goal)
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        // SAFETY: Same domain and grant as the root.
+        unsafe { self.root.release_grant(current) };
     }
 }
 

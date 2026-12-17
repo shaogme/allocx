@@ -3,6 +3,7 @@ use core::ptr::{NonNull, eq};
 use crate::{
     AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
     Release, ResizeRange,
+    grant::{GrantEndpoint, GrantGoal, RawGrant},
 };
 
 // These types are not re-exported; requiring a key also hides the method
@@ -172,5 +173,29 @@ unsafe impl<A: InPlaceResize> InPlaceResize for DomainRef<'_, A> {
 impl<A: Release + Inspect> Inspect for DomainRef<'_, A> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         self.root.endpoint.inspect(output, parent);
+    }
+}
+
+// SAFETY: Every handle borrows the identical anchored endpoint. No domain
+// certificate is used to infer liveness, authorization or initialization.
+unsafe impl<A: GrantEndpoint> GrantEndpoint for DomainRef<'_, A> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        // SAFETY: Transfer the full result directly to the owner.
+        unsafe { self.root.endpoint.try_allocate_grant(goal) }
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        // SAFETY: Same anchored domain, sole current record.
+        unsafe { self.root.endpoint.release_grant(current) }
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        // SAFETY: Forward the complete transaction without changing the ranges.
+        unsafe { self.root.endpoint.try_resize_grant(current, goal, ranges) }
     }
 }

@@ -12,7 +12,10 @@ use core::{
     slice,
 };
 
-use crate::{BuildError, RawBuffer, Release, ReserveError};
+use crate::{
+    AllocRequest, BuildError, Release, ReserveError,
+    prefix_storage::{Exact, Mode, Storage},
+};
 
 /// Owns exactly the first `len` values in its storage. Cleanup retires them
 /// from the back before calling their destructors. A panic during drop can
@@ -68,15 +71,18 @@ use crate::{BuildError, RawBuffer, Release, ReserveError};
 ///     drop(p);
 /// }
 /// ```
-pub struct OwnedPrefix<T, A: Release> {
-    raw: RawBuffer<T, A>,
+pub struct PrefixImpl<T, A: Release, M: Mode<A>> {
+    raw: Storage<T, A, M>,
     len: usize,
 }
 
+/// Ordinary, exact-size owner. Its type fixes the storage protocol.
+pub type OwnedPrefix<T, A> = PrefixImpl<T, A, Exact>;
+
 /// Owns a range of remaining values and the original storage.
 /// Drops remaining values from the front, then releases storage.
-pub struct Remainder<T, A: Release> {
-    raw: RawBuffer<T, A>,
+pub struct Remainder<T, A: Release, M: Mode<A> = Exact> {
+    raw: Storage<T, A, M>,
     live: Range<usize>,
 }
 
@@ -92,16 +98,16 @@ pub struct Remainder<T, A: Release> {
 ///     drop(tail);
 /// }
 /// ```
-pub struct Tail<'a, T, A: Release> {
-    raw: &'a mut RawBuffer<T, A>,
+pub struct Tail<'a, T, A: Release, M: Mode<A> = Exact> {
+    raw: &'a mut Storage<T, A, M>,
     live: Range<usize>,
 }
 
-impl<T, A: Release> OwnedPrefix<T, A> {
+impl<T, A: Release, M: Mode<A>> PrefixImpl<T, A, M> {
     /// Takes the handle without allocating.
     pub fn new(allocator: A) -> Self {
         Self {
-            raw: RawBuffer::new(allocator),
+            raw: Storage::new(allocator),
             len: 0,
         }
     }
@@ -111,7 +117,7 @@ impl<T, A: Release> OwnedPrefix<T, A> {
         capacity: usize,
         allocator: A,
     ) -> Result<Self, (ReserveError, A)> {
-        let raw = RawBuffer::try_with_capacity_recovering_allocator(capacity, allocator)?;
+        let raw = Storage::try_with_capacity_recovering_allocator(capacity, allocator)?;
         Ok(Self { raw, len: 0 })
     }
 
@@ -148,7 +154,7 @@ impl<T, A: Release> OwnedPrefix<T, A> {
     /// Views exactly the live prefix.
     #[inline]
     pub fn as_slice(&self) -> &[T] {
-        // SAFETY: RawBuffer supplies an aligned non-null base, including for ZSTs.
+        // SAFETY: Storage supplies an aligned non-null base, including for ZSTs.
         // Only the prefix is live, fits its layout, and remains shared until this borrow ends.
         unsafe { slice::from_raw_parts(self.raw.as_ptr(), self.len) }
     }
@@ -165,7 +171,28 @@ impl<T, A: Release> OwnedPrefix<T, A> {
     pub fn try_set_capacity(&mut self, capacity: usize) -> Result<(), ReserveError> {
         // SAFETY: No tail can be borrowed. Retired/forgotten slots are not live.
         // This is the sole owner and self.len covers every remaining value.
-        unsafe { self.raw.try_set_capacity(capacity, self.len) }
+        unsafe { self.raw.try_set_capacity(capacity, self.len, None) }
+    }
+
+    /// This request, not the granted length, determines routing and release.
+    pub const fn request(&self) -> Option<AllocRequest> {
+        self.raw.request()
+    }
+
+    /// Authorized storage, including trailing bytes smaller than one element.
+    pub const fn granted_len(&self) -> usize {
+        self.raw.granted_len()
+    }
+
+    /// Reserves at least this many elements with a byte ceiling on the
+    /// resulting grant. An ordinary owner still receives exactly its request.
+    pub fn try_set_capacity_with_ceiling(
+        &mut self,
+        capacity: usize,
+        ceiling: usize,
+    ) -> Result<(), ReserveError> {
+        // SAFETY: As for try_set_capacity, all live values form this prefix.
+        unsafe { self.raw.try_set_capacity(capacity, self.len, Some(ceiling)) }
     }
 
     /// Appends without growing, or returns the original value if full.
@@ -279,10 +306,10 @@ impl<T, A: Release> OwnedPrefix<T, A> {
     /// Exchanges a range with the other prefix, keeping each original
     /// allocator and block. Invalid bounds or insufficient capacity return
     /// false before either prefix is modified.
-    pub fn exchange_reserved<B: Release>(
+    pub fn exchange_reserved<B: Release, N: Mode<B>>(
         &mut self,
         range: Range<usize>,
-        other: &mut OwnedPrefix<T, B>,
+        other: &mut PrefixImpl<T, B, N>,
     ) -> bool {
         if range.start > range.end || range.end > self.len {
             return false;
@@ -320,7 +347,7 @@ impl<T, A: Release> OwnedPrefix<T, A> {
     }
 
     /// Detaches the suffix beginning at start, or returns None for start > len.
-    pub fn take_tail(&mut self, start: usize) -> Option<Tail<'_, T, A>> {
+    pub fn take_tail(&mut self, start: usize) -> Option<Tail<'_, T, A, M>> {
         if start > self.len {
             return None;
         }
@@ -333,7 +360,7 @@ impl<T, A: Release> OwnedPrefix<T, A> {
     }
 
     /// Transfers all values and the storage into a consuming iterator.
-    pub fn into_remainder(self) -> Remainder<T, A> {
+    pub fn into_remainder(self) -> Remainder<T, A, M> {
         let owner = ManuallyDrop::new(self);
         let live = 0..owner.len;
         // SAFETY: Drop is suppressed. This is the only move of the only
@@ -343,13 +370,13 @@ impl<T, A: Release> OwnedPrefix<T, A> {
     }
 }
 
-impl<T, A: Release> Drop for OwnedPrefix<T, A> {
+impl<T, A: Release, M: Mode<A>> Drop for PrefixImpl<T, A, M> {
     fn drop(&mut self) {
         self.truncate(0);
     }
 }
 
-impl<T, A: Release> Iterator for Tail<'_, T, A> {
+impl<T, A: Release, M: Mode<A>> Iterator for Tail<'_, T, A, M> {
     type Item = T;
 
     #[inline]
@@ -365,7 +392,7 @@ impl<T, A: Release> Iterator for Tail<'_, T, A> {
     }
 }
 
-impl<T, A: Release> DoubleEndedIterator for Tail<'_, T, A> {
+impl<T, A: Release, M: Mode<A>> DoubleEndedIterator for Tail<'_, T, A, M> {
     #[inline]
     fn next_back(&mut self) -> Option<T> {
         let index = self.live.next_back()?;
@@ -374,11 +401,11 @@ impl<T, A: Release> DoubleEndedIterator for Tail<'_, T, A> {
     }
 }
 
-impl<T, A: Release> ExactSizeIterator for Tail<'_, T, A> {}
+impl<T, A: Release, M: Mode<A>> ExactSizeIterator for Tail<'_, T, A, M> {}
 
-impl<T, A: Release> FusedIterator for Tail<'_, T, A> {}
+impl<T, A: Release, M: Mode<A>> FusedIterator for Tail<'_, T, A, M> {}
 
-impl<T, A: Release> Drop for Tail<'_, T, A> {
+impl<T, A: Release, M: Mode<A>> Drop for Tail<'_, T, A, M> {
     fn drop(&mut self) {
         for index in self.live.by_ref() {
             // SAFETY: Advance before invoking Drop; unwind cannot retry this
@@ -388,7 +415,7 @@ impl<T, A: Release> Drop for Tail<'_, T, A> {
     }
 }
 
-impl<T, A: Release> Iterator for Remainder<T, A> {
+impl<T, A: Release, M: Mode<A>> Iterator for Remainder<T, A, M> {
     type Item = T;
 
     #[inline]
@@ -404,7 +431,7 @@ impl<T, A: Release> Iterator for Remainder<T, A> {
     }
 }
 
-impl<T, A: Release> DoubleEndedIterator for Remainder<T, A> {
+impl<T, A: Release, M: Mode<A>> DoubleEndedIterator for Remainder<T, A, M> {
     #[inline]
     fn next_back(&mut self) -> Option<T> {
         let index = self.live.next_back()?;
@@ -413,11 +440,11 @@ impl<T, A: Release> DoubleEndedIterator for Remainder<T, A> {
     }
 }
 
-impl<T, A: Release> ExactSizeIterator for Remainder<T, A> {}
+impl<T, A: Release, M: Mode<A>> ExactSizeIterator for Remainder<T, A, M> {}
 
-impl<T, A: Release> FusedIterator for Remainder<T, A> {}
+impl<T, A: Release, M: Mode<A>> FusedIterator for Remainder<T, A, M> {}
 
-impl<T, A: Release> Drop for Remainder<T, A> {
+impl<T, A: Release, M: Mode<A>> Drop for Remainder<T, A, M> {
     fn drop(&mut self) {
         for index in self.live.by_ref() {
             // SAFETY: Advance before invoking Drop; unwind cannot retry this

@@ -3,7 +3,9 @@ use core::ptr::NonNull;
 use allocx_core::{
     AllocError, AllocRequest, Allocate, BudgetCharge, BudgetError, BudgetHold, BudgetPort,
     Endpoint, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput, MemoryStats, Release,
-    ResizeRange, Trim, TrimError, TrimReport, validate_resize_ranges,
+    ResizeRange, Trim, TrimError, TrimReport,
+    grant::{GrantEndpoint, GrantGoal, RawGrant},
+    validate_grant_ranges, validate_resize_ranges,
 };
 
 /// Why an admission failed. The ordinary allocation trait preserves the
@@ -177,5 +179,46 @@ impl<A: Inspect, P> Inspect for Overlap<A, P> {
         ) {
             self.inner.inspect(output, Some(node));
         }
+    }
+}
+
+// SAFETY: O is charged for the full request of each simultaneous block;
+// S covers the replacement request. Neither pretends to limit slack or RSS.
+unsafe impl<A: GrantEndpoint, P: BudgetPort<Endpoint>> GrantEndpoint for Overlap<A, P> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        let amount = BudgetCharge::overlap(goal.request().layout().size(), 1);
+        let hold = self
+            .port
+            .try_hold(amount)
+            .map_err(BudgetError::alloc_error)?;
+        // SAFETY: Same exact request and grant on an immutable pipeline.
+        let current = unsafe { self.inner.try_allocate_grant(goal)? };
+        hold.commit(amount);
+        Ok(current)
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        let amount = BudgetCharge::overlap(current.request().layout().size(), 1);
+        // SAFETY: Retire once on the issuing endpoint and release its O charge.
+        unsafe {
+            self.inner.release_grant(current);
+            self.port.release(amount);
+        }
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        validate_grant_ranges(current, goal, ranges)?;
+        let _workspace = self
+            .port
+            .try_hold(BudgetCharge::transient(goal.request().layout().size()))
+            .map_err(BudgetError::alloc_error)?;
+        // SAFETY: Replacement must go through this wrapper to charge both
+        // generations, never through the inner endpoint's fast path.
+        unsafe { current.resize_via_copy(self, goal, ranges) }
     }
 }

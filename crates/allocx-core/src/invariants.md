@@ -115,3 +115,22 @@ value is not zero. Report saturation at `usize::MAX` with the saturation flag,
 never by wrapping or changing allocation behavior. Ancestors and descendants
 can describe the same storage; do not sum them as independent costs.
 Optional diagnostics do not confer ownership or authorize reclamation.
+
+## Opt-in authority beyond the request
+
+Ordinary blocks do not gain a new right. The separate experimental
+[`grant::GrantEndpoint`] capability applies C1–C11 to a complete live
+record: original pointer with provenance, exact current request, accessible
+byte count, and the issuing endpoint including wrappers. It must supply
+exclusive storage through that count, even under maintenance or shared
+aliases. Return the full record by the **same protocol**, even when the
+accessible count equals the request size. Never infer it from the address.
+
+[`grant::GrantedBlock`] lends only uninitialized bytes. [`typed::PrefixImpl`]
+tracks live values independently of capacity. An authorized move accepts
+sources within the old accessible bytes, but each destination must fit
+the new **requested** bytes before any optional excess is known. Successful
+renewal invalidates the old receipt even at the same address. Errors and
+pre-commit unwind preserve the old record, all its bytes and all charges.
+Release and the post-commit path must not unwind. No ordinary endpoint
+may be upgraded without its own proof of these obligations.

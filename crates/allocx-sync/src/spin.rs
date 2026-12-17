@@ -9,6 +9,7 @@ use core::{
 use allocx_core::{
     AllocError, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex, InspectOutput,
     MemoryStats, Release, ResizeRange, Trim, TrimError, TrimReport,
+    grant::{GrantEndpoint, GrantGoal, RawGrant},
 };
 
 #[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
@@ -97,6 +98,30 @@ unsafe impl<A: Release + Send> Release for SpinLock<A> {
     ) -> Result<NonNull<u8>, AllocError> {
         // SAFETY: The caller's owner and range preconditions are unchanged inside the same lock.
         unsafe { self.lock().try_resize(pointer, old, new, ranges) }
+    }
+}
+
+// SAFETY: No shared alias can replace this endpoint; the same lock covers
+// the complete transaction. Borrowed payloads never retain a lock guard.
+unsafe impl<A: GrantEndpoint + Send> GrantEndpoint for SpinLock<A> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        // SAFETY: Unchanged request and ceiling, one protected domain.
+        unsafe { self.lock().try_allocate_grant(goal) }
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        // SAFETY: Consume the complete record on the original domain.
+        unsafe { self.lock().release_grant(current) };
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        // SAFETY: Forward the unique record and all mappings atomically.
+        unsafe { self.lock().try_resize_grant(current, goal, ranges) }
     }
 }
 
@@ -234,6 +259,31 @@ unsafe impl<A: Release + Send> Release for ProfiledSpinLock<A> {
     ) -> Result<NonNull<u8>, AllocError> {
         // SAFETY: The caller's owner and range preconditions are unchanged inside the same lock.
         unsafe { self.lock().try_resize(pointer, old, new, ranges) }
+    }
+}
+
+#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
+// SAFETY: No shared alias can replace this endpoint; the same lock covers
+// the complete transaction. Borrowed payloads never retain a lock guard.
+unsafe impl<A: GrantEndpoint + Send> GrantEndpoint for ProfiledSpinLock<A> {
+    unsafe fn try_allocate_grant(&self, goal: GrantGoal) -> Result<RawGrant, AllocError> {
+        // SAFETY: Unchanged request and ceiling, one protected domain.
+        unsafe { self.lock().try_allocate_grant(goal) }
+    }
+
+    unsafe fn release_grant(&self, current: RawGrant) {
+        // SAFETY: Consume the complete record on the original domain.
+        unsafe { self.lock().release_grant(current) };
+    }
+
+    unsafe fn try_resize_grant(
+        &self,
+        current: &mut RawGrant,
+        goal: GrantGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        // SAFETY: Forward the unique record and all mappings atomically.
+        unsafe { self.lock().try_resize_grant(current, goal, ranges) }
     }
 }
 

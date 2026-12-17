@@ -14,7 +14,9 @@ use allocx_core::{AllocError, Release};
 use allocx_slab::{Slab, SlabOptions};
 use allocx_sync::AllocMutex;
 
-use crate::{ConfigError, FixedHome, HomeHint, ProbePolicy, ShardedAllocator, Window, Windows};
+use crate::{
+    ConfigError, FixedHome, GrantWindows, HomeHint, ProbePolicy, ShardedAllocator, Window, Windows,
+};
 
 const ROOT_BYTES: usize = 1 << 16;
 
@@ -22,11 +24,11 @@ type Engine<'a> = Buddy<BufferSource<'a>, Inline64K>;
 
 /// N independent, individually locked Buddy engines.
 pub type BuddyPool<'a, const N: usize, H = FixedHome> =
-    ShardedAllocator<AllocMutex<Engine<'a>>, N, H>;
+    ShardedAllocator<AllocMutex<Engine<'a>>, N, H, GrantWindows<N>>;
 
 /// Each slab has a private Buddy upstream; only the outer Slab is locked.
 pub type SlabPool<'a, const N: usize, H = FixedHome> =
-    ShardedAllocator<AllocMutex<Slab<Engine<'a>>>, N, H>;
+    ShardedAllocator<AllocMutex<Slab<Engine<'a>>>, N, H, GrantWindows<N>>;
 
 /// Safe, fixed-geometry constructors over disjoint borrowed storage.
 ///
@@ -140,7 +142,7 @@ impl<const N: usize> FixedPools<N> {
         home: H,
         policy: ProbePolicy,
         mut factory: impl FnMut(&'a mut [MaybeUninit<u8>]) -> Result<A, AllocError>,
-    ) -> Result<ShardedAllocator<A, N, H>, PoolError> {
+    ) -> Result<ShardedAllocator<A, N, H, GrantWindows<N>>, PoolError> {
         policy.check(N, &home).map_err(PoolError::Config)?;
         let offset = backing.as_ptr().align_offset(Self::STRIDE);
         let end = pool_end(offset, N)?;
@@ -173,7 +175,9 @@ impl<const N: usize> FixedPools<N> {
         let shards = engines.map(|engine| engine.expect("one private engine per chunk"));
         // SAFETY: Checked policy and matching exclusive sources above;
         // the factory contract preserves their ownership through moves.
-        Ok(unsafe { ShardedAllocator::bind_windows(shards, home, owners, policy) })
+        Ok(unsafe {
+            ShardedAllocator::bind_windows(shards, home, GrantWindows::from_pools(owners), policy)
+        })
     }
 }
 
