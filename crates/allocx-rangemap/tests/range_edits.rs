@@ -197,27 +197,43 @@ fn id(key: u32, id: u32) -> Id {
 
 #[test]
 fn failure_returns_exact_owned_inputs_and_preserves_domain() {
-    for offset in 1.. {
+    // Filling exactly one leaf makes an internal cut of the first segment
+    // require a split and root creation. Inject every actual preallocation.
+    for offset in 1..=8 {
         let a = domain();
         let fault = FaultInjectingAllocator::new(&a, NonZeroUsize::new(1 + offset));
         let mut m = RangeMap::new_in(&fault);
-        m.try_assign(id(0, 11)..id(10, 12), id(4, 13))
-            .expect("one node");
-        let before = a.inspect_stats().live_blocks();
-        if let Err(e) = m.try_assign(id(10, 26)..id(20, 27), id(4, 28)) {
-            assert!(matches!(e.cause(), EditCause::Reserve(_)));
-            let (r, v) = e.into_input();
-            assert_eq!([r.start.id, r.end.id, v.id], [26, 27, 28]);
-            let s = m.segments().next().expect("original");
-            assert_eq!([s.start.id, s.end_exclusive.id, s.value.id], [11, 12, 13]);
-            assert_eq!(a.inspect_stats().live_blocks(), before);
-        } else {
-            assert!(offset >= 3);
-            break;
+        for i in 0..64 {
+            m.try_assign(id(i * 4, 11)..id(i * 4 + 3, 12), id(4, 13))
+                .expect("fill one leaf");
         }
+        assert_eq!(fault.requests_seen(), 1);
+        let before = a.inspect_stats().live_blocks();
+        let result = m.try_assign(id(1, 26)..id(2, 27), id(5, 28));
+        if fault.requests_seen() < 1 + offset {
+            result.expect("all allocation steps permitted");
+            assert_eq!(offset, fault.requests_seen());
+            assert!(offset > 2);
+            assert_eq!(m.segment_count(), 66);
+            drop(m);
+            assert_eq!(a.inspect_stats().live_blocks(), Some(0));
+            return;
+        }
+        let e = result.expect_err("injected reservation failure");
+        assert!(matches!(e.cause(), EditCause::Reserve(_)));
+        let (r, v) = e.into_input();
+        assert_eq!([r.start.id, r.end.id, v.id], [26, 27, 28]);
+        assert!(m.segments().enumerate().all(|(i, seg)| {
+            seg.start.key == i as u32 * 4
+                && seg.end_exclusive.key == i as u32 * 4 + 3
+                && [seg.start.id, seg.end_exclusive.id, seg.value.id] == [11, 12, 13]
+        }));
+        assert_eq!(m.segment_count(), 64);
+        assert_eq!(a.inspect_stats().live_blocks(), before);
         drop(m);
         assert_eq!(a.inspect_stats().live_blocks(), Some(0));
     }
+    panic!("bounded two-leaf/root reservation must eventually succeed");
 }
 
 #[derive(Debug)]
@@ -285,8 +301,9 @@ fn every_preparation_callback_precedes_publication() {
         fail.set(at);
         let result = catch_unwind(AssertUnwindSafe(|| m.try_assign(k(3)..k(6), k(1))));
         fail.set(0);
-        if result.is_ok() {
-            assert!(at > 10);
+        if let Ok(result) = result {
+            result.expect("a successful callback sequence must commit");
+            assert!(calls.get() < at);
             assert_eq!(m.segment_count(), 3);
             break;
         }
@@ -367,15 +384,35 @@ fn budget_rejects_split_before_commit_on_either_resource_axis() {
         let mut m = RangeMap::new_in(&a);
         m.try_assign(0..10, 4_u64).expect("original");
         let before = a.stats();
-        let err = m
-            .try_erase(2..4)
-            .expect_err("both residuals must be reserved");
-        assert_eq!(err.into_input(), 2..4);
-        assert_eq!(before, a.stats());
+        m.try_erase(2..4).expect("spare leaf slots, no reservation");
+        assert_eq!(a.stats(), before);
         assert!(
             m.segments()
                 .map(|s| (*s.start..*s.end_exclusive, *s.value))
-                .eq([(0..10, 4)])
+                .eq([(0..2, 4), (4..10, 4)])
+        );
+        for i in 1..63 {
+            m.try_assign(16 * i..16 * i + 8, 4)
+                .expect("fill the original leaf under the same limit");
+        }
+        let snapshots = m
+            .segments()
+            .map(|s| (*s.start..*s.end_exclusive, *s.value))
+            .collect::<Vec<_>>();
+        let err = m.try_erase(5..6).expect_err("a full leaf must split");
+        assert_eq!(err.into_input(), 5..6);
+        assert_eq!(
+            before.live_requested_bytes(),
+            a.stats().live_requested_bytes()
+        );
+        assert_eq!(
+            before.live_accessible_bytes(),
+            a.stats().live_accessible_bytes()
+        );
+        assert!(
+            m.segments()
+                .map(|s| (*s.start..*s.end_exclusive, *s.value))
+                .eq(snapshots)
         );
         drop(m);
         assert_eq!(a.stats().live_requested_bytes(), 0);

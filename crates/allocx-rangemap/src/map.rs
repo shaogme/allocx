@@ -7,7 +7,7 @@ use core::{
     },
 };
 
-use allocx_btree::{BPlus, BTreeMap, Range as TreeRange, RunEditError};
+use allocx_btree::{BPlus, BTreeMap, KeyWindow, Range as TreeRange, RunEditError, WindowEdges};
 use allocx_core::{AllocatorAware, NewIn, Release, ReserveError};
 
 struct Segment<K, V> {
@@ -106,7 +106,8 @@ impl<I> EditError<I> {
 type Pair<K, V> = (K, Segment<K, V>);
 
 struct Plan<K, V> {
-    old: Range<usize>,
+    edges: WindowEdges,
+    touches: bool,
     left: Option<Pair<K, V>>,
     right: Option<Pair<K, V>>,
     merged_start: Option<K>,
@@ -123,58 +124,63 @@ impl From<RunEditError> for EditCause {
 }
 
 impl<K: Ord + Clone, V: Clone, A: Release> RangeMap<K, V, A> {
-    // The only cloned old values are residuals that survive a cut. Counts refer
-    // to the physical iteration, independent of a user's ordering implementation.
-    fn plan(&self, range: &Range<K>, same: impl Fn(&V) -> bool) -> Plan<K, V> {
+    // Interior segments are covered completely. Only the two physical
+    // endpoint segments can leave residuals, even across an unmapped gap.
+    fn plan(
+        window: &KeyWindow<'_, K, Segment<K, V>, A>,
+        range: &Range<K>,
+        same: impl Fn(&V) -> bool,
+    ) -> Plan<K, V> {
+        let before = window.before().filter(|(_, seg)| {
+            seg.end > range.start || (seg.end == range.start && same(&seg.value))
+        });
+        let after = window
+            .after()
+            .filter(|(start, seg)| *start == &range.end && same(&seg.value));
+        let first = before.or_else(|| window.first());
+        let last = after.or_else(|| window.last()).or(before);
+        let edges = match (before.is_some(), after.is_some()) {
+            (true, true) => WindowEdges::Both,
+            (true, false) => WindowEdges::Before,
+            (false, true) => WindowEdges::After,
+            (false, false) => WindowEdges::Neither,
+        };
         let mut plan = Plan {
-            old: 0..0,
+            edges,
+            touches: first.is_some() || last.is_some(),
             left: None,
             right: None,
             merged_start: None,
             merged_end: None,
         };
-        let mut first = None;
-        let mut last = None;
-        for (i, (start, seg)) in self.tree.iter().enumerate() {
-            if start > &range.end {
-                break;
+        if let Some((start, seg)) = first
+            && start < &range.start
+        {
+            if same(&seg.value) {
+                plan.merged_start = Some(start.clone());
+            } else {
+                plan.left = Some((
+                    start.clone(),
+                    Segment {
+                        end: range.start.clone(),
+                        value: seg.value.clone(),
+                    },
+                ));
             }
-            if seg.end < range.start {
-                continue;
-            }
-            if (seg.end == range.start || start == &range.end) && !same(&seg.value) {
-                continue;
-            }
-            first.get_or_insert((i, (start, seg)));
-            last = Some((i, (start, seg)));
         }
-        if let (Some((a, (start, seg))), Some((b, (_, tail)))) = (first, last) {
-            plan.old = a..b + 1;
-            if start < &range.start {
-                if same(&seg.value) {
-                    plan.merged_start = Some(start.clone());
-                } else {
-                    plan.left = Some((
-                        start.clone(),
-                        Segment {
-                            end: range.start.clone(),
-                            value: seg.value.clone(),
-                        },
-                    ));
-                }
-            }
-            if tail.end > range.end {
-                if same(&tail.value) {
-                    plan.merged_end = Some(tail.end.clone());
-                } else {
-                    plan.right = Some((
-                        range.end.clone(),
-                        Segment {
-                            end: tail.end.clone(),
-                            value: tail.value.clone(),
-                        },
-                    ));
-                }
+        if let Some((_, tail)) = last
+            && tail.end > range.end
+        {
+            if same(&tail.value) {
+                plan.merged_end = Some(tail.end.clone());
+            } else {
+                plan.right = Some((
+                    range.end.clone(),
+                    Segment {
+                        end: tail.end.clone(),
+                        value: tail.value.clone(),
+                    },
+                ));
             }
         }
         plan
@@ -186,28 +192,26 @@ impl<K: Ord + Clone, V: Clone, A: Release> RangeMap<K, V, A> {
         if range.start >= range.end {
             return Err(EditError::new(EditCause::InvalidBounds, range));
         }
-        let Ok(mut hits) = self.overlapping(&range.start..&range.end) else {
+        let Ok(window) = self.tree.try_key_window(&range.start, &range.end) else {
             return Err(EditError::new(EditCause::InconsistentOrder, range));
         };
-        let Some(first) = hits.next() else {
-            return Ok(());
-        };
-        if first.start >= &range.start && first.end_exclusive <= &range.end && hits.next().is_none()
-        {
-            let key = first.start.clone();
-            self.tree.remove_entry(&key);
+        let Plan {
+            edges,
+            touches,
+            left,
+            right,
+            ..
+        } = Self::plan(&window, &range, |_| false);
+        if !touches {
             return Ok(());
         }
-        let Plan {
-            old, left, right, ..
-        } = self.plan(&range, |_| false);
         let mut slots = [left, right];
         if slots[0].is_none() {
             slots.swap(0, 1);
         }
         let n = slots.iter().take_while(|s| s.is_some()).count();
-        self.tree
-            .try_replace_sorted_run(old, &mut slots[..n])
+        window
+            .try_replace(edges, &mut slots[..n])
             .map_err(|e| EditError::new(e.into(), range))
     }
 }
@@ -224,52 +228,62 @@ impl<K: Ord + Clone, V: Eq + Clone, A: Release> RangeMap<K, V, A> {
         if range.start >= range.end {
             return Err(EditError::new(EditCause::InvalidBounds, (range, value)));
         }
-        // Avoid a rank walk and a rebuild on disjoint sparse insertions.
-        let left = self
+        // A covered equal write keeps the stored representative. Do not
+        // prepare both edit seams when a single predecessor search suffices.
+        let covering = self
             .tree
             .try_range((Unbounded, Included(&range.start)))
             .ok()
             .and_then(|mut it| it.next_back());
-        if let Some((_, s)) = left
-            && s.end >= range.end
-            && s.value == value
+        if let Some((_, seg)) = covering
+            && seg.end >= range.end
+            && seg.value == value
         {
             return Ok(());
         }
-        let left_joins = left.is_some_and(|(_, s)| {
-            s.end > range.start || (s.end == range.start && s.value == value)
+        // Non-overlapping, non-coalescing writes need only one insertion.
+        // Keep this lane out of the window planner, particularly while
+        // creating sparse tables with monotone keys.
+        let left_joins = covering.is_some_and(|(_, seg)| {
+            seg.end > range.start || (seg.end == range.start && seg.value == value)
         });
-        let right = self
-            .tree
-            .try_range((Excluded(&range.start), Unbounded))
-            .ok()
-            .and_then(|mut it| it.next());
-        let right_joins =
-            right.is_some_and(|(k, s)| k < &range.end || (k == &range.end && s.value == value));
-        if !left_joins && !right_joins {
-            return self
+        if !left_joins {
+            let right = self
                 .tree
-                .try_insert(
-                    range.start,
-                    Segment {
-                        end: range.end,
-                        value,
-                    },
-                )
-                .map(|_| ())
-                .map_err(|e| {
-                    let cause = EditCause::Reserve(e.error());
-                    let (lo, s) = e.into_inputs();
-                    EditError::new(cause, (lo..s.end, s.value))
-                });
+                .try_range((Excluded(&range.start), Unbounded))
+                .ok()
+                .and_then(|mut it| it.next());
+            let right_joins =
+                right.is_some_and(|(k, s)| k < &range.end || (k == &range.end && s.value == value));
+            if !right_joins {
+                return self
+                    .tree
+                    .try_insert(
+                        range.start,
+                        Segment {
+                            end: range.end,
+                            value,
+                        },
+                    )
+                    .map(|_| ())
+                    .map_err(|error| {
+                        let cause = EditCause::Reserve(error.error());
+                        let (start, segment) = error.into_inputs();
+                        EditError::new(cause, (start..segment.end, segment.value))
+                    });
+            }
         }
+        let Ok(window) = self.tree.try_key_window(&range.start, &range.end) else {
+            return Err(EditError::new(EditCause::InconsistentOrder, (range, value)));
+        };
         let Plan {
-            old,
+            edges,
             left,
             right,
             merged_start,
             merged_end,
-        } = self.plan(&range, |v| v == &value);
+            ..
+        } = Self::plan(&window, &range, |v| v == &value);
         // Keep merged-away original endpoints; otherwise their only owner is
         // the middle input slot, which the tree returns intact on Err.
         let mut lo = Some(range.start);
@@ -287,7 +301,7 @@ impl<K: Ord + Clone, V: Eq + Clone, A: Release> RangeMap<K, V, A> {
             slots.swap(1, 2);
         }
         slots[mid] = Some((start, Segment { end, value }));
-        match self.tree.try_replace_sorted_run(old, &mut slots[..count]) {
+        match window.try_replace(edges, &mut slots[..count]) {
             Ok(()) => Ok(()),
             Err(cause) => {
                 let (start, seg) = slots[mid].take().expect("failed run preserves each input");

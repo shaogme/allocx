@@ -3,12 +3,18 @@ mod build;
 mod diagnostics;
 mod handles;
 mod iter;
+mod key_window;
+mod local_edit;
 mod node;
 mod ops;
 mod prepared_insertion;
+mod same_leaf;
 mod search;
 mod storage;
 mod tree_editor;
+mod window_paths;
+
+pub use self::key_window::{KeyWindow, WindowEdges};
 
 #[cfg(feature = "diagnostics")]
 pub use self::diagnostics::{BPlusDiagnostics, BPlusDiagnosticsSnapshot};
@@ -417,30 +423,34 @@ mod tests {
         })
     }
 
-    fn verify_map<K: Ord, V, A: Release>(map: &BTreeMap<K, V, A>) {
-        let mut visited = Vec::new();
-        let mut leaves = Vec::new();
-        let Some(root) = BPlus::view(map.test_state()) else {
-            assert_eq!(map.len(), 0);
-            assert_eq!(map.test_state().root().height(), 0);
-            assert!(leaves.is_empty());
-            return;
-        };
-        let summary = match verify_node(root, true, 0, &mut visited, &mut leaves) {
-            Some(summary) => summary,
-            None => panic!("B+ tree node invariants failed"),
-        };
-        assert_eq!(summary.entries, map.len());
-        assert_eq!(summary.leaf_depth, map.test_state().root().height());
-        assert!(same_leaf(summary.first.previous(), None));
-        assert!(same_leaf(summary.last.next(), None));
-        for (index, leaf) in leaves.iter().copied().enumerate() {
-            let expected_previous = index
-                .checked_sub(1)
-                .and_then(|prior| leaves.get(prior).copied());
-            let expected_next = leaves.get(index + 1).copied();
-            assert!(same_leaf(leaf.previous(), expected_previous));
-            assert!(same_leaf(leaf.next(), expected_next));
+    pub(super) struct Verification;
+
+    impl Verification {
+        pub(super) fn check<K: Ord, V, A: Release>(map: &BTreeMap<K, V, A>) {
+            let mut visited = Vec::new();
+            let mut leaves = Vec::new();
+            let Some(root) = BPlus::view(map.test_state()) else {
+                assert_eq!(map.len(), 0);
+                assert_eq!(map.test_state().root().height(), 0);
+                assert!(leaves.is_empty());
+                return;
+            };
+            let summary = match verify_node(root, true, 0, &mut visited, &mut leaves) {
+                Some(summary) => summary,
+                None => panic!("B+ tree node invariants failed"),
+            };
+            assert_eq!(summary.entries, map.len());
+            assert_eq!(summary.leaf_depth, map.test_state().root().height());
+            assert!(same_leaf(summary.first.previous(), None));
+            assert!(same_leaf(summary.last.next(), None));
+            for (index, leaf) in leaves.iter().copied().enumerate() {
+                let expected_previous = index
+                    .checked_sub(1)
+                    .and_then(|prior| leaves.get(prior).copied());
+                let expected_next = leaves.get(index + 1).copied();
+                assert!(same_leaf(leaf.previous(), expected_previous));
+                assert!(same_leaf(leaf.next(), expected_next));
+            }
         }
     }
 
@@ -500,7 +510,7 @@ mod tests {
                 Some(slot)
             );
             assert!(set.contains(&next));
-            verify_map(&map);
+            Verification::check(&map);
         }
 
         // Removing the minimum again must borrow from the right; one more removal
@@ -509,7 +519,7 @@ mod tests {
             assert_eq!(map.remove(&first), oracle.remove(&first));
             assert!(set.remove(&first));
             assert_eq!(map.test_state().root().height(), height);
-            verify_map(&map);
+            Verification::check(&map);
             assert!(map.iter().eq(oracle.iter()));
             assert!(set.iter().eq(oracle.keys()));
         }
@@ -533,14 +543,14 @@ mod tests {
         for key in keys.iter().copied() {
             assert!(map.try_insert(key, key.wrapping_mul(7)).is_ok());
             oracle.insert(key, key.wrapping_mul(7));
-            verify_map(&map);
+            Verification::check(&map);
         }
         for key in keys {
             assert_eq!(map.remove_entry(&key), oracle.remove_entry(&key));
-            verify_map(&map);
+            Verification::check(&map);
         }
         assert!(map.is_empty());
-        verify_map(&map);
+        Verification::check(&map);
     }
 
     #[cfg(feature = "diagnostics")]
@@ -601,10 +611,10 @@ mod tests {
         let split_key = (MAX_LEAF_ENTRIES + MIN_LEAF_ENTRIES) as i32 * 10;
         assert!(map.try_insert(split_key, split_key * 7).is_ok());
         oracle.insert(split_key, split_key * 7);
-        verify_map(&map);
+        Verification::check(&map);
         assert_eq!(map.pop_first(), oracle.pop_first());
         assert_eq!(map.pop_first(), oracle.pop_first());
-        verify_map(&map);
+        Verification::check(&map);
         let Some(root) = BPlus::view(map.test_state()) else {
             panic!("the merged entries must remain in the map");
         };
@@ -618,7 +628,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             oracle.into_iter().collect::<Vec<_>>()
         );
-        verify_map(&map);
+        Verification::check(&map);
     }
 
     #[test]
@@ -762,7 +772,7 @@ mod tests {
                 panic!("valid sorted slots");
             };
             assert!(slots.iter().all(Option::is_none));
-            verify_map(&map);
+            Verification::check(&map);
             let mut width = len.div_ceil(64);
             let mut height = 0;
             while width > 1 {
@@ -776,15 +786,15 @@ mod tests {
                     .eq((0..len).map(|i| (2 * i, i)))
             );
             assert!(map.try_insert(1, 100).is_ok());
-            verify_map(&map);
+            Verification::check(&map);
             assert_eq!(map.remove(&1), Some(100));
-            verify_map(&map);
+            Verification::check(&map);
             let mut remaining = len;
             while remaining != 0 {
                 remaining -= 1;
                 assert_eq!(map.pop_last(), Some((2 * remaining, remaining)));
             }
-            verify_map(&map);
+            Verification::check(&map);
         }
     }
 
@@ -824,7 +834,7 @@ mod tests {
                 } else {
                     match map.try_split_off_in(&n, &right) {
                         Ok(tail) => {
-                            verify_map(&tail);
+                            Verification::check(&tail);
                             assert!(
                                 tail.keys()
                                     .copied()
@@ -840,8 +850,8 @@ mod tests {
                         }
                     }
                 };
-                verify_map(&map);
-                verify_map(&other);
+                Verification::check(&map);
+                Verification::check(&other);
                 if succeeded {
                     assert!(attempts > 0);
                     break;
@@ -891,8 +901,8 @@ mod tests {
             let Ok(mut tail) = map.try_split_off_in(&pivot, &b) else {
                 panic!("split")
             };
-            verify_map(&map);
-            verify_map(&tail);
+            Verification::check(&map);
+            Verification::check(&tail);
             assert!(
                 map.keys()
                     .copied()
@@ -907,8 +917,8 @@ mod tests {
                 *v = *k + 1;
             }
             map.try_append(&mut tail).expect("append");
-            verify_map(&map);
-            verify_map(&tail);
+            Verification::check(&map);
+            Verification::check(&tail);
             assert_eq!(map.len(), n as usize);
             assert_eq!(b.inspect_stats().live_blocks(), Some(0));
             for i in 0..n {

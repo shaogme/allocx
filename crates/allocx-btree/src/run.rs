@@ -17,12 +17,22 @@ use crate::backend::{Backend, Detached, Root, Shape, TreeState};
 pub enum RunEditError {
     /// Reversed or out-of-bounds physical ranks.
     InvalidRanks,
+    /// Reversed bounds or incompatible physical routes for a key window.
+    InvalidWindow,
+    /// A local window replacement accepts no more than three incoming pairs.
+    TooManySlots,
     /// A replacement slot was empty.
     MissingSlot,
     /// The keys were not strictly ordered, including at the two seams.
     KeyOrder,
     /// Could not reserve all output nodes and retired-value storage.
     Reserve(ReserveError),
+}
+
+impl RunEditError {
+    pub(crate) const fn capacity_overflow() -> Self {
+        Self::Reserve(ReserveError::CapacityOverflow)
+    }
 }
 
 pub(crate) struct Run;

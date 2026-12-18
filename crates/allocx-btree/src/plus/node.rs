@@ -790,6 +790,7 @@ impl<K, V> NodePtr<K, V> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum NodeKind {
     Leaf,
     Internal,

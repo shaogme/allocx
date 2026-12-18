@@ -11,7 +11,7 @@
 | rangemap.window | `overlapping, intersects, gaps_within, Overlapping, Gaps, InvalidBounds` | K: Ord | 等端点为空，反向拒绝。重叠输出原整段；间隙借树或窗口端点且截断到窗口。 | present | exported | experimental | SRC,RUN,MIRI,BORROW | ORDERED-RANGE | SAFE-RANGEMAP |
 | rangemap.edit | `RangeMap::try_assign, try_erase, EditCause, EditError` | 写入: K: Ord + Clone；V: Clone，覆盖另需 Eq | 最后写入胜出，相接等值段合并。空或反向写拒绝。普通 Err 保留映射，交还原件；吐出 Err 不掩盖用户回调 panic。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-RANGEMAP |
 | rangemap.cover | `RangeSet::try_cover, try_uncover` | K: Ord + Clone | 委托同一个事务内核；相邻覆盖归并。拒绝交还拥有的范围。 | present | exported | experimental | SRC,RUN | CORE-RECOVERY | SAFE-RANGEMAP |
-| rangemap.absent | `闭区间、原地可变端点/值、Serde、可失败复制钩子、局部物理替换` | 全部 | 不长期借出可随意改写的逻辑内容，不承诺任意大小载荷在任意栈上运行。 | absent | not-exported | n/a | SRC | n/a | n/a |
+| rangemap.absent | `闭区间、原地可变端点/值、Serde、可失败复制钩子` | 全部 | 不长期借出可随意改写的逻辑内容，不承诺任意大小载荷在任意栈上运行。 | absent | not-exported | n/a | SRC | n/a | n/a |
 
 本实现对应《allocx RangeMap：以起点查区间，以一次提交完成覆盖》。例如已有 `[0,10) → A`，
 写入 `[3,7) → B` 后存储的是三个段；擦去 `[6,8)` 只会留下 `[0,3) → A, [3,6) → B, [8,10) → A`。
@@ -25,29 +25,32 @@
 点查通过前驱找段；重叠查询把严格前驱和从窗口起点开始的有序范围拼接，至多两次树定位，
 `O(log n + r)`，n 为存段数、r 为命中数，不涉及键值域的宽度。
 
-孤立插入、无交集擦除、单段完整删除走普通有序树路径。拆段、归并或跨段改写从真实有序遍历得到物理排名，
-先预留新树与退休缓冲，再一次提交，**一般写为 O(n)**；没有局部对数写承诺。暂存空间为旧树、
-新树及 m 项退休槽，不能按删除后元素数估算峰值；授权范围之外的字节与节点尾隙不作新票。
-只可能复制留下的端点及至多两份旧残片的值，不克隆整树。事务发布点和展开清理见
-[安全说明](../safety/ordered.md#SAFE-RANGEMAP)。B+ 现有的[范围与小栈证据边界](../governance/open-issues.md)仍适用。
+前驱、窗口首尾和两条物理接缝定义待改的连续窗口，不再枚举全表取排名。
+孤立插入不建事务窗；孤立插入和唯一条目删除沿已有 B+ 路径。同叶可保持合法占用时原地改写；
+幸存 payload 不搬，普通小槽或无析构值不另申请。
+否则只预留边界带的新节点；窗外整支子树原样转接，完整中段沿旧根退休。
+固定扇出下保守成本为 O(树高² + 退休段数)，包括逐层定位分隔最小叶、窗口计数和销毁；
+不按全树幸存项个数付移动成本。整表擦除立即换空根，但节点壳和用户析构仍须清理。
+只复制必要端点及至多两份旧残片的值，不克隆整树。精确临时票、新旧节点都计入请求峰值；
+拒绝还原活票和原值，不抹去诊断历史。见[安全说明](../safety/ordered.md#SAFE-RANGEMAP)。
 
 ## 证据
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
-| SRC | `crates/allocx-rangemap/src/map.rs`；`crates/allocx-rangemap/src/set.rs`；`crates/allocx-btree/src/run.rs` | source-only | 源码 | n/a | f12eada7633bd891d3225a037900378ced299573 | unknown |
-| RUN | `crates/allocx-rangemap/tests/range_edits.rs`；`crates/allocx-btree/tests/sorted_run.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-btree -p allocx-rangemap --test sorted_run --test range_edits` | f12eada7633bd891d3225a037900378ced299573 | pass |
-| MIRI | `crates/allocx-rangemap/tests/range_edits.rs`；`crates/allocx-btree/tests/sorted_run.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-btree -p allocx-rangemap --test sorted_run --test range_edits` | f12eada7633bd891d3225a037900378ced299573 | pass |
+| SRC | `crates/allocx-rangemap/src/map.rs`；`crates/allocx-rangemap/src/set.rs`；`crates/allocx-btree/src/plus/key_window.rs`；`crates/allocx-btree/src/plus/local_edit.rs` | source-only | 源码 | n/a | d4cba7614a5fc76cfbe26778a848b3f62124e0fe | unknown |
+| RUN | `crates/allocx-rangemap/tests/range_edits.rs`；`crates/allocx-btree/tests/sorted_run.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-btree -p allocx-rangemap --test sorted_run --test range_edits` | d4cba7614a5fc76cfbe26778a848b3f62124e0fe | pass |
+| MIRI | `crates/allocx-rangemap/tests/range_edits.rs`；`crates/allocx-btree/tests/sorted_run.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-btree -p allocx-rangemap --test sorted_run --test range_edits` | d4cba7614a5fc76cfbe26778a848b3f62124e0fe | pass |
 | TARGET | `crates/allocx-rangemap/Cargo.toml`；`crates/allocx/src/lib.rs` | compile | thumbv6m-none-eabi | `cargo check --locked -p allocx-rangemap -p allocx --no-default-features --features allocx/rangemap --target thumbv6m-none-eabi` | f12eada7633bd891d3225a037900378ced299573 | pass |
 | BORROW | `crates/allocx-rangemap/src/map.rs` | compile-fail | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-rangemap --doc` | f12eada7633bd891d3225a037900378ced299573 | pass |
 
-## small 性能：事务边界的成本，而非通用局部写承诺
+## 历史 small 基线：整树重建版，不是现行局部路径的读数
 
 源码 `f12eada`，Ryzen 9 7950X / x86_64-unknown-linux-gnu，Rust 1.100.1，CPU 14；
 3 种子各 8 对，10 ms 最低有效批次，17 格参考自对照与候选自对照均稳定。分母是 rangemap 1.9.0；
 不是跨机器速度承诺。256 段轨迹中，无变化写仅用上游 20.2% 的时间，而热点小窗修改约用 72.5 倍，
 256 B 值的小窗约 130.8 倍：**首版不适合频繁局部重写的长表**。不要把便宜的空操作与昂贵的实体重建平均。
-后续如增加局部窗口预留，需先保住相同原件交还、旧树不被部分改写的契约，再按同轨复测。
+此表仅作历史对照；局部方案沿用同一计时轨，空间与失败协议升级为 rangemap-v2。
 
 | 用例 | allocx / 上游 | 95% 配对区间 | 控制与筛选 |
 | --- | ---: | --- | --- |
