@@ -60,12 +60,12 @@ pub struct SetIntoIter<K, A: Release, B: Backend<K> = Swiss, P: BudgetPort<Rebui
 
 // The ordinary iterator fixes which stored references are returned. A
 // cardinality-only consumer can instead probe from either side.
-struct Union<I, F> {
+struct SetOperation<I, F> {
     items: I,
     count_all: Option<F>,
 }
 
-impl<I: Iterator, F: FnOnce() -> usize> Iterator for Union<I, F> {
+impl<I: Iterator, F: FnOnce() -> usize> Iterator for SetOperation<I, F> {
     type Item = I::Item;
 
     #[inline]
@@ -390,7 +390,7 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebu
         &'a self,
         other: &'a HashSet<K, D, T, C, impl BudgetPort<Rebuild>>,
     ) -> impl Iterator<Item = &'a K> + 'a {
-        Union {
+        SetOperation {
             items: self.iter().chain(other.difference(self)),
             count_all: Some(move || {
                 // Prefer fewer lookups unless this risks scanning a larger table.
@@ -405,12 +405,34 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebu
         }
     }
 
-    /// Iterates keys in exactly one set.
+    /// Iterates keys in exactly one set, yielding left-only keys before right-only keys.
+    ///
+    /// Counting a fresh iterator may probe either set instead of visiting both.
+    #[inline]
     pub fn symmetric_difference<'a, D: Release, T: BuildHasher, C: Backend<K>>(
         &'a self,
         other: &'a HashSet<K, D, T, C, impl BudgetPort<Rebuild>>,
     ) -> impl Iterator<Item = &'a K> + 'a {
-        self.difference(other).chain(other.difference(self))
+        SetOperation {
+            items: self.difference(other).chain(other.difference(self)),
+            count_all: Some(move || {
+                if self.is_empty() || other.is_empty() {
+                    return self.len().max(other.len());
+                }
+                // Count each common key just once. Include the control-word
+                // scan cost so a sparse, over-reserved set need not be scanned.
+                let work = |len: usize, capacity: usize| len.saturating_add(capacity / 8);
+                let common =
+                    if work(self.len(), self.capacity()) <= work(other.len(), other.capacity()) {
+                        self.intersection(other).count()
+                    } else {
+                        other.intersection(self).count()
+                    };
+                // Only the final result, not the sum of both input lengths,
+                // needs to fit in usize.
+                (self.len() - common) + (other.len() - common)
+            }),
+        }
     }
 
     /// Checks if all left keys are present in the right set.
