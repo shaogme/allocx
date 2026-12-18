@@ -494,11 +494,12 @@ impl<'de> Deserializer<'de> for BareBytes<'de> {
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Error> {
-        if !self.0.len().is_multiple_of(2) {
+        let (pairs, tail) = self.0.as_chunks::<2>();
+        if !tail.is_empty() {
             return Err(<Error as DeError>::custom("incomplete wire pair"));
         }
         v.visit_map(MapDeserializer::new(
-            self.0.chunks_exact(2).map(|p| (p[0], p[1])),
+            pairs.iter().map(|&[key, value]| (key, value)),
         ))
     }
 
