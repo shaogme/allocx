@@ -86,6 +86,8 @@ jobs:
           cargo package -p allocx-core --list --locked --offline > "$RUNNER_TEMP/core-files"
           grep -Fx 'src/invariants.md' "$RUNNER_TEMP/core-files"
           cargo package -p allocx-core --locked --offline --target-dir "$RUNNER_TEMP/core-package"
+      - name: Check the packaged standard allocator bridge and Core offline
+        run: cargo package -p allocx-core -p allocx-interop --locked --offline --target-dir "$RUNNER_TEMP/interop-package"
       - name: Check the extractable SIMD package offline
         run: |
           cargo package -p allocx-simd --locked --offline --target-dir "$RUNNER_TEMP/simd-package"
@@ -268,6 +270,10 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-vec --all-features --test vec --test ranges
+      - name: Standard allocator bridge, fitting layouts and scope lifetimes
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx-interop --test interop
       - name: Live grants across request, owner and budget boundaries
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

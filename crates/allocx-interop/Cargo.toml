@@ -1,0 +1,23 @@
+[package]
+name = "allocx-interop"
+description = "Explicit per-instance bridges between Rust allocators and allocx"
+exclude = ["/tests/**"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+
+[dev-dependencies]
+allocx-buffer = { path = "../allocx-buffer", default-features = false }
+allocx-buddy = { path = "../allocx-buddy", default-features = false }
+allocx-quota = { path = "../allocx-quota", default-features = false }
+allocx-vec = { path = "../allocx-vec", default-features = false }
+
+[features]
+default = []

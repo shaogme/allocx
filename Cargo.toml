@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/allocx-bench",
     "crates/allocx-core",
+    "crates/allocx-interop",
     "crates/allocx-index",
     "crates/allocx-simd",
     "crates/allocx-testkit",
@@ -38,6 +39,7 @@ members = [
 ]
 default-members = [
     "crates/allocx-core",
+    "crates/allocx-interop",
     "crates/allocx-index",
     "crates/allocx-simd",
     "crates/allocx-testkit",
@@ -80,6 +82,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 allocx-core = { path = "crates/allocx-core", version = "0.3.0", default-features = false }
+allocx-interop = { path = "crates/allocx-interop", version = "0.3.0", default-features = false }
 allocx-index = { path = "crates/allocx-index", version = "0.3.0", default-features = false }
 allocx-source = { path = "crates/allocx-source", version = "0.3.0", default-features = false }
 allocx-vm = { path = "crates/allocx-vm", version = "0.3.0", default-features = false }

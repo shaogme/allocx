@@ -20,6 +20,7 @@ dependencies = [
  "allocx-cow",
  "allocx-deque",
  "allocx-hash",
+ "allocx-interop",
  "allocx-numa",
  "allocx-quota",
  "allocx-rc",
@@ -143,6 +144,13 @@ dependencies = [
 [[package]]
 name = "allocx-index"
 version = "0.3.0"
+
+[[package]]
+name = "allocx-interop"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+]
 
 [[package]]
 name = "allocx-lock"

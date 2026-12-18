@@ -210,3 +210,8 @@ replace = ["HASH-REBUILD"]
 scope = "list.transfer"
 amends = "carried:list.transfer"
 replace = ["LIST-NODE"]
+
+[[rfc]]
+id = "AX-1006"
+state = "proposed"
+decision = "decisions/AX-1006-allocator-interop.md"

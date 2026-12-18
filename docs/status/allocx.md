@@ -29,7 +29,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | panic-value | `allocx::PanicClone<T>` | 默认 | new 移入、get 借用、into_inner 消耗取回，无隐式复制 | present | exported | unspecified | lib,H,tests | WS-FACADE | SAFE-FACADE |
 | panic-clone | `PanicClone<T>: Clone` | panic-api、T: TryClone | 只对包装值调用一次 TryClone，Err 转 panic，不回传错误 | present | exported | unspecified | lib,tests | WS-FACADE | SAFE-FACADE |
 | no-clone | `PanicClone<T>: Clone` | 未开 panic-api 或缺 T: TryClone | 没有该实现；未给所有可失败复制的类型自动添加 Clone | present | not-exported | unspecified | lib | WS-FACADE | SAFE-FACADE |
-| default-off | `下表 26 个可选模块` | 默认 | 每个根模块独立导入均失败。index、observe、lock 即使被间接选入也没有独立门面模块 | present | not-exported | unspecified | manifest,lib,Hn | WS-FEATURES | SAFE-FACADE |
+| default-off | `下表 27 个可选模块` | 默认 | 每个根模块独立导入均失败。index、observe、lock 即使被间接选入也没有独立门面模块 | present | not-exported | unspecified | manifest,lib,Hn | WS-FEATURES | SAFE-FACADE |
 
 ## 直接组件
 
@@ -38,6 +38,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| mod.interop | `interop` | `interop` | 仅重导出 Core-only 的互操作包；不注册全局分配器。 | present | exported | experimental | manifest,lib | WS-FEATURES | SAFE-INTEROP |
 | mod.source | `source` | `source` | Extent、ExtentSource；租约不等于客户块 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.vm | `vm` | `vm` | 同时选 source；模块可见不保证有 VmSource | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.numa | `numa` | `numa`、V | 同时选 vm→source；策略可请求不代表放置成功 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |

@@ -37,6 +37,7 @@ use allocx::{
     cow::Cow,
     deque::{LinkedList, VecDeque},
     hash::{Backend, HashMap, HashSet, Swiss, TphtChained},
+    interop::{FromAllocator, LocalStdBridge, StdOps},
     numa::{Enforcement, NumaPolicy, NumaSetup, NumaVmSource, PlacementPolicy, PlacementResult},
     quota::{BudgetLimits, Overlap, Quota, QuotaLimits, ShardedQuota, SharedBook, Watermarks},
     rc::Rc,
@@ -269,6 +270,27 @@ struct AlignedLargeStorage([MaybeUninit<u8>; 4096]);
 
 static mut LARGE_STORAGE: AlignedLargeStorage =
     AlignedLargeStorage([const { MaybeUninit::uninit() }; 4096]);
+
+fn interop_roundtrip() -> bool {
+    // SAFETY: This fixed fixture performs checked bump allocation and
+    // block retirement without doing any allocation or unwinding on release.
+    let ops = unsafe { StdOps::certify(&CACHE_UPSTREAM) };
+    let root = LocalStdBridge::<_, 1>::exact(ops);
+    let view = root.allocator();
+    // SAFETY: The bridge root is fixed and releases through this same
+    // non-allocating endpoint.
+    let allocator = unsafe { FromAllocator::with_release(&view) };
+    let Ok(request) = AllocRequest::try_new(Layout::new::<u32>()) else {
+        return false;
+    };
+    let Ok(block) = allocator.try_allocate(request.exact()) else {
+        return false;
+    };
+    let ok = block.granted_len() == request.layout().size();
+    // SAFETY: No values or references were created, and the record is unique.
+    unsafe { allocator.release(block) };
+    ok && root.try_unbind().is_ok()
+}
 
 fn linked_algorithms<A: Release>(a: &A) -> bool {
     use allocx::core::{ViaClone, typed::ReservePolicy};
@@ -1082,6 +1104,9 @@ pub extern "C" fn main() -> i32 {
     }
     drop(values);
     drop(arena);
+    if !interop_roundtrip() {
+        return -109;
+    }
     if !linked_algorithms(&CACHE_UPSTREAM) {
         return -107;
     }

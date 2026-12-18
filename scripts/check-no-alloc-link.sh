@@ -102,6 +102,15 @@ build_and_inspect() {
         exit 1
     fi
 
+    if [ -z "$target" ]; then
+        for probe in 'allocx_interop::import::' 'allocx_interop::export::'; do
+            if ! rg -q "$probe" "$symbol_file"; then
+                echo "no-alloc fixture did not link the allocator bridge: $probe" >&2
+                exit 1
+            fi
+        done
+    fi
+
     if [ -z "$target" ] && ! rg -q 'allocx_deque::.*try_splice_range' "$symbol_file"; then
         echo "no-alloc fixture did not link the domain transfer probe" >&2
         exit 1
