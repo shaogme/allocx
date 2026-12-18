@@ -31,6 +31,7 @@ allocx-cache = { workspace = true, optional = true }
 allocx-vec = { workspace = true, optional = true }
 allocx-string = { workspace = true, optional = true }
 allocx-thinvec = { workspace = true, optional = true }
+allocx-bitvec = { workspace = true, optional = true }
 allocx-slotmap = { workspace = true, optional = true }
 allocx-deque = { workspace = true, optional = true }
 allocx-binary-heap = { workspace = true, optional = true }
@@ -44,7 +45,10 @@ allocx-rc = { workspace = true, optional = true }
 allocx-arc = { workspace = true, optional = true }
 
 [dev-dependencies]
-allocx-bench = { path = "../allocx-bench" }
+serde.workspace = true
+serde_test.workspace = true
+serde_json = "1"
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-testkit.workspace = true
 
 [features]
@@ -85,6 +89,7 @@ thread-cache = ["cache", "allocx-cache/thread-local"]
 managed-retire = ["thread-cache", "allocx-cache/managed-retire"]
 vec = ["dep:allocx-vec"]
 string = ["dep:allocx-string"]
+bitvec = ["dep:allocx-bitvec"]
 slotmap = ["dep:allocx-slotmap"]
 thinvec = ["dep:allocx-thinvec"]
 deque = ["dep:allocx-deque"]
@@ -100,7 +105,7 @@ rc = ["dep:allocx-rc"]
 arc = ["dep:allocx-arc"]
 bootstrap = ["buffer", "arena", "vec"]
 panic-api = ["allocx-vec?/panic-api", "allocx-string?/panic-api", "allocx-deque?/panic-api", "allocx-binary-heap?/panic-api", "allocx-btree?/panic-api", "allocx-hash?/panic-api", "allocx-rc?/panic-api", "allocx-arc?/panic-api"]
-serde = ["allocx-vec?/serde", "allocx-string?/serde"]
+serde = ["allocx-vec?/serde", "allocx-string?/serde", "allocx-deque?/serde", "allocx-binary-heap?/serde", "allocx-btree?/serde", "allocx-hash?/serde"]
 
 [[bench]]
 name = "integration_paths"
@@ -199,3 +204,20 @@ cases = [
 "stack.aligned" = ["timing", "space"]
 "stack.full" = ["space", "failure"]
 "slab.full" = ["space", "failure"]
+
+[[bench]]
+name = "collection_adapters"
+harness = false
+required-features = ["btree", "hash", "serde", "string", "vec"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "collection_adapters"
+variant = "stream"
+features = ["btree", "hash", "serde", "string", "vec"]
+forbidden_features = ["diagnostic-events", "inspect-ext", "panic-api"]
+identity_capability = "none"
+parts = ["adapters"]
+lanes = ["timing"]
+policy = "same-domain-primitives"
+placement = "single"
+cases = ["literal.list", "literal.repeat", "literal.format", "serde.tree-decode", "serde.tree-encode", "serde.hash-decode", "serde.hash-encode"]

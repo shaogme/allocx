@@ -11,21 +11,35 @@ use allocx_btree::{
     RangeError,
 };
 
-use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
+#[cfg(miri)]
+use allocx_bench::HostSystem;
+
+use allocx_testkit::FaultInjectingAllocator;
+
+#[cfg(not(miri))]
+use allocx_testkit::{ModelAllocator, ModelConfig};
 
 type BTreeMap<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
 type BTreeSet<K, A> = OrderedBTreeSet<K, A, Classic>;
 
+#[cfg(not(miri))]
 type Domain = FaultInjectingAllocator<ModelAllocator>;
+#[cfg(miri)]
+type Domain = FaultInjectingAllocator<HostSystem>;
 
 fn domain() -> Domain {
-    let model = ModelAllocator::new(ModelConfig {
+    #[cfg(not(miri))]
+    let allocator = ModelAllocator::new(ModelConfig {
         region_bytes: 65_536,
         max_alignment: 64,
         max_metadata_records: 128,
     })
     .expect("model domain");
-    FaultInjectingAllocator::new(model, None)
+    // The lookup tests compare call sequences and allocator request counts.
+    // No model placement property is under test; keep the request counter.
+    #[cfg(miri)]
+    let allocator = HostSystem;
+    FaultInjectingAllocator::new(allocator, None)
 }
 
 #[derive(Default, Debug)]
@@ -505,12 +519,15 @@ fn bounds_are_checked_before_yielding_mutable_slots() {
 fn insert_probes_only_the_unbroken_left_spine_before_any_edit() {
     let stored = Trace::default();
     let incoming = Trace::default();
+    #[cfg(not(miri))]
     let model = ModelAllocator::new(ModelConfig {
         region_bytes: 262_144,
         max_alignment: 64,
         max_metadata_records: 256,
     })
     .expect("model");
+    #[cfg(miri)]
+    let model = HostSystem;
     let mut map = BTreeMap::with_backend_in(FaultInjectingAllocator::new(model, None));
     // Four levels with a single separator (511) in the root. Distinguish
     // staying on edge zero from taking it again after leaving the spine.
@@ -537,6 +554,10 @@ fn insert_probes_only_the_unbroken_left_spine_before_any_edit() {
         assert_eq!(stored.compared.take(), midpoints);
         let sequence: Vec<_> = expected.iter().map(|&k| (k, q)).collect();
         for fail in 1..=sequence.len() {
+            // Keep the first, the internal handoff and the final comparison.
+            if cfg!(miri) && fail > 3 && fail != sequence.len() {
+                continue;
+            }
             stored.fail_at.set(Some(fail));
             let result = catch_unwind(AssertUnwindSafe(|| map.try_insert(key(), -1)));
             stored.fail_at.set(None);

@@ -32,6 +32,7 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-vec",
+ "serde",
 ]
 
 [[package]]
@@ -46,6 +47,7 @@ name = "allocx-btree"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "serde",
 ]
 
 [[package]]
@@ -66,6 +68,7 @@ name = "allocx-deque"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "serde",
 ]
 
 [[package]]
@@ -74,6 +77,7 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-simd",
+ "serde",
 ]
 
 [[package]]
@@ -102,6 +106,7 @@ version = "0.3.0"
 dependencies = [
  "allocx",
  "allocx-core",
+ "serde",
 ]
 
 [[package]]

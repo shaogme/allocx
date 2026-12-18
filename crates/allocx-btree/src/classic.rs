@@ -480,7 +480,9 @@ mod tests {
         match ModelAllocator::new(ModelConfig {
             region_bytes: 2_000_000,
             max_alignment: 128,
-            max_metadata_records: 512,
+            // The smaller Miri workloads need fewer records. The model scans
+            // the full table for each candidate position.
+            max_metadata_records: if cfg!(miri) { 64 } else { 512 },
         }) {
             Ok(allocator) => allocator,
             Err(error) => panic!("model allocator setup failed: {error}"),

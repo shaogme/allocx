@@ -19,6 +19,7 @@ dependencies = [
  "allocx-arena",
  "allocx-bench",
  "allocx-binary-heap",
+ "allocx-bitvec",
  "allocx-box",
  "allocx-btree",
  "allocx-buddy",
@@ -46,6 +47,9 @@ dependencies = [
  "allocx-tls",
  "allocx-vec",
  "allocx-vm",
+ "serde",
+ "serde_json",
+ "serde_test",
 ]
 
 [[package]]
@@ -88,6 +92,22 @@ dependencies = [
  "allocx-core",
  "allocx-testkit",
  "allocx-vec",
+ "serde",
+]
+
+[[package]]
+name = "allocx-bitvec"
+version = "0.3.0"
+dependencies = [
+ "allocx-bench",
+ "allocx-buddy",
+ "allocx-buffer",
+ "allocx-core",
+ "allocx-quota",
+ "allocx-slab",
+ "allocx-testkit",
+ "allocx-vec",
+ "bit-vec",
 ]
 
 [[package]]
@@ -106,6 +126,7 @@ dependencies = [
  "allocx-bench",
  "allocx-core",
  "allocx-testkit",
+ "serde",
 ]
 
 [[package]]
@@ -176,6 +197,7 @@ dependencies = [
  "allocx-buffer",
  "allocx-core",
  "allocx-testkit",
+ "serde",
 ]
 
 [[package]]
@@ -193,6 +215,7 @@ dependencies = [
  "allocx-string",
  "allocx-testkit",
  "allocx-vec",
+ "serde",
 ]
 
 [[package]]
@@ -417,6 +440,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "bit-vec"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5727b15fa97d4f4fee0a3b7c3d550ed0269f54329207b86388de918604e31269"
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -433,6 +462,12 @@ dependencies = [
  "windows-core",
  "windows-sys",
 ]
+
+[[package]]
+name = "itoa"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "lazy_static"
@@ -569,6 +604,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_json"
+version = "1.0.157"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
 ]
 
 [[package]]
@@ -781,3 +829,9 @@ checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
 ]
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"

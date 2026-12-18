@@ -3,7 +3,13 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(feature = "serde")]
+pub use serde_impl::BinaryHeapDeserializeSeed;
+
 pub use allocx_core::PushError;
+
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer, ser::SerializeSeq};
 
 use core::{
     cmp::Ordering,
@@ -606,6 +612,89 @@ fn heap_sort<T: Ord>(values: &mut [T]) {
         for end in (1..len).rev() {
             values.swap(0, end);
             sift_down_by(values, 0, end, &Ord::cmp);
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<T, A> Serialize for BinaryHeap<T, A>
+where
+    A: Release,
+    T: Serialize,
+{
+    fn serialize<Out: Serializer>(&self, serializer: Out) -> Result<Out::Ok, Out::Error> {
+        let mut output = serializer.serialize_seq(Some(self.len()))?;
+        for value in self.iter() {
+            output.serialize_element(value)?;
+        }
+        output.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+mod serde_impl {
+    use core::{
+        fmt::{self, Formatter},
+        marker::PhantomData,
+    };
+
+    use allocx_core::Release;
+    use serde::{
+        Deserialize, Deserializer,
+        de::{DeserializeSeed, Error, SeqAccess, Visitor},
+    };
+
+    use crate::BinaryHeap;
+
+    /// Decodes the logical elements into a BinaryHeap in the caller's domain.
+    pub struct BinaryHeapDeserializeSeed<T, A> {
+        allocator: A,
+        marker: PhantomData<fn() -> T>,
+    }
+
+    impl<T, A> BinaryHeapDeserializeSeed<T, A> {
+        /// Uses this allocator for all storage owned by the result.
+        pub const fn new(allocator: A) -> Self {
+            Self {
+                allocator,
+                marker: PhantomData,
+            }
+        }
+    }
+
+    impl<'de, T, A> DeserializeSeed<'de> for BinaryHeapDeserializeSeed<T, A>
+    where
+        A: Release,
+        T: Ord + Deserialize<'de>,
+    {
+        type Value = BinaryHeap<T, A>;
+
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            deserializer.deserialize_seq(self)
+        }
+    }
+
+    impl<'de, T, A> Visitor<'de> for BinaryHeapDeserializeSeed<T, A>
+    where
+        A: Release,
+        T: Ord + Deserialize<'de>,
+    {
+        type Value = BinaryHeap<T, A>;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a sequence")
+        }
+
+        fn visit_seq<In: SeqAccess<'de>>(self, mut input: In) -> Result<Self::Value, In::Error> {
+            let mut out = BinaryHeap::new_in(self.allocator);
+            while let Some(value) = input.next_element()? {
+                out.try_push(value)
+                    .map_err(|e| In::Error::custom(e.error()))?;
+            }
+            Ok(out)
         }
     }
 }

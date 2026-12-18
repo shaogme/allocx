@@ -94,6 +94,12 @@ jobs:
               python3 scripts/bench.py verify --input "$RUNNER_TEMP/simd-$variant-$part"
             done
           done
+      - name: Check packed BitVec benchmark plans
+        run: |
+          for part in timing audit; do
+            python3 scripts/bench.py run -p allocx-bitvec --bench bitvec_ops --variant packed --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/bitvec-$part"
+            python3 scripts/bench.py verify --input "$RUNNER_TEMP/bitvec-$part"
+          done
       - name: Check direct SlotMap benchmark plans
         run: |
           for part in timing audit; do
@@ -280,6 +286,10 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-vec --all-features --test vec --test ranges
+      - name: BitVec packed words, grant rounding and exact repayment
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx-bitvec --lib --tests
       - name: SlotMap key retirement, grants and drop boundaries
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

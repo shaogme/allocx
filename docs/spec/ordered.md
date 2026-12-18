@@ -1,5 +1,7 @@
 # 有序 Map 与 Set
 
+**逻辑传输。** `serde` 下 Map 用 Serde map、Set 用 sequence；写出顺序为升序，显式 seed 接受无序输入，在指定域逐项插入。B+ 与 Classic 使用同一表示，等价输入键保留首个代表、Map 使用最后一次成功写入的值。节点、树形和分配请求不在协议中。见[容器状态](../status/allocx-btree.md)。
+
 <a id="ORDERED-KEY"></a>
 ## 等价键与单项修改
 

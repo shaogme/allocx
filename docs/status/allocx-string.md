@@ -11,6 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| string.literal | `try_format!, try_format_in, FormatBuildError; format!` | 基础；format! 另需 panic-api | 一次写入指定域；失败包拥有完整的已写片段及原始原因，不重放。 | present | exported | unspecified | ADAPTER | SEQ-FORMAT | SAFE-STRING |
 | string.new | `new_in / NewIn, len, usable_capacity, is_empty, allocator / AllocatorAware` | 基础 | 空构造不申请，持有 A。 | present | exported | unspecified | NEW,APPEND | COLL-HANDLE | SAFE-STRING |
 | string.capacity | `try_with_capacity_in / TryWithCapacityIn` | 基础 | 构造失败给 ReserveError，不返 A。 | present | exported | unspecified | NEW | SEQ-UTF8 | SAFE-STRING |
 | string.policy | `try_with_capacity_with_policy_in, try_reserve_with` | 基础 | 传入的两项策略只作用于新的票；可用容量已足时不重签。 | present | exported | unspecified | GRANT | SEQ-UTF8 | SAFE-STRING |
@@ -51,6 +52,7 @@ String 按字节观察请求与授权。普通构造、增长和克隆仍为精�
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| ADAPTER | `crates/allocx-string/tests/format_literal.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-string --all-features --test format_literal` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | NEW | `crates/allocx-string/src/lib.rs:87,110,219,228` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | VIEW | `crates/allocx-string/src/lib.rs:254,434,440,466,528` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | UTF | `crates/allocx-string/src/lib.rs:59,81,305,313,318` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

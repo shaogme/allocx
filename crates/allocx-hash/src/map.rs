@@ -1,3 +1,6 @@
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer, ser::SerializeMap};
+
 use core::{
     borrow::Borrow,
     fmt,
@@ -800,5 +803,23 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>>
     {
         self.table
             .observed(self.builder.hash_one(key), |k| k.borrow() == key, samples)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<K, V, A, S, B, P> Serialize for HashMap<K, V, A, S, B, P>
+where
+    A: Release,
+    B: Backend<K>,
+    P: BudgetPort<Rebuild>,
+    K: Serialize,
+    V: Serialize,
+{
+    fn serialize<Out: Serializer>(&self, serializer: Out) -> Result<Out::Ok, Out::Error> {
+        let mut output = serializer.serialize_map(Some(self.len()))?;
+        for (key, value) in self.iter() {
+            output.serialize_entry(key, value)?;
+        }
+        output.end()
     }
 }

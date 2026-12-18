@@ -21,6 +21,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| hash.serde | `Serialize, HashMapDeserializeSeed, HashSetDeserializeSeed` | serde | 写逻辑 map／序列，遍历顺序未指定；读显式携带 A/S/P，遇重建拒绝不泄漏计费。 | present | exported | unspecified | ADAPTER | HASH-IDENTITY | SAFE-HASH |
 | hash.swiss | `Backend, Swiss` | 基础 | 选择为默认分组探测，所有 K 均可选；不代表任何 K 都能写入。Backend 被封闭。 | present | exported | unspecified | LIB | HASH-IDENTITY | SAFE-HASH |
 | hash.simd | `Masks::read / empty 的 Block16 路径` | simd, x86_64, target_feature=sse2, 非 Miri | 静态 SSE2 精确掩码，读完整控制组；不调用切片分派或探测。 | present | not-exported | unspecified | SWISS,FIXED | HASH-IDENTITY | SAFE-HASH |
 | hash.scalar | `Masks::read 的标量路径` | 其余组合 | 与 SIMD 路径同布局；启用 simd 不保证实际采用向量实现。 | present | not-exported | unspecified | SWISS,FIXEDARM | HASH-IDENTITY | SAFE-HASH |
@@ -101,6 +102,7 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| ADAPTER | `crates/allocx/tests/serde_collections.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test serde_collections` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | LIB | `crates/allocx-hash/src/lib.rs:1,91`；`crates/allocx-hash/src/backend.rs:11,23,61` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | EXP | `crates/allocx-hash/src/lib.rs:91,103,112` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | SWISS | `crates/allocx-hash/src/swiss.rs`；`crates/allocx-simd/src/lanes.rs` | source-only | 按接口行 | n/a | 5c31ee1400afcf1628b21586d3ed3fc2c810dc92 | unknown |

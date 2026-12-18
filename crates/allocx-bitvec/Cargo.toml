@@ -1,0 +1,167 @@
+[package]
+name = "allocx-bitvec"
+description = "Fallible packed bit sequences with an explicit allocator and byte authorization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-vec.workspace = true
+
+[dev-dependencies]
+allocx-testkit.workspace = true
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-buddy.workspace = true
+allocx-buffer.workspace = true
+allocx-slab.workspace = true
+allocx-quota = { workspace = true, features = ["sharded"] }
+bit-vec = { version = "=0.10.1", default-features = false }
+
+[features]
+default = []
+
+[[bench]]
+name = "bitvec_ops"
+path = "benches/bitvec_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "bitvec_ops"
+variant = "packed"
+features = []
+parts = ["timing", "audit"]
+lanes = ["timing", "space", "failure"]
+placement = "single"
+policy = "packed-v1"
+cases = [
+    "bitvec.growth.u32",
+    "bitvec.growth.native",
+    "bitvec.tiny-growth.u32",
+    "bitvec.tiny-growth.native",
+    "bitvec.reserved.u32",
+    "bitvec.reserved.native",
+    "bitvec.reuse.u32",
+    "bitvec.reuse.native",
+    "bitvec.random-get.u32",
+    "bitvec.random-get.native",
+    "bitvec.random-set.u32",
+    "bitvec.random-set.native",
+    "bitvec.count-word.u32",
+    "bitvec.count-word.native",
+    "bitvec.count-half.u32",
+    "bitvec.count-half.native",
+    "bitvec.count-zero.u32",
+    "bitvec.count-zero.native",
+    "bitvec.count-full.u32",
+    "bitvec.count-full.native",
+    "bitvec.ones-sparse.u32",
+    "bitvec.ones-sparse.native",
+    "bitvec.ones-half.u32",
+    "bitvec.ones-half.native",
+    "bitvec.xor.u32",
+    "bitvec.xor.native",
+    "bitvec.append-aligned.u32",
+    "bitvec.append-aligned.native",
+    "bitvec.append-offset1.u32",
+    "bitvec.append-offset1.native",
+    "bitvec.append-offset-last.u32",
+    "bitvec.append-offset-last.native",
+    "bitvec.lsb0-encode.u32",
+    "bitvec.lsb0-encode.native",
+    "bitvec.exact",
+    "bitvec.granted",
+    "bitvec.bounded",
+    "bitvec.refuse"
+]
+part_cases.timing = [
+    "bitvec.growth.u32",
+    "bitvec.growth.native",
+    "bitvec.tiny-growth.u32",
+    "bitvec.tiny-growth.native",
+    "bitvec.reserved.u32",
+    "bitvec.reserved.native",
+    "bitvec.reuse.u32",
+    "bitvec.reuse.native",
+    "bitvec.random-get.u32",
+    "bitvec.random-get.native",
+    "bitvec.random-set.u32",
+    "bitvec.random-set.native",
+    "bitvec.count-word.u32",
+    "bitvec.count-word.native",
+    "bitvec.count-half.u32",
+    "bitvec.count-half.native",
+    "bitvec.count-zero.u32",
+    "bitvec.count-zero.native",
+    "bitvec.count-full.u32",
+    "bitvec.count-full.native",
+    "bitvec.ones-sparse.u32",
+    "bitvec.ones-sparse.native",
+    "bitvec.ones-half.u32",
+    "bitvec.ones-half.native",
+    "bitvec.xor.u32",
+    "bitvec.xor.native",
+    "bitvec.append-aligned.u32",
+    "bitvec.append-aligned.native",
+    "bitvec.append-offset1.u32",
+    "bitvec.append-offset1.native",
+    "bitvec.append-offset-last.u32",
+    "bitvec.append-offset-last.native",
+    "bitvec.lsb0-encode.u32",
+    "bitvec.lsb0-encode.native"
+]
+part_cases.audit = [
+    "bitvec.exact",
+    "bitvec.granted",
+    "bitvec.bounded",
+    "bitvec.refuse"
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"bitvec.growth.u32" = ["timing"]
+"bitvec.growth.native" = ["timing"]
+"bitvec.tiny-growth.u32" = ["timing"]
+"bitvec.tiny-growth.native" = ["timing"]
+"bitvec.reserved.u32" = ["timing"]
+"bitvec.reserved.native" = ["timing"]
+"bitvec.reuse.u32" = ["timing"]
+"bitvec.reuse.native" = ["timing"]
+"bitvec.random-get.u32" = ["timing"]
+"bitvec.random-get.native" = ["timing"]
+"bitvec.random-set.u32" = ["timing"]
+"bitvec.random-set.native" = ["timing"]
+"bitvec.count-word.u32" = ["timing"]
+"bitvec.count-word.native" = ["timing"]
+"bitvec.count-half.u32" = ["timing"]
+"bitvec.count-half.native" = ["timing"]
+"bitvec.count-zero.u32" = ["timing"]
+"bitvec.count-zero.native" = ["timing"]
+"bitvec.count-full.u32" = ["timing"]
+"bitvec.count-full.native" = ["timing"]
+"bitvec.ones-sparse.u32" = ["timing"]
+"bitvec.ones-sparse.native" = ["timing"]
+"bitvec.ones-half.u32" = ["timing"]
+"bitvec.ones-half.native" = ["timing"]
+"bitvec.xor.u32" = ["timing"]
+"bitvec.xor.native" = ["timing"]
+"bitvec.append-aligned.u32" = ["timing"]
+"bitvec.append-aligned.native" = ["timing"]
+"bitvec.append-offset1.u32" = ["timing"]
+"bitvec.append-offset1.native" = ["timing"]
+"bitvec.append-offset-last.u32" = ["timing"]
+"bitvec.append-offset-last.native" = ["timing"]
+"bitvec.lsb0-encode.u32" = ["timing"]
+"bitvec.lsb0-encode.native" = ["timing"]
+"bitvec.exact" = ["space"]
+"bitvec.granted" = ["space"]
+"bitvec.bounded" = ["space"]
+"bitvec.refuse" = ["failure"]

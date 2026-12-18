@@ -54,10 +54,19 @@ pub use allocx_stats as stats;
 pub use allocx_cache as cache;
 
 #[cfg(feature = "vec")]
-pub use allocx_vec as vec;
+pub use allocx_vec::{self as vec, try_vec};
+
+#[cfg(all(feature = "vec", feature = "panic-api"))]
+pub use allocx_vec::vec;
 
 #[cfg(feature = "string")]
-pub use allocx_string as string;
+pub use allocx_string::{self as string, try_format};
+
+#[cfg(all(feature = "string", feature = "panic-api"))]
+pub use allocx_string::format;
+
+#[cfg(feature = "bitvec")]
+pub use allocx_bitvec as bitvec;
 
 #[cfg(feature = "slotmap")]
 pub use allocx_slotmap as slotmap;
