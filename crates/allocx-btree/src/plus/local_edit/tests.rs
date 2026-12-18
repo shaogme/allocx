@@ -242,3 +242,30 @@ fn local_tree_aligned_retirement_reserves_before_replacing() {
     drop(map);
     assert_eq!(drops.get(), 2);
 }
+
+#[test]
+fn local_tree_repeated_windows_and_ordinary_inserts_match_oracle() {
+    let n = if cfg!(miri) { 129 } else { 4_200 };
+    let mut values = (0..n).map(|key| Some((4 * key, key))).collect::<Vec<_>>();
+    let mut map = BTreeMap::try_from_sorted_slots_in(&mut values, HostSystem).expect("build");
+    let mut oracle: Oracle<_, _> = (0..n).map(|key| (4 * key, key)).collect();
+    let mut state = 7_u32;
+    for step in 0..if cfg!(miri) { 16 } else { 180 } {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let lo = state as usize % (4 * n);
+        let hi = lo + 1 + (state.rotate_left(11) as usize % 137);
+        let mut slot = [Some((lo, step))];
+        map.try_key_window(&lo, &hi)
+            .expect("window")
+            .try_replace(WindowEdges::Neither, &mut slot)
+            .expect("replace");
+        oracle.retain(|&key, _| key < lo || key >= hi);
+        oracle.insert(lo, step);
+        for key in hi..hi + 3 {
+            map.try_insert(key, step).expect("insert after window");
+            oracle.insert(key, step);
+        }
+        assert!(map.iter().eq(oracle.iter()));
+        Verification::check(&map);
+    }
+}
