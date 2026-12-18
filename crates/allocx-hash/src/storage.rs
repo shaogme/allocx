@@ -449,6 +449,8 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     }
 
     pub(crate) fn empty(alloc: A, budget: P) -> Self {
+        #[cfg(feature = "simd")]
+        B::initialize();
         Self {
             raw: Raw::default(),
             alloc,

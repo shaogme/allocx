@@ -8,7 +8,7 @@ use std::{
 };
 
 use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload, pin_current_worker};
-use allocx_simd::{Block16, Engine, InitError, Needles3, Operation, Policy, Selection};
+use allocx_simd::{Block16, Engine, HostProbe, InitError, Needles3, Operation, Policy, Selection};
 
 const VARIANT: &str = if cfg!(feature = "runtime-dispatch") {
     "runtime"
@@ -562,9 +562,9 @@ fn run() -> Result<()> {
     pin_current_worker(args.cpus[0])?;
     // SAFETY: The driver runs a single thread pinned to a stable CPU. For the
     // runtime variant the host must permit truthful CPUID and enabled XGETBV.
-    let base = match unsafe { Engine::initialize_for_process() } {
+    let base = match unsafe { Engine::initialize_on_qualified_host(HostProbe::LocalCpuid) } {
         Ok(engine) => engine,
-        Err(InitError::Unavailable) => Engine::for_build(),
+        Err(InitError::Unavailable | InitError::BuildOnly(_)) => Engine::for_build(),
         Err(e) => return Err(Error::other(format!("cannot qualify runtime: {e:?}"))),
     };
     let mut out = Output::open(&cfg)?;

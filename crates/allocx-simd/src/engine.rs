@@ -1,6 +1,6 @@
 use core::num::NonZeroUsize;
 
-use crate::detect::Probe;
+use crate::{BuildOnlyReason, HostProbe, InitError, InitOutcome, InitStatus, detect::Probe};
 
 #[cfg(all(
     not(miri),
@@ -15,6 +15,17 @@ use crate::x86::Sse2;
 
 #[cfg(all(not(miri), target_arch = "x86_64"))]
 use crate::x86::{Avx2, Avx512};
+
+#[cfg(all(
+    feature = "runtime-dispatch",
+    not(miri),
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    target_has_atomic = "8",
+    target_os = "windows",
+    any(target_env = "msvc", target_env = "gnu")
+))]
+use crate::win_kernels::{WinAvx2, WinF};
 
 /// Kernel families. These are not ordered by speed or capability.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +54,36 @@ pub(crate) enum Profile {
     Avx512F,
     Avx512Bw,
     Neon,
+    #[cfg(any(
+        all(test, target_has_atomic = "8"),
+        all(
+            feature = "runtime-dispatch",
+            not(miri),
+            target_arch = "x86_64",
+            target_pointer_width = "64",
+            target_has_atomic = "8",
+            any(
+                all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
+                all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
+            )
+        )
+    ))]
+    WindowsAvx2,
+    #[cfg(any(
+        all(test, target_has_atomic = "8"),
+        all(
+            feature = "runtime-dispatch",
+            not(miri),
+            target_arch = "x86_64",
+            target_pointer_width = "64",
+            target_has_atomic = "8",
+            any(
+                all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
+                all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
+            )
+        )
+    ))]
+    WindowsF,
 }
 
 /// Operation to inspect. For two slices, lengths must agree.
@@ -143,17 +184,6 @@ pub enum Policy {
     /// Select or bind only portable Rust. Does not affect fixed blocks,
     /// unrelated snapshots, or instructions emitted by the optimizer.
     ScalarOnly,
-}
-
-/// Explicit process initialization could not produce a new dispatch snapshot.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InitError {
-    /// Detection was not compiled for this platform or feature set.
-    Unavailable,
-    /// Another caller owns the detector. Readers need not wait.
-    Busy,
-    /// Detection failed or unwound, permanently disabling this probe.
-    Failed,
 }
 
 /// The requested implementation is not available to this handle and operation.
@@ -490,6 +520,46 @@ impl Plan {
         p
     };
     #[cfg(all(
+        feature = "runtime-dispatch",
+        not(miri),
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        target_has_atomic = "8",
+        target_os = "windows",
+        any(target_env = "msvc", target_env = "gnu")
+    ))]
+    const WINDOWS_AVX2: Self = {
+        let mut p = Self::SSE;
+        p.profile = Profile::WindowsAvx2;
+        p.find
+            .add(Entry::new(Backend::Avx2, 32, None, WinAvx2::find));
+        p.count
+            .add(Entry::new(Backend::Avx2, 32, None, WinAvx2::count));
+        p.equal
+            .add(Entry::new(Backend::Avx2, 32, None, WinAvx2::equal));
+        p.words
+            .add(Entry::new(Backend::Avx2, 8, None, WinAvx2::words));
+        p.xor.add(Entry::new(Backend::Avx2, 32, None, WinAvx2::xor));
+        p
+    };
+    #[cfg(all(
+        feature = "runtime-dispatch",
+        not(miri),
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        target_has_atomic = "8",
+        target_os = "windows",
+        any(target_env = "msvc", target_env = "gnu")
+    ))]
+    const WINDOWS_F: Self = {
+        let mut p = Self::WINDOWS_AVX2;
+        p.profile = Profile::WindowsF;
+        p.words
+            .add(Entry::new(Backend::Avx512F, 16, None, WinF::words));
+        p.xor.add(Entry::new(Backend::Avx512F, 64, None, WinF::xor));
+        p
+    };
+    #[cfg(all(
         not(miri),
         target_arch = "aarch64",
         target_endian = "little",
@@ -555,6 +625,26 @@ impl Engine {
             Profile::Avx512F => Self::snapshot(&Plan::F),
             #[cfg(all(not(miri), target_arch = "x86_64"))]
             Profile::Avx2 => Self::snapshot(&Plan::AVX),
+            #[cfg(all(
+                feature = "runtime-dispatch",
+                not(miri),
+                target_arch = "x86_64",
+                target_pointer_width = "64",
+                target_has_atomic = "8",
+                target_os = "windows",
+                any(target_env = "msvc", target_env = "gnu")
+            ))]
+            Profile::WindowsAvx2 => Self::snapshot(&Plan::WINDOWS_AVX2),
+            #[cfg(all(
+                feature = "runtime-dispatch",
+                not(miri),
+                target_arch = "x86_64",
+                target_pointer_width = "64",
+                target_has_atomic = "8",
+                target_os = "windows",
+                any(target_env = "msvc", target_env = "gnu")
+            ))]
+            Profile::WindowsF => Self::snapshot(&Plan::WINDOWS_F),
             #[cfg(all(not(miri), any(target_arch = "x86", target_arch = "x86_64")))]
             Profile::Sse2 => Self::snapshot(&Plan::SSE),
             #[cfg(all(
@@ -595,36 +685,83 @@ impl Engine {
         unsafe { Self::qualified(profile) }
     }
 
-    /// Use the published profile or the build baseline. Never probes or waits.
+    /// Use the published plan or the build baseline. Never probes or waits.
     pub fn current() -> Self {
-        match Probe::ready() {
-            // SAFETY: Only initialize_for_process can publish to this cache.
+        Self::from_published(Probe::observation().1)
+    }
+
+    fn from_published(profile: Option<Profile>) -> Self {
+        match profile {
+            // SAFETY: Only a qualified provider can publish an executable plan.
             Some(profile) => unsafe { Self::qualified(profile) },
             None => Self::for_build(),
         }
     }
 
-    /// Explicitly qualify process-wide x86 kernels at most once per linked copy.
-    /// Requires `runtime-dispatch`, x86-64 Linux (GNU/musl) or Windows (GNU/MSVC),
-    /// and byte atomics. Other builds return [InitError::Unavailable].
-    /// A competing initializer returns [InitError::Busy]; ordinary operations
-    /// keep working. A failed or unwound probe is never retried.
+    /// Observe the cache without starting a provider.
+    pub fn initialization_status() -> InitStatus {
+        Probe::observation().0
+    }
+
+    /// Try safe platform initialization once in this linked crate instance.
     ///
-    /// A fork inherits the publication state: Cold can still initialize,
-    /// Ready and Failed are final, and Probing without its publisher leaves
-    /// readers on the build baseline and initializers Busy until exec.
-    /// This does not grant permission to call non-async-signal-safe code
-    /// between a multithreaded fork and exec.
+    /// Unknown platforms use the build baseline. Does not run CPUID/XGETBV,
+    /// make a Linux probe syscall, change thread/process XState settings, or
+    /// wait for a competing initializer. See the platform support table.
+    pub fn initialize_auto() -> InitOutcome {
+        let (status, profile) = Probe::initialize_auto();
+        match status {
+            InitStatus::Ready(source) => InitOutcome::Ready {
+                engine: Self::from_published(profile),
+                source,
+            },
+            InitStatus::Cold | InitStatus::BuildOnly(BuildOnlyReason::NotCompiled) => {
+                InitOutcome::BuildOnly {
+                    engine: Self::for_build(),
+                    reason: BuildOnlyReason::NotCompiled,
+                }
+            }
+            InitStatus::BuildOnly(reason) => InitOutcome::BuildOnly {
+                engine: Self::for_build(),
+                reason,
+            },
+            InitStatus::Busy => InitOutcome::Busy,
+            InitStatus::Failed => InitOutcome::Failed,
+        }
+    }
+
+    /// Same safe initialization for consumers that only need a side effect.
+    /// A warm constructor can skip status decoding and engine creation.
+    #[doc(hidden)]
+    #[inline]
+    pub fn ensure_auto_initialized() {
+        if Probe::cold() {
+            Probe::initialize_auto();
+        }
+    }
+
+    /// Publish capabilities from a deliberately qualified host. Use this
+    /// before the first safe initialization, including Swiss construction.
+    /// A late attempt never upgrades an existing plan.
     ///
     /// # Safety
-    /// CPUID and, when indicated, XGETBV must be permitted and accurate here.
-    /// Every thread/CPU that could use these results, including after affinity,
-    /// VM migrations or fork, must continue to support all detected features
-    /// and OS register state. If this cannot be guaranteed use [Self::for_build].
-    pub unsafe fn initialize_for_process() -> Result<Self, InitError> {
-        // SAFETY: These are precisely the deployment promises above.
-        let profile = unsafe { Probe::initialize()? };
-        // SAFETY: Only the winner of a real hardware probe can publish a profile.
+    /// The selected source must be callable and authentic. For local CPUID,
+    /// the host must guarantee the probe instructions may execute correctly;
+    /// on musl it must also guarantee the raw `ARCH_GET_CPUID` system call
+    /// can return faithfully and that permission cannot be revoked between
+    /// that call and CPUID. For the glibc adapter the host must use initialized
+    /// dynamic glibc (2.33+) and the authentic symbol in the base runtime;
+    /// no custom CRT or interposition supplying untrusted data.
+    ///
+    /// All threads and CPUs which may ever execute a published kernel must
+    /// have the applicable ISA and OS register state, including after
+    /// affinity changes, hotplug, migration and inherited state after fork.
+    /// The API grants no permission to call non-async-signal-safe code after
+    /// a multithreaded fork. Otherwise use the safe initializer or build plan.
+    pub unsafe fn initialize_on_qualified_host(source: HostProbe) -> Result<Self, InitError> {
+        // SAFETY: The caller establishes the selected provider's preconditions.
+        let profile = unsafe { Probe::initialize_host(source)? };
+        // SAFETY: The provider has published under those host guarantees.
         Ok(unsafe { Self::qualified(profile) })
     }
 
@@ -642,6 +779,16 @@ impl Engine {
         let profile = match (policy, self.plan.profile) {
             (Policy::ScalarOnly, _) => Profile::Scalar,
             (Policy::NoAvx512, Profile::Avx512F | Profile::Avx512Bw) => Profile::Avx2,
+            #[cfg(all(
+                feature = "runtime-dispatch",
+                not(miri),
+                target_arch = "x86_64",
+                target_pointer_width = "64",
+                target_has_atomic = "8",
+                target_os = "windows",
+                any(target_env = "msvc", target_env = "gnu")
+            ))]
+            (Policy::NoAvx512, Profile::WindowsF) => Profile::WindowsAvx2,
             _ => return self,
         };
         // SAFETY: Both F and BW require the full AVX2 closure. The portable

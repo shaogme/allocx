@@ -19,16 +19,18 @@
 
 创建快照时逐行核对：只有当所有窄基线门槛都等于组宽、所有更宽条目均未晋级时，才可省略每次调用的门槛扫描。无硬件资格的行把便携条目本身用作基线；短输入仍取便携条目。任一操作有不同门槛时，全部自动调用使用完整选择逻辑；候选路径只从原有合格行选取。执行和解释共用同一个选择函数。
 
-- x86 与 x86_64 可用静态 SSE2；高阶内核限 x86_64。动态探测限有字节原子的 x86_64 Linux GNU/musl 和 Windows GNU/MSVC。未启用探测、Miri 或其他目标不会因为 Cargo 特性而主动读硬件。
-- [探测](../../crates/allocx-simd/src/detect.rs)先看基本叶上限。检查 FXSR、SSE、SSE2 及更高路径所需 SSE3、SSSE3、SSE4.1、SSE4.2、POPCNT、XSAVE、OSXSAVE 和 AVX。叶 7 必须证明 AVX2，且仅在上述前提成立时读取 XCR0；XMM/YMM 状态掩码要求 0x06。AVX-512F 另需 FMA、F16C、F 和 0xe6 全部状态；字节内核再要求 BW。不推断 VL、DQ、BMI 或 VPOPCNTDQ。
-- 小端 AArch64 只按静态 NEON 承诺编译，不从主机型号或系统寄存器推断资格。无可用硬件路径时仍保留全套便携操作。指定全局目标特性会抬高整个二进制的部署下限，选择 Scalar 不能撤销编译器的承诺。
+- x86 与 x86_64 可用静态 SSE2；高阶核限 x86_64。小端 AArch64 只按静态 NEON 承诺；没有 ARM32 NEON 叶。Android、非列明目标、Miri 和缺字节原子的构建不做动态探测。构建时提高整程序 ISA 下限后，选择 Scalar 也不能撤回。
+- [Win32](../../crates/allocx-simd/src/detect/platform/windows.rs) 用原生 AMD64 检查与系统 PF_AVX/PF_AVX2、已启用的 0x06 取证，不读取 CPUID。受限整数 AVX2 叶不继承 Rust AVX2 的额外特性；SSE2 基线和尾部仍按构建承诺编译。受限 F 只有 u32 和 XOR，另需 PF_AVX512F + 0xe6 **全线程**。当前只在可辨认的、可选 XState 出现前的 Windows 10 19041…19045 授予 F；未知范围收窄，F 不授权 BW。不调用启用可选状态的 API。晚绑定从已载入系统模块取公开可选符号，不按路径加载 DLL，保持 LastError。[受限叶](../../crates/allocx-simd/src/win_kernels.rs)显式写完整块操作，声明寄存器别名的破坏，计数和尾部按构建指令集编译。
+- generic GNU 的安全入口不读加载器、不使用 CPUID。专用 GNU LP64 动态 glibc 2.33+ 构建才编译[公共快照适配](../../crates/allocx-simd/src/detect/platform/glibc.rs)，只由宿主显式选择；取 active/usable 与 present 交集，再按叶的闭包验证，不能靠 F、BW 或 AVX2 的单一位推断其他值。通用产物不导入该符号、不引 libdl。静态或无 CRT 不借用这份快照；已读表也不替宿主保证未来 CPU。
+- [受控 CPUID](../../crates/allocx-simd/src/detect/platform.rs) 在 musl 上只在原始 `ARCH_GET_CPUID` 返回恰好 1 时继续；不改 libc errno，不在自动路径发系统调用，不装 `.init_array`。seccomp 可令系统调用不返回，允许其运行而不被拦杀、保证请求不伪造成功，是进入者的先验义务。启用或禁止 CPUID 是当前线程的许可，不是所有未来 CPU 已获 SIMD 资格的证明。
+- [分类器](../../crates/allocx-simd/src/detect/publication.rs)先查基本叶上限、FXSR/SSE/SSE2；更高的 Rust 内核要求 SSE3、SSSE3、SSE4.1/4.2、POPCNT、XSAVE/OSXSAVE/AVX 以及叶 7 的 AVX2。至此才读取 XCR0；YMM 要 0x06，F 要 FMA/F16C/F 和 0xe6，字节 AVX-512 叶另查 BW。未授权 VL、DQ、BMI 或 VPOPCNTDQ。GNU active 位已经反映加载器的状态门，不假造 XCR0 数值。
 
-`unsafe initialize_for_process` 的调用方必须证明 CPUID 和相应 XGETBV 可用、结果可信、程序整个使用期内所有可运行这些入口的线程与 CPU 均保有能力和 OS 状态。这个条件还涵盖迁移、亲和性调整与 fork。若环境会撤销能力，或只知道某一 CPU 的条件，则不得发布进程计划。禁用 CPUID 可能触发信号，不能指望 Result 或析构守卫修复。
+`unsafe initialize_on_qualified_host` 唯一允许宿主扩大 CPU 范围承诺的入口。所选 provider 必须可合法访问且可信；调用方必须证明程序执行发布的任何入口的整个时期，所有线程和 CPU 均持续具备相关指令和 OS 状态，涵盖亲和性扩张、热插拔、VM 迁移、fork。仅测一核不够。禁用 CPUID、SIGSYS 或强杀不能由 Result 或析构守卫修复。通用程序可直接 `initialize_auto`，其 BuildOnly 不是错误。两类入口共用一个缓存，Hash 打开现有 `simd` 时在首次成功 Swiss 构造中尝试安全入口。
 
 ## 谁可以发布
 
-[缓存](../../crates/allocx-simd/src/detect/publication.rs)的原子字节只表示有限状态，不从整数构造指针。每份已链接的库静态状态至多尝试一次真实探测。强 CAS 以 AcqRel 把 Cold 改为 Probing，失败以 Acquire 观察状态。仅胜者读取硬件，成功以 Release 发布完整的静态表编号；可恢复失败或展开会由守卫以 Release 永久置 Failed。没有重设入口。
+[缓存](../../crates/allocx-simd/src/detect/publication.rs)的原子字节只表示有限状态，不从整数构造指针。每份已链接的库静态状态至多尝试一次真实探测。强 CAS 以 AcqRel 把 Cold 改为 Probing，失败以 Acquire 观察状态。仅胜者调用所选 provider；成功以 Release 发布完整的（来源、静态表）编号，不具备范围时封存 BuildOnly，探测失败或展开永久置 Failed。没有重设入口。
 
-初始化竞争者遇到 Probing 返回 Busy，重入不等待。普通读者只做一次 Acquire，遇到未就绪、失败或未知状态即用构建基线。已取句柄不刷新。fork 不重置缓存。子进程继承 Cold 仍可在满足前提后发起探测；继承 Ready 时必须延续相同的 CPU 和 OS 状态承诺，继承 Failed 不重试。若胜者永久暂停，或 fork 继承了 Probing，`current` 仍可取构建基线，探测则可能永久 Busy。这不是 fork 后任意操作均异步信号安全的承诺。测试用私有缓存与合成位组合，不产生可执行的伪造句柄。没有异步强杀或非法指令恢复保证。
+初始化竞争者遇到 Probing 返回 Busy，重入不等待。普通读者只做一次 Acquire，遇到未就绪、失败或未知状态即用构建基线。已取句柄不刷新。fork 不重置缓存。子进程继承 Cold 仍可在满足前提后发起探测；继承 Ready 时必须延续相同的 CPU 和 OS 状态承诺，继承 BuildOnly 或 Failed 不重试。已封存后显式请求不会升级。若胜者永久暂停，或 fork 继承了 Probing，`current` 仍可取构建基线，探测则可能永久 Busy。这不是 fork 后任意操作均异步信号安全的承诺。测试用私有缓存与合成位组合，不产生可执行的伪造句柄。没有异步强杀或非法指令恢复保证。
 
 [证据及缺口](../status/allocx-simd.md)区分原生、模拟、交叉编译与解释器。保护页不能覆盖所有对齐和平台；Miri 不执行硬件专用叶；基准结果不证明安全。

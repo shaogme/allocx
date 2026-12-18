@@ -30,7 +30,7 @@ inspect-ext = ["allocx-core/inspect-ext"]
 diagnostic-events = ["allocx-core/diagnostic-events"]
 default = []
 tpht-chained = []
-simd = ["dep:allocx-simd"]
+simd = ["dep:allocx-simd", "allocx-simd/runtime-dispatch"]
 diagnostics = []
 panic-api = []
 

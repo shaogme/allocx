@@ -15,11 +15,25 @@ mod lanes;
     target_feature = "neon"
 ))]
 mod neon;
+#[cfg(any(
+    all(test, not(miri), target_arch = "x86_64"),
+    all(
+        feature = "runtime-dispatch",
+        not(miri),
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        target_has_atomic = "8",
+        target_os = "windows",
+        any(target_env = "msvc", target_env = "gnu")
+    )
+))]
+mod win_kernels;
 #[cfg(all(not(miri), any(target_arch = "x86_64", target_arch = "x86")))]
 mod x86;
 
+pub use detect::{BuildOnlyReason, HostProbe, InitError, InitOutcome, InitSource, InitStatus};
 pub use engine::{
-    Backend, CountByte, Engine, EqualBytes, FindByte, FindU32, InitError, LengthMismatch, Mode,
-    Operation, Policy, Reason, Selection, Skipped, Unavailable, Unit, XorInto,
+    Backend, CountByte, Engine, EqualBytes, FindByte, FindU32, LengthMismatch, Mode, Operation,
+    Policy, Reason, Selection, Skipped, Unavailable, Unit, XorInto,
 };
 pub use lanes::{Block16, Mask4, Mask16, Masks3, Needles3, U8x16, U32x4};

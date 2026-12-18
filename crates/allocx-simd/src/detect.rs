@@ -1,5 +1,18 @@
-//! A finite profile, not a feature bitmask. A cold reader does not
-//! initiate probing, and a racing reader never waits for the writer.
+//! Single publication for an already qualified static plan, never a probe
+//! on a reader or a dependency constructor.
+
+#[cfg(all(
+    feature = "runtime-dispatch",
+    not(miri),
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    target_has_atomic = "8",
+    any(
+        all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
+        all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
+    )
+))]
+mod platform;
 
 #[cfg(any(
     all(test, target_has_atomic = "8"),
@@ -7,6 +20,7 @@
         feature = "runtime-dispatch",
         not(miri),
         target_arch = "x86_64",
+        target_pointer_width = "64",
         target_has_atomic = "8",
         any(
             all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
@@ -16,18 +30,126 @@
 ))]
 mod publication;
 
-use crate::engine::{InitError, Profile};
+use crate::engine::{Engine, Profile};
 
-#[cfg(all(test, not(miri), target_has_atomic = "8"))]
-use core::sync::atomic::{AtomicU8, Ordering};
-#[cfg(all(test, not(miri), target_has_atomic = "8"))]
-use std::{sync::Barrier, thread};
+#[cfg(all(
+    feature = "runtime-dispatch",
+    not(miri),
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    target_has_atomic = "8",
+    any(
+        all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
+        all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
+    )
+))]
+use publication::{Cache, Grant, Sealed, State};
 
-#[cfg(all(test, target_has_atomic = "8"))]
-use std::panic::{AssertUnwindSafe, catch_unwind};
+/// A source of long-lived execution qualification, not a speed ranking.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum InitSource {
+    /// Native Win32 capabilities and enabled register state.
+    Windows,
+    /// CPUID and OS state under an explicit host contract.
+    LocalCpuid,
+    /// Linux musl host contract plus an affirmative current-thread CPUID query.
+    MuslCpuid,
+    /// Public GNU libc loader snapshot under an explicit host contract.
+    GlibcSnapshot,
+}
 
-#[cfg(all(test, target_has_atomic = "8"))]
-use publication::Cache;
+/// Source selected by an explicitly qualified host. There is no raw-bit
+/// or function-pointer entry point.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum HostProbe {
+    /// With Linux musl, query ARCH_GET_CPUID before executing CPUID.
+    LocalCpuid,
+    /// Requires the dedicated dynamic glibc 2.33+ build configuration.
+    GlibcSnapshot,
+}
+
+/// Why initialization left the build-time ISA floor unchanged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum BuildOnlyReason {
+    /// The runtime publication mechanism is not compiled for this target.
+    NotCompiled,
+    /// No process-wide dynamic execution guarantee is available.
+    NoProcessGuarantee,
+    /// An OS ABI, capability or prerequisite register state was absent.
+    MissingPlatformEvidence,
+    /// The controlled host probe did not receive permission to read CPUID.
+    HostProbeRejected,
+}
+
+/// Read-only view of the process publication state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum InitStatus {
+    /// No initializer has claimed the cache.
+    Cold,
+    /// A publisher is in progress, or was not inherited by a forked child.
+    Busy,
+    /// The indicated source provided a sealed qualification.
+    Ready(InitSource),
+    /// No runtime eligibility was published.
+    BuildOnly(BuildOnlyReason),
+    /// Detection failed or unwound; the cache will not be retried.
+    Failed,
+}
+
+/// Result of a safe attempt; baseline fallback is a successful library use,
+/// not evidence for any additional ISA.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub enum InitOutcome {
+    /// This source provided a usable snapshot.
+    Ready {
+        /// An immutable engine; inspect or bind individual operations.
+        engine: Engine,
+        /// Provenance of this publication.
+        source: InitSource,
+    },
+    /// No runtime eligibility.
+    BuildOnly {
+        /// The build-time engine.
+        engine: Engine,
+        /// Why no runtime plan was published.
+        reason: BuildOnlyReason,
+    },
+    /// Another initializer owns the publication. Do not wait on it.
+    Busy,
+    /// Detection failed permanently. Operations can still use the baseline.
+    Failed,
+}
+
+impl InitOutcome {
+    /// Use this snapshot, falling back to the build engine on Busy or Failed.
+    pub fn engine(self) -> Engine {
+        match self {
+            Self::Ready { engine, .. } | Self::BuildOnly { engine, .. } => engine,
+            Self::Busy | Self::Failed => Engine::for_build(),
+        }
+    }
+}
+
+/// An explicit host request did not publish a new plan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum InitError {
+    /// The requested provider was not compiled; no probe was attempted.
+    Unavailable,
+    /// Another caller owns the detector. Readers need not wait.
+    Busy,
+    /// Detection failed or unwound, permanently disabling this probe.
+    Failed,
+    /// The selected provider ran but could not grant runtime eligibility.
+    BuildOnly(BuildOnlyReason),
+    /// An earlier attempt sealed the cache. Use the state or current engine.
+    AlreadySealed(InitStatus),
+}
 
 pub(crate) struct Probe;
 
@@ -36,172 +158,105 @@ cfg_select! {
         feature = "runtime-dispatch",
         not(miri),
         target_arch = "x86_64",
+        target_pointer_width = "64",
         target_has_atomic = "8",
         any(
             all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
             all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
         )
     ) => {
-        static PROCESS: publication::Cache = publication::Cache::new();
+        static PROCESS: Cache = Cache::new();
 
         impl Probe {
-            pub(crate) fn ready() -> Option<Profile> {
-                PROCESS.ready()
+            pub(crate) fn observation() -> (InitStatus, Option<Profile>) {
+                Self::observe(PROCESS.state())
             }
 
-            pub(crate) unsafe fn initialize() -> Result<Profile, InitError> {
-                use core::arch::x86_64::{__cpuid_count, _xgetbv};
+            fn observe(state: State) -> (InitStatus, Option<Profile>) {
+                match state {
+                    State::Cold => (InitStatus::Cold, None),
+                    State::Busy => (InitStatus::Busy, None),
+                    State::Sealed(Sealed::Ready(grant)) => {
+                        (InitStatus::Ready(grant.source), Some(grant.profile))
+                    }
+                    State::Sealed(Sealed::BuildOnly(reason)) => (InitStatus::BuildOnly(reason), None),
+                    State::Sealed(Sealed::Failed) => (InitStatus::Failed, None),
+                }
+            }
 
-                PROCESS.publish(|| {
-                    let max = __cpuid_count(0, 0).eax;
-                    publication::Cache::classify(
-                        max,
-                        || {
-                            let leaf = __cpuid_count(1, 0);
-                            (leaf.ecx, leaf.edx)
-                        },
-                        || __cpuid_count(7, 0).ebx,
-                        || {
-                            // SAFETY: classify checked XSAVE, OSXSAVE and AVX. The host
-                            // has guaranteed access to the detector on this thread.
-                            unsafe { _xgetbv(0) }
-                        },
-                    )
-                })
+            #[inline]
+            pub(crate) fn cold() -> bool {
+                PROCESS.cold()
+            }
+
+            #[cold]
+            pub(crate) fn initialize_auto() -> (InitStatus, Option<Profile>) {
+                let state = if Self::cold() {
+                    match PROCESS.publish(platform::Provider::automatic) {
+                        Ok(record) => State::Sealed(record),
+                        Err(seen) => seen,
+                    }
+                } else {
+                    PROCESS.state()
+                };
+                Self::observe(state)
+            }
+
+            fn busy_or_sealed(state: State) -> InitError {
+                match Self::observe(state).0 {
+                    InitStatus::Cold => InitError::Unavailable,
+                    InitStatus::Busy => InitError::Busy,
+                    InitStatus::Failed => InitError::Failed,
+                    status => InitError::AlreadySealed(status),
+                }
+            }
+
+            pub(crate) unsafe fn initialize_host(source: HostProbe) -> Result<Profile, InitError> {
+                let state = PROCESS.state();
+                if state != State::Cold {
+                    return Err(Self::busy_or_sealed(state));
+                }
+                let source = match source {
+                    HostProbe::LocalCpuid if cfg!(all(target_os = "linux", target_env = "musl")) => {
+                        InitSource::MuslCpuid
+                    }
+                    HostProbe::LocalCpuid => InitSource::LocalCpuid,
+                    HostProbe::GlibcSnapshot if platform::Provider::GLIBC_AVAILABLE => {
+                        InitSource::GlibcSnapshot
+                    }
+                    HostProbe::GlibcSnapshot => return Err(InitError::Unavailable),
+                };
+                match PROCESS.publish(|| {
+                    // SAFETY: The public host initializer requires the source
+                    // and its resulting instruction/state scope to be valid.
+                    unsafe { platform::Provider::qualified(source) }
+                }) {
+                    Ok(Sealed::Ready(Grant { profile, .. })) => Ok(profile),
+                    Ok(Sealed::BuildOnly(reason)) => Err(InitError::BuildOnly(reason)),
+                    Ok(Sealed::Failed) => Err(InitError::Failed),
+                    Err(seen) => Err(Self::busy_or_sealed(seen)),
+                }
             }
         }
     }
     _ => {
         impl Probe {
-            pub(crate) fn ready() -> Option<Profile> {
-                None
+            pub(crate) const fn observation() -> (InitStatus, Option<Profile>) {
+                (InitStatus::BuildOnly(BuildOnlyReason::NotCompiled), None)
             }
 
-            pub(crate) unsafe fn initialize() -> Result<Profile, InitError> {
+            #[inline]
+            pub(crate) const fn cold() -> bool {
+                false
+            }
+
+            pub(crate) const fn initialize_auto() -> (InitStatus, Option<Profile>) {
+                Self::observation()
+            }
+
+            pub(crate) const unsafe fn initialize_host(_: HostProbe) -> Result<Profile, InitError> {
                 Err(InitError::Unavailable)
             }
         }
     }
-}
-
-#[test]
-#[cfg(target_has_atomic = "8")]
-fn synthetic_snapshots_do_not_produce_handles() {
-    let all = u32::MAX;
-    let check = |one, seven, state| Cache::classify(7, || (one, all), || seven, || state);
-    assert_eq!(
-        Cache::classify(0, || panic!(), || panic!(), || panic!()),
-        Err(InitError::Failed)
-    );
-    assert_eq!(
-        Cache::classify(6, || (all, all), || panic!(), || panic!()),
-        Ok(Profile::Sse2)
-    );
-    assert_eq!(
-        Cache::classify(7, || (all, 0), || panic!(), || panic!()),
-        Err(InitError::Failed)
-    );
-    for bit in [24, 25, 26] {
-        assert_eq!(
-            Cache::classify(7, || (all, all ^ (1 << bit)), || panic!(), || panic!()),
-            Err(InitError::Failed)
-        );
-    }
-    for bit in [0, 9, 19, 20, 23, 26, 27, 28] {
-        assert_eq!(
-            Cache::classify(7, || (all ^ (1 << bit), all), || panic!(), || panic!()),
-            Ok(Profile::Sse2)
-        );
-    }
-    for bit in [1, 2] {
-        assert_eq!(check(all, all, 0xe6 ^ (1 << bit)), Ok(Profile::Sse2));
-    }
-    for bit in [5, 6, 7] {
-        assert_eq!(check(all, all, 0xe6 ^ (1 << bit)), Ok(Profile::Avx2));
-    }
-    for bit in [12, 29] {
-        assert_eq!(check(all ^ (1 << bit), all, 0xe6), Ok(Profile::Avx2));
-    }
-    assert_eq!(
-        Cache::classify(7, || (all, all), || all ^ (1 << 5), || panic!()),
-        Ok(Profile::Sse2)
-    );
-    assert_eq!(check(all, all ^ (1 << 16), 0xe6), Ok(Profile::Avx2));
-    assert_eq!(check(all, all ^ (1 << 30), 0xe6), Ok(Profile::Avx512F));
-    assert_eq!(check(all, all, 0xe6), Ok(Profile::Avx512Bw));
-}
-
-#[test]
-#[cfg(target_has_atomic = "8")]
-fn reentry_and_failure_are_nonblocking() {
-    let cache = Cache::new();
-    assert!(cache.ready().is_none());
-    let result = cache.publish(|| {
-        assert!(cache.ready().is_none());
-        assert_eq!(cache.publish(|| panic!()), Err(InitError::Busy));
-        Err(InitError::Failed)
-    });
-    assert_eq!(result, Err(InitError::Failed));
-    assert_eq!(cache.publish(|| panic!()), Err(InitError::Failed));
-    let cache = Cache::new();
-    assert!(
-        catch_unwind(AssertUnwindSafe(
-            || cache.publish(|| panic!("test probe panic"))
-        ))
-        .is_err()
-    );
-    assert_eq!(cache.publish(|| panic!()), Err(InitError::Failed));
-    let cache = Cache::new();
-    assert_eq!(cache.publish(|| Ok(Profile::Avx2)), Ok(Profile::Avx2));
-    assert_eq!(cache.publish(|| panic!()), Ok(Profile::Avx2));
-    assert_eq!(cache.ready(), Some(Profile::Avx2));
-}
-
-#[test]
-#[cfg(all(not(miri), target_has_atomic = "8"))]
-fn only_one_hardware_reader() {
-    let cache = Cache::new();
-    let count = AtomicU8::new(0);
-    let start = Barrier::new(8);
-    thread::scope(|s| {
-        for _ in 0..8 {
-            s.spawn(|| {
-                start.wait();
-                let r = cache.publish(|| {
-                    count.fetch_add(1, Ordering::Relaxed);
-                    Ok(Profile::Sse2)
-                });
-                assert!(matches!(r, Ok(Profile::Sse2) | Err(InitError::Busy)));
-            });
-        }
-    });
-    assert_eq!(count.load(Ordering::Relaxed), 1);
-    assert_eq!(cache.ready(), Some(Profile::Sse2));
-}
-
-#[test]
-#[cfg(target_has_atomic = "8")]
-fn inherited_cache_states_are_independent_and_never_wait() {
-    let parent = Cache::new();
-    let cold = parent.snapshot();
-    assert_eq!(cold.ready(), None);
-    assert_eq!(
-        cold.publish(|| Err(InitError::Failed)),
-        Err(InitError::Failed)
-    );
-    assert_eq!(cold.snapshot().publish(|| panic!()), Err(InitError::Failed));
-    let mut probing = None;
-    parent
-        .publish(|| {
-            probing = Some(parent.snapshot());
-            Ok(Profile::Avx2)
-        })
-        .expect("winner");
-    let child = probing.expect("snapshot");
-    assert_eq!(child.ready(), None);
-    assert_eq!(child.publish(|| panic!()), Err(InitError::Busy));
-    assert_eq!(child.publish(|| panic!()), Err(InitError::Busy));
-    let ready = parent.snapshot();
-    assert_eq!(ready.ready(), Some(Profile::Avx2));
-    assert_eq!(ready.publish(|| panic!()), Ok(Profile::Avx2));
 }

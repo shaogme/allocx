@@ -85,7 +85,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | thread | `thread-cache → cache, cache/thread-local` | C | ThreadCache、CacheConfig；内部 TLS 不导出门面 tls | present | exported | unspecified | manifest,H,Hn,cache | WS-FEATURES | SAFE-FACADE |
 | retire | `managed-retire → thread-cache, cache/managed-retire` | C | ReapBudget 与交接入口；仍要显式启用实例策略，无自动后台清理 | present | exported | unspecified | manifest,H,cache | WS-FEATURES | SAFE-FACADE |
 | chain | `hash-tpht → hash, hash/tpht-chained` | hash | ChainedMap、ChainedSet、TphtChained；不替换默认 Swiss | present | exported | experimental | manifest,hash,H | WS-FEATURES | SAFE-FACADE |
-| simd | `hash-simd → hash, hash/simd` | hash | 仅 x86_64 + 静态 SSE2、非 Miri 选 Block16，其他回退标量；不打开 runtime-dispatch | present | exported | unspecified | manifest,simd,H,I,U | WS-FEATURES | SAFE-FACADE |
+| simd | `hash-simd → hash, hash/simd` | hash | 现有 feature 转发 runtime-dispatch，仅在成功 Swiss 构造时尝试初始化；首组仍只在 x86_64 + 静态 SSE2、非 Miri 选 Block16 | present | exported | unspecified | manifest,simd,H,I,U | WS-FEATURES | SAFE-FACADE |
 | hdiag | `hash-diagnostics → hash, hash/diagnostics` | hash | Diagnostics、Probe；不是 inspect-ext | present | exported | unspecified | manifest,hash,H | WS-FEATURES | SAFE-FACADE |
 | chain.cfg | `hash::ChainedConfig` | hash-tpht 且 hash-diagnostics | 单开前者无该导出 | present | exported | experimental | hash,H,Hn | WS-FEATURES | SAFE-FACADE |
 | retired | `remote-free` | 作为门面 feature 请求 | 已撤销，Cargo 选项不解析；不是空转发 | removed | compile-error | n/a | manifest | WS-FEATURES | n/a |

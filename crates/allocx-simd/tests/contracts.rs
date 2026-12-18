@@ -1,8 +1,8 @@
 use std::{array, sync::OnceLock};
 
 use allocx_simd::{
-    Backend, Block16, Engine, InitError, LengthMismatch, Mask4, Mask16, Mode, Needles3, Operation,
-    Policy, Reason, U8x16, U32x4, Unit,
+    Backend, Block16, Engine, HostProbe, InitError, LengthMismatch, Mask4, Mask16, Mode, Needles3,
+    Operation, Policy, Reason, U8x16, U32x4, Unit,
 };
 
 const ALL: [Backend; 6] = [
@@ -21,9 +21,9 @@ fn qualify() -> Engine {
         let initial = before.with_candidates().explain(Operation::FindByte, 128);
         // SAFETY: Test hosts must expose a stable, homogeneous user CPU
         // feature set, with CPUID and OS-enabled XGETBV available on x86.
-        let engine = match unsafe { Engine::initialize_for_process() } {
+        let engine = match unsafe { Engine::initialize_on_qualified_host(HostProbe::LocalCpuid) } {
             Ok(engine) => engine,
-            Err(InitError::Unavailable) => before,
+            Err(InitError::Unavailable | InitError::BuildOnly(_)) => before,
             Err(e) => panic!("unexpected qualification failure: {e:?}"),
         };
         assert_eq!(
