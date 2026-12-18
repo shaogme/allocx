@@ -132,3 +132,24 @@ python3 scripts/bench.py verify --input "$OUT"
 例如，两个自对照都为 `[1.05, 1.05]` 时仍稳定。若非 smoke 的 AX 也是该区间，当前筛选为 `slow`；若 AX 为 `[1.02, 1.05]` 则为 `open`。两者都符合旧口径的单格数值条件，却都不能由此宣布正式通过。
 
 核对输入身份时注意，`source_fingerprint` 包含各包的源码、bench、测试、示例及安全文档。相关文档变动也会改变指纹；旧结果不能改标为新输入。离线校验只能说明记录内部一致，不证明二进制来源、工作负载语义或任何发布决议。
+
+## ThinVec：单字句柄与持块的代价
+
+`allocx-thinvec/thinvec_ops:direct` 的 `timing` 以同端点、同预留策略的 allocx Vec
+为主要参考；动态组的两方都是 `&dyn Release`。另两格以固定的 Mozilla thin-vec 0.2.21
+对照，其系统 realloc 与 allocx 的后端协议不同，不能把增长差异全归给头布局。
+空/10% 一项/50% 四项/90% 十六项分别测构建，清空保留、乱序查长度和连续扫描将准备排除在外。
+pop、移动已有宿主、克隆分别计时。small 为 256 个宿主，长扫描另取 4 条 256 项序列；
+配对分母/析构是否在窗内均见 plan.csv 的 unit/setup。
+
+`audit` 的 `space,failure` 用同一个 Buddy 配置检查带一个字节标志的宿主实际 stride；
+按 100 个宿主的 stride 加 Buddy 实际占用的所有 order 字节比较**整体空间**。
+对两种容器分别记请求、授权、元素字节、偏移和 live/归还数。10%/50%/90% 的 u64
+之外有 u8、24 B 和高对齐的类型。根保留量单独报告，不把占用减少说成 RSS 或 OS
+物理释放。限额拒绝另报事务前后的请求。仅提交运行入口；CSV 输出到调用方指定的位置。
+
+
+例：从项目根执行 `python3 scripts/bench.py run -p allocx-thinvec --bench thinvec_ops
+--variant direct --part timing --lanes timing --size small --cpu 14 --out "$OUT/time"`
+（命令写成一行）；空间与失败将参数换为 `--part audit --lanes space,failure` 并为
+`--out` 选新目录。两路可分别用 `python3 scripts/bench.py verify --input 目录` 离线核验。

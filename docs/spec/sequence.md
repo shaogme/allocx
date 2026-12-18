@@ -2,6 +2,8 @@
 
 > **实现迁移，未改变下列现行条款：** [AX-1005 候选](../decisions/AX-1005-live-grants.md) 只保留一个 `Vec`。新调用方用 `try_exchange_range` 作下文的即时交换；按需预留分增长与授权，缩申请量和收窄访问权是两个操作。接口及下游默认见[向量状态页](../status/allocx-vec.md)。
 
+实现备选：[ThinVec](../status/allocx-thinvec.md) 也持有连续活前缀，但长度与原票在单一分配头内；不改变下列现行条款、不替换 Vec。
+
 <a id="SEQ-STORAGE"></a>
 ## 长度以内才有值
 

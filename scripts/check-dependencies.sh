@@ -46,6 +46,17 @@ done
 cargo check -p allocx --target thumbv6m-none-eabi --no-default-features --features sharded-allocator
 
 # SlotMap must not give the hosted comparator or allocator a production edge.
+thin_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-thinvec)
+if printf '%s\n' "$thin_tree" | rg -qv '^allocx-(thinvec|core) v'; then
+    echo "unexpected ThinVec production dependency: $thin_tree" >&2
+    exit 1
+fi
+if cargo tree --no-default-features -e normal --prefix none -p allocx | rg -q '^allocx-thinvec v'; then
+    echo "ThinVec must be opt-in in the facade" >&2
+    exit 1
+fi
+cargo check -p allocx --no-default-features --features thinvec --target thumbv6m-none-eabi
+
 slotmap_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-slotmap)
 if printf '%s\n' "$slotmap_tree" | rg -qv '^allocx-(slotmap|core|vec) v'; then
     echo "unexpected SlotMap dependency: $slotmap_tree" >&2
