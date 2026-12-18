@@ -56,7 +56,7 @@ pub use self::{
         BTreeMap, InsertOutcome, MapTryFromIterError, MapTryFromIterErrorParts, RangeError,
         SortedBuildCause, SortedBuildError, TreeInsertError,
     },
-    plus::BPlus,
+    plus::{BPlus, KeyWindow, WindowEdges},
     run::RunEditError,
     set::{
         BTreeSet, SetExtractIf, SetInsertError, SetInsertOutcome, SetIntoIter, SetIter,

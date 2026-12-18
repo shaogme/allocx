@@ -2,6 +2,7 @@ use std::{
     cell::Cell,
     io::{Error, Result},
     num::NonZeroUsize,
+    ptr::from_ref,
 };
 
 use allocx_bench::{
@@ -19,6 +20,8 @@ struct Peak {
     removed: usize,
     output: usize,
     clones: usize,
+    moved_addresses: usize,
+    allocations: usize,
 }
 
 // This payload only exists in the audit lane; it lets the benchmark distinguish
@@ -49,11 +52,20 @@ fn peak(seed: u64) -> Result<Peak> {
         m.try_assign(4 * i..4 * i + 2, Counted(i, &clones))
             .expect("host memory");
     }
+    let survivors: Vec<_> = m
+        .segments()
+        .filter(|s| *s.end_exclusive <= 61 || *s.start >= 260)
+        .map(|s| (*s.start, from_ref(s.value)))
+        .collect();
     let pre = a.try_snapshot().map_err(Error::other)?.events.len();
     let v = (seed % 7) as u32 + 140;
     clones.set(0);
     m.try_assign(61..260, Counted(v, &clones)).expect("rewrite");
     let post = a.try_snapshot().map_err(Error::other)?.events.len();
+    let moved_addresses = survivors
+        .iter()
+        .filter(|(point, address)| m.value_at(point).map(from_ref) != Some(*address))
+        .count();
     let count = m.segment_count();
     let removed = 128 + 2 - count;
     if count != 80 || m.value_at(&128).map(|x| x.0) != Some(v) || clones.get() != 1 {
@@ -68,13 +80,17 @@ fn peak(seed: u64) -> Result<Peak> {
     let mut high = 0;
     let mut before = 0;
     let mut after = 0;
+    let mut allocations = 0;
     for (i, event) in snap.events.into_iter().enumerate() {
         match event {
             TraceEvent::Allocate {
                 request,
                 result: Ok(()),
                 ..
-            } => current += request.layout().size(),
+            } => {
+                current += request.layout().size();
+                allocations += usize::from(i >= pre && i < post);
+            }
             TraceEvent::Release { request, .. } => current -= request.layout().size(),
             _ => return Err(Error::other("unexpected allocation trace")),
         }
@@ -88,7 +104,7 @@ fn peak(seed: u64) -> Result<Peak> {
             high = high.max(current);
         }
     }
-    if current != 0 || high <= before || high <= after {
+    if current != 0 || high < before || high < after {
         return Err(Error::other("incomplete peak or outstanding receipts"));
     }
     Ok(Peak {
@@ -98,19 +114,28 @@ fn peak(seed: u64) -> Result<Peak> {
         removed,
         output: count,
         clones: clones.get(),
+        moved_addresses,
+        allocations,
     })
 }
 
 fn reject(seed: u64) -> Result<usize> {
-    let a = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(2));
+    let a = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(3));
     let mut m = RangeMap::new_in(&a);
-    m.try_assign(0..10, seed).expect("initial allocation");
+    for k in 0..64 {
+        m.try_assign(4 * k..4 * k + 3, seed).expect("fill a leaf");
+    }
+    if a.requests_seen() != 1 {
+        return Err(Error::other("test must start with one full leaf"));
+    }
     let e = m
-        .try_assign(3..5, seed.wrapping_add(1))
-        .expect_err("inject refusal");
-    if e.into_input() != (3..5, seed.wrapping_add(1))
-        || m.segment_count() != 1
-        || m.value_at(&4) != Some(&seed)
+        .try_assign(1..2, seed.wrapping_add(1))
+        .expect_err("refuse the second structural reservation");
+    if e.into_input() != (1..2, seed.wrapping_add(1))
+        || m.segment_count() != 64
+        || !m.segments().enumerate().all(|(i, s)| {
+            *s.start == 4 * i as u32 && *s.end_exclusive == 4 * i as u32 + 3 && *s.value == seed
+        })
     {
         return Err(Error::other(
             "rejection did not preserve map and original input",
@@ -119,18 +144,53 @@ fn reject(seed: u64) -> Result<usize> {
     Ok(a.requests_seen())
 }
 
+fn local() -> Result<usize> {
+    // This is a structural tripwire, not an additional timing case. Spread
+    // equal-sized replacements across the beginning, middle and end.
+    let a = FaultInjectingAllocator::new(HostSystem, None);
+    let mut completed = 0;
+    for size in [256, 4096_u32] {
+        let mut m = RangeMap::new_in(&a);
+        for i in 0..size {
+            m.try_assign(4 * i..4 * i + 2, i).expect("sparse table");
+        }
+        let observed = a.requests_seen();
+        let anchor = from_ref(m.value_at(&4).expect("existing payload"));
+        for point in [16, 2 * size, 4 * size - 20] {
+            m.try_assign(point..point + 2, size)
+                .expect("local replacement");
+            if m.value_at(&point) != Some(&size)
+                || m.segment_count() != size as usize
+                || a.requests_seen() != observed
+                || m.value_at(&4).map(from_ref) != Some(anchor)
+            {
+                return Err(Error::other(
+                    "local replacement moved distant work or allocated",
+                ));
+            }
+            completed += 1;
+        }
+    }
+    Ok(completed)
+}
+
 impl Audit {
     pub fn run(config: &BenchConfig, output: &mut Output) -> Result<()> {
         let input = config.inputs();
         for &seed in &input.seeds {
             for (lane, id) in [
                 (Stage::Space, "rangemap.peak"),
+                (Stage::Space, "rangemap.locality"),
                 (Stage::Failure, "rangemap.reject"),
             ] {
-                let items = if lane == Stage::Space { 128 } else { 1 };
+                let (items, digest) = match id {
+                    "rangemap.peak" => (128, 80),
+                    "rangemap.locality" => (4096, 6),
+                    _ => (64, 3),
+                };
                 let expected = Datum {
                     units_per_iter: 1,
-                    digest: if lane == Stage::Space { 80 } else { 2 },
+                    digest,
                 };
                 let w = Workload {
                     id,
@@ -138,7 +198,7 @@ impl Audit {
                     seed,
                     items,
                     unit: "edit",
-                    setup: "bounded exact receipt trace; one complex edit",
+                    setup: "exact receipt trace or checked local success",
                     allocator: "HostSystem",
                     trace_digest: seed ^ items,
                     expected,
@@ -150,14 +210,14 @@ impl Audit {
                         &w,
                         Datum {
                             units_per_iter: 1,
-                            digest: if lane == Stage::Space {
-                                peak(seed)?.output as u64
-                            } else {
-                                reject(seed)? as u64
+                            digest: match id {
+                                "rangemap.peak" => peak(seed)?.output as u64,
+                                "rangemap.locality" => local()? as u64,
+                                _ => reject(seed)? as u64,
                             },
                         },
                     )?,
-                    Stage::Space if lane == Stage::Space => {
+                    Stage::Space if id == "rangemap.peak" => {
                         let p = peak(seed)?;
                         for (key, (value, unit)) in [
                             ("old", (p.before, "byte")),
@@ -165,14 +225,19 @@ impl Audit {
                             ("new", (p.after, "byte")),
                             ("retired", (p.removed, "segment")),
                             ("output", (p.output, "segment")),
-                            ("survivor_transfers", (128 - p.removed, "segment")),
+                            ("survivors", (128 - p.removed, "segment")),
+                            (
+                                "survivor_value_addresses_changed",
+                                (p.moved_addresses, "segment"),
+                            ),
+                            ("structural_allocations", (p.allocations, "call")),
                             ("value_clone_calls", (p.clones, "call")),
                         ] {
                             output.observation(
                                 &w,
                                 "candidate",
                                 Observation {
-                                    stage: "rebuild",
+                                    stage: "local-edit",
                                     key,
                                     index: 0,
                                     value: Some(value as u128),
@@ -183,6 +248,22 @@ impl Audit {
                             )?;
                         }
                     }
+                    Stage::Space if id == "rangemap.locality" => {
+                        let edits = local()?;
+                        output.observation(
+                            &w,
+                            "candidate",
+                            Observation {
+                                stage: "head-middle-tail",
+                                key: "zero_structural_allocation_edits",
+                                index: 0,
+                                value: Some(edits as u128),
+                                unit: "edit",
+                                quality: "exact",
+                                reason: "",
+                            },
+                        )?;
+                    }
                     Stage::Failure if lane == Stage::Failure => {
                         let attempts = reject(seed)?;
                         output.failure(
@@ -191,7 +272,7 @@ impl Audit {
                                 step: attempts as u64,
                                 cause: "injected-exhausted",
                                 expected: true,
-                                completed: 1,
+                                completed: 64,
                                 returned: 1,
                                 live_before: 1,
                                 live_after: 1,

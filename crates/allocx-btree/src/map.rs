@@ -21,6 +21,7 @@ use crate::{
     entry::EntryResult,
     iter::{ExtractIf, IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
     merge::Merge,
+    plus::KeyWindow,
     run::{Run, RunEditError},
 };
 
@@ -165,6 +166,16 @@ impl<K, V, A: Release> BTreeMap<K, V, A> {
     /// Creates an empty map with the default B+ engine, without allocating.
     pub fn new_in(allocator: A) -> Self {
         Self::with_backend_in(allocator)
+    }
+
+    /// Locates a half-open key window for one local replacement. The bounds
+    /// are borrowed only during the search; the returned handle borrows the tree.
+    #[inline]
+    pub fn try_key_window(&mut self, lo: &K, hi: &K) -> Result<KeyWindow<'_, K, V, A>, RunEditError>
+    where
+        K: Ord,
+    {
+        KeyWindow::new(&mut self.tree, lo, hi)
     }
 
     /// Builds in a fresh default allocator handle using the B+ engine.
