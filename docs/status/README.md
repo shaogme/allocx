@@ -29,6 +29,7 @@
 - [allocx-shard](allocx-shard.md)
 - [allocx-simd](allocx-simd.md)
 - [allocx-slab](allocx-slab.md)
+- [allocx-bitvec](allocx-bitvec.md)
 - [allocx-slotmap](allocx-slotmap.md)
 - [allocx-source](allocx-source.md)
 - [allocx-stats](allocx-stats.md)

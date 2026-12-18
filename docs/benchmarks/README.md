@@ -132,3 +132,21 @@ python3 scripts/bench.py verify --input "$OUT"
 例如，两个自对照都为 `[1.05, 1.05]` 时仍稳定。若非 smoke 的 AX 也是该区间，当前筛选为 `slow`；若 AX 为 `[1.02, 1.05]` 则为 `open`。两者都符合旧口径的单格数值条件，却都不能由此宣布正式通过。
 
 核对输入身份时注意，`source_fingerprint` 包含各包的源码、bench、测试、示例及安全文档。相关文档变动也会改变指纹；旧结果不能改标为新输入。离线校验只能说明记录内部一致，不证明二进制来源、工作负载语义或任何发布决议。
+
+
+### BitVec：相同位序和位串的稠密基线
+
+`allocx-bitvec/bitvec_ops:packed` 比较 `bit-vec=0.10.1` 的默认 `u32` 字和显式
+`usize` 字。两路基线独立，不混合：增长/已预留/复用、随机读写、稀疏和稠密位迭代、计数、
+异或、对齐与错位追加、LSB0 输出。主机端点与上游全局分配器的增长或 realloc 可能不同；
+LSB0 包括结果分配，并为上游逐字节翻转；ones 比的是返回置位位置的逻辑工作。verify 先检查
+每个变更轨迹的最终位串。timing 单位为每个输入位，不把零命中除为每个输出位。
+独立 audit 轨记录原始请求、已授权字节、完整字容量、活字、续签次数与已知复制量；槽 stride
+是本场景的物理粒度，不是全局 RSS。拒绝收集失败位置、旧票余额和返回值；不宣称整个 allocator
+峰值是一次槽申请大小。
+```sh
+python3 scripts/bench.py run -p allocx-bitvec --bench bitvec_ops --variant packed --part timing --lanes timing --size small --cpu 14 --out "$OUT/timing"
+python3 scripts/bench.py run -p allocx-bitvec --bench bitvec_ops --variant packed --part audit --lanes space,failure --size small --cpu 14 --out "$OUT/audit"
+python3 scripts/bench.py verify --input "$OUT/timing"
+python3 scripts/bench.py verify --input "$OUT/audit"
+```
