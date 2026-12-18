@@ -156,6 +156,8 @@ fn local_tree_postcommit_unwind_releases_partly_evacuated_hierarchy() {
     assert_eq!(live, 0);
 }
 
+static ZERO_DROPS: AtomicUsize = AtomicUsize::new(0);
+
 #[derive(Debug)]
 struct ZeroDrop;
 
@@ -164,8 +166,6 @@ impl Drop for ZeroDrop {
         ZERO_DROPS.fetch_add(1, Ordering::Relaxed);
     }
 }
-
-static ZERO_DROPS: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
 fn local_tree_zero_sized_payloads_keep_logical_drop_counts() {

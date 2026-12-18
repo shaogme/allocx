@@ -241,6 +241,38 @@ impl<K: Ord + Clone, V: Eq + Clone, A: Release> RangeMap<K, V, A> {
         {
             return Ok(());
         }
+        // Non-overlapping, non-coalescing writes need only one insertion.
+        // Keep this lane out of the window planner, particularly while
+        // creating sparse tables with monotone keys.
+        let left_joins = covering.is_some_and(|(_, seg)| {
+            seg.end > range.start || (seg.end == range.start && seg.value == value)
+        });
+        if !left_joins {
+            let right = self
+                .tree
+                .try_range((Excluded(&range.start), Unbounded))
+                .ok()
+                .and_then(|mut it| it.next());
+            let right_joins =
+                right.is_some_and(|(k, s)| k < &range.end || (k == &range.end && s.value == value));
+            if !right_joins {
+                return self
+                    .tree
+                    .try_insert(
+                        range.start,
+                        Segment {
+                            end: range.end,
+                            value,
+                        },
+                    )
+                    .map(|_| ())
+                    .map_err(|error| {
+                        let cause = EditCause::Reserve(error.error());
+                        let (start, segment) = error.into_inputs();
+                        EditError::new(cause, (start..segment.end, segment.value))
+                    });
+            }
+        }
         let Ok(window) = self.tree.try_key_window(&range.start, &range.end) else {
             return Err(EditError::new(EditCause::InconsistentOrder, (range, value)));
         };
