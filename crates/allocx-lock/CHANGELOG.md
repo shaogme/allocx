@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+`RawMutex` uses two machine words instead of one. It keeps its LIFO wake
+selection and permits barging. A queue maintenance gate protects waiter
+links; `try_lock` can immediately fail when the gate is busy. Both parking
+algorithms now report gate spin hints. Waits and wakes still take place
+outside the gate. Recheck any embedded layout assumptions.
+
 **Breaking behavior:** an unrecoverable parking error or detected queue/event
 contradiction now terminates the whole process instead of spinning forever.
 This includes unlock during guard drop. Pending writes, cleanup and destructors

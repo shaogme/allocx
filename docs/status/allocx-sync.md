@@ -52,8 +52,8 @@
 | E02 | `replace_via_copy` | 以上具备 Release 的端点 | 只允许实现端点时选用；外部客户不可绕过锁端点的 try_resize。已不再是 Release 方法 | present | exported | unspecified | core,adapt,spin,spinX | LOCK-RESIZE,C8 | SAFE-SYNC |
 | E03 | `&W`、`&mut W` 的能力转发 | W 已具相应能力 | Allocate、Release、原地调整和 Inspect 经引用转发；Trim 仅经可变引用，不提升权限 | present | exported | unspecified | core,inspect | LOCK-ENDPOINT,LOCK-MAINTAIN | SAFE-SYNC |
 | E04 | `GX::view`、`BX::view`、`LockView` 的 From / Inspect | P+X | 也可从两种 Profiled 原始锁的引用构造；仅看事件，不取载荷锁，不要求 A: Inspect | present | exported | experimental | view,profile,mutexTestX | LOCK-MEASURE | SAFE-SYNC |
-| E05 | `lock_diag` | P+X | 9 项停车锁指标；LIFO 的队列门量为不适用，不是零 | present | exported | experimental | view | LOCK-MEASURE | SAFE-SYNC |
-| E06 | `try_install_fatal_policy`、`AlreadyInstalled`、`FatalPolicy`、`FatalSlot`、`FatalInfo` 和四类标签 | P | 再导出同一注册表；平台差异见原始锁；不作用于自旋 | present | exported | unspecified | root,fatal | LOCK-FATAL,LOCK-POLICY | SAFE-SYNC |
+| E05 | `lock_diag` | P+X | 9 项停车锁指标；两种停车锁都实际记录队列门自旋提示 | present | exported | experimental | view,gatedMetrics | LOCK-MEASURE | SAFE-SYNC |
+| E06 | `try_install_fatal_policy`、`AlreadyInstalled`、`FatalPolicy`、`FatalSlot`、`FatalInfo` 和四类标签 | P | 再导出同一注册表；平台差异见原始锁；不作用于自旋 | present | exported | unspecified | root,fatal,gatedLayout | LOCK-FATAL,LOCK-POLICY | SAFE-SYNC |
 | N01 | `G` 的 Allocate / Release | P | 通用锁可替换载荷，不再充当分配端点 | removed | not-exported | n/a | mutex,adapt,domain | LOCK-ENDPOINT | n/a |
 | N02 | `GX` 的 Allocate / Release | P+X | 按实例计数不能补足端点连续性 | absent | not-exported | n/a | profile | LOCK-ENDPOINT | n/a |
 | N03 | 专用阻塞或自旋端点的公开可替换 guard | 各自构造条件 | 内部访问私有，不能经共享别名换掉后端 | absent | not-exported | n/a | adapt,profile,spin,spinX,domain | LOCK-ENDPOINT | n/a |
@@ -63,7 +63,7 @@
 | N07 | `ProfiledSpinLock`、`spin_diag` | 8 且（无 ptr 或未开 X） | 只具备普通自旋锁不等于具备诊断入口 | present | not-exported | n/a | root,spinX | LOCK-MEASURE | SAFE-SYNC |
 | N08 | `GX`、`BX`、`LockView`、`lock_diag` | P 无 X | 原始锁事件单独打开也不会生成高层类型 | present | not-exported | n/a | root,profile | LOCK-MEASURE | SAFE-SYNC |
 
-`safety=n/a` 表示状态表不代替安全论证。`*mutex.lock() = replacement` 在通用锁上是允许的，所以它并非跨调用保持端点的证据。能做 `Trim` 的 `SpinLock<A>` 也不能把该能力授给 `&SpinLock<A>`。guard 在展开时正常析构的测试不说明遗忘、重入或强制取消后一定解锁；LIFO 的[跨代来源问题](../governance/open-issues.md)也不会被外层 RAII 消除。下表 arm、win、gnu 只是各目标上的包级编译。domain 先编译正例再核对每个拒绝原因，其中包括通用锁缺失分配能力，以及专用阻塞端点不导出可替换 guard。
+`safety=n/a` 表示状态表不代替安全论证。`*mutex.lock() = replacement` 在通用锁上是允许的，所以它并非跨调用保持端点的证据。能做 `Trim` 的 `SpinLock<A>` 也不能把该能力授给 `&SpinLock<A>`。guard 在展开时正常析构的测试不说明遗忘、重入或强制取消后一定解锁；LIFO 现用门控等待栈，维护者须核对 [SAFE-LOCK](../safety/synchronization.md#SAFE-LOCK) 的活期；外层 RAII 不会修复旧表示的跨代来源。下表 arm、win、gnu 只是各目标上的包级编译。domain 先编译正例再核对每个拒绝原因，其中包括通用锁缺失分配能力，以及专用阻塞端点不导出可替换 guard。
 
 ## 证据
 
@@ -95,5 +95,7 @@
 | win | `crates/allocx-sync/src/mutex.rs:277` | compile | x86_64-pc-windows-msvc | `cargo check -j 3 --locked --offline -p allocx-lock -p allocx-sync -p allocx-tls -p allocx-cache --all-features --target x86_64-pc-windows-msvc` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | gnu | `crates/allocx-sync/src/mutex.rs:277` | compile | x86_64-pc-windows-gnu | `cargo check -j 3 --locked --offline -p allocx-lock -p allocx-sync -p allocx-tls -p allocx-cache --all-features --target x86_64-pc-windows-gnu` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | domain | `scripts/check-domain-contract.sh:9-44` | compile-fail | x86_64-unknown-linux-gnu | `CARGO_NET_OFFLINE=true sh scripts/check-domain-contract.sh` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| gatedLayout | `crates/allocx-sync/tests/fatal_policy.rs:10-31` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-lock -p allocx-sync --all-features` | d9cdaedb12e726345642594993c62d2d708f92e5 | pass |
+| gatedMetrics | `crates/allocx-sync/tests/mutex.rs:284-347` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-lock -p allocx-sync --all-features` | d9cdaedb12e726345642594993c62d2d708f92e5 | pass |
 
 本页安全列如列出 `SAFE-SYNC`，指[组件论证与缺口](../safety/synchronization.md#SAFE-SYNC)，不是单项安全签收。

@@ -77,7 +77,7 @@ diagnostic_tag! {
         Notify = 5,
         /// The FIFO queue contained a waiter while the mutex was unlocked.
         UnlockedQueue = 6,
-        /// An attempted FIFO release found no owner.
+        /// An attempted release found no owner.
         UnownedRelease = 7,
         /// The FIFO tail was present without a head on release.
         MissingHead = 8,
@@ -91,6 +91,8 @@ diagnostic_tag! {
         TailLink = 12,
         /// A tracked FIFO queue was already empty when a waiter was removed.
         QueueDepth = 13,
+        /// The LIFO queue nonempty bit disagreed with the stored head.
+        QueuePresence = 14,
     }
 }
 

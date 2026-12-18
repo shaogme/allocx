@@ -7,7 +7,7 @@ use super::{Job, Load};
 use allocx_bench::{Observation, Output};
 use allocx_core::{
     Inspect, InspectOutput,
-    diagnostics::{DiagnosticRequest, MetricDef, Reading, Reason, Unit, Window},
+    diagnostics::{DiagnosticRequest, MetricDef, Reading, Unit, Window},
 };
 use allocx_sync::{lock_diag, spin_diag};
 
@@ -109,11 +109,6 @@ impl Events {
                     bound = format!("{}.lower_bound", def.name());
                     row.key = &bound;
                     row.value = Some(n as u128);
-                }
-                Reading::Unavailable(Reason::NotApplicable)
-                    if *def == lock_diag::GATE && matches!(job.backend, "mutex" | "alloc") =>
-                {
-                    row.reason = "no FIFO gate on this wrapper";
                 }
                 Reading::Saturated if required.is_none() => row.reason = "saturated counter",
                 _ => {
