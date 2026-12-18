@@ -34,6 +34,7 @@
 - [allocx-thinvec](allocx-thinvec.md)
 - [allocx-bitvec](allocx-bitvec.md)
 - [allocx-slotmap](allocx-slotmap.md)
+- [allocx-indextree](allocx-indextree.md)
 - [allocx-source](allocx-source.md)
 - [allocx-stats](allocx-stats.md)
 - [allocx-string](allocx-string.md)

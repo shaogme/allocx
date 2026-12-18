@@ -2,6 +2,7 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod indextree_paths;
 #[cfg(feature = "serde")]
 mod serde_paths;
 
@@ -533,6 +534,9 @@ pub extern "C" fn main() -> i32 {
     }
     if !linked_accounting() {
         return 74;
+    }
+    if !indextree_paths::exercise() {
+        return -110;
     }
     let lock = Mutex::new(());
     drop(lock.lock());

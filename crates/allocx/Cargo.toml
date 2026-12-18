@@ -33,6 +33,7 @@ allocx-string = { workspace = true, optional = true }
 allocx-thinvec = { workspace = true, optional = true }
 allocx-bitvec = { workspace = true, optional = true }
 allocx-slotmap = { workspace = true, optional = true }
+allocx-indextree = { workspace = true, optional = true }
 allocx-deque = { workspace = true, optional = true }
 allocx-binary-heap = { workspace = true, optional = true }
 allocx-box = { workspace = true, optional = true }
@@ -93,6 +94,7 @@ vec = ["dep:allocx-vec"]
 string = ["dep:allocx-string"]
 bitvec = ["dep:allocx-bitvec"]
 slotmap = ["dep:allocx-slotmap"]
+indextree = ["dep:allocx-indextree"]
 thinvec = ["dep:allocx-thinvec"]
 deque = ["dep:allocx-deque"]
 binary-heap = ["dep:allocx-binary-heap"]
