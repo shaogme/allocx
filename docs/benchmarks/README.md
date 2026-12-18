@@ -133,6 +133,24 @@ python3 scripts/bench.py verify --input "$OUT"
 
 核对输入身份时注意，`source_fingerprint` 包含各包的源码、bench、测试、示例及安全文档。相关文档变动也会改变指纹；旧结果不能改标为新输入。离线校验只能说明记录内部一致，不证明二进制来源、工作负载语义或任何发布决议。
 
+### RangeMap：共同覆盖函数，时间、空间和失败分别取证
+
+`allocx-rangemap/rangemap_ops:compare` 对照固定 `rangemap 1.9.0`。双方使用
+System、同一乱序访问或写入序列、非空半开边界、同值相接归并。small 默认 256 个稀疏段；
+和宽度无关的图形参考逐点计算规范段，验证点结果、原整段、截断间隙或编辑后段序的 checksum。
+17 个计时用例分开单点命中/未命中/段末、0/1/16/全表重叠、短/长间隙、稀疏插入、等值桥接、
+全擦、热点小窗、高碎片、无变化编辑、256 B 值的小窗覆盖，以及长达 252 B 公共前缀的端点比较。单位为每次用户操作而不是访问的段数。
+查询排除初始填充，写入排除初始填充、结果校验与表析构；初版的输出树预留与旧项清理仍在计时内。
+独立 space 轨记录显式端点观察到的前、峰、后请求字节及退休、输出段数，不把它叫 RSS；
+failure 轨拒绝一个事务申请并检验原拥有型输入与映射。运行和重验：
+
+```sh
+python3 scripts/bench.py run -p allocx-rangemap --bench rangemap_ops --variant compare --part all --size small --cpu "$CPU" --lock "$BENCH_LOCK" --out "$OUT/range"
+python3 scripts/bench.py verify --input "$OUT/range"
+```
+
+不能用全表复杂写的一个样本推断已有局部替换，不能把不同 K/V 或其他上游版本的比值混为一谈。
+
 ## ThinVec：单字句柄与持块的代价
 
 `allocx-thinvec/thinvec_ops:direct` 的 `timing` 以同端点、同预留策略的 allocx Vec

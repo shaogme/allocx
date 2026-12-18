@@ -57,6 +57,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | mod.cache | `cache` | `cache` | Cache 不需要 TLS | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.vec | `vec` | `vec` | Vec；不自动选 arena | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.string | `string` | `string` | String；内部依赖 Vec 不导出根 vec | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
+| mod.rangemap | `rangemap` | `rangemap` | 实验性半开区间 Map / Set，内部使用 B+，不会顺带打开门面的 btree。 | present | exported | experimental | manifest,lib | WS-FEATURES | SAFE-RANGEMAP |
 | mod.bitvec | `bitvec` | `bitvec` | 稠密位序列，显式 feature；内部 Vec 不使门面 vec 可见 | present | exported | experimental | manifest,lib | WS-FEATURES | SAFE-BITVEC |
 | mod.slotmap | `slotmap` | `slotmap` | 表内相对的直接 SlotMap；内部 Vec 不使门面 vec 可见 | present | exported | experimental | manifest,lib | WS-FEATURES | SAFE-SLOTMAP |
 | mod.deque | `deque` | `deque` | VecDeque 与 LinkedList；同域操作条件不变 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |

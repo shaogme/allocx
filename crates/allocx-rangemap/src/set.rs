@@ -1,0 +1,99 @@
+use allocx_core::{AllocatorAware, NewIn, Release};
+use core::{iter::FusedIterator, ops::Range};
+
+use crate::{EditError, Gaps, InvalidBounds, RangeMap};
+
+/// Normalized half-open coverage. Adjacent covered intervals are always joined.
+pub struct RangeSet<K, A: Release> {
+    map: RangeMap<K, (), A>,
+}
+
+impl<K, A: Release> RangeSet<K, A> {
+    /// Empty, in an explicit domain.
+    pub fn new_in(allocator: A) -> Self {
+        Self {
+            map: RangeMap::new_in(allocator),
+        }
+    }
+
+    /// The original allocator.
+    pub const fn allocator(&self) -> &A {
+        self.map.allocator()
+    }
+
+    /// Number of disjoint, non-touching runs.
+    pub const fn segment_count(&self) -> usize {
+        self.map.segment_count()
+    }
+
+    /// Whether the set covers nothing.
+    pub const fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Ordered maximal covered intervals.
+    pub fn ranges(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Range<&K>> + ExactSizeIterator + FusedIterator {
+        self.map.segments().map(|s| s.start..s.end_exclusive)
+    }
+}
+
+impl<K: Ord, A: Release> RangeSet<K, A> {
+    /// Point containment; no copying.
+    pub fn contains_point(&self, point: &K) -> bool {
+        self.map.value_at(point).is_some()
+    }
+
+    /// Does the set intersect the query?
+    pub fn intersects(&self, query: Range<&K>) -> Result<bool, InvalidBounds> {
+        self.map.intersects(query)
+    }
+
+    /// Full covered intervals intersecting the window.
+    pub fn overlapping(
+        &self,
+        query: Range<&K>,
+    ) -> Result<impl FusedIterator<Item = Range<&K>>, InvalidBounds> {
+        Ok(self
+            .map
+            .overlapping(query)?
+            .map(|s| s.start..s.end_exclusive))
+    }
+
+    /// Gaps clipped to the window.
+    pub fn gaps_within<'a>(
+        &'a self,
+        query: Range<&'a K>,
+    ) -> Result<Gaps<'a, K, ()>, InvalidBounds> {
+        self.map.gaps_within(query)
+    }
+}
+
+impl<K: Ord + Clone, A: Release> RangeSet<K, A> {
+    /// Covers all points in the supplied nonempty interval.
+    pub fn try_cover(&mut self, range: Range<K>) -> Result<(), EditError<Range<K>>> {
+        self.map
+            .try_assign(range, ())
+            .map_err(|e| e.map_input(|(r, ())| r))
+    }
+
+    /// Removes coverage in the supplied nonempty interval.
+    pub fn try_uncover(&mut self, range: Range<K>) -> Result<(), EditError<Range<K>>> {
+        self.map.try_erase(range)
+    }
+}
+
+impl<K, A: Release> AllocatorAware for RangeSet<K, A> {
+    type Allocator = A;
+
+    fn allocator(&self) -> &A {
+        self.allocator()
+    }
+}
+
+impl<K, A: Release> NewIn for RangeSet<K, A> {
+    fn new_in(allocator: A) -> Self {
+        Self::new_in(allocator)
+    }
+}

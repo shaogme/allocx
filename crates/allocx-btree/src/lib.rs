@@ -41,6 +41,7 @@ mod iter;
 mod map;
 mod merge;
 mod plus;
+mod run;
 mod set;
 
 #[cfg(feature = "serde")]
@@ -56,6 +57,7 @@ pub use self::{
         SortedBuildCause, SortedBuildError, TreeInsertError,
     },
     plus::BPlus,
+    run::RunEditError,
     set::{
         BTreeSet, SetExtractIf, SetInsertError, SetInsertOutcome, SetIntoIter, SetIter,
         SetOperation, SetRange, SetTryFromIterError, SetTryFromIterErrorParts,
