@@ -468,3 +468,65 @@ fn borrowed_fold_zst_values_and_unwind() {
     assert_eq!(m.values().fold(0, |n, &()| n + 1), 35);
     assert_eq!(m.keys().copied().sum::<u64>(), (0..35).sum::<u64>());
 }
+
+#[test]
+fn iter_mut_retained_outputs_survive_advancing_unwinding_and_exhaustion() {
+    fn exercise<B: Backend<u64>>() {
+        let a = model();
+        let mut m = HashMap::<u64, u64, _, _, B>::with_hasher_in(Seed(3), &a);
+        assert!(m.iter_mut().next().is_none());
+        m.try_reserve(100).expect("reserve sparse");
+        for k in 0..45 {
+            m.try_insert(17 * k, k).expect("insert");
+        }
+        for k in (0..45).step_by(3) {
+            m.remove(&(17 * k)).expect("remove");
+        }
+        let keys: Vec<_> = m.keys().copied().collect();
+        let mut it = m.iter_mut();
+        let mut held = Vec::new();
+        let (_, first) = it.next().expect("first");
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            for _ in 0..11 {
+                held.push(it.next().expect("next"));
+            }
+            panic!("stop with outstanding borrows");
+        }));
+        assert!(result.is_err());
+        assert_eq!(it.size_hint(), (keys.len() - 12, Some(keys.len() - 12)));
+        while let Some(pair) = it.next() {
+            held.push(pair);
+            assert_eq!(it.len() + held.len() + 1, keys.len());
+        }
+        assert_eq!(it.next(), None);
+        assert_eq!(it.next(), None);
+        for (i, (&k, v)) in held.into_iter().enumerate().rev() {
+            assert_eq!(k, keys[i + 1]);
+            *v = k + 1;
+        }
+        *first = keys[0] + 1;
+        assert!(m.iter().all(|(&k, &v)| v == k + 1));
+    }
+    exercise::<Swiss>();
+    #[cfg(feature = "tpht-chained")]
+    exercise::<TphtChained>();
+}
+
+#[test]
+fn iter_mut_zst_remains_exact_with_all_outputs_borrowed() {
+    let a = model();
+    let mut m = HashMap::<u64, (), _, _>::with_hasher_in(Seed(3), &a);
+    for k in 0..30 {
+        m.try_insert(k, ()).expect("insert");
+    }
+    let mut values = m.values_mut();
+    let mut outputs = Vec::new();
+    for n in (0..30).rev() {
+        outputs.push(values.next().expect("live"));
+        assert_eq!(values.len(), n);
+    }
+    assert!(values.next().is_none());
+    for v in outputs.into_iter().rev() {
+        *v = ();
+    }
+}

@@ -13,6 +13,7 @@ use allocx_core::{
 
 use crate::{
     backend::{Backend, BatchSlot, Cursor, DuplicateHit, Geometry, Hit, Query, Search},
+    iter::LiveCursor,
     plan::{IndexPlan, Plan, Slot},
     swiss::Groups,
 };
@@ -54,6 +55,7 @@ pub(crate) struct View<'a, K, V> {
 
 pub(crate) struct ViewMut<'a, K, V> {
     raw: &'a mut Raw<K, V>,
+    slots: LiveCursor,
 }
 
 // Owns a detached table through all user callbacks. Only published tables
@@ -820,7 +822,10 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
     }
 
     pub(crate) fn view_mut(&mut self) -> ViewMut<'_, K, V> {
-        ViewMut { raw: &mut self.raw }
+        ViewMut {
+            raw: &mut self.raw,
+            slots: LiveCursor::default(),
+        }
     }
 
     // Only the consuming iterator may call this. Its remaining entries are
@@ -889,18 +894,15 @@ impl<'a, K, V> View<'a, K, V> {
 }
 
 impl<'a, K, V> ViewMut<'a, K, V> {
-    // Caller must maintain a private, strictly increasing cursor.
-    pub(crate) unsafe fn next(&mut self, cursor: &mut usize) -> Option<(&'a K, &'a mut V)> {
-        let slot = (*cursor..self.raw.geometry.slots()).find(|&i| self.raw.live(i))?;
-        *cursor = slot + 1;
-        // SAFETY: One physical live slot at a time, no whole payload slice
-        // is reborrowed. The table cannot be edited until the iterator expires.
-        unsafe {
-            Some((
-                &*self.raw.keys().as_ptr().add(slot),
-                &mut *self.raw.values.as_ptr().add(slot),
-            ))
-        }
+    #[inline(always)]
+    pub(crate) fn next(&mut self) -> Option<(&'a K, &'a mut V)> {
+        let slot = self.slots.next(self.raw.geometry, self.raw.meta())?;
+        let keys = self.raw.keys();
+        let values = self.raw.values;
+        // SAFETY: The exclusive view freezes occupancy for 'a. Each Swiss live bit is
+        // cleared before yielding; the next word (or scanned slot) is never revisited.
+        // Project only this one live key/value; never reborrow the whole value array.
+        unsafe { Some((&*keys.as_ptr().add(slot), &mut *values.as_ptr().add(slot))) }
     }
 }
 
