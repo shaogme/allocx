@@ -14,6 +14,7 @@ dependencies = [
  "allocx-cow",
  "allocx-deque",
  "allocx-hash",
+ "allocx-indexmap",
  "allocx-rc",
  "allocx-string",
  "allocx-vec",
@@ -78,6 +79,14 @@ dependencies = [
  "allocx-core",
  "allocx-simd",
  "serde",
+]
+
+[[package]]
+name = "allocx-indexmap"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-hash",
 ]
 
 [[package]]
