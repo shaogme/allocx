@@ -62,6 +62,9 @@ pub use allocx_string as string;
 #[cfg(feature = "slotmap")]
 pub use allocx_slotmap as slotmap;
 
+#[cfg(feature = "thinvec")]
+pub use allocx_thinvec as thinvec;
+
 #[cfg(feature = "deque")]
 pub use allocx_deque as deque;
 
