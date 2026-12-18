@@ -14,6 +14,7 @@
 | 谁能退出、解绑和排空缓存？ | [TLS、FLS 与缓存](contexts.md) |
 | 移动、拼接或中断时谁负责剩余值？ | [线性序列、链表与堆](sequence.md) |
 | 何时销毁值、何时归还控制块？ | [Box、Cow、Rc 与 Arc](owners.md) |
+| 区间覆盖的原件、残片和待析构值在何时交接？ | [事务边界](ordered.md#SAFE-RANGEMAP) |
 | 跳过一段树范围后能否唯一地产生引用？ | [B 树与 B+ 树](ordered.md) |
 | 哪些完整组可以加载，谁能授权专用指令？ | [SIMD 探测、切片与静态表](simd.md#SAFE-SIMD) |
 | 重哈希时，第一次搬走旧值前还会不会调用用户代码？ | [Swiss 与 Chained](hash.md) |

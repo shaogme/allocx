@@ -24,6 +24,7 @@
 - [allocx-numa](allocx-numa.md)
 - [allocx-observe](allocx-observe.md)
 - [allocx-quota](allocx-quota.md)
+- [allocx-rangemap](allocx-rangemap.md)
 - [allocx-rc](allocx-rc.md)
 - [allocx-route](allocx-route.md)
 - [allocx-shard](allocx-shard.md)

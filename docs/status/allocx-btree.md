@@ -37,6 +37,7 @@
 | btree.from | `M/S::try_from_iter` | K: Ord, A: Default | 构造使用默认句柄，错误仍可恢复。 | present | exported | unspecified | STREAM | COLL-ADAPTER | SAFE-BTREE,SAFE-BPLUS |
 | btree.extend | `M/S::try_extend, TryExtend` | K: Ord | 借用输入，错误以 PushError 交还本项，之前的修改保留。 | present | exported | unspecified | STREAM | COLL-STREAM | SAFE-BTREE,SAFE-BPLUS |
 | btree.sorted | `M/S::try_from_sorted_slots_in, try_from_sorted_slots_with_backend_in, SortedBuildError, SortedBuildCause` | K: Ord | 严格升序，Missing、Duplicate、Descending 指明位置。连同 Reserve 错误均还 A、原槽不动；成功全部置 None。 | present | exported | unspecified | SORT,RUN | ORDERED-SORTED | SAFE-BTREE,SAFE-BPLUS |
+| btree.replace-run | `M::try_replace_sorted_run, RunEditError` | K: Ord | 物理连续排名、严格排序的替换槽和旧树接缝均先校验。预留错误不动原树和所有槽；成功先发布，后析构退休项。 | present | exported | experimental | RUNEDIT | ORDERED-REBUILD,COLL-UNWIND | SAFE-BTREE,SAFE-BPLUS,SAFE-RANGEMAP |
 | btree.split-in | `M/S::try_split_off_in` | Q | 大于等于分界的项进入新分配域；失败 `BuildInError<A2>` 返目标句柄，原树不变且后端不变。 | present | exported | unspecified | REBUILD,RUN | ORDERED-REBUILD | SAFE-BTREE,SAFE-BPLUS |
 | btree.split | `M/S::try_split_off` | Q, A: Clone | 克隆句柄为目标；失败只返 ReserveError，原树不变。 | present | exported | unspecified | REBUILD | ORDERED-REBUILD | SAFE-BTREE,SAFE-BPLUS |
 | btree.append | `M/S::try_append` | K: Ord | 允许在同一引擎跨分配域重建。失败保留两边；成功左键右值，源空，之后才析构冲突项。 | present | exported | unspecified | REBUILD,RUN | ORDERED-REBUILD,COLL-UNWIND | SAFE-BTREE,SAFE-BPLUS |
@@ -73,6 +74,7 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| RUNEDIT | `crates/allocx-btree/src/run.rs`；`crates/allocx-btree/tests/sorted_run.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-btree --test sorted_run` | b1899e3326d7fbc7e47a93fed2e32ff89c7b5e2c | pass |
 | EXP | `crates/allocx-btree/src/lib.rs` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | BASE | `crates/allocx-btree/src/map.rs`；`crates/allocx-btree/src/set.rs` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | VIEW | `crates/allocx-btree/src/map.rs`；`crates/allocx-btree/src/set.rs` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

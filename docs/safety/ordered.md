@@ -37,3 +37,23 @@
 | [B 树存储](../../crates/allocx-btree/src/classic/storage.rs) / [B+ 存储](../../crates/allocx-btree/src/plus/storage.rs) | 克隆按形状构造，键和值都完成才登记该项；中断只触及已建前缀、已接孩子和保留壳。clear 先摘根并清长度与高度。 | 值克隆展开时局部键也需清理。单次元素析构展开后不能重试该项；B+ 的 TreeDropGuard 沿拥有边退回所有剩余壳而不再调用户析构，见原生 panic 回归；允许遗留载荷不是允许遗留壳。 |
 
 分别审查[经典树重建](../../crates/allocx-btree/tests/rebuild.rs)、[B+ 重建](../../crates/allocx-btree/tests/plus_rebuild.rs)及[叶插入移动](../../crates/allocx-btree/tests/bplus/insert_moves.rs)。这些证据不覆盖用户回调的外部副作用、双重 panic 或超出上述结构不变量的损坏。
+
+<a id="SAFE-RANGEMAP"></a>
+### 区间改写：先拥有两套存储，再移动一个物理段
+
+[RangeMap 的规划器](../../crates/allocx-rangemap/src/map.rs)只借旧表，先比较、复制最多两个残片。
+覆盖的起点或终点被邻段吸收时，原输入留在单独槽；否则由新中段持有。若底树拒绝，不用克隆值
+冒充原件。区间库不写 unsafe；不把比较器的逻辑正确性用作别名或裸指针证明。
+
+[整段编辑](../../crates/allocx-btree/src/run.rs)从实际条目数校验排名、相邻接缝和非空输入槽，
+通过同一端点先持有完整新树的空壳和精确的退休缓冲。树未摘根前任何归还均只涉及临时票。
+随后只按物理数量消费前缀、替换槽、退休项和后缀；没有用户比较、克隆、析构或新申请。
+即使输出为空或最后一次填槽不再索取输入，仍要将剩余退休项移出。每个旧值只有一个去向；
+B+ 的分隔只作索引，经典树内项却是真值，底层填充与脱离分别沿用对应引擎的证明。发布完整新根后
+归还旧壳，再运行退休项析构。用户析构展开不撤销提交；剩余暂存载荷可能泄漏，精确缓冲自身由
+RAII 按原请求归还。双重 panic、进程终止、比较回调的外部副作用不在回滚保证内。
+
+[两引擎故障注入](../../crates/allocx-btree/tests/sorted_run.rs)与
+[区间语义和配额](../../crates/allocx-rangemap/tests/range_edits.rs)分别覆盖无输出、尾部、跨叶、
+原件移交和两条预算拒绝边界。256 KiB 原生栈仅验证 64 B 对齐、512 B 值等这个具体形状；
+任意大键值、任意栈或目标都不由此得到保证。

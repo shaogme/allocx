@@ -1,5 +1,7 @@
 # 有序 Map 与 Set
 
+独立的 [RangeMap / RangeSet](../status/allocx-rangemap.md) 在一棵 B+ 树上表示互不重叠的半开区间。它使用一次编辑提交，不改变以下树 Map/Set 的单项语义。
+
 <a id="ORDERED-KEY"></a>
 ## 等价键与单项修改
 
