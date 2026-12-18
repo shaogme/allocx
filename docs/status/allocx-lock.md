@@ -8,10 +8,10 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| L01 | `RawMutex::{new,default}` | K | const new 或 Default，空闲、无载荷 | present | exported | unspecified | root,lifo | LOCK-RAW | SAFE-LOCK |
-| L02 | `RawMutex::lock` | K | unsafe；获取后须配对释放，竞争时可多次入栈，完成通知后重新抢锁 | present | exported | unspecified | lifo,lwait,mstack | LOCK-LIFO,LOCK-WAITER | SAFE-LOCK |
-| L03 | `RawMutex::try_lock` | K | unsafe；已占用、队列门忙或一次 CAS 失败即 false，不入队、不授予访问 | present | exported | unspecified | lifo | LOCK-RAW,LOCK-LIFO | SAFE-LOCK |
-| L04 | `RawMutex::unlock` | K | unsafe；仅持有者一次。移出栈顶、开放竞争，再通知；最后一次访问后不再读节点 | present | exported | unspecified | lifo,lwait,os | LOCK-LIFO,LOCK-WAITER | SAFE-LOCK |
+| L01 | `RawMutex::{new,default}` | K | const new 或 Default，空闲、无载荷 | present | exported | unspecified | root,lifo,gatedSrc | LOCK-RAW | SAFE-LOCK |
+| L02 | `RawMutex::lock` | K | unsafe；获取后须配对释放，竞争时可多次入栈，完成通知后重新抢锁 | present | exported | unspecified | lifo,lwait,mstack,gatedSrc,gatedNative,gatedIds,gatedLoom,gatedMiri | LOCK-LIFO,LOCK-WAITER | SAFE-LOCK |
+| L03 | `RawMutex::try_lock` | K | unsafe；已占用、队列门忙或一次 CAS 失败即 false，不入队、不授予访问 | present | exported | unspecified | lifo,gatedSrc,gatedNative | LOCK-RAW,LOCK-LIFO | SAFE-LOCK |
+| L04 | `RawMutex::unlock` | K | unsafe；仅持有者一次。移出栈顶、开放竞争，再通知；最后一次访问后不再读节点 | present | exported | unspecified | lifo,lwait,os,gatedSrc,gatedNative,gatedMiri,gatedMusl,gatedArm,gatedWine | LOCK-LIFO,LOCK-WAITER | SAFE-LOCK |
 | L05 | `FifoRawMutex::{new,default}` | K | const new 或 Default，初始队列为空 | present | exported | unspecified | root,fifo | LOCK-RAW | SAFE-LOCK |
 | L06 | `FifoRawMutex::lock` | K | unsafe；竞争者按链接发布顺序获授，未入队无顺序保证 | present | exported | unspecified | fifo,lwait,mfifo,nfifo | LOCK-FIFO,LOCK-WAITER | SAFE-LOCK |
 | L07 | `FifoRawMutex::try_lock` | K | unsafe；仅空闲且队列门未持有时一次 CAS 可成功，不能越过交接 | present | exported | unspecified | fifo,mfifo | LOCK-FIFO | SAFE-LOCK |
@@ -47,7 +47,7 @@
 
 ## 证据
 
-源码定位以 `344263e` 为准。候选 `0b31a08` 的本包实现未变，以下实跑使用 Rust 1.100.1；四包联合命令按本页列出的用例归类，不把模型当成系统调用验证。交叉编译未链接或原生运行。
+旧证据的源码定位以 `344263e` 为准；gated 系列以各行的提交为准。候选 `0b31a08` 的本包实现未变，以下实跑使用 Rust 1.100.1；四包联合命令按本页列出的用例归类，不把模型当成系统调用验证。交叉编译未链接或原生运行。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -74,5 +74,13 @@
 | arm | `crates/allocx-lock/src/raw_mutex_backend.rs:305` | compile | aarch64-unknown-linux-gnu | `cargo check -j 3 --locked --offline -p allocx-lock -p allocx-sync -p allocx-tls -p allocx-cache --all-features --target aarch64-unknown-linux-gnu` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | windows | `crates/allocx-lock/src/raw_mutex_backend.rs:404` | compile | x86_64-pc-windows-msvc | `cargo check -j 3 --locked --offline -p allocx-lock -p allocx-sync -p allocx-tls -p allocx-cache --all-features --target x86_64-pc-windows-msvc` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | mingw | `crates/allocx-lock/src/raw_mutex_backend.rs:404` | compile | x86_64-pc-windows-gnu | `cargo check -j 3 --locked --offline -p allocx-lock -p allocx-sync -p allocx-tls -p allocx-cache --all-features --target x86_64-pc-windows-gnu` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| gatedSrc | `crates/allocx-lock/src/raw_mutex.rs:53-271` | source-only | 按本表配置 | n/a | d9cdaedb12e726345642594993c62d2d708f92e5 | unknown |
+| gatedNative | `crates/allocx-lock/src/raw_mutex.rs:426-536` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-lock -p allocx-sync --all-features` | d9cdaedb12e726345642594993c62d2d708f92e5 | pass |
+| gatedIds | `crates/allocx-lock/src/raw_mutex/model.rs:213-249` | model | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-lock --all-features --lib explores_gated_queue_slot_generations` | d9cdaedb12e726345642594993c62d2d708f92e5 | pass |
+| gatedLoom | `crates/allocx-lock/src/raw_mutex.rs:710-763` | model | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-lock --all-features --lib loom_gated_lifo_two_waiters_see_payload_updates` | d9cdaedb12e726345642594993c62d2d708f92e5 | pass |
+| gatedMiri | `crates/allocx-lock/src/raw_mutex.rs:426-518` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-lock --all-features --lib gated_lifo_ -- --skip loom` | d9cdaedb12e726345642594993c62d2d708f92e5 | pass |
+| gatedMusl | `crates/allocx-lock/src/raw_mutex.rs` | native | x86_64-unknown-linux-musl | `cargo test --locked -p allocx-lock --all-features --target x86_64-unknown-linux-musl --lib raw_mutex::tests::raw_mutex_serializes_contending_threads_and_try_lock` | d9cdaedb12e726345642594993c62d2d708f92e5 | pass |
+| gatedArm | `crates/allocx-lock/src/raw_mutex.rs:426-536` | emulated | aarch64-unknown-linux-gnu | `QEMU: cargo test --locked -p allocx-lock --all-features --target aarch64-unknown-linux-gnu --lib -- --skip loom --skip parking::fatal_terminates_entire_process` | d9cdaedb12e726345642594993c62d2d708f92e5 | pass |
+| gatedWine | `crates/allocx-lock/src/raw_mutex.rs:426-536` | emulated | x86_64-pc-windows-gnu | `Wine: cargo test --locked -p allocx-lock --all-features --target x86_64-pc-windows-gnu --lib -- --skip loom --skip parking::fatal_terminates_entire_process` | d9cdaedb12e726345642594993c62d2d708f92e5 | pass |
 
 本页安全列如列出 `SAFE-LOCK`，指[组件论证与缺口](../safety/synchronization.md#SAFE-LOCK)，不是单项安全签收。
