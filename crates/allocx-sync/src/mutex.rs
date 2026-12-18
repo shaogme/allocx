@@ -381,7 +381,7 @@ impl<'a> From<&'a ProfiledFifoRawMutex> for LockView<'a> {
 #[cfg(feature = "inspect-ext")]
 impl Observed for LockView<'_> {
     fn observe(&self, out: &mut InspectOutput<'_>, node: InspectNodeIndex) {
-        use allocx_core::diagnostics::{Reading, Reason, Window};
+        use allocx_core::diagnostics::{Reading, Window};
         use allocx_lock::LockCount;
         use diag::{CONTENDED, ENQUEUE, FAILED, GATE, LOCK, PARK, SPIN, TRY, WAKE};
         if !out.wants_any(&[
@@ -404,14 +404,10 @@ impl Observed for LockView<'_> {
             (&GATE, s.gate_spin_hints),
             (&SPIN, s.wake_spin_hints),
         ] {
-            let value = if def == &GATE && matches!(self.0, View::Lifo(_)) {
-                Reading::Unavailable(Reason::NotApplicable)
-            } else {
-                match count {
-                    LockCount::Exact(n) => Reading::Exact(n),
-                    LockCount::LowerBound(n) => Reading::LowerBound(n),
-                    LockCount::Saturated => Reading::Saturated,
-                }
+            let value = match count {
+                LockCount::Exact(n) => Reading::Exact(n),
+                LockCount::LowerBound(n) => Reading::LowerBound(n),
+                LockCount::Saturated => Reading::Saturated,
             };
             out.record(node, def, value, Window::Independent);
         }

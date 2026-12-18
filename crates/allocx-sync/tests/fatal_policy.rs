@@ -15,7 +15,7 @@ fn both_wrappers_share_the_raw_registry_without_per_lock_storage() {
     static FIFO: FairMutex<u8> = FairMutex::new(0);
 
     assert_eq!(size_of::<FatalSlot>(), 32);
-    assert_eq!(size_of::<RawMutex>(), size_of::<usize>());
+    assert_eq!(size_of::<RawMutex>(), 2 * size_of::<usize>());
     assert_eq!(size_of::<FifoRawMutex>(), 3 * size_of::<usize>());
     assert_eq!(try_install_fatal_policy(&POLICY), Ok(()));
     assert_eq!(install_raw(&FatalPolicy::Abort), Err(AlreadyInstalled));

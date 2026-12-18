@@ -298,7 +298,13 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
       - run: cargo miri test -p allocx-btree
-      - run: cargo miri test -p allocx-lock --lib tagged_pointer_helpers_preserve_waiter_provenance
+      - name: Gated LIFO waiter publication, requeue and completion
+        run: |
+          set -o pipefail
+          cargo miri test --locked -p allocx-lock --all-features --lib gated_lifo_ -- --skip loom | tee "$RUNNER_TEMP/gated-lifo-miri.log"
+          grep -F '2 passed; 0 failed;' "$RUNNER_TEMP/gated-lifo-miri.log"
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
       - run: cargo miri test -p allocx-lock --lib miri_checks_pinned_fifo_waiter_pointer_lifetimes
       - run: cargo miri test -p allocx-tls
       - run: cargo miri test -p allocx-cache --no-default-features --features managed-retire --lib

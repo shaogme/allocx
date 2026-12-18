@@ -57,6 +57,6 @@ a separate metrics-only process, using the audited allocator for the two
 allocator loads. Snapshots after join have index 0 for shared locks, or
 the worker index for private locks. The held case includes one coordinator
 lock call but no extra try. Contention, parks, wakes and spin hints depend on
-the schedule; even a shared case need not observe contention. An unavailable
-gate is not a zero. A `.lower_bound` key gives the recorded minimum only
-(the bound itself is exact), not an exact event total.
+the schedule; even a shared case need not observe contention. Both parking
+algorithms report queue gate spin hints. A quiet gate reports zero. A
+`.lower_bound` key gives a recorded minimum, not an exact event total.

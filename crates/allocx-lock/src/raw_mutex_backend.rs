@@ -15,6 +15,9 @@ use core::arch::asm;
 use core::{ffi::c_void, mem::size_of};
 
 #[cfg(test)]
+use std::thread::yield_now;
+
+#[cfg(test)]
 use loom::{
     sync::{
         Condvar as LoomCondvar, Mutex as LoomMutex,
@@ -55,22 +58,6 @@ pub(crate) trait AtomicBackend: Parking {
     fn pointer_load<T: 'static>(atomic: &Self::Pointer<T>, order: Ordering) -> *mut T;
 
     fn pointer_store<T: 'static>(atomic: &Self::Pointer<T>, value: *mut T, order: Ordering);
-
-    fn pointer_compare_exchange<T: 'static>(
-        atomic: &Self::Pointer<T>,
-        current: *mut T,
-        new: *mut T,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<*mut T, *mut T>;
-
-    fn pointer_compare_exchange_weak<T: 'static>(
-        atomic: &Self::Pointer<T>,
-        current: *mut T,
-        new: *mut T,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<*mut T, *mut T>;
 
     #[cfg(feature = "bench-instrumentation")]
     fn benchmark_queue_published() {}
@@ -155,7 +142,6 @@ impl NativeBackend {
     }
 
     fn publish_queue_slot() {
-        // A consumer can dequeue a published waiter before its producer records this increment.
         let depth = QUEUE_DEPTH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         QUEUE_DEPTH_PEAK.fetch_max(depth, Ordering::Relaxed);
     }
@@ -209,26 +195,6 @@ impl AtomicBackend for NativeBackend {
         atomic.store(value, order);
     }
 
-    fn pointer_compare_exchange<T: 'static>(
-        atomic: &Self::Pointer<T>,
-        current: *mut T,
-        new: *mut T,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<*mut T, *mut T> {
-        atomic.compare_exchange(current, new, success, failure)
-    }
-
-    fn pointer_compare_exchange_weak<T: 'static>(
-        atomic: &Self::Pointer<T>,
-        current: *mut T,
-        new: *mut T,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<*mut T, *mut T> {
-        atomic.compare_exchange_weak(current, new, success, failure)
-    }
-
     #[cfg(feature = "bench-instrumentation")]
     fn benchmark_queue_published() {
         Self::publish_queue_slot();
@@ -273,6 +239,13 @@ impl Parking for NativeBackend {
         #[cfg(feature = "bench-instrumentation")]
         WAIT_CALLS.fetch_add(1, Ordering::Relaxed);
 
+        // The Miri unit tests keep real atomics and substitute only the OS calls.
+        #[cfg(test)]
+        if cfg!(miri) {
+            yield_now();
+            return Ok(Recheck);
+        }
+
         #[cfg(any(target_os = "linux", target_os = "android"))]
         return Self::wait_futex(event);
 
@@ -283,6 +256,12 @@ impl Parking for NativeBackend {
     fn wake(event: &Self::Event) -> Result<WakeComplete, BackendFailure> {
         #[cfg(feature = "bench-instrumentation")]
         WAKE_CALLS.fetch_add(1, Ordering::Relaxed);
+
+        #[cfg(test)]
+        if cfg!(miri) {
+            yield_now();
+            return Ok(WakeComplete);
+        }
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
         return Self::wake_futex(event);
@@ -485,26 +464,6 @@ impl AtomicBackend for LoomBackend {
 
     fn pointer_store<T: 'static>(atomic: &Self::Pointer<T>, value: *mut T, order: Ordering) {
         atomic.store(value, order);
-    }
-
-    fn pointer_compare_exchange<T: 'static>(
-        atomic: &Self::Pointer<T>,
-        current: *mut T,
-        new: *mut T,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<*mut T, *mut T> {
-        atomic.compare_exchange(current, new, success, failure)
-    }
-
-    fn pointer_compare_exchange_weak<T: 'static>(
-        atomic: &Self::Pointer<T>,
-        current: *mut T,
-        new: *mut T,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<*mut T, *mut T> {
-        atomic.compare_exchange_weak(current, new, success, failure)
     }
 }
 

@@ -287,12 +287,12 @@ fn detail_profiles_are_local_and_readable_while_held() {
     use allocx_core::diagnostics::{DiagnosticRequest, Reading, Window};
     use allocx_sync::{
         ProfiledFairMutex, ProfiledMutex,
-        lock_diag::{FAILED, LOCK, TRY},
+        lock_diag::{FAILED, GATE, LOCK, TRY},
     };
     let counts = |v: &dyn Inspect| {
         let mut nodes = [None];
-        let mut fields = [None; 3];
-        let defs = [LOCK, TRY, FAILED];
+        let mut fields = [None; 4];
+        let defs = [LOCK, TRY, FAILED, GATE];
         let mut out = InspectOutput::with_diagnostics(
             &mut nodes,
             &mut [],
@@ -314,13 +314,37 @@ fn detail_profiles_are_local_and_readable_while_held() {
     let second = ProfiledFairMutex::new(0);
     let guard = first.lock();
     assert!(first.try_lock().is_none());
-    assert_eq!(counts(&first.view()), [Reading::Exact(1); 3]);
-    assert_eq!(counts(&first.view()), [Reading::Exact(1); 3]);
-    assert_eq!(counts(&second.view()), [Reading::Exact(0); 3]);
+    assert_eq!(
+        counts(&first.view()),
+        [
+            Reading::Exact(1),
+            Reading::Exact(1),
+            Reading::Exact(1),
+            Reading::Exact(0)
+        ]
+    );
+    assert_eq!(
+        counts(&first.view()),
+        [
+            Reading::Exact(1),
+            Reading::Exact(1),
+            Reading::Exact(1),
+            Reading::Exact(0)
+        ]
+    );
+    assert_eq!(counts(&second.view()), [Reading::Exact(0); 4]);
     drop(guard);
     let guard = second.lock();
     assert!(second.try_lock().is_none());
-    assert_eq!(counts(&second.view()), [Reading::Exact(1); 3]);
+    assert_eq!(
+        counts(&second.view()),
+        [
+            Reading::Exact(1),
+            Reading::Exact(1),
+            Reading::Exact(1),
+            Reading::Exact(0)
+        ]
+    );
     drop(guard);
 }
 

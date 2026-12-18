@@ -1,12 +1,15 @@
+#[cfg(test)]
+mod model;
+
 use core::{
     marker::PhantomPinned,
-    pin::pin,
-    ptr::{addr_of, null_mut},
-    sync::atomic::{AtomicPtr, Ordering},
+    pin::{Pin, pin},
+    ptr::{NonNull, from_ref, null_mut},
+    sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
 
 use crate::{
-    fatal::FatalLock,
+    fatal::{FatalLock, FatalOperation, FatalResult},
     parking::{LockEvent as Event, Trace},
     raw_mutex_backend::{AtomicBackend, NativeBackend},
 };
@@ -21,9 +24,10 @@ use crate::{
 };
 #[cfg(test)]
 use loom::{
+    cell::UnsafeCell as LoomUnsafeCell,
     model::Builder as LoomBuilder,
     sync::{
-        Arc as LoomArc,
+        Arc as LoomArc, Condvar as LoomCondvar, Mutex as LoomMutex,
         atomic::{
             AtomicPtr as LoomAtomicPtr, AtomicU32 as LoomAtomicU32, AtomicUsize as LoomAtomicUsize,
             Ordering as LoomOrdering,
@@ -34,7 +38,12 @@ use loom::{
 
 #[cfg(test)]
 use std::{
-    sync::{Arc, atomic::AtomicBool as StdAtomicBool, mpsc},
+    eprintln,
+    sync::{
+        Arc,
+        atomic::{AtomicBool as StdAtomicBool, AtomicUsize as StdAtomicUsize},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -44,8 +53,9 @@ use crate::profile::{Counters, Delta, LockSnapshot};
 
 const ALGORITHM: FatalLock = FatalLock::Lifo;
 const LOCKED: usize = 1;
+const QUEUE_GATE: usize = 2;
+const QUEUED: usize = 4;
 
-#[repr(align(2))]
 struct Waiter<B: AtomicBackend> {
     next: B::Pointer<Self>,
     park: B::Event,
@@ -63,168 +73,208 @@ impl<B: AtomicBackend> Waiter<B> {
 }
 
 struct LockState<B: AtomicBackend> {
-    word: B::Pointer<Waiter<B>>,
+    word: B::Word,
+    head: B::Pointer<Waiter<B>>,
+}
+
+#[must_use]
+struct QueueGate<'a, B: AtomicBackend> {
+    lock: &'a LockState<B>,
+    observed: usize,
+}
+
+#[must_use]
+struct PendingWake<B: AtomicBackend> {
+    event: NonNull<B::Event>,
+}
+
+impl<B: AtomicBackend> PendingWake<B> {
+    fn notify(self, events: &mut impl Trace) {
+        // SAFETY: Only the gate holder that unlinked this waiter can issue a wake.
+        // The waiter is pinned until it sees completion. Borrow only the event;
+        // publishing completion is the last access, even on the metered path.
+        let event = unsafe { self.event.as_ref() };
+        if B::notify_waiter(ALGORITHM, event) == 1 {
+            events.tick(Event::Wake);
+        }
+    }
+}
+
+impl<'a, B: AtomicBackend> QueueGate<'a, B> {
+    fn enter(lock: &'a LockState<B>, events: &mut impl Trace) -> Self {
+        loop {
+            let observed = B::word_load(&lock.word, Ordering::Relaxed);
+            if observed & QUEUE_GATE == 0
+                && B::word_compare_exchange_weak(
+                    &lock.word,
+                    observed,
+                    observed | QUEUE_GATE,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                return Self { lock, observed };
+            }
+            events.tick(Event::GateSpin);
+            B::spin_loop();
+        }
+    }
+
+    fn is_locked(&self) -> bool {
+        self.observed & LOCKED != 0
+    }
+
+    fn head(&self) -> *mut Waiter<B> {
+        let head = B::pointer_load(&self.lock.head, Ordering::Relaxed);
+        if (self.observed & QUEUED == 0) != head.is_null() {
+            B::fatal(ALGORITHM.failure(FatalOperation::QueuePresence, FatalResult::Invariant));
+        }
+        head
+    }
+
+    fn finish(self, word: usize) {
+        // All head/next publications go through this store. The next gate
+        // acquire reads it or a release sequence through a flags-only RMW.
+        B::word_store(&self.lock.word, word, Ordering::Release);
+    }
+
+    fn acquire_while_open(self) {
+        let word = self.observed | LOCKED;
+        self.finish(word);
+    }
+
+    /// # Safety
+    /// The waiter must be unqueued and idle. Its owner must keep it pinned and
+    /// not exit or reset it until observing this enqueue's completion.
+    unsafe fn push(self, waiter: Pin<&Waiter<B>>) {
+        let waiter = waiter.get_ref();
+        // Read the live head *under the gate*, never before an address CAS.
+        B::pointer_store(&waiter.next, self.head(), Ordering::Relaxed);
+        B::pointer_store(
+            &self.lock.head,
+            from_ref(waiter).cast_mut(),
+            Ordering::Relaxed,
+        );
+        #[cfg(feature = "bench-instrumentation")]
+        B::benchmark_queue_published();
+        self.finish(LOCKED | QUEUED);
+    }
+
+    fn unlock_and_detach(self) -> Option<PendingWake<B>> {
+        if !self.is_locked() {
+            B::fatal(ALGORITHM.failure(FatalOperation::UnownedRelease, FatalResult::Invariant));
+        }
+        let Some(head) = NonNull::new(self.head()) else {
+            self.finish(0);
+            return None;
+        };
+        // SAFETY: The current head was published pinned and is still linked
+        // under this gate. Only this pop can obtain the right to notify it.
+        let head = unsafe { head.as_ref() };
+        let next = B::pointer_load(&head.next, Ordering::Relaxed);
+        B::pointer_store(&self.lock.head, next, Ordering::Relaxed);
+        let pending = PendingWake {
+            event: NonNull::from(&head.park),
+        };
+        #[cfg(feature = "bench-instrumentation")]
+        B::benchmark_queue_released();
+        // Deliberately allow barging, including while a wake is in flight.
+        // No queue pointer except the detached event may escape the gate.
+        self.finish(if next.is_null() { 0 } else { QUEUED });
+        Some(pending)
+    }
 }
 
 impl<B: AtomicBackend> LockState<B> {
     unsafe fn lock(&self) {
         // SAFETY: Identical lifetime and pairing requirements.
-        unsafe {
-            self.lock_traced(&mut ());
-        }
+        unsafe { self.lock_traced(&mut ()) };
     }
 
     unsafe fn lock_traced(&self, events: &mut impl Trace) {
-        let mut observed = B::pointer_load(&self.word, Ordering::Acquire);
-        loop {
-            if !Self::is_locked(observed) {
-                match B::pointer_compare_exchange_weak(
-                    &self.word,
-                    observed,
-                    Self::set_locked(observed),
-                    Ordering::Acquire,
-                    Ordering::Relaxed,
-                ) {
-                    Ok(_) => return,
-                    Err(actual) => observed = actual,
-                }
-            } else {
-                break;
-            }
+        if !self.try_acquire() {
+            self.contend(events);
         }
+    }
 
+    #[cold]
+    fn contend(&self, events: &mut impl Trace) {
         events.tick(Event::Contended);
         let waiter = pin!(Waiter::<B>::new());
-        let waiter_ref = waiter.as_ref().get_ref();
-        let waiter_pointer = addr_of!(*waiter_ref).cast_mut();
+        let waiter = waiter.as_ref();
 
         loop {
-            let state = B::pointer_load(&self.word, Ordering::Acquire);
-            if !Self::is_locked(state) {
-                if B::pointer_compare_exchange_weak(
-                    &self.word,
-                    state,
-                    Self::set_locked(state),
-                    Ordering::Acquire,
-                    Ordering::Relaxed,
-                )
-                .is_ok()
-                {
-                    return;
-                }
-                continue;
+            let gate = QueueGate::enter(self, events);
+            if !gate.is_locked() {
+                gate.acquire_while_open();
+                return;
             }
 
-            B::pointer_store(
-                &waiter_ref.next,
-                Self::without_locked(state),
-                Ordering::Relaxed,
-            );
-            if B::pointer_compare_exchange_weak(
-                &self.word,
-                state,
-                Self::set_locked(waiter_pointer),
-                Ordering::Release,
-                Ordering::Relaxed,
-            )
-            .is_ok()
-            {
-                #[cfg(feature = "bench-instrumentation")]
-                B::benchmark_queue_published();
-                events.tick(Event::Enqueue);
-                B::arm_traced(ALGORITHM, &waiter_ref.park, events);
-                B::event_store(&waiter_ref.park, 0, Ordering::Relaxed);
-            }
-        }
-    }
-
-    unsafe fn try_lock(&self) -> bool {
-        let observed = B::pointer_load(&self.word, Ordering::Acquire);
-        if Self::is_locked(observed) {
-            return false;
-        }
-        B::pointer_compare_exchange(
-            &self.word,
-            observed,
-            Self::set_locked(observed),
-            Ordering::Acquire,
-            Ordering::Relaxed,
-        )
-        .is_ok()
-    }
-
-    unsafe fn unlock(&self) {
-        // SAFETY: Caller already holds the lock.
-        unsafe {
-            self.unlock_traced(&mut ());
-        }
-    }
-
-    unsafe fn unlock_traced(&self, events: &mut impl Trace) {
-        loop {
-            let state = B::pointer_load(&self.word, Ordering::Acquire);
-            let head = Self::without_locked(state);
-            if head.is_null() {
-                if B::pointer_compare_exchange_weak(
-                    &self.word,
-                    state,
-                    head,
-                    Ordering::Release,
-                    Ordering::Relaxed,
-                )
-                .is_ok()
-                {
-                    return;
-                }
-                continue;
-            }
-
-            // SAFETY: The acquire load observed a published queue head. A waiter keeps its pinned
-            // stack frame alive until it observes park = 3 after this unlock's final access.
-            let next = unsafe { B::pointer_load(&(*head).next, Ordering::Relaxed) };
-            if B::pointer_compare_exchange_weak(
-                &self.word,
-                state,
-                next,
-                Ordering::Release,
-                Ordering::Relaxed,
-            )
-            .is_ok()
-            {
-                #[cfg(feature = "bench-instrumentation")]
-                B::benchmark_queue_released();
-                // SAFETY: The successful CAS removed this live waiter from the lock word; its
-                // stack frame remains pinned through park = 3.
-                let waiter = unsafe { &*head };
-                // notify_waiter performs the final release. Never access the
-                // waiter after this call, including on the metered path.
-                if B::notify_waiter(ALGORITHM, &waiter.park) == 1 {
-                    events.tick(Event::Wake);
-                }
+            // SAFETY: This stack slot stays pinned; sealed tracing and
+            // parking cannot unwind. Reuse follows Acquire on completion.
+            unsafe { gate.push(waiter) };
+            events.tick(Event::Enqueue);
+            B::arm_traced(ALGORITHM, &waiter.park, events);
+            B::event_store(&waiter.park, 0, Ordering::Relaxed);
+            if self.try_acquire() {
                 return;
             }
         }
     }
 
-    fn is_locked(state: *mut Waiter<B>) -> bool {
-        state.addr() & LOCKED != 0
+    fn try_acquire(&self) -> bool {
+        let observed = B::word_load(&self.word, Ordering::Relaxed);
+        observed & (LOCKED | QUEUE_GATE) == 0
+            && B::word_compare_exchange(
+                &self.word,
+                observed,
+                observed | LOCKED,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .is_ok()
     }
 
-    fn set_locked(state: *mut Waiter<B>) -> *mut Waiter<B> {
-        state.map_addr(|address| address | LOCKED)
+    unsafe fn try_lock(&self) -> bool {
+        self.try_acquire()
     }
 
-    fn without_locked(state: *mut Waiter<B>) -> *mut Waiter<B> {
-        state.map_addr(|address| address & !LOCKED)
+    unsafe fn unlock(&self) {
+        // SAFETY: Caller already holds the lock.
+        unsafe { self.unlock_traced(&mut ()) };
+    }
+
+    unsafe fn unlock_traced(&self, events: &mut impl Trace) {
+        if !self.try_release_empty(B::word_load(&self.word, Ordering::Relaxed)) {
+            self.unlock_contended(events);
+        }
+    }
+
+    fn try_release_empty(&self, observed: usize) -> bool {
+        // An observed queue or gate routes directly to the gated release.
+        // The relaxed observation cannot authorize publishing the unlock.
+        observed == LOCKED
+            && B::word_compare_exchange(&self.word, LOCKED, 0, Ordering::Release, Ordering::Relaxed)
+                .is_ok()
+    }
+
+    #[cold]
+    fn unlock_contended(&self, events: &mut impl Trace) {
+        if let Some(wake) = QueueGate::enter(self, events).unlock_and_detach() {
+            wake.notify(events);
+        }
     }
 }
 
-/// An exclusive, non-recursive process-local mutex with a one-word lock state.
+/// An exclusive, non-recursive process-local mutex with a gated waiter stack.
 ///
 /// A contending call parks on a waiter event stored in that call's pinned stack
 /// frame. Its event moves through unarmed, armed, wake-in-progress, and released
 /// states; the waiter stays in its stack frame until it observes released. The
 /// lock uses a LIFO queue, allows barging, and provides no owner-death guarantee.
+/// A short queue gate protects links, not the caller's critical section or
+/// system wait and wake calls.
 /// It is not suitable for interrupt handlers, signal handlers, or async executors.
 /// Unrecoverable parking or protocol errors terminate the whole process
 /// without unwinding (see [`crate::FatalPolicy`]).
@@ -237,7 +287,8 @@ impl RawMutex {
     pub const fn new() -> Self {
         Self {
             state: LockState {
-                word: AtomicPtr::new(null_mut()),
+                word: AtomicUsize::new(0),
+                head: AtomicPtr::new(null_mut()),
             },
         }
     }
@@ -258,8 +309,8 @@ impl RawMutex {
     ///
     /// # Safety
     /// The mutex must remain alive and must not be recursively acquired. The
-    /// thread must not be asynchronously cancelled or terminated while its
-    /// waiter is queued or while it owns the lock. After this call returns, it
+    /// thread must not be asynchronously cancelled or terminated while this
+    /// call is in progress or while it owns the lock. After this call returns, it
     /// must call `unlock` exactly once before cancellation or termination.
     pub unsafe fn lock(&self) {
         // SAFETY: The caller upholds the lock lifetime, non-recursion, and unlock pairing contract.
@@ -281,7 +332,8 @@ impl RawMutex {
     ///
     /// # Safety
     /// The caller must hold this mutex from a successful `lock` or `try_lock`
-    /// call, and the mutex must remain alive until this call returns.
+    /// call, keep the mutex alive, and not be asynchronously cancelled or
+    /// terminated before this call (including notification) completes.
     pub unsafe fn unlock(&self) {
         // SAFETY: The caller owns the lock and keeps it alive through this release.
         unsafe { self.state.unlock() };
@@ -370,32 +422,129 @@ impl ProfiledRawMutex {
 }
 
 #[cfg(test)]
-fn new_loom_state() -> LockState<LoomBackend> {
-    LockState {
-        word: LoomAtomicPtr::new(null_mut()),
+#[test]
+fn gated_lifo_unlinks_before_notify_and_allows_barging() {
+    let lock = RawMutex::new();
+    let first = pin!(Waiter::<NativeBackend>::new());
+    let second = pin!(Waiter::<NativeBackend>::new());
+    let first = first.as_ref();
+    let second = second.as_ref();
+    let state = &lock.state;
+
+    // SAFETY: This thread owns the simulated lock, and each test node
+    // remains pinned through its notification.
+    unsafe { state.lock() };
+    let before_queue = NativeBackend::word_load(&state.word, Ordering::Relaxed);
+    let gate = QueueGate::enter(state, &mut ());
+    assert!(!state.try_acquire());
+    assert!(!state.try_release_empty(before_queue));
+    unsafe { gate.push(first) };
+    assert!(!state.try_release_empty(before_queue));
+    unsafe { QueueGate::enter(state, &mut ()).push(second) };
+
+    let newest = QueueGate::enter(state, &mut ())
+        .unlock_and_detach()
+        .expect("newest waiter was detached");
+    assert_eq!(
+        NativeBackend::word_load(&state.word, Ordering::Relaxed),
+        QUEUED
+    );
+    assert_eq!(
+        NativeBackend::event_load(&second.park, Ordering::Relaxed),
+        0
+    );
+
+    let gate = QueueGate::enter(state, &mut ());
+    assert!(
+        !state.try_acquire(),
+        "failed immediately while the gate was busy"
+    );
+    gate.finish(QUEUED);
+
+    // A new owner can take and release the lock before the prior wake completes.
+    assert!(state.try_acquire());
+    let oldest = QueueGate::enter(state, &mut ())
+        .unlock_and_detach()
+        .expect("oldest waiter was detached");
+    newest.notify(&mut ());
+    assert_eq!(NativeBackend::event_load(&first.park, Ordering::Acquire), 0);
+    assert_eq!(
+        NativeBackend::event_load(&second.park, Ordering::Acquire),
+        3
+    );
+    oldest.notify(&mut ());
+    assert_eq!(NativeBackend::event_load(&first.park, Ordering::Acquire), 3);
+
+    assert!(state.try_acquire());
+    NativeBackend::event_store(&second.park, 0, Ordering::Relaxed);
+    // SAFETY: The second slot is still pinned and has observed the first
+    // notification's completion. This round is a new publication.
+    unsafe { QueueGate::enter(state, &mut ()).push(second) };
+    unsafe { state.unlock() };
+    assert_eq!(
+        NativeBackend::event_load(&second.park, Ordering::Acquire),
+        3
+    );
+    assert_eq!(NativeBackend::word_load(&state.word, Ordering::Relaxed), 0);
+}
+
+#[cfg(all(test, miri))]
+#[test]
+fn miri_tracks_gated_lifo_waiter_lifetimes() {
+    let lock = RawMutex::new();
+    let writes = StdAtomicUsize::new(0);
+
+    for expected in 1..=4 {
+        thread::scope(|scope| {
+            // SAFETY: The scoped threads preserve the lock life and pair
+            // every success with exactly one unlock on the same thread.
+            unsafe { lock.lock() };
+            scope.spawn(|| {
+                unsafe { lock.lock() };
+                let before = writes.load(Ordering::Relaxed);
+                writes.store(before + 1, Ordering::Relaxed);
+                unsafe { lock.unlock() };
+            });
+            while NativeBackend::word_load(&lock.state.word, Ordering::Relaxed) & QUEUED == 0 {
+                thread::yield_now();
+            }
+            // The child may leave its stack slot as soon as it sees the
+            // completed event, without waiting for this caller to join.
+            unsafe { lock.unlock() };
+        });
+        assert_eq!(writes.load(Ordering::Relaxed), expected);
     }
 }
 
 #[cfg(test)]
 #[test]
-fn tagged_pointer_helpers_preserve_waiter_provenance() {
-    let waiter = pin!(Waiter::<NativeBackend>::new());
-    let waiter_ref = waiter.as_ref().get_ref();
-    let pointer = addr_of!(*waiter_ref).cast_mut();
-    let tagged_pointer = LockState::<NativeBackend>::set_locked(pointer);
+fn slow_acquirer_rechecks_after_empty_owner_releases() {
+    let lock = RawMutex::new();
+    let state = &lock.state;
 
-    assert!(LockState::<NativeBackend>::is_locked(tagged_pointer));
-    let restored_pointer = LockState::<NativeBackend>::without_locked(tagged_pointer);
-    assert_eq!(restored_pointer, pointer);
-    // SAFETY: The address is restored from the tag on this live, pinned waiter pointer.
-    let restored_waiter = unsafe { &*restored_pointer };
-    assert!(NativeBackend::pointer_load(&restored_waiter.next, Ordering::Relaxed).is_null());
+    assert!(state.try_acquire());
+    assert!(!state.try_acquire());
+    // SAFETY: The old owner releases before the contender enters the gate.
+    unsafe { state.unlock() };
+    state.contend(&mut ());
+    assert_eq!(
+        NativeBackend::word_load(&state.word, Ordering::Relaxed),
+        LOCKED
+    );
+    unsafe { state.unlock() };
+}
+
+#[cfg(test)]
+fn new_loom_state() -> LockState<LoomBackend> {
+    LockState {
+        word: LoomAtomicUsize::new(0),
+        head: LoomAtomicPtr::new(null_mut()),
+    }
 }
 
 #[cfg(test)]
 fn has_loom_waiter(state: &LockState<LoomBackend>) -> bool {
-    let observed = LoomBackend::pointer_load(&state.word, LoomOrdering::Acquire);
-    !LockState::<LoomBackend>::without_locked(observed).is_null()
+    LoomBackend::word_load(&state.word, LoomOrdering::Acquire) & QUEUED != 0
 }
 
 #[cfg(test)]
@@ -518,6 +667,102 @@ fn loom_models_barging_without_losing_queued_waiters() {
         assert_eq!(completed.load(LoomOrdering::Relaxed), 1);
     });
     assert!(saw_barge.load(Ordering::Relaxed));
+}
+
+#[cfg(test)]
+struct Enqueues {
+    count: LoomMutex<usize>,
+    ready: LoomCondvar,
+}
+
+#[cfg(test)]
+impl Enqueues {
+    fn new() -> Self {
+        Self {
+            count: LoomMutex::new(0),
+            ready: LoomCondvar::new(),
+        }
+    }
+
+    fn wait_for_two(&self) {
+        let mut count = self.count.lock().expect("publication counter");
+        while *count < 2 {
+            count = self.ready.wait(count).expect("publication counter");
+        }
+    }
+}
+
+#[cfg(test)]
+struct SharedEnqueues(LoomArc<Enqueues>);
+
+#[cfg(test)]
+impl Trace for SharedEnqueues {
+    fn tick(&mut self, event: Event) {
+        if matches!(event, Event::Enqueue) {
+            *self.0.count.lock().expect("publication counter") += 1;
+            self.0.ready.notify_one();
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn loom_gated_lifo_two_waiters_see_payload_updates() {
+    for bound in [2, 3] {
+        let mut builder = LoomBuilder::new();
+        builder.preemption_bound = Some(bound);
+        builder.max_permutations = Some(1024);
+        builder.checkpoint_interval = 32;
+        let checked = Arc::new(StdAtomicUsize::new(0));
+        let observed = Arc::clone(&checked);
+        // A bounded sample of production transitions. The separate identity
+        // model explores address reuse without a pointer or OS dependency.
+        builder.check(move || {
+            let state = LoomArc::new(new_loom_state());
+            let enqueues = LoomArc::new(Enqueues::new());
+            let payload = LoomArc::new(LoomUnsafeCell::new(0usize));
+            // SAFETY: The initial holder keeps the lock until both other
+            // threads have published their pinned nodes.
+            unsafe { state.lock() };
+            let start = || {
+                let state = LoomArc::clone(&state);
+                let enqueues = LoomArc::clone(&enqueues);
+                let payload = LoomArc::clone(&payload);
+                loom_thread::spawn(move || {
+                    // SAFETY: This model allocation remains alive; a read
+                    // and write happen while held, followed by one unlock.
+                    unsafe {
+                        state.lock_traced(&mut SharedEnqueues(enqueues));
+                        payload.with_mut(|p| *p += 1);
+                        state.unlock();
+                    }
+                })
+            };
+            let first = start();
+            let second = start();
+            enqueues.wait_for_two();
+            // This write happens after the staging counters, so the
+            // release/acquire of the tested lock must carry it to readers.
+            unsafe {
+                payload.with_mut(|p| *p = 17);
+                state.unlock();
+            }
+            assert!(first.join().is_ok());
+            assert!(second.join().is_ok());
+            payload.with(|p| {
+                // SAFETY: Neither worker can still access this value.
+                assert_eq!(unsafe { *p }, 19);
+            });
+            assert_eq!(
+                LoomBackend::word_load(&state.word, LoomOrdering::Relaxed),
+                0
+            );
+            observed.fetch_add(1, Ordering::Relaxed);
+        });
+        let schedules = checked.load(Ordering::Relaxed);
+        assert!(schedules > 0);
+        eprintln!("LIFO Loom bound {bound}: {schedules} schedules");
+    }
 }
 
 #[cfg(test)]
