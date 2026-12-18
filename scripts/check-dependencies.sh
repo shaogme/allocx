@@ -95,6 +95,21 @@ fi
 cargo check -p allocx-rangemap --no-default-features --target thumbv6m-none-eabi
 cargo check -p allocx --no-default-features --features rangemap --target thumbv6m-none-eabi
 
+# The graph's storage and scratch have portable, non-hosted production dependencies.
+graph_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-graph)
+if printf '%s\n' "$graph_tree" | rg -qv '^allocx-(graph|bitvec|slotmap|core|vec) v'; then
+    echo "unexpected Graph production dependency: $graph_tree" >&2
+    exit 1
+fi
+no_graph=$(cargo tree --no-default-features -e normal --prefix none -p allocx)
+with_graph=$(cargo tree --no-default-features --features graph -e normal --prefix none -p allocx)
+if printf '%s\n' "$no_graph" | rg -q '^allocx-graph v' ||
+    ! printf '%s\n' "$with_graph" | rg -q '^allocx-graph v'; then
+    echo "wrong facade dependency boundary for Graph" >&2
+    exit 1
+fi
+cargo check -p allocx --no-default-features --features graph --target thumbv6m-none-eabi
+
 # Fixed Swiss groups are an opt-in edge, not permission to probe the CPU.
 plain=$(cargo tree --no-default-features --target all -e normal,build --prefix none -p allocx-hash)
 fixed=$(cargo tree --no-default-features --features simd --target all -e normal,build --prefix none -p allocx-hash)

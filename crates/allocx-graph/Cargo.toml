@@ -1,0 +1,90 @@
+[package]
+name = "allocx-graph"
+description = "Fallible directed and undirected multigraphs with stable generational keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-bitvec.workspace = true
+allocx-core.workspace = true
+allocx-slotmap.workspace = true
+allocx-vec.workspace = true
+
+[dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-buddy.workspace = true
+allocx-buffer.workspace = true
+allocx-quota.workspace = true
+allocx-slab.workspace = true
+allocx-testkit.workspace = true
+petgraph = { version = "=0.8.3", default-features = false, features = ["stable_graph"] }
+
+[features]
+default = []
+
+[[bench]]
+name = "graph_ops"
+path = "benches/graph_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "graph_ops"
+variant = "adjacency"
+features = []
+parts = ["directed", "undirected", "audit"]
+lanes = ["timing", "space", "failure"]
+policy = "graph-v1"
+placement = "single"
+cases = [
+    "graph.churn.newest-1",
+    "graph.churn.newest-16",
+    "graph.churn.oldest-16",
+    "graph.churn.oldest-256",
+    "graph.churn.oldest-4096",
+    "graph.churn.oldest-wide",
+    "graph.insert.prefunded",
+    "graph.insert.grow",
+    "graph.scan.full",
+    "graph.scan.sparse-wide",
+    "graph.bfs.chain",
+    "graph.bfs.star",
+    "graph.dense.insert-prefunded",
+    "graph.dense.scan-full",
+    "graph.layout.empty",
+    "graph.layout.one",
+    "graph.layout.sparse-wide",
+    "graph.failure.edge-renewal",
+]
+part_cases.directed = ["graph.churn.newest-1","graph.churn.newest-16","graph.churn.oldest-16","graph.churn.oldest-256","graph.churn.oldest-4096","graph.churn.oldest-wide","graph.insert.prefunded","graph.insert.grow","graph.scan.full","graph.scan.sparse-wide","graph.bfs.chain","graph.bfs.star","graph.dense.insert-prefunded","graph.dense.scan-full"]
+part_cases.undirected = ["graph.churn.newest-1","graph.churn.newest-16","graph.churn.oldest-16","graph.churn.oldest-256","graph.churn.oldest-4096","graph.churn.oldest-wide","graph.insert.prefunded","graph.insert.grow","graph.scan.full","graph.scan.sparse-wide","graph.bfs.chain","graph.bfs.star","graph.dense.insert-prefunded","graph.dense.scan-full"]
+part_cases.audit = ["graph.layout.empty","graph.layout.one","graph.layout.sparse-wide","graph.failure.edge-renewal"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"graph.churn.newest-1" = ["timing"]
+"graph.churn.newest-16" = ["timing"]
+"graph.churn.oldest-16" = ["timing"]
+"graph.churn.oldest-256" = ["timing"]
+"graph.churn.oldest-4096" = ["timing"]
+"graph.churn.oldest-wide" = ["timing"]
+"graph.insert.prefunded" = ["timing"]
+"graph.insert.grow" = ["timing"]
+"graph.scan.full" = ["timing"]
+"graph.scan.sparse-wide" = ["timing"]
+"graph.bfs.chain" = ["timing"]
+"graph.bfs.star" = ["timing"]
+"graph.dense.insert-prefunded" = ["timing"]
+"graph.dense.scan-full" = ["timing"]
+"graph.layout.empty" = ["space"]
+"graph.layout.one" = ["space"]
+"graph.layout.sparse-wide" = ["space"]
+"graph.failure.edge-renewal" = ["failure"]

@@ -89,6 +89,9 @@ pub use allocx_btree as btree;
 #[cfg(feature = "rangemap")]
 pub use allocx_rangemap as rangemap;
 
+#[cfg(feature = "graph")]
+pub use allocx_graph as graph;
+
 #[cfg(feature = "hash")]
 pub use allocx_hash as hash;
 
