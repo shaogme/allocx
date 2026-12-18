@@ -66,6 +66,24 @@ impl Masks {
         Self::scalar(bytes, tag)
     }
 
+    // Read-only lookup uses neither an insertion position nor a tombstone mask.
+    // Each bit i is set iff the corresponding byte is exactly equal; query.eq
+    // may use this fact to borrow an initialized entry.
+    #[inline]
+    fn readonly(bytes: &[u8; WIDTH], tag: u8) -> Self {
+        let mut matches = 0;
+        let mut empty = 0;
+        for (i, &byte) in bytes.iter().enumerate() {
+            matches |= u16::from(byte == tag) << i;
+            empty |= u16::from(byte == EMPTY) << i;
+        }
+        Self {
+            matches,
+            empty,
+            deleted: 0,
+        }
+    }
+
     #[inline]
     fn empty(bytes: &[u8; WIDTH]) -> u16 {
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
@@ -204,7 +222,11 @@ impl Groups {
         // candidate before EMPTY; an empty lane need not be the last lane.
         let probe = |(start, bytes)| {
             query.group();
-            let bits = Masks::read(bytes, Self::tag(hash), false);
+            let bits = if Masks::VECTOR {
+                Masks::read(bytes, Self::tag(hash), false)
+            } else {
+                Masks::readonly(bytes, Self::tag(hash))
+            };
             let mut matches = bits.matches;
             while matches != 0 {
                 let slot = start + Masks::lane(bytes, matches, Self::tag(hash));
@@ -398,4 +420,49 @@ fn migration_claims_the_first_empty_without_changing_placement() {
         Groups::place(&mut reference, slot, hash, &mut deleted);
         assert_eq!(ctrl, reference);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scalar_readonly_mask_identifies_the_exact_physical_lane() {
+    // Every control value is exercised at both word boundaries and at every
+    // physical lane, including EMPTY and DELETED in adjacent positions.
+    for lane in 0..WIDTH {
+        for value in 0..=u8::MAX {
+            let tag = (value.rotate_left(3) ^ lane as u8) & 0x7f;
+            let mut bytes = [tag ^ 1; WIDTH];
+            bytes[(lane + 1) % WIDTH] = EMPTY;
+            bytes[(lane + 2) % WIDTH] = DELETED;
+            bytes[(lane + WIDTH - 1) % WIDTH] = tag;
+            bytes[lane] = value;
+            let full = Masks::scalar(&bytes, tag);
+            let read = Masks::readonly(&bytes, tag);
+            assert_eq!(read.matches, full.matches);
+            assert_eq!(read.empty != 0, full.empty != 0);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn lookup_compares_later_half_even_when_first_half_contains_empty() {
+    let tag = 37;
+    let mut bytes = [EMPTY; WIDTH];
+    for slot in [1, 5, 8, 15] {
+        bytes[slot] = tag;
+    }
+    bytes[3] = DELETED;
+    let mut visits = [0_usize; 4];
+    let mut count = 0;
+    let query = Query::new(
+        |slot| {
+            visits[count] = slot;
+            count += 1;
+            slot == 15
+        },
+        None,
+    );
+    let hit = Groups::lookup(&bytes, u64::from(tag) << 57, query).expect("last lane must match");
+    assert_eq!(visits, [1, 5, 8, 15]);
+    assert_eq!(hit.slot, 15);
 }
