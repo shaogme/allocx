@@ -4,7 +4,7 @@ use core::{
     fmt,
     hash::{Hash, Hasher},
     mem::replace,
-    ops::RangeBounds,
+    ops::{Range as RunRange, RangeBounds},
 };
 
 use allocx_core::{
@@ -18,6 +18,7 @@ use crate::{
     entry::EntryResult,
     iter::{ExtractIf, IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
     merge::Merge,
+    run::{Run, RunEditError},
 };
 
 #[cfg(feature = "diagnostics")]
@@ -484,6 +485,22 @@ impl<K, V, A: Release, B: Backend> BTreeMap<K, V, A, B> {
                 allocator,
             )),
         }
+    }
+
+    /// Replaces the ordered physical ranks with strictly sorted, occupied slots.
+    /// All comparisons and reservations precede detachment. On error every slot
+    /// and the original map remain intact. On success all slots are empty. A
+    /// panic destroying retired pairs occurs after publishing the replacement.
+    /// This rebuild takes linear time and temporarily owns old and new nodes.
+    pub fn try_replace_sorted_run(
+        &mut self,
+        old: RunRange<usize>,
+        slots: &mut [Option<(K, V)>],
+    ) -> Result<(), RunEditError>
+    where
+        K: Ord,
+    {
+        Run::replace::<K, V, A, B>(&mut self.tree, old, slots)
     }
 
     /// Moves the suffix into the specified domain while preserving the engine.

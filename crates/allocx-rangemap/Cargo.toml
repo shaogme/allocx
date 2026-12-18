@@ -1,0 +1,65 @@
+[package]
+name = "allocx-rangemap"
+description = "Fallible, transactional half-open range maps and sets in an explicit allocator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-btree.workspace = true
+
+[dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-testkit.workspace = true
+allocx-quota.workspace = true
+rangemap = { version = "=1.9.0", default-features = false }
+
+[features]
+default = []
+
+[[bench]]
+name = "rangemap_ops"
+path = "benches/rangemap_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "rangemap_ops"
+variant = "compare"
+features = []
+parts = ["all", "timing", "audit"]
+lanes = ["timing", "space", "failure"]
+placement = "single"
+policy = "rangemap-v1"
+cases = ["rangemap.point-hit", "rangemap.point-miss", "rangemap.point-end", "rangemap.overlap-0", "rangemap.overlap-1", "rangemap.overlap-16", "rangemap.overlap-all", "rangemap.gaps-short", "rangemap.gaps-long", "rangemap.sparse-insert", "rangemap.equal-bridge", "rangemap.erase-all", "rangemap.hot-edit", "rangemap.fragment", "rangemap.no-change", "rangemap.wide-hot", "rangemap.peak", "rangemap.reject"]
+part_cases.timing = ["rangemap.point-hit", "rangemap.point-miss", "rangemap.point-end", "rangemap.overlap-0", "rangemap.overlap-1", "rangemap.overlap-16", "rangemap.overlap-all", "rangemap.gaps-short", "rangemap.gaps-long", "rangemap.sparse-insert", "rangemap.equal-bridge", "rangemap.erase-all", "rangemap.hot-edit", "rangemap.fragment", "rangemap.no-change", "rangemap.wide-hot"]
+part_cases.audit = ["rangemap.peak", "rangemap.reject"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"rangemap.point-hit" = ["timing"]
+"rangemap.point-miss" = ["timing"]
+"rangemap.point-end" = ["timing"]
+"rangemap.overlap-0" = ["timing"]
+"rangemap.overlap-1" = ["timing"]
+"rangemap.overlap-16" = ["timing"]
+"rangemap.overlap-all" = ["timing"]
+"rangemap.gaps-short" = ["timing"]
+"rangemap.gaps-long" = ["timing"]
+"rangemap.sparse-insert" = ["timing"]
+"rangemap.equal-bridge" = ["timing"]
+"rangemap.erase-all" = ["timing"]
+"rangemap.hot-edit" = ["timing"]
+"rangemap.fragment" = ["timing"]
+"rangemap.no-change" = ["timing"]
+"rangemap.wide-hot" = ["timing"]
+"rangemap.peak" = ["space"]
+"rangemap.reject" = ["failure"]

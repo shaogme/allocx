@@ -32,6 +32,7 @@ dependencies = [
  "allocx-interop",
  "allocx-numa",
  "allocx-quota",
+ "allocx-rangemap",
  "allocx-rc",
  "allocx-route",
  "allocx-shard",
@@ -246,6 +247,18 @@ dependencies = [
  "allocx-sync",
  "allocx-testkit",
  "loom",
+]
+
+[[package]]
+name = "allocx-rangemap"
+version = "0.3.0"
+dependencies = [
+ "allocx-bench",
+ "allocx-btree",
+ "allocx-core",
+ "allocx-quota",
+ "allocx-testkit",
+ "rangemap",
 ]
 
 [[package]]
@@ -501,6 +514,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "rangemap"
+version = "1.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "regex-automata"

@@ -32,6 +32,7 @@ members = [
     "crates/allocx-hash",
     "crates/allocx-box",
     "crates/allocx-btree",
+    "crates/allocx-rangemap",
     "crates/allocx-cow",
     "crates/allocx-rc",
     "crates/allocx-arc",
@@ -68,6 +69,7 @@ default-members = [
     "crates/allocx-hash",
     "crates/allocx-box",
     "crates/allocx-btree",
+    "crates/allocx-rangemap",
     "crates/allocx-cow",
     "crates/allocx-rc",
     "crates/allocx-arc",
@@ -110,6 +112,7 @@ allocx-simd = { path = "crates/allocx-simd", version = "=0.4.0", default-feature
 allocx-hash = { path = "crates/allocx-hash", version = "0.3.0", default-features = false }
 allocx-box = { path = "crates/allocx-box", version = "0.3.0", default-features = false }
 allocx-btree = { path = "crates/allocx-btree", version = "0.3.0", default-features = false }
+allocx-rangemap = { path = "crates/allocx-rangemap", version = "0.3.0", default-features = false }
 allocx-cow = { path = "crates/allocx-cow", version = "0.3.0", default-features = false }
 allocx-rc = { path = "crates/allocx-rc", version = "0.3.0", default-features = false }
 allocx-arc = { path = "crates/allocx-arc", version = "0.3.0", default-features = false }

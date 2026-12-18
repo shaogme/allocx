@@ -94,6 +94,10 @@ jobs:
               python3 scripts/bench.py verify --input "$RUNNER_TEMP/simd-$variant-$part"
             done
           done
+      - name: Check interval query, transactional edit and audit traces
+        run: |
+          python3 scripts/bench.py run -p allocx-rangemap --bench rangemap_ops --variant compare --part all --size smoke --lanes verify --out "$RUNNER_TEMP/rangemap"
+          python3 scripts/bench.py verify --input "$RUNNER_TEMP/rangemap"
       - name: Check direct SlotMap benchmark plans
         run: |
           for part in timing audit; do
@@ -273,6 +277,10 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-vec --all-features --test vec --test ranges
+      - name: RangeMap transaction, physical ranks and rollback
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx-btree -p allocx-rangemap --test sorted_run --test range_edits
       - name: SlotMap key retirement, grants and drop boundaries
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
