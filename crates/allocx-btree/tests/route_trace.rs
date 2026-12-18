@@ -6,7 +6,12 @@ use core::{
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+#[cfg(miri)]
+use allocx_bench::HostSystem;
+
 use allocx_btree::BTreeMap;
+
+#[cfg(not(miri))]
 use allocx_testkit::{ModelAllocator, ModelConfig};
 
 #[cfg(feature = "diagnostics")]
@@ -158,17 +163,26 @@ fn trace_query(query: u32, max_key: u32) -> bool {
         || query.abs_diff(3072) <= 1
 }
 
-fn build_tree(leaf_count: u32) -> BTreeMap<Key, u32, ModelAllocator> {
+#[cfg(not(miri))]
+type TraceDomain = ModelAllocator;
+#[cfg(miri)]
+type TraceDomain = HostSystem;
+
+fn build_tree(leaf_count: u32) -> BTreeMap<Key, u32, TraceDomain> {
     let last_leaf = (leaf_count - 1) * 64;
     let max_key = last_leaf + 64;
-    let mut map = BTreeMap::new_in(
-        ModelAllocator::new(ModelConfig {
-            region_bytes: 256 * 1024,
-            max_alignment: 64,
-            max_metadata_records: 128,
-        })
-        .expect("test allocator"),
-    );
+    #[cfg(not(miri))]
+    let allocator = ModelAllocator::new(ModelConfig {
+        region_bytes: 256 * 1024,
+        max_alignment: 64,
+        max_metadata_records: 128,
+    })
+    .expect("test allocator");
+    // Only comparison order matters here. Keep the real fanout without
+    // interpreting a full reference-allocation scan at each split.
+    #[cfg(miri)]
+    let allocator = HostSystem;
+    let mut map = BTreeMap::new_in(allocator);
     for i in 0..=max_key / 2 {
         map.try_insert(Key(Probe(2 * i)), i).expect("insert");
     }
