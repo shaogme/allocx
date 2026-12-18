@@ -17,8 +17,14 @@
 #[cfg(test)]
 extern crate std;
 
+#[cfg(feature = "serde")]
+mod serde_impl;
+
 mod linked_list;
 mod vec_deque;
+
+#[cfg(feature = "serde")]
+pub use serde_impl::{LinkedListDeserializeSeed, VecDequeDeserializeSeed};
 
 pub use allocx_core::{InsertError, InsertErrorKind, PushError};
 pub use linked_list::{
