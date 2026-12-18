@@ -81,6 +81,19 @@ python3 scripts/bench.py verify --input "$OUT"
 - **独立计量**：先核轨迹和终态，再分开报告计时、存活请求、操作峰值、物理槽位、探测和失败前缀。预算拒绝与上游失败分列，记录退回输入和余额。没有同等恢复协议的 std 操作不拿来算比值。计数器、诊断、维护和拒绝都不得混入纯吞吐。
 - **维护回放**：`hash_maintenance` 的 replay 分别记参考 N、目标活数、实际插入和完成的替换轮数。`reserve` 先预留再轮转，`equal` 在此基础上对各后端应用同一字节限额（Map 为 `17N+16`，Set 为 `9N+16`）；`growth` 从空表逐项增长，`growth-equal` 在相同限额下增长。增长轨不轮转。单列预留或插入拒绝及成功前缀；单独的 rehash 观察重建成本，不用最终大小代替旧表、新表、临时索引同时存在的峰值。
 
+## 有序哈希 IndexMap / IndexSet
+
+`allocx-indexmap/indexmap_ops:ordered` 的 timing part 用固定 `indexmap 2.15.0`、显式
+同种子 builder 与相同 rank 删除语义作对照，验证双方的顺序摘要与独立线性向量一致。
+smoke 取 64 项，small 取 4096 项；另有固定 1/8/14/15/28/29 项边界。双方使用 System
+资源；参考经 Rust 全局分配，候选的显式 HostSystem 使用默认申请/复制/归还，增长不是同
+realloc 轨迹。计时单线程，准备与变更后的终态摘要在计时外；复合 churn 每次删除加一次追加。
+该变体测试默认标量控制组，不代表开启 `indexmap-simd` 的结果。
+
+audit 单独记录 14→15 项双块扩容的同时存活请求峰值（不是 RSS），真实 Buddy 下五项
+`Exact` 与有界授权的续签和搬移，以及目录签发和 Prefix 续签分别拒绝时的精确账款与输入回收。
+空间和拒绝样本不进入速度比值。
+
 ## 直接 SlotMap
 
 `allocx-slotmap/slotmap_ops:direct` 的 `timing` part 仅比较直接表与上游 Basic SlotMap

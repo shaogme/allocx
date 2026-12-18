@@ -18,6 +18,7 @@
 | 跳过一段树范围后能否唯一地产生引用？ | [B 树与 B+ 树](ordered.md) |
 | 哪些完整组可以加载，谁能授权专用指令？ | [SIMD 探测、切片与静态表](simd.md#SAFE-SIMD) |
 | 重哈希时，第一次搬走旧值前还会不会调用用户代码？ | [Swiss 与 Chained](hash.md) |
+| 有序条目与目录两张票谁先准备、第二张拒绝时期待什么？ | [IndexMap 与 IndexSet](indexmap.md#SAFE-INDEXMAP) |
 | 拥有者的归还票与值放在同一块时，谁能安全续签？ | [ThinVec](thinvec.md#SAFE-THINVEC) |
 | 稠密位序列能使用余量中的哪些位、最终按什么归还？ | [BitVec 的整字授权与尾位](bitvec.md#SAFE-BITVEC) |
 | 槽位重用时旧键是否复活，容量是否改变还票请求？ | [直接 SlotMap](slotmap.md#SAFE-SLOTMAP) |

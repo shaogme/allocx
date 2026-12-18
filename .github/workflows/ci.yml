@@ -117,6 +117,12 @@ jobs:
             python3 scripts/bench.py run -p allocx-thinvec --bench thinvec_ops --variant direct --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/thinvec-$part"
             python3 scripts/bench.py verify --input "$RUNNER_TEMP/thinvec-$part"
           done
+      - name: IndexMap same-order timing and audit plans
+        run: |
+          for part in timing audit; do
+            python3 scripts/bench.py run -p allocx-indexmap --bench indexmap_ops --variant ordered --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/indexmap-$part"
+            python3 scripts/bench.py verify --input "$RUNNER_TEMP/indexmap-$part"
+          done
       - name: Verify benchmark protocol and offline reduction
         run: |
           python3 scripts/bench.py self-test --out "$RUNNER_TEMP/allocx-bench-protocol"
@@ -307,6 +313,10 @@ jobs:
           for flags in '-Zmiri-strict-provenance' '-Zmiri-strict-provenance -Zmiri-tree-borrows'; do
             MIRIFLAGS="$flags" cargo miri test --locked -p allocx-thinvec --lib --tests
           done
+      - name: IndexMap dual tickets, partial failure and owning iteration
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx-indexmap --all-features --lib --tests
       - name: Standard allocator bridge, fitting layouts and scope lifetimes
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

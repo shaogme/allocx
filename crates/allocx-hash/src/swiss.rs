@@ -1,111 +1,9 @@
-use crate::backend::{Cursor, Hit, Query, Search};
-
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-use allocx_simd::{Backend, Block16, Needles3};
-
-const WIDTH: usize = 16;
-const EMPTY: u8 = 0xff;
-const DELETED: u8 = 0x80;
+use crate::{
+    backend::{Cursor, Hit, Query, Search},
+    grouped::{ControlGroup16 as Group, DELETED, EMPTY, Masks, WIDTH},
+};
 
 pub(crate) struct Groups;
-
-struct Masks {
-    matches: u16,
-    empty: u16,
-    deleted: u16,
-}
-
-impl Masks {
-    // Only a statically compiled SSE2 group changes the Hash implementation.
-    // A merged runtime-dispatch feature must not affect this decision.
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const VECTOR: bool = matches!(Block16::BACKEND, Backend::Sse2);
-    #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-    const VECTOR: bool = false;
-
-    #[inline]
-    fn scalar(bytes: &[u8; WIDTH], tag: u8) -> Self {
-        let mut matches = 0;
-        let mut empty = 0;
-        let mut deleted = 0;
-        for (i, &byte) in bytes.iter().enumerate() {
-            matches |= u16::from(byte == tag) << i;
-            empty |= u16::from(byte == EMPTY) << i;
-            deleted |= u16::from(byte == DELETED) << i;
-        }
-        Self {
-            matches,
-            empty,
-            deleted,
-        }
-    }
-
-    #[inline]
-    fn read(bytes: &[u8; WIDTH], tag: u8, reuse: bool) -> Self {
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        if Self::VECTOR {
-            if reuse {
-                let [hit, empty, deleted] =
-                    Block16::match3(bytes, Needles3([tag, EMPTY, DELETED])).0;
-                return Self {
-                    matches: hit.bits(),
-                    empty: empty.bits(),
-                    deleted: deleted.bits(),
-                };
-            }
-            let [hit, empty] = Block16::match2(bytes, [tag, EMPTY]);
-            return Self {
-                matches: hit.bits(),
-                empty: empty.bits(),
-                deleted: 0,
-            };
-        }
-        // Scalar probes keep the original three masks. The caller ignores
-        // deleted unless reuse is enabled, so no conditional clear is needed.
-        let _ = reuse;
-        Self::scalar(bytes, tag)
-    }
-
-    // Read-only lookup uses neither an insertion position nor a tombstone mask.
-    // Each bit i is set iff the corresponding byte is exactly equal; query.eq
-    // may use this fact to borrow an initialized entry.
-    #[inline]
-    fn readonly(bytes: &[u8; WIDTH], tag: u8) -> Self {
-        let mut matches = 0;
-        let mut empty = 0;
-        for (i, &byte) in bytes.iter().enumerate() {
-            matches |= u16::from(byte == tag) << i;
-            empty |= u16::from(byte == EMPTY) << i;
-        }
-        Self {
-            matches,
-            empty,
-            deleted: 0,
-        }
-    }
-
-    #[inline]
-    fn empty(bytes: &[u8; WIDTH]) -> u16 {
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        if Self::VECTOR {
-            return Block16::match1(bytes, EMPTY).bits();
-        }
-        Self::scalar(bytes, 0).empty
-    }
-
-    // SAFETY invariant (SAFE-HASH → SAFE-SIMD): the pinned, concrete
-    // Block16 implementation promises bit i iff bytes[i] == expected.
-    // No user matcher or runtime dispatch participates. With bits != 0,
-    // ctz is in 0..16 and the first set bit identifies that exact byte.
-    // A seven-bit tag is live; neither vacancy sentinel can alias it.
-    // The debug check is a tripwire, NOT the justification for live_pair.
-    #[inline]
-    fn lane(bytes: &[u8; WIDTH], bits: u16, expected: u8) -> usize {
-        let lane = bits.trailing_zeros() as usize;
-        debug_assert_eq!(bytes[lane], expected);
-        lane
-    }
-}
 
 impl Groups {
     pub(crate) const FULL_MASK: u64 = {
@@ -152,26 +50,6 @@ impl Groups {
         ctrl[slot] == DELETED
     }
 
-    fn tag(hash: u64) -> u8 {
-        (hash >> 57) as u8
-    }
-
-    // One bounded triangular walk for all three intents. The table geometry
-    // has a nonzero power-of-two number of complete groups.
-    #[inline]
-    fn walk(ctrl: &[u8], hash: u64) -> impl Iterator<Item = (usize, &[u8; WIDTH])> {
-        let (groups, rest) = ctrl.as_chunks::<WIDTH>();
-        assert!(rest.is_empty());
-        let count = groups.len();
-        let mask = count - 1;
-        let mut group = hash as usize & mask;
-        (0..count).map(move |step| {
-            let current = group;
-            group = (group + step + 1) & mask;
-            (current * WIDTH, &groups[current])
-        })
-    }
-
     #[inline]
     fn search(
         ctrl: &[u8],
@@ -181,12 +59,12 @@ impl Groups {
         reuse_deleted: bool,
     ) -> Option<Hit> {
         let mut free = None;
-        for (start, bytes) in Self::walk(ctrl, hash) {
+        for (start, bytes) in Group::walk(ctrl, hash) {
             query.group();
-            let bits = Masks::read(bytes, Self::tag(hash), reuse_deleted);
-            let mut matches = bits.matches;
+            let [mut matches, empty, deleted] =
+                Masks::read(bytes, Group::tag(hash), reuse_deleted).bits();
             while matches != 0 {
-                let slot = start + Masks::lane(bytes, matches, Self::tag(hash));
+                let slot = start + Masks::lane(bytes, matches, Group::tag(hash));
                 if query.eq(slot) {
                     return Some(Hit {
                         slot,
@@ -196,13 +74,13 @@ impl Groups {
                 }
                 matches &= matches - 1;
             }
-            if reuse_deleted && free.is_none() && bits.deleted != 0 {
-                free = Some(start + Masks::lane(bytes, bits.deleted, DELETED));
+            if reuse_deleted && free.is_none() && deleted != 0 {
+                free = Some(start + Masks::lane(bytes, deleted, DELETED));
             }
             // EMPTY terminates only after *all* matches in this group.
-            if bits.empty != 0 {
+            if empty != 0 {
                 if let Some(out) = vacant {
-                    *out = free.unwrap_or(start + Masks::lane(bytes, bits.empty, EMPTY));
+                    *out = free.unwrap_or(start + Masks::lane(bytes, empty, EMPTY));
                 }
                 return None;
             }
@@ -216,20 +94,15 @@ impl Groups {
         hash: u64,
         mut query: Query<'_, impl FnMut(usize) -> bool>,
     ) -> Option<Hit> {
-        let mut walk = Self::walk(ctrl, hash);
+        let mut walk = Group::walk(ctrl, hash);
         // No insertion state here. The callback may rely on this exact tag
         // match: only live lanes have their high bit clear. Check every
         // candidate before EMPTY; an empty lane need not be the last lane.
         let probe = |(start, bytes)| {
             query.group();
-            let bits = if Masks::VECTOR {
-                Masks::read(bytes, Self::tag(hash), false)
-            } else {
-                Masks::readonly(bytes, Self::tag(hash))
-            };
-            let mut matches = bits.matches;
+            let [mut matches, empty] = Group::read_masks(bytes, hash);
             while matches != 0 {
-                let slot = start + Masks::lane(bytes, matches, Self::tag(hash));
+                let slot = start + Masks::lane(bytes, matches, Group::tag(hash));
                 if query.eq(slot) {
                     return Some(Some(Hit {
                         slot,
@@ -239,7 +112,7 @@ impl Groups {
                 }
                 matches &= matches - 1;
             }
-            (bits.empty != 0).then_some(None)
+            (empty != 0).then_some(None)
         };
         walk.find_map(probe)
             .expect("Swiss occupancy invariant violated")
@@ -272,7 +145,7 @@ impl Groups {
     // different builder and geometry; validate both the home and vacancy.
     #[inline]
     pub(crate) fn clone_vacancy(ctrl: &[u8], hash: u64, hint: usize) -> usize {
-        let (home, group) = Self::walk(ctrl, hash).next().expect("nonempty table");
+        let (home, group) = Group::walk(ctrl, hash).next().expect("nonempty table");
         if hint & !(WIDTH - 1) == home && group[hint % WIDTH] == EMPTY {
             return hint;
         }
@@ -283,7 +156,7 @@ impl Groups {
     // reads: during migration the marked slots are not yet initialized.
     #[inline]
     pub(crate) fn fresh_vacancy(ctrl: &[u8], hash: u64) -> usize {
-        for (start, bytes) in Self::walk(ctrl, hash) {
+        for (start, bytes) in Group::walk(ctrl, hash) {
             let empty = Masks::empty(bytes);
             if empty != 0 {
                 return start + Masks::lane(bytes, empty, EMPTY);
@@ -297,7 +170,7 @@ impl Groups {
     #[inline]
     pub(crate) fn plan_slot(ctrl: &mut [u8], hash: u64) -> usize {
         let slot = Self::fresh_vacancy(ctrl, hash);
-        ctrl[slot] = Self::tag(hash);
+        ctrl[slot] = Group::tag(hash);
         slot
     }
 
@@ -305,7 +178,7 @@ impl Groups {
         if ctrl[slot] == DELETED {
             *deleted -= 1;
         }
-        ctrl[slot] = Self::tag(hash);
+        ctrl[slot] = Group::tag(hash);
     }
 
     #[inline]
@@ -367,9 +240,7 @@ fn transposed_group_masks_match_scalar() {
         for tag in 0..128 {
             let got = Masks::read(&bytes, tag, true);
             let want = Masks::scalar(&bytes, tag);
-            assert_eq!(got.matches, want.matches);
-            assert_eq!(got.empty, want.empty);
-            assert_eq!(got.deleted, want.deleted);
+            assert_eq!(got.bits(), want.bits());
         }
     }
 }
@@ -445,10 +316,10 @@ fn scalar_readonly_mask_identifies_the_exact_physical_lane() {
             bytes[(lane + 2) % WIDTH] = DELETED;
             bytes[(lane + WIDTH - 1) % WIDTH] = tag;
             bytes[lane] = value;
-            let full = Masks::scalar(&bytes, tag);
-            let read = Masks::readonly(&bytes, tag);
-            assert_eq!(read.matches, full.matches);
-            assert_eq!(read.empty != 0, full.empty != 0);
+            let [all_matches, all_empty, _] = Masks::scalar(&bytes, tag).bits();
+            let [matches, empty, _] = Masks::readonly(&bytes, tag).bits();
+            assert_eq!(matches, all_matches);
+            assert_eq!(empty != 0, all_empty != 0);
         }
     }
 }

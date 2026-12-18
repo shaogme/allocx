@@ -32,6 +32,7 @@
 | [allocx-vec](sequence.md#SAFE-VEC)、[allocx-string](sequence.md#SAFE-STRING)、[allocx-deque](sequence.md#SAFE-DEQUE)、[allocx-binary-heap](sequence.md#SAFE-BINARY-HEAP) | 有效区间、UTF-8、同域接链与索引置换。 |
 | [allocx-box](owners.md#SAFE-BOX)、[allocx-cow](owners.md#SAFE-COW)、[allocx-rc](owners.md#SAFE-RC)、[allocx-arc](owners.md#SAFE-ARC) | 载荷、句柄与块的三种寿命；末票与升级。 |
 | [allocx-btree](ordered.md#SAFE-BTREE)、[B+ 后端](ordered.md#SAFE-BPLUS)、[allocx-hash](hash.md#SAFE-HASH) | 拥有边、可变投影、槽号、索引与重建的两阶段提交。 |
+| [allocx-indexmap](indexmap.md#SAFE-INDEXMAP) | 活 rank 与初始化控制、无回调提交、两同域活票及异常退出。 |
 | [allocx-bench](#SAFE-BENCH) | 非生产工具：Linux 亲和性、显式宿主分配器。 |
 
 ## 每一个字面位置怎么查

@@ -1,0 +1,259 @@
+use allocx_bench::HostSystem;
+use allocx_indexmap::{IndexMap, IndexSet, InsertOutcome, SetInsertOutcome};
+use core::{
+    hash::{BuildHasherDefault, Hash, Hasher},
+    ptr::from_ref,
+};
+use indexmap::IndexMap as Upstream;
+use std::hash::DefaultHasher;
+
+type Build = BuildHasherDefault<DefaultHasher>;
+
+#[derive(Default)]
+struct ConstantHasher;
+
+impl Hasher for ConstantHasher {
+    fn finish(&self) -> u64 {
+        1
+    }
+
+    fn write(&mut self, _: &[u8]) {}
+}
+
+#[derive(Debug)]
+struct Representative {
+    id: u32,
+    note: &'static str,
+}
+
+impl Hash for Representative {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+impl PartialEq for Representative {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Representative {}
+
+#[test]
+fn first_key_representative_survives_duplicate_and_a_rank_is_not_a_key() {
+    let mut map = IndexMap::with_hasher_in(Build::default(), HostSystem);
+    let key = Representative {
+        id: 44,
+        note: "original",
+    };
+    let duplicate = Representative {
+        id: 44,
+        note: "second",
+    };
+    assert_eq!(
+        map.try_insert(key, 9).expect("first"),
+        InsertOutcome::Inserted { rank: 0 }
+    );
+    match map.try_insert(duplicate, 27).expect("replace") {
+        InsertOutcome::Replaced {
+            rank,
+            previous_value,
+            unused_key,
+        } => {
+            assert_eq!([rank, previous_value], [0, 9]);
+            assert_eq!(unused_key.note, "second");
+        }
+        _ => panic!("the equivalent key should already exist"),
+    }
+    assert_eq!(
+        map.get_at(0).map(|(k, v)| (k.note, *v)),
+        Some(("original", 27))
+    );
+
+    let mut ints = IndexMap::with_hasher_in(Build::default(), HostSystem);
+    ints.try_insert(1_usize, 5).expect("rank 0");
+    ints.try_insert(0, 17).expect("rank 1");
+    assert_eq!(ints.get(&0), Some(&17));
+    assert_eq!(ints.get_at(0), Some((&1, &5)));
+    assert_eq!(ints.rank_of(&0), Some(1));
+}
+
+#[test]
+fn borrow_key_mutate_value_and_compare_order_explicitly() {
+    let mut a = IndexMap::with_hasher_in(Build::default(), HostSystem);
+    let mut b = IndexMap::with_hasher_in(Build::default(), HostSystem);
+    a.try_extend(&mut [(String::from("b"), 0), (String::from("a"), 2)].into_iter())
+        .expect("a");
+    b.try_extend(&mut [(String::from("a"), 2), (String::from("b"), 1)].into_iter())
+        .expect("b");
+    *a.get_mut("b").expect("borrowed str") += 1;
+    assert!(a == b);
+    assert!(!a.ordered_eq(&b));
+    for (_, value) in &mut a {
+        *value *= 2;
+    }
+    let mut iter = a.iter_mut();
+    let (a_key, first) = iter.next().expect("front");
+    let (b_key, last) = iter.next_back().expect("back");
+    *first += 1;
+    *last += 1;
+    assert_eq!((a_key.as_str(), b_key.as_str()), ("b", "a"));
+    assert!(iter.next().is_none());
+    assert_eq!(a.values().copied().collect::<Vec<_>>(), [3, 5]);
+}
+
+#[test]
+fn set_deletion_explicitly_distinguishes_shift_and_swap() {
+    let mut a = IndexSet::with_hasher_in(Build::default(), HostSystem);
+    let mut b = IndexSet::with_hasher_in(Build::default(), HostSystem);
+    a.try_extend(&mut [1, 2, 3].into_iter()).expect("a");
+    b.try_extend(&mut [1, 2, 3].into_iter()).expect("b");
+    assert_eq!(
+        a.try_insert(2).expect("duplicate"),
+        SetInsertOutcome::Present {
+            rank: 1,
+            unused_key: 2
+        }
+    );
+    assert_eq!(a.shift_remove_key(&1), Some(1));
+    assert_eq!(b.swap_remove_at(0), Some(1));
+    assert!(a == b);
+    assert!(!a.ordered_eq(&b));
+    a.try_insert(1).expect("reappend");
+    assert_eq!(a.iter().copied().collect::<Vec<_>>(), [2, 3, 1]);
+    assert_eq!(b.into_iter().collect::<Vec<_>>(), [3, 2]);
+}
+
+#[test]
+fn constant_hash_mixed_edits_match_dense_oracle_and_upstream() {
+    let h = BuildHasherDefault::<ConstantHasher>::default();
+    let mut map = IndexMap::with_hasher_in(h.clone(), HostSystem);
+    let mut upstream = Upstream::with_hasher(h);
+    let mut expected = Vec::new();
+    for key in 0..39_u32 {
+        map.try_insert(key, key * 2).expect("multiple groups");
+        upstream.insert(key, key * 2);
+        expected.push((key, key * 2));
+    }
+    let mut state = 19_u64;
+    let rounds = if cfg!(miri) { 72 } else { 4096 };
+    for round in 0..rounds {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let key = (state >> 48) as u32 % 91;
+        let lookup = expected.iter().position(|(k, _)| *k == key);
+        let rank = (state >> 35) as usize % (expected.len() + 1);
+        match (state >> 61) as u8 {
+            0..=2 => {
+                let value = round * 3 + 4;
+                let (at, old) = upstream.insert_full(key, value);
+                match lookup {
+                    Some(i) => {
+                        let previous_value = expected[i].1;
+                        expected[i].1 = value;
+                        assert_eq!((at, old), (i, Some(previous_value)));
+                        assert_eq!(
+                            map.try_insert(key, value).expect("replace"),
+                            InsertOutcome::Replaced {
+                                rank: i,
+                                unused_key: key,
+                                previous_value
+                            }
+                        );
+                    }
+                    None => {
+                        let rank = expected.len();
+                        assert_eq!((at, old), (rank, None));
+                        assert_eq!(
+                            map.try_insert(key, value).expect("append"),
+                            InsertOutcome::Inserted { rank }
+                        );
+                        expected.push((key, value));
+                    }
+                }
+            }
+            3 => {
+                let removed = lookup.map(|i| expected.remove(i));
+                assert_eq!(map.shift_remove_key(&key), removed);
+                assert_eq!(upstream.shift_remove_entry(&key), removed);
+            }
+            4 => {
+                let removed = (rank < expected.len()).then(|| expected.swap_remove(rank));
+                assert_eq!(map.swap_remove_at(rank), removed);
+                assert_eq!(upstream.swap_remove_index(rank), removed);
+            }
+            5 if !expected.is_empty() => {
+                let end = expected.len() - 1;
+                if rank == expected.len() {
+                    assert_eq!(map.swap_ranks(rank, end).expect_err("bad rank").rank, rank);
+                } else {
+                    expected.swap(rank, end);
+                    map.swap_ranks(rank, end).expect("swap");
+                    upstream.swap_indices(rank, end);
+                }
+            }
+            6 => assert_eq!(map.rank_of(&key), lookup),
+            _ => assert_eq!(
+                map.get_at(rank).map(|(k, v)| (*k, *v)),
+                expected.get(rank).copied()
+            ),
+        }
+        assert!(
+            map.iter()
+                .map(|(&k, &v)| (k, v))
+                .eq(expected.iter().copied())
+        );
+        assert!(map.iter().eq(upstream.iter()));
+        // Miri still checks the complete ordered iterator every step.
+        // Rechecking every collision-chain lookup on every step is cubic
+        // in this oracle; sample the redundant sweeps only under Miri.
+        if !cfg!(miri) || round % 9 == 0 {
+            for (rank, (k, v)) in expected.iter().enumerate() {
+                assert_eq!(map.rank_of(k), Some(rank));
+                assert_eq!(map.get(k), Some(v));
+            }
+        }
+        if round % 103 == 102 {
+            map.clear();
+            upstream.clear();
+            expected.clear();
+        }
+    }
+}
+
+#[test]
+fn zero_sized_and_overaligned_payloads_have_valid_capacity() {
+    #[derive(Debug, PartialEq, Eq)]
+    #[repr(align(128))]
+    struct Wide([u8; 9]);
+    let mut m = IndexMap::with_hasher_in(Build::default(), HostSystem);
+    assert!(m.is_empty());
+    m.try_insert(1_u8, Wide([4; 9])).expect("aligned");
+    for i in 2..29_u8 {
+        m.try_insert(i, Wide([i; 9])).expect("grow");
+    }
+    let addr = from_ref(m.get(&1).expect("value")).addr();
+    assert_eq!(addr % 128, 0);
+    assert_eq!(m.swap_remove_at(0), Some((1, Wide([4; 9]))));
+    assert_eq!(m.get_at(0), Some((&28, &Wide([28; 9]))));
+
+    let mut z = IndexSet::with_hasher_in(Build::default(), HostSystem);
+    z.try_insert(()).expect("ZST identity");
+    assert!(z.storage_stats().entry_requested_bytes != 0);
+    assert!(z.insertion_capacity() < usize::MAX);
+    assert!(z.try_reserve(usize::MAX).is_err());
+    assert_eq!(z.get_at(0), Some(&()));
+}
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn convenience_uses_only_explicitly_selected_default_types() {
+    let mut map: IndexMap<u32, u32, HostSystem, Build> = [(1, 7), (2, 8)].into_iter().collect();
+    map.extend([(1, 9), (4, 2)]);
+    let set: IndexSet<u32, HostSystem, Build> = [3, 3, 7].into_iter().collect();
+    assert_eq!(
+        map.into_iter().collect::<Vec<_>>(),
+        [(1, 9), (2, 8), (4, 2)]
+    );
+    assert_eq!(set.iter().copied().collect::<Vec<_>>(), [3, 7]);
+}

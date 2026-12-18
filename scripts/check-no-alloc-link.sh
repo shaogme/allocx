@@ -103,6 +103,11 @@ build_and_inspect() {
         exit 1
     fi
 
+    if [ -z "$target" ] && ! rg -q 'allocx_indexmap::' "$symbol_file"; then
+        echo "no-alloc fixture did not link the ordered hash probes" >&2
+        exit 1
+    fi
+
     if [ -z "$target" ]; then
         for probe in 'allocx_interop::import::' 'allocx_interop::export::'; do
             if ! rg -q "$probe" "$symbol_file"; then

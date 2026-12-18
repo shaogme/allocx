@@ -1,0 +1,270 @@
+use core::{
+    alloc::Layout,
+    mem::MaybeUninit,
+    slice::{from_raw_parts, from_raw_parts_mut},
+};
+
+use allocx_core::{AllocRequest, LiveSlot, Release, ReserveError};
+use allocx_hash::ControlGroup16 as Group;
+
+const WIDTH: usize = Group::WIDTH;
+const EMPTY: u8 = Group::EMPTY;
+const DELETED: u8 = Group::DELETED;
+
+type Rank = MaybeUninit<usize>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct DirectoryPlan {
+    request: AllocRequest,
+    slots: usize,
+    rank_offset: usize,
+}
+
+pub(crate) struct Directory {
+    live: LiveSlot,
+    slots: usize,
+    rank_offset: usize,
+    deleted: usize,
+}
+
+pub(crate) enum Search {
+    Hit { slot: usize, rank: usize },
+    Miss(Option<usize>),
+}
+
+// SAFETY: The directory owns only byte controls and integer ranks. Its
+// only owner pairs it with the issuer and never stores a borrowed view.
+unsafe impl Send for Directory {}
+
+// SAFETY: Shared access is read-only. The whole containing owner must be
+// exclusively borrowed to access mutable views or return the allocation.
+unsafe impl Sync for Directory {}
+
+impl DirectoryPlan {
+    pub(crate) fn new(required: usize, minimum_slots: usize) -> Result<Self, ReserveError> {
+        let overflow = ReserveError::CapacityOverflow;
+        let groups = required
+            .div_ceil(14)
+            .checked_next_power_of_two()
+            .ok_or(overflow)?;
+        let slots = groups
+            .checked_mul(WIDTH)
+            .ok_or(overflow)?
+            .max(minimum_slots);
+        let ctrl = Layout::array::<u8>(slots).map_err(|_| overflow)?;
+        let ranks = Layout::array::<Rank>(slots).map_err(|_| overflow)?;
+        let (layout, rank_offset) = ctrl.extend(ranks).map_err(|_| overflow)?;
+        let request = AllocRequest::try_new(layout.pad_to_align()).map_err(|_| overflow)?;
+        Ok(Self {
+            request,
+            slots,
+            rank_offset,
+        })
+    }
+
+    pub(crate) const fn limit(&self) -> usize {
+        self.slots - self.slots / 8
+    }
+}
+
+impl Directory {
+    pub(crate) const fn new() -> Self {
+        Self {
+            live: LiveSlot::new(),
+            slots: 0,
+            rank_offset: 0,
+            deleted: 0,
+        }
+    }
+
+    pub(crate) fn allocate<A: Release>(
+        &mut self,
+        issuer: &A,
+        plan: DirectoryPlan,
+    ) -> Result<(), ReserveError> {
+        self.live.try_allocate_with(issuer, plan.request.exact())?;
+        self.slots = plan.slots;
+        self.rank_offset = plan.rank_offset;
+        self.reset();
+        Ok(())
+    }
+
+    /// # Safety
+    /// The current exact record (if any) belongs to issuer, with no
+    /// accesses extending past this exclusive borrow.
+    pub(crate) unsafe fn retire<A: Release>(&mut self, issuer: &A) {
+        if !self.live.is_empty() {
+            // SAFETY: The caller supplies the issuing domain. Controls
+            // and ranks have no destructors, borrows or independent owner.
+            unsafe { issuer.release_from(&mut self.live) };
+        }
+        self.slots = 0;
+        self.rank_offset = 0;
+        self.deleted = 0;
+    }
+
+    pub(crate) const fn slots(&self) -> usize {
+        self.slots
+    }
+
+    pub(crate) const fn deleted(&self) -> usize {
+        self.deleted
+    }
+
+    pub(crate) const fn limit(&self) -> usize {
+        self.slots - self.slots / 8 - self.deleted
+    }
+
+    pub(crate) fn requested_bytes(&self) -> usize {
+        self.live
+            .as_record()
+            .map_or(0, |ticket| ticket.request().layout().size())
+    }
+
+    fn view(&self) -> (&[u8], &[Rank]) {
+        let Some(p) = self.live.pointer() else {
+            return (&[], &[]);
+        };
+        let base = p.as_ptr();
+        // SAFETY: allocate checked and obtained both aligned, disjoint
+        // regions in the exact live request. All controls are initialized.
+        // MaybeUninit imposes no requirements on the vacancy ranks.
+        unsafe {
+            (
+                from_raw_parts(base, self.slots),
+                from_raw_parts(base.add(self.rank_offset).cast(), self.slots),
+            )
+        }
+    }
+
+    fn ranks_mut(&mut self) -> (&[u8], &mut [Rank]) {
+        let Some(p) = self.live.pointer() else {
+            return (&[], &mut []);
+        };
+        let base = p.as_ptr();
+        // SAFETY: Same regions as view; the exclusive owner permits mutation
+        // of the rank region only. No initialized reference spans both arrays.
+        unsafe {
+            (
+                from_raw_parts(base, self.slots),
+                from_raw_parts_mut(base.add(self.rank_offset).cast(), self.slots),
+            )
+        }
+    }
+
+    fn controls_mut(&mut self) -> &mut [u8] {
+        let Some(p) = self.live.pointer() else {
+            return &mut [];
+        };
+        // SAFETY: The exact ticket covers slots consecutive control bytes.
+        // This method is only used under the unique directory borrow.
+        unsafe { from_raw_parts_mut(p.as_ptr(), self.slots) }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        // The first fill cannot form an initialized reference before
+        // publication. Subsequent resets use the same raw write.
+        if let Some(p) = self.live.pointer() {
+            // SAFETY: The exact live request covers slots control bytes,
+            // exclusively borrowed here. The rank region is not touched.
+            unsafe { p.as_ptr().write_bytes(EMPTY, self.slots) };
+        }
+        self.deleted = 0;
+    }
+
+    #[inline]
+    pub(crate) fn search<const VACANCY: bool>(
+        &self,
+        hash: u64,
+        mut same: impl FnMut(usize) -> bool,
+    ) -> Search {
+        let (ctrl, ranks) = self.view();
+        let mut first_deleted = None;
+        for (base, group) in Group::walk(ctrl, hash) {
+            let [mut hits, empty, deleted] = if VACANCY {
+                Group::write_masks(group, hash)
+            } else {
+                let [hits, empty] = Group::read_masks(group, hash);
+                [hits, empty, 0]
+            };
+            while hits != 0 {
+                let slot = base + hits.trailing_zeros() as usize;
+                // SAFETY: The shared primitive produces exact matches for
+                // the seven-bit tag. Only published, initialized ranks have
+                // that tag. The callback cannot modify this directory.
+                let rank = unsafe { ranks[slot].assume_init() };
+                if same(rank) {
+                    return Search::Hit { slot, rank };
+                }
+                hits &= hits - 1;
+            }
+            if VACANCY && deleted != 0 && first_deleted.is_none() {
+                first_deleted = Some(base + deleted.trailing_zeros() as usize);
+            }
+            if empty != 0 {
+                let slot = VACANCY.then(|| {
+                    first_deleted.unwrap_or_else(|| base + empty.trailing_zeros() as usize)
+                });
+                return Search::Miss(slot);
+            }
+        }
+        Search::Miss(first_deleted)
+    }
+
+    pub(crate) fn fresh_vacancy(&self, hash: u64) -> usize {
+        let (ctrl, _) = self.view();
+        Group::walk(ctrl, hash)
+            .find_map(|(base, group)| {
+                let bits = Group::empty_mask(group);
+                (bits != 0).then_some(base + bits.trailing_zeros() as usize)
+            })
+            .expect("reserved fresh directory must have an empty slot")
+    }
+
+    pub(crate) fn place(&mut self, slot: usize, rank: usize, hash: u64) {
+        let (ctrl, ranks) = self.ranks_mut();
+        let before = ctrl[slot];
+        debug_assert!(matches!(before, EMPTY | DELETED));
+        ranks[slot].write(rank);
+        self.controls_mut()[slot] = Group::tag(hash);
+        self.deleted -= usize::from(before == DELETED);
+    }
+
+    pub(crate) fn erase(&mut self, slot: usize) {
+        let ctrl = self.controls_mut();
+        let base = slot / WIDTH * WIDTH;
+        debug_assert!(ctrl[slot] < DELETED);
+        // With fixed group boundaries a group that already has an EMPTY
+        // is never relied on to probe past it. Otherwise leave a tombstone.
+        let was_full = !ctrl[base..base + WIDTH].contains(&EMPTY);
+        ctrl[slot] = if was_full { DELETED } else { EMPTY };
+        self.deleted += usize::from(was_full);
+    }
+
+    pub(crate) fn rewrite_rank(&mut self, slot: usize, rank: usize) {
+        let (ctrl, ranks) = self.ranks_mut();
+        debug_assert!(ctrl[slot] < DELETED);
+        ranks[slot].write(rank);
+    }
+
+    pub(crate) fn decrement_after(&mut self, removed: usize) {
+        let (ctrl, ranks) = self.ranks_mut();
+        for (&byte, rank) in ctrl.iter().zip(ranks) {
+            if byte < DELETED {
+                // SAFETY: A live control is published only after its rank
+                // was initialized. Erased/vacant lanes are not read.
+                let old = unsafe { rank.assume_init() };
+                rank.write(old - usize::from(old > removed));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn directory_plan_checks_large_layout_without_allocating() {
+    assert!(DirectoryPlan::new(usize::MAX, 0).is_err());
+    assert!(DirectoryPlan::new((isize::MAX as usize) / 4, 0).is_err());
+    assert_eq!(DirectoryPlan::new(14, 0).expect("14").limit(), 14);
+    assert_eq!(DirectoryPlan::new(15, 0).expect("15").limit(), 28);
+}

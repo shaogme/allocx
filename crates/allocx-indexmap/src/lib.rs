@@ -1,0 +1,55 @@
+//! Ordered, fallible hash collections with an explicit allocator and hash builder.
+//!
+//! A key and its value have one owner in the dense order. The separate hash
+//! directory stores integer ranks, not pointers. Lookup by key differs from
+//! lookup by rank, even when the key itself is a `usize`. A rank is a current
+//! position, not a stable handle.
+//!
+//! ```
+//! use allocx_core::{Release, ReserveError};
+//! use allocx_indexmap::IndexMap;
+//! use core::hash::BuildHasher;
+//!
+//! fn example<A: Release, S: BuildHasher>(a: A, s: S) -> Result<(), ReserveError> {
+//!     let mut m = IndexMap::with_hasher_in(s, a);
+//!     m.try_insert(9_u32, "first").map_err(|e| e.error())?;
+//!     m.try_insert(3, "second").map_err(|e| e.error())?;
+//!     assert_eq!(m.get(&3), Some(&"second"));
+//!     assert_eq!(m.get_at(0), Some((&9, &"first")));
+//!     assert_eq!(m.shift_remove_at(0), Some((9, "first")));
+//!     assert_eq!(m.rank_of(&3), Some(0));
+//!     Ok(())
+//! }
+//! ```
+//!
+//! The builder is provided by the caller; use an appropriately seeded one
+//! for untrusted keys. Keys and borrowed forms must hash and compare
+//! consistently. Changing a stored key's equality or hash via interior
+//! mutability is a logic error, not a premise for memory safety.
+//!
+//! A refused reserve keeps both existing backing records and their
+//! insertion capacity. Only the entry block may accept extra authorized
+//! bytes, capped by the directory's usable ranks; retirement always
+//! uses each block's own exact request.
+#![no_std]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+#[cfg(test)]
+extern crate std;
+
+mod directory;
+mod iter;
+mod map;
+mod set;
+mod store;
+
+pub use allocx_core::{
+    ExactOnly, PushError, ReserveError,
+    typed::{GrantPolicy, Growth, ReservePolicy},
+};
+
+pub use self::{
+    iter::{IntoIter, Iter, IterMut},
+    map::{IndexMap, InsertOutcome, MapBuildError, RankError, StorageStats},
+    set::{IndexSet, SetBuildError, SetInsertOutcome, SetIntoIter, SetIter},
+};
