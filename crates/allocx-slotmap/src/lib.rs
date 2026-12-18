@@ -84,6 +84,15 @@ pub struct SlotMap<T, A: Release, Tag = DefaultTag> {
 }
 
 impl<Tag> SlotKey<Tag> {
+    /// Position within the issuing table's slot span, suitable for temporary side data.
+    ///
+    /// This does not test liveness. A different generation can use the same
+    /// position; use the full key and the table to check identity.
+    #[inline]
+    pub const fn slot_index(self) -> usize {
+        self.index as usize
+    }
+
     const fn new(index: u32, generation: NonZeroU32) -> Self {
         Self {
             index,
@@ -194,6 +203,15 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     #[inline]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// Length of the initialized slot history, including empty and retired slots.
+    ///
+    /// All live keys have a smaller slot index. Reserved but never issued
+    /// tail slots are excluded. The span does not shrink on removal or clear.
+    #[inline]
+    pub const fn issued_slot_span(&self) -> usize {
+        self.slots.len()
     }
 
     /// Borrows the allocator retained by the table.
