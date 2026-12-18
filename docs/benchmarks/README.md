@@ -133,6 +133,7 @@ python3 scripts/bench.py verify --input "$OUT"
 
 核对输入身份时注意，`source_fingerprint` 包含各包的源码、bench、测试、示例及安全文档。相关文档变动也会改变指纹；旧结果不能改标为新输入。离线校验只能说明记录内部一致，不证明二进制来源、工作负载语义或任何发布决议。
 
+集合宏与 Serde 的[同域配对基准](../../crates/allocx/benches/README.md)使用同样的时间协议；受控端点的峰值和失败项另用计数夹具验证，不用时间轨迹猜测空间。
 
 ### BitVec：相同位序和位串的稠密基线
 

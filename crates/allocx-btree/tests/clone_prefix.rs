@@ -92,11 +92,22 @@ fn every_partial_pair_and_allocation_roll_back_across_leaf_boundaries() {
             assert!(tree.keys().map(|key| key.0).eq(0..n));
         };
         for i in 0..2 * n {
+            // Sample both key/value failure at the first and last pair and
+            // on both sides of leaf/promoted-key boundaries under Miri.
+            if cfg!(miri)
+                && !matches!(i / 2, 0 | 7 | 8 | 15 | 16 | 63 | 64 | 127 | 128)
+                && i / 2 != n - 1
+            {
+                continue;
+            }
             reset(i);
             assert!(catch_unwind(AssertUnwindSafe(|| tree.try_clone_in(&dst))).is_err());
             check(i);
         }
         for i in 1..=nodes {
+            if cfg!(miri) && i > 2 && i != nodes / 2 && i != nodes {
+                continue;
+            }
             reset(usize::MAX);
             let fault = FaultInjectingAllocator::new(&dst, NonZeroUsize::new(i));
             assert!(tree.try_clone_in(&fault).is_err());

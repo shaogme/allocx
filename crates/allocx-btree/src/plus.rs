@@ -315,7 +315,7 @@ mod tests {
         match ModelAllocator::new(ModelConfig {
             region_bytes: 4_000_000,
             max_alignment: 64,
-            max_metadata_records: 1_024,
+            max_metadata_records: if cfg!(miri) { 96 } else { 1_024 },
         }) {
             Ok(allocator) => allocator,
             Err(error) => panic!("model allocator setup failed: {error}"),
@@ -519,7 +519,10 @@ mod tests {
     fn structural_invariants_hold_through_splits_borrows_merges_and_root_collapse() {
         let mut map = BTreeMap::new_in(allocator());
         let mut oracle = OracleMap::new();
-        let mut keys: Vec<i32> = (0..2_048).collect();
+        // Every mutation traverses the entire tree in verify_map. Keep
+        // multiple leaf splits and merges without the quadratic stress size.
+        let len = if cfg!(miri) { 129 } else { 2_048 };
+        let mut keys: Vec<i32> = (0..len).collect();
         let mut state = 0x84c1_6a2d_5b7e_390f_u64;
         for index in (1..keys.len()).rev() {
             state ^= state << 13;
@@ -712,7 +715,7 @@ mod tests {
         let test_allocator = match ModelAllocator::new(ModelConfig {
             region_bytes: 4_000_000,
             max_alignment: 64,
-            max_metadata_records: 2_048,
+            max_metadata_records: if cfg!(miri) { 96 } else { 2_048 },
         }) {
             Ok(allocator) => allocator,
             Err(error) => panic!("model allocator setup failed: {error}"),

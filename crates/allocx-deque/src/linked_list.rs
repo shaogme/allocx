@@ -1,3 +1,6 @@
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
+
 use core::{
     alloc::Layout,
     error::Error,
@@ -1506,4 +1509,11 @@ fn nonmember_edits_return_rejected_values_and_detach_before_drop() {
     assert_eq!(dropped.get(), 2);
     assert_eq!(model.inspect_stats().live_blocks(), Some(0));
     assert!(list.is_empty());
+}
+
+#[cfg(feature = "serde")]
+impl<T: Serialize, A: Release> Serialize for LinkedList<T, A> {
+    fn serialize<Out: Serializer>(&self, serializer: Out) -> Result<Out::Ok, Out::Error> {
+        serializer.collect_seq(self.iter())
+    }
 }

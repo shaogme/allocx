@@ -79,3 +79,13 @@ bucket is a type measurement, not an allocation by the windowed pool.
 Suite binary size includes every arm and the harness, not per-arm code size.
 These same-version policy comparisons do not measure the cost of a source change.
 Compare to a separately built old Vec/GrantedVec using matched policies before claiming a speed change.
+
+## collection_adapters：同域原生路径 vs 构造宏／Serde
+
+```sh
+python3 scripts/bench.py run -p allocx --bench collection_adapters --variant stream \
+  --part adapters --size small --cpu 14 --seed 7 --pairs 8 --out /tmp/collection-adapters
+python3 scripts/bench.py verify --input /tmp/collection-adapters
+```
+
+七条配对轨迹分别比较四项 vec 字面量、重复填充、格式化、B+／Swiss 的读和写。参考实现显式地在 **同一 HostSystem、同一 builder、相同预留和输入** 上执行；输出端分别通过同一 JSON serializer 对逻辑项写入滚动摘要，输入端将相同的逻辑对交给 MapDeserializer 或原生逐项插入。两者都包括构建及销毁，不声称测量网络或文本解析。smoke 为 16 项，small 为 128 项（固定四项字面量和单次格式化除外）。`serde_costs` 另在受控端点对照实际峰值、注入拒绝的位置、比较／散列与析构次数；不是给任意用户回调作无分配或实时保证。

@@ -102,6 +102,9 @@
 #[cfg(test)]
 extern crate std;
 
+#[cfg(feature = "serde")]
+mod serde_impl;
+
 mod backend;
 mod entry;
 #[cfg(test)]
@@ -116,6 +119,9 @@ mod storage;
 mod swiss;
 #[cfg(feature = "tpht-chained")]
 mod tpht;
+
+#[cfg(feature = "serde")]
+pub use serde_impl::{HashMapDeserializeSeed, HashSetDeserializeSeed};
 
 pub use self::{
     backend::{Backend, DuplicateHit, RebuildError, Swiss},

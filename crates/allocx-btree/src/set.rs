@@ -2,6 +2,9 @@ mod iter;
 
 pub use self::iter::{SetIntoIter, SetIter, SetOperation, SetRange};
 
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer, ser::SerializeSeq};
+
 use core::{
     borrow::Borrow,
     cmp::Ordering,
@@ -683,6 +686,22 @@ where
     K: Ord,
     F: FnMut(&K) -> bool,
 {
+}
+
+#[cfg(feature = "serde")]
+impl<K, A, B> Serialize for BTreeSet<K, A, B>
+where
+    A: Release,
+    B: Backend,
+    K: Serialize,
+{
+    fn serialize<Out: Serializer>(&self, serializer: Out) -> Result<Out::Ok, Out::Error> {
+        let mut output = serializer.serialize_seq(Some(self.len()))?;
+        for value in self.iter() {
+            output.serialize_element(value)?;
+        }
+        output.end()
+    }
 }
 
 #[cfg(test)]

@@ -99,3 +99,32 @@ for feature in string deque binary-heap; do
         rg -qF 'the trait bound `T: Copy` is not satisfied' "$diagnostic_file"
     fi
 done
+
+# External crates see the defining leaf even through a renamed facade and without
+# an implicit prelude. Run feature combinations separately to avoid unification.
+for feature in vec string; do
+    check --example literal_hygiene --features "$feature"
+    check --example literal_hygiene --features "$feature,panic-api"
+done
+reject literal_panic_hidden 'could not find `vec`' --features vec
+reject literal_panic_hidden 'could not find `format`' --features string
+reject literal_inference 'type annotations needed' --features vec
+reject no_implicit_seed E0277 --features btree,serde
+
+serde_tree=$(cargo tree --locked --manifest-path "$manifest" --features serde -e normal,features)
+if printf '%s\n' "$serde_tree" | rg 'allocx-(vec|string|deque|binary-heap|btree|hash) v'; then
+    echo "serde alone activated a collection" >&2
+    exit 1
+fi
+for feature in btree hash hash-tpht deque binary-heap string vec; do
+    check --features "$feature,serde" --lib --target "$target"
+    if cargo tree --locked --manifest-path "$manifest" --features "$feature,serde" -e normal,features | rg 'serde(_core)? feature "(std|alloc)"'; then
+        echo "production serde edge activated Rust std/alloc in $feature" >&2
+        exit 1
+    fi
+done
+if cargo tree --locked --manifest-path "$manifest" --features string,serde -e normal,features -i allocx-vec | rg 'allocx-vec feature "serde"'; then
+    echo "String serde activated its Vec representation's serde" >&2
+    exit 1
+fi
+reject nested_seed_required E0599 --features btree,string,serde

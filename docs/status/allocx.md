@@ -19,6 +19,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| macro-codec | `try_vec!, try_format!, vec!, format!；serde` | 相应叶包；panic 宏另需 panic-api | 门面重导出宏；Serde 仅弱转发到已开启的六个容器包。 | present | exported | unspecified | ADAPTER | WS-FACADE | SAFE-FACADE |
 | GRANT01 | `allocx::core::{AllocGoal,LiveBlock,OwnedBlock} / allocx::vec::{Vec,ReservePolicy,ExactOnly}` | Core 默认；容器需 vec | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：重导出唯一向量与按次授权策略，保留完整现役票与原端点；其他容器分别选择默认授权。 | present | exported | experimental | PREFIX,PREFIX-MIRI | WS-FACADE | SAFE-FACADE |
 | base | `allocx::core` | 默认 `default=[]` | 唯一必需的正常依赖是 allocx-core；没有为调用者选堆或来源 | present | exported | unspecified | manifest,lib,build,link | WS-PRODUCTION | SAFE-FACADE |
 | dev | `allocx-bench、allocx-testkit` | dev-dependencies | 仅测试或基准，不能从门面取得；路径构建不代表归档可用 | present | not-exported | n/a | manifest,deps | WS-PACKAGE | SAFE-FACADE |
@@ -105,7 +106,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | vm.diag | `vm-diagnostics` | 弱：vm/diagnostics | 单开不选 vm。与 vm 共选且满足 V 才有 PageIndexStats、VmActivity | present | exported | unspecified | manifest,edges,vm,Hn | WS-FEATURES | SAFE-FACADE |
 | engine.diag | `engine-diagnostics` | 弱：buddy/diagnostics、slab/diagnostics | 不选引擎，不含 arena | present | exported | unspecified | manifest,edges | WS-FEATURES | SAFE-FACADE |
 | panic | `panic-api` | 弱：vec、string、deque、binary-heap、btree、hash、rc、arc | 同名转发；arc 另需 ptr 原子。还启用门面自己的 PanicClone 适配 | present | exported | unspecified | manifest,edges,tests | WS-FEATURES | SAFE-FACADE |
-| serde | `serde` | 弱：vec、string | 同名转发到叶包。借用序列化，反序列化走显式 seed，不选默认分配器 | present | exported | unspecified | manifest,edges | WS-FEATURES | SAFE-FACADE |
+| serde | `serde` | 弱：vec、string、deque、binary-heap、btree、hash | 同名转发到已选叶包。借用序列化，反序列化走显式 seed，不选默认分配器 | present | exported | unspecified | ADAPTER | WS-FEATURES | SAFE-FACADE |
 
 实际隔离消费图：`string,panic-api,serde` 只给 String 增强，内部 Vec 不带这两个开关。
 `sharded-pools,engine-diagnostics` 下仅 Slab 得到 diagnostics；改用
@@ -230,6 +231,7 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| ADAPTER | `crates/allocx/src/lib.rs` | compile | x86_64-unknown-linux-gnu | `bash scripts/check-no-alloc-link.sh` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | PREFIX-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | PREFIX | `crates/allocx/tests/live_block_grant.rs`；`crates/allocx-core/tests/live_slot.rs`；`crates/allocx-vec/tests/ranges.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-core -p allocx-vec -p allocx --all-features --test typed --test live_slot --test live_block_grant --test ranges --test vec` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
