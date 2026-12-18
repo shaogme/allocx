@@ -95,6 +95,29 @@ fn only_explicit_reservation_or_first_insert_issues_an_empty_table_block() {
 }
 
 #[test]
+fn slot_spans_exclude_reservations_but_keep_history_and_reused_positions() {
+    let endpoint = model();
+    let mut table = SlotMap::try_with_capacity_in(8, &endpoint).expect("valid fixture operation");
+    assert_eq!(table.issued_slot_span(), 0);
+    assert!(table.usable_slot_capacity() >= 8);
+    let first = table.try_insert(1).expect("valid fixture operation");
+    let second = table.try_insert(2).expect("valid fixture operation");
+    assert_eq!((first.slot_index(), second.slot_index()), (0, 1));
+    assert_eq!(table.issued_slot_span(), 2);
+    table.try_reserve(10).expect("valid fixture operation");
+    assert_eq!(table.issued_slot_span(), 2);
+    assert_eq!(table.remove(second), Some(2));
+    let reused = table.try_insert(3).expect("valid fixture operation");
+    assert_eq!(reused.slot_index(), second.slot_index());
+    assert_ne!(reused, second);
+    assert_eq!(table.get(second), None);
+    assert_eq!(table.get(reused), Some(&3));
+    table.clear();
+    assert_eq!(table.issued_slot_span(), 2);
+    assert!(table.is_empty());
+}
+
+#[test]
 fn typed_keys_do_not_claim_instance_identity_or_own_tag() {
     fn check_key_type<K: Copy + Send + Sync + Eq + Hash>() {}
     check_key_type::<SlotKey<Rc<()>>>();

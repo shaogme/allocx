@@ -98,6 +98,11 @@ build_and_inspect() {
         done
     fi
 
+    if [ -z "$target" ] && ! rg -q 'allocx_graph::' "$symbol_file"; then
+        echo "no-alloc fixture did not link the graph edit or traversal probe" >&2
+        exit 1
+    fi
+
     if [ -z "$target" ] && ! rg -q 'allocx_hash::' "$symbol_file"; then
         echo "no-alloc fixture did not link the hash collection probes" >&2
         exit 1

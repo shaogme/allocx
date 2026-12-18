@@ -122,6 +122,19 @@ allocate/copy/release 路径，同轨比较 upstream indextree 4.9.2 的 checked
 不是速度达标。目录和启动手法与其他套件相同（`--part timing`、`--part audit`、
 `--size small`），控制窗之外不做性能推断。
 
+<a id="graph-measurement"></a>
+## 双回链 Graph
+
+`allocx-graph/graph_ops:adjacency` 的 `directed` 与 `undirected` 记录各自的配对结果。默认
+参考是 petgraph 0.8.3 的 StableGraph；额外用密实 Graph 对照预留插入和全表扫描，但不拿
+密实、会迁移索引的删边冒充相同身份契约。计时用真实已知 EdgeId：最旧边轮转分别测不同
+星型度数，另留最近边、预留/增长、带洞的 256 B 权值扫描与链/星 BFS。一次 churn 的分母
+为 unlink+link，不能解释为纯裸摘边纳秒。两边提前准备逻辑 ID 轨迹；已预留插入排除准备，
+BFS 包含访问位 reset 和走后求和。噪声格不用于宣布收益。
+
+`audit` 单量两表请求、授权、活动及历史槽，独立验证续签拒绝不花掉输入或改边、严格归还
+不变。没有等价失败契约的上游操作不报比值。smoke 只验证输出；small 起步，不规定正式性能目标。
+
 ## 结果与判读
 
 表格为 UTF-8、CSV 标准转义、LF，固定列头以及同一个 schema_version 和 run_id；整数十进制，未测/不适用的值留空，不混作零。正式结果仅有下列表，失败目录可以额外保有诊断。原始纳秒是单调时间，不把墙时钟差作为运行时长。

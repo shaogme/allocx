@@ -2,7 +2,9 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod graph_paths;
 mod indextree_paths;
+
 #[cfg(feature = "serde")]
 mod serde_paths;
 
@@ -1148,6 +1150,9 @@ pub extern "C" fn main() -> i32 {
     drop(arena);
     if !interop_roundtrip() {
         return -109;
+    }
+    if !graph_paths::exercise(&CACHE_UPSTREAM) {
+        return -110;
     }
     if !linked_algorithms(&CACHE_UPSTREAM) {
         return -107;

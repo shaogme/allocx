@@ -13,7 +13,7 @@ default = ["allocx/hash-tpht", "allocx/hash-simd", "allocx/sharded-pools", "allo
 [dependencies]
 serde = { version = "1", default-features = false, optional = true }
 allocx-simd = { path = "../../crates/allocx-simd", features = ["runtime-dispatch"] }
-allocx = { path = "../../crates/allocx", default-features = false, features = ["interop", "bootstrap", "composition", "slab-window", "sync", "blocking-mutex", "tls", "stats", "quota-stats-lanes", "shared-book", "cache", "managed-retire", "btree", "box", "indexmap", "string", "deque", "binary-heap", "cow", "rc", "arc", "numa", "indextree"] }
+allocx = { path = "../../crates/allocx", default-features = false, features = ["interop", "bootstrap", "composition", "slab-window", "sync", "blocking-mutex", "tls", "stats", "quota-stats-lanes", "shared-book", "cache", "managed-retire", "btree", "box", "indexmap", "string", "deque", "binary-heap", "cow", "rc", "arc", "numa", "indextree", "graph"] }
 allocx-lock = { path = "../../crates/allocx-lock", default-features = false }
 
 [workspace]

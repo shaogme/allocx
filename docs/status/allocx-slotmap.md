@@ -13,6 +13,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | slotmap.new | `SlotMap / DefaultTag / new_in / with_tag_in / try_with_capacity_in / try_with_capacity_and_tag_in / NewIn / TryWithCapacityIn / AllocatorAware` | 基础 | 空构造不申请；预留至少指定次数，允许 excess；失败可消费 A。 | present | exported | experimental | SRC,RUN,TARGET | COLL-HANDLE,CORE-CAPABILITY | SAFE-SLOTMAP |
 | slotmap.keys | `SlotKey / get / get_mut / contains_key` | 基础 | 范围、占用、世代都匹配才借入；不同标签拒编，同标签异表可能命中。Copy/Eq/Hash 不要求 Tag 实现对应 trait。 | present | exported | experimental | SRC,RUN,TAG | COLL-HANDLE | SAFE-SLOTMAP |
+| slotmap.position | `SlotKey::slot_index / SlotMap::issued_slot_span` | 基础 | 只读临时数组下标和历史跨度，不鉴别存活或世代，不计未发放尾部。 | present | exported | experimental | SPAN | COLL-HANDLE | SAFE-SLOTMAP |
 | slotmap.reserve | `try_reserve / try_reserve_with / TryReserve / ReservePolicy / Growth / GrantPolicy / ExactOnly` | 基础 | 按下一批插入数量预留，先算可复用洞，再算尾部。既有授权足够不重发。拒绝保留旧容量及状态；精确请求始终是归还票。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,SEQ-STORAGE,C5 | SAFE-SLOTMAP |
 | slotmap.observe | `len / is_empty / insertion_headroom / usable_slot_capacity / requested_bytes / granted_bytes` | 基础 | 记录的活项数、新增空间、总容量、请求和授权分别查询。最后的部分槽不计；退休槽不计可插入数。 | present | exported | experimental | SRC,RUN | SEQ-STORAGE | SAFE-SLOTMAP |
 | slotmap.edit | `try_insert / try_insert_with_policy / PushError / ReserveError / remove / clear` | 基础 | 插入失败返原值；删除按世代匹配。非零世代到达上限后永久退休；清空前缀先提交再析构，不重置历史。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-SLOTMAP |
@@ -24,6 +25,7 @@
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
 | SRC | `crates/allocx-slotmap/src/lib.rs`；`crates/allocx-slotmap/Cargo.toml` | source-only | 源码 | n/a | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | unknown |
+| SPAN | `crates/allocx-slotmap/tests/slotmap.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap` | 950079b | pass |
 | RUN | `crates/allocx-slotmap/src/lib.rs`；`crates/allocx-slotmap/tests/slotmap.rs`；`crates/allocx-slotmap/tests/grants.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --lib --tests` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | pass |
 | TAG | `crates/allocx-slotmap/src/lib.rs` | compile-fail | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --doc` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | pass |
 | MIRI | `crates/allocx-slotmap/tests/slotmap.rs`；`crates/allocx-slotmap/tests/grants.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-slotmap --lib --tests` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | pass |

@@ -17,6 +17,7 @@
 - [allocx-core](allocx-core.md)
 - [allocx-cow](allocx-cow.md)
 - [allocx-deque](allocx-deque.md)
+- [allocx-graph](allocx-graph.md)
 - [allocx-hash](allocx-hash.md)
 - [allocx-index](allocx-index.md)
 - [allocx-indexmap](allocx-indexmap.md)

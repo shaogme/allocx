@@ -18,6 +18,7 @@ dependencies = [
  "allocx-core",
  "allocx-cow",
  "allocx-deque",
+ "allocx-graph",
  "allocx-hash",
  "allocx-indexmap",
  "allocx-indextree",
@@ -60,6 +61,14 @@ dependencies = [
  "allocx-core",
  "allocx-vec",
  "serde",
+]
+
+[[package]]
+name = "allocx-bitvec"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-vec",
 ]
 
 [[package]]
@@ -128,6 +137,16 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "serde",
+]
+
+[[package]]
+name = "allocx-graph"
+version = "0.3.0"
+dependencies = [
+ "allocx-bitvec",
+ "allocx-core",
+ "allocx-slotmap",
+ "allocx-vec",
 ]
 
 [[package]]

@@ -41,6 +41,7 @@ allocx-btree = { workspace = true, optional = true }
 allocx-hash = { workspace = true, optional = true }
 allocx-indexmap = { workspace = true, optional = true }
 allocx-rangemap = { workspace = true, optional = true }
+allocx-graph = { workspace = true, optional = true }
 allocx-cow = { workspace = true, optional = true }
 allocx-rc = { workspace = true, optional = true }
 
@@ -101,6 +102,7 @@ binary-heap = ["dep:allocx-binary-heap"]
 box = ["dep:allocx-box"]
 btree = ["dep:allocx-btree"]
 rangemap = ["dep:allocx-rangemap"]
+graph = ["dep:allocx-graph"]
 hash = ["dep:allocx-hash"]
 indexmap = ["dep:allocx-indexmap"]
 indexmap-simd = ["indexmap", "allocx-indexmap/simd"]

@@ -110,6 +110,12 @@ jobs:
             python3 scripts/bench.py run -p allocx-slotmap --bench slotmap_ops --variant direct --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/slotmap-$part"
             python3 scripts/bench.py verify --input "$RUNNER_TEMP/slotmap-$part"
           done
+      - name: Check adjacency benchmark and audit plans
+        run: |
+          for part in directed undirected audit; do
+            python3 scripts/bench.py run -p allocx-graph --bench graph_ops --variant adjacency --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/graph-$part"
+            python3 scripts/bench.py verify --input "$RUNNER_TEMP/graph-$part"
+          done
       - name: Check ThinVec archive and benchmark protocols
         run: |
           cargo package --offline --locked -p allocx-core -p allocx-thinvec --target-dir "$RUNNER_TEMP/thinvec-package"
@@ -318,6 +324,10 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-indextree --lib --tests
+      - name: Stable graph topology and explicit scratch
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx-graph --lib --tests
       - name: ThinVec in-block ticket, rollback and drop under both borrow models
         run: |
           for flags in '-Zmiri-strict-provenance' '-Zmiri-strict-provenance -Zmiri-tree-borrows'; do
