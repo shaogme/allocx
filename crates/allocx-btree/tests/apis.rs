@@ -1,5 +1,12 @@
-use allocx_btree::{BTreeMap, BTreeSet, Entry, MapTryFromIterError, SetTryFromIterError};
-use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release, ReserveError};
+use allocx_btree::{
+    BTreeMap as OrderedBTreeMap, BTreeSet as OrderedBTreeSet, Classic, Entry,
+    MapTryFromIterError as OrderedMapTryFromIterError,
+    SetTryFromIterError as OrderedSetTryFromIterError,
+};
+
+use allocx_core::{
+    AllocError, AllocGoal, Allocate, LiveBlock, Release, ReserveError, TryFromIterIn,
+};
 use allocx_testkit::{ModelAllocator, ModelConfig};
 use core::{
     cell::Cell,
@@ -15,6 +22,11 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     vec,
 };
+
+type BTreeMap<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
+type BTreeSet<K, A> = OrderedBTreeSet<K, A, Classic>;
+type MapTryFromIterError<I, K, V, A> = OrderedMapTryFromIterError<I, K, V, A, Classic>;
+type SetTryFromIterError<I, K, A> = OrderedSetTryFromIterError<I, K, A, Classic>;
 
 fn allocator_with_records(max_metadata_records: usize) -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
@@ -55,7 +67,7 @@ fn default_builders_and_explicit_domains_have_the_same_value_semantics() {
     else {
         panic!("small default map")
     };
-    let Ok(other) = BTreeMap::try_from_iter_in([(1, 1), (2, 22)], &domain) else {
+    let Ok(other) = BTreeMap::try_from_iter_with_backend_in([(1, 1), (2, 22)], &domain) else {
         panic!("small borrowed map")
     };
     assert_eq!(map, other);
@@ -63,7 +75,7 @@ fn default_builders_and_explicit_domains_have_the_same_value_semantics() {
     let Ok(set) = BTreeSet::<_, DefaultAllocator>::try_from_iter([2, 1, 2]) else {
         panic!("small default set")
     };
-    let Ok(other) = BTreeSet::try_from_iter_in([1, 2], &domain) else {
+    let Ok(other) = BTreeSet::try_from_iter_with_backend_in([1, 2], &domain) else {
         panic!("small borrowed set")
     };
     assert_eq!(set, other);
@@ -74,7 +86,7 @@ fn default_builders_and_explicit_domains_have_the_same_value_semantics() {
 #[test]
 #[cfg(feature = "panic-api")]
 fn entry_api_reuses_lookup_for_vacant_and_occupied_entries() {
-    let mut map = BTreeMap::new_in(allocator_with_records(16));
+    let mut map = BTreeMap::with_backend_in(allocator_with_records(16));
     for key in 0..64 {
         assert!(matches!(
             map.try_insert(key, key * 10),
@@ -120,7 +132,7 @@ fn entry_api_reuses_lookup_for_vacant_and_occupied_entries() {
 
 #[test]
 fn entry_and_bulk_build_errors_preserve_the_failed_input_and_remainder() {
-    let mut map = BTreeMap::new_in(allocator_with_records(1));
+    let mut map = BTreeMap::with_backend_in(allocator_with_records(1));
     let mut capacity = 0;
     while map.try_insert(capacity, capacity).is_ok() {
         capacity += 1;
@@ -139,7 +151,7 @@ fn entry_and_bulk_build_errors_preserve_the_failed_input_and_remainder() {
     assert_eq!(map.len(), capacity as usize);
     assert!(!map.contains_key(&capacity));
 
-    let error = BTreeMap::try_from_iter_in(
+    let error = BTreeMap::try_from_iter_with_backend_in(
         (0..capacity + 6).map(|key| (key, key * 2)),
         allocator_with_records(1),
     )
@@ -154,7 +166,7 @@ fn entry_and_bulk_build_errors_preserve_the_failed_input_and_remainder() {
         Some((capacity + 1, (capacity + 1) * 2))
     );
 
-    let error = BTreeSet::try_from_iter_in(0..capacity + 6, allocator_with_records(1))
+    let error = BTreeSet::try_from_iter_with_backend_in(0..capacity + 6, allocator_with_records(1))
         .expect_err("the first set leaf split cannot be reserved");
     let parts: SetTryFromIterError<_, _, _> = error;
     let mut parts = parts.into_parts();
@@ -170,7 +182,7 @@ fn error_kind() -> ReserveError {
 
 #[test]
 fn map_retain_and_extract_if_mutate_without_losing_order() {
-    let mut map = BTreeMap::new_in(allocator_with_records(256));
+    let mut map = BTreeMap::with_backend_in(allocator_with_records(256));
     for key in 0..140 {
         map.try_insert(key, key * 10).expect("map insertion");
     }
@@ -203,8 +215,8 @@ fn map_retain_and_extract_if_mutate_without_losing_order() {
 
 #[test]
 fn set_algebra_and_filtering_match_ordered_set_semantics() {
-    let mut left = BTreeSet::new_in(allocator_with_records(16));
-    let mut right = BTreeSet::new_in(allocator_with_records(16));
+    let mut left = BTreeSet::with_backend_in(allocator_with_records(16));
+    let mut right = BTreeSet::with_backend_in(allocator_with_records(16));
     for value in [1, 3, 5, 7] {
         left.try_insert(value).expect("left insertion");
     }
@@ -327,9 +339,9 @@ fn panic_api_allocation_failures_unwind_without_corrupting_collections() {
 #[cfg(feature = "diagnostics")]
 #[test]
 fn structure_counts_internal_payloads_and_empty_trees() {
-    let mut map = BTreeMap::new_in(allocator_with_records(64));
-    let mut set = BTreeSet::new_in(allocator_with_records(64));
-    assert_eq!(map.diagnostic_structure(), Default::default());
+    let mut map = BTreeMap::with_backend_in(allocator_with_records(64));
+    let mut set = BTreeSet::with_backend_in(allocator_with_records(64));
+    assert_eq!(map.diagnostic_structure().node_count, 0);
     for key in 0..136 {
         map.try_insert(key, key).expect("map insertion");
         set.try_insert(key).expect("set insertion");
@@ -337,15 +349,45 @@ fn structure_counts_internal_payloads_and_empty_trees() {
     let counts = map.diagnostic_structure();
     assert_eq!(counts, set.diagnostic_structure());
     assert_eq!(counts.entries, map.len());
-    assert_eq!(counts.internal_entries + counts.leaf_entries, map.len());
+    assert_eq!(
+        counts
+            .internal_payload
+            .as_ref()
+            .expect("classic payload")
+            .entries
+            + counts.leaf_entries,
+        map.len()
+    );
     assert_eq!(counts.node_count, counts.internal_child_count + 1);
     assert_eq!(
-        counts.internal_entries,
+        counts
+            .internal_payload
+            .as_ref()
+            .expect("classic payload")
+            .entries,
         counts.internal_child_count - counts.internal_count
     );
     assert_eq!(counts.height, 2);
-    assert!(counts.internal_entries > 0);
-    assert!(counts.internal_entries <= counts.internal_capacity);
+    assert!(
+        counts
+            .internal_payload
+            .as_ref()
+            .expect("classic payload")
+            .entries
+            > 0
+    );
+    assert!(
+        counts
+            .internal_payload
+            .as_ref()
+            .expect("classic payload")
+            .entries
+            <= counts
+                .internal_payload
+                .as_ref()
+                .expect("classic payload")
+                .capacity
+    );
     assert!(counts.leaf_entries <= counts.leaf_capacity);
     set.retain(|k| *k < 4);
     assert_eq!(set.diagnostic_structure().height, 0);
@@ -372,7 +414,7 @@ impl RangeBounds<i32> for &SingleRead {
 
 #[test]
 fn bounded_range_observes_each_endpoint_once_even_on_an_empty_tree() {
-    let mut map = BTreeMap::new_in(allocator_with_records(8));
+    let mut map = BTreeMap::with_backend_in(allocator_with_records(8));
     for n in [0, 16] {
         for i in 0..n {
             map.try_insert(i, i).expect("grow root");
@@ -390,7 +432,7 @@ fn bounded_range_observes_each_endpoint_once_even_on_an_empty_tree() {
 #[test]
 fn extending_existing_collections_returns_the_rejected_item_after_committing_replacements() {
     let domain = allocator_with_records(1);
-    let mut map = BTreeMap::new_in(&domain);
+    let mut map = BTreeMap::with_backend_in(&domain);
     let mut next = 0_u32;
     while map.try_insert(next, next).is_ok() {
         next += 1;
@@ -404,7 +446,7 @@ fn extending_existing_collections_returns_the_rejected_item_after_committing_rep
     assert_eq!(input.next(), Some((next + 1, 4)));
     drop(map);
 
-    let mut set = BTreeSet::new_in(&domain);
+    let mut set = BTreeSet::with_backend_in(&domain);
     let mut next = 0_u32;
     while set.try_insert(next).is_ok() {
         next += 1;
@@ -421,8 +463,8 @@ fn extending_existing_collections_returns_the_rejected_item_after_committing_rep
 #[test]
 fn standard_extension_uses_the_existing_borrowed_handle() {
     let domain = allocator_with_records(8);
-    let mut map = BTreeMap::new_in(&domain);
-    let mut set = BTreeSet::new_in(&domain);
+    let mut map = BTreeMap::with_backend_in(&domain);
+    let mut set = BTreeSet::with_backend_in(&domain);
     map.extend([(1, 2), (1, 3), (2, 4)]);
     set.extend([1, 1, 2]);
     assert_eq!(map.get(&1), Some(&3));

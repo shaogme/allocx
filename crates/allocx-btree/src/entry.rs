@@ -1,101 +1,84 @@
-use core::mem::replace;
-
 use allocx_core::{Release, ReserveError};
 
-use crate::{
-    map::TreeInsertError,
-    node::NodePtr,
-    ops::{InsertionLocation, Location, TreeEditor},
-    search::SearchPath,
-};
+use crate::{BPlus, backend::Backend, map::TreeInsertError};
 
-/// An entry lookup failure that returns the key and capacity error.
+/// An entry lookup failure that retains the input key.
 #[derive(Debug)]
 pub struct TryEntryError<K> {
     error: ReserveError,
     key: K,
 }
 
+/// An exclusive handle to a live entry.
+pub struct OccupiedEntry<'a, K: 'a, V: 'a, A: Release + 'a, B: Backend = BPlus> {
+    slot: B::Occupied<'a, K, V, A>,
+}
+
+/// An input key and enough search state to insert without searching again.
+pub struct VacantEntry<'a, K: 'a, V: 'a, A: Release + 'a, B: Backend = BPlus> {
+    slot: B::Vacant<'a, K, V, A>,
+}
+
+/// A successful lookup. A vacant entry holds a search path, not a reservation.
+pub enum Entry<'a, K: 'a, V: 'a, A: Release + 'a, B: Backend = BPlus> {
+    /// The key already exists in the map.
+    Occupied(OccupiedEntry<'a, K, V, A, B>),
+    /// The key is absent.
+    Vacant(VacantEntry<'a, K, V, A, B>),
+}
+
+pub(crate) type EntryResult<'a, K, V, A, B> = Result<Entry<'a, K, V, A, B>, TryEntryError<K>>;
+
+pub trait OccupiedSlot<'a, K, V> {
+    fn key(&self) -> &K;
+
+    fn get(&self) -> &V;
+
+    fn get_mut(&mut self) -> &mut V;
+
+    fn into_mut(self) -> &'a mut V;
+
+    fn insert(&mut self, value: V) -> V;
+
+    fn remove_entry(self) -> (K, V);
+}
+
+pub trait VacantSlot<'a, K, V> {
+    fn key(&self) -> &K;
+
+    fn into_key(self) -> K;
+
+    fn try_insert(self, value: V) -> Result<&'a mut V, TreeInsertError<K, V>>;
+}
+
 impl<K> TryEntryError<K> {
-    pub(super) fn new(error: ReserveError, key: K) -> Self {
+    pub(crate) fn new(error: ReserveError, key: K) -> Self {
         Self { error, key }
     }
 
-    /// Returns the capacity error that prevented entry creation.
+    /// Returns the error which prevented preparing an entry.
     pub const fn error(&self) -> ReserveError {
         self.error
     }
 
-    /// Recovers the key that could not be represented by a vacant entry.
+    /// Recovers the key which was not used.
     pub fn into_key(self) -> K {
         self.key
     }
 }
 
-/// A mutable handle to an existing entry at any level of the tree.
-///
-/// A value borrow from the handle cannot outlive the map:
-///
-/// ```compile_fail,E0515
-/// use allocx_btree::{BTreeMap, Entry};
-/// use allocx_core::Release;
-/// fn escape<A: Release>(mut map: BTreeMap<i32, i32, A>) -> &'static mut i32 {
-///     match map.try_entry(0).expect("lookup") {
-///         Entry::Occupied(entry) => entry.into_mut(),
-///         Entry::Vacant(entry) => entry.try_insert(0).expect("insert"),
-///     }
-/// }
-/// ```
-pub struct OccupiedEntry<'a, K, V, A: Release> {
-    editor: TreeEditor<'a, K, V, A>,
-    node: NodePtr<K, V>,
-    index: usize,
-    path: SearchPath<K, V>,
-}
-
-/// An absent key with a cached path and split plan. No nodes have been reserved yet.
-pub struct VacantEntry<'a, K, V, A: Release> {
-    editor: TreeEditor<'a, K, V, A>,
-    key: K,
-    location: InsertionLocation<K, V>,
-    path: SearchPath<K, V>,
-}
-
-/// A fallible entry lookup with a cached vacant search path.
-pub enum Entry<'a, K, V, A: Release> {
-    /// The key already exists in the map.
-    Occupied(OccupiedEntry<'a, K, V, A>),
-    /// The key is absent and its search path is cached.
-    Vacant(VacantEntry<'a, K, V, A>),
-}
-
-impl<'a, K, V, A: Release> Entry<'a, K, V, A> {
-    pub(crate) fn new(editor: TreeEditor<'a, K, V, A>, key: K) -> Result<Self, TryEntryError<K>>
-    where
-        K: Ord,
-    {
-        let mut path = SearchPath::new();
-        match editor.locate(&key, &mut path) {
-            Ok(Location::Occupied { node, index }) => {
-                drop(key);
-                Ok(Self::Occupied(OccupiedEntry {
-                    editor,
-                    node,
-                    index,
-                    path,
-                }))
-            }
-            Ok(Location::Vacant(location)) => Ok(Self::Vacant(VacantEntry {
-                editor,
-                key,
-                location,
-                path,
-            })),
-            Err(error) => Err(TryEntryError::new(error, key)),
-        }
+impl<'a, K, V, A: Release, B: Backend> Entry<'a, K, V, A, B> {
+    #[inline]
+    pub(crate) fn occupied(slot: B::Occupied<'a, K, V, A>) -> Self {
+        Self::Occupied(OccupiedEntry { slot })
     }
 
-    /// Returns the stored or prospective key associated with this entry.
+    #[inline]
+    pub(crate) fn vacant(slot: B::Vacant<'a, K, V, A>) -> Self {
+        Self::Vacant(VacantEntry { slot })
+    }
+
+    /// Borrows the stored or prospective key.
     pub fn key(&self) -> &K {
         match self {
             Self::Occupied(entry) => entry.key(),
@@ -103,18 +86,15 @@ impl<'a, K, V, A: Release> Entry<'a, K, V, A> {
         }
     }
 
-    /// Applies `function` to an occupied value and returns the entry handle.
-    pub fn and_modify<F>(mut self, function: F) -> Self
-    where
-        F: FnOnce(&mut V),
-    {
+    /// Changes the occupied value, if any, and returns this entry.
+    pub fn and_modify(mut self, function: impl FnOnce(&mut V)) -> Self {
         if let Self::Occupied(entry) = &mut self {
             function(entry.get_mut());
         }
         self
     }
 
-    /// Returns the value, inserting `default` when the entry is vacant.
+    /// Returns the value, inserting `default` when vacant.
     #[cfg(feature = "panic-api")]
     pub fn or_insert(self, default: V) -> &'a mut V {
         match self {
@@ -123,19 +103,16 @@ impl<'a, K, V, A: Release> Entry<'a, K, V, A> {
         }
     }
 
-    /// Returns the value, lazily creating it when the entry is vacant.
+    /// Returns the value, calling `default` only when vacant.
     #[cfg(feature = "panic-api")]
-    pub fn or_insert_with<F>(self, default: F) -> &'a mut V
-    where
-        F: FnOnce() -> V,
-    {
+    pub fn or_insert_with(self, default: impl FnOnce() -> V) -> &'a mut V {
         match self {
             Self::Occupied(entry) => entry.into_mut(),
             Self::Vacant(entry) => entry.insert(default()),
         }
     }
 
-    /// Returns the value, inserting `V::default()` when the entry is vacant.
+    /// Returns the value, inserting its default only when vacant.
     #[cfg(feature = "panic-api")]
     pub fn or_default(self) -> &'a mut V
     where
@@ -145,44 +122,38 @@ impl<'a, K, V, A: Release> Entry<'a, K, V, A> {
     }
 }
 
-impl<'a, K, V, A: Release> OccupiedEntry<'a, K, V, A> {
+impl<'a, K, V, A: Release, B: Backend> OccupiedEntry<'a, K, V, A, B> {
     /// Returns the stored key.
     pub fn key(&self) -> &K {
-        // SAFETY: The occupied entry retains an exclusive borrow of the live map slot.
-        unsafe { &*self.node.key_pointer(self.index) }
+        self.slot.key()
     }
 
-    /// Returns a shared reference to the stored value.
+    /// Returns the stored value.
     pub fn get(&self) -> &V {
-        // SAFETY: The occupied entry retains an exclusive borrow of the live map slot.
-        unsafe { &*self.node.value_pointer(self.index) }
+        self.slot.get()
     }
 
-    /// Returns mutable access to the stored value.
+    /// Exclusively borrows the stored value.
     pub fn get_mut(&mut self) -> &mut V {
-        // SAFETY: The occupied entry uniquely borrows the map and this value slot.
-        unsafe { &mut *self.node.value_pointer(self.index) }
+        self.slot.get_mut()
     }
 
-    /// Returns the stored value and releases the entry handle.
+    /// Releases the handle but keeps the exclusive value borrow.
     pub fn into_mut(self) -> &'a mut V {
-        // SAFETY: The entry owns the unique map borrow for the returned reference.
-        unsafe { &mut *self.node.value_pointer(self.index) }
+        self.slot.into_mut()
     }
 
     /// Replaces the value and returns the previous value.
     pub fn insert(&mut self, value: V) -> V {
-        replace(self.get_mut(), value)
+        self.slot.insert(value)
     }
 
-    /// Removes and returns the stored key and value.
-    pub fn remove_entry(mut self) -> (K, V) {
-        self.editor
-            .remove_at(self.node, self.index, &mut self.path, None)
-            .expect("an occupied entry retains its initialized slot and a bounded predecessor path")
+    /// Removes and returns the actual stored key and value.
+    pub fn remove_entry(self) -> (K, V) {
+        self.slot.remove_entry()
     }
 
-    /// Removes the entry and returns its value.
+    /// Removes the pair and returns its value.
     pub fn remove(self) -> V {
         let (key, value) = self.remove_entry();
         drop(key);
@@ -190,31 +161,30 @@ impl<'a, K, V, A: Release> OccupiedEntry<'a, K, V, A> {
     }
 }
 
-impl<'a, K, V, A: Release> VacantEntry<'a, K, V, A> {
-    /// Returns the prospective key.
+impl<'a, K, V, A: Release, B: Backend> VacantEntry<'a, K, V, A, B> {
+    /// Borrows the prospective key.
     pub fn key(&self) -> &K {
-        &self.key
+        self.slot.key()
     }
 
-    /// Returns the prospective key and releases the cached search path.
+    /// Takes back the prospective key without inserting.
     pub fn into_key(self) -> K {
-        self.key
+        self.slot.into_key()
     }
 
-    /// Inserts the value, returning allocation failure with both inputs.
-    pub fn try_insert(mut self, value: V) -> Result<&'a mut V, TreeInsertError<K, V>> {
-        self.editor
-            .insert_vacant(self.location, &mut self.path, self.key, value)
+    /// Inserts and borrows the new value, or recovers both inputs on failure.
+    pub fn try_insert(self, value: V) -> Result<&'a mut V, TreeInsertError<K, V>> {
+        self.slot.try_insert(value)
     }
 
-    /// Inserts the value, panicking if the allocator cannot provide required nodes.
+    /// Inserts and borrows the value, panicking on reservation failure.
     #[cfg(feature = "panic-api")]
     pub fn insert(self, value: V) -> &'a mut V {
         match self.try_insert(value) {
             Ok(value) => value,
             Err(error) => {
                 drop(error);
-                panic!("B-tree vacant entry insertion failed to allocate a node");
+                panic!("ordered tree vacant entry insertion failed to allocate a node");
             }
         }
     }

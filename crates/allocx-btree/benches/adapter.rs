@@ -4,22 +4,22 @@
 use std::ops::RangeInclusive;
 
 use allocx_bench::{Tree, TreeWord as Word};
-use allocx_btree::{BTreeMap as Map, BTreeSet as Set, InsertOutcome, SetInsertOutcome};
+use allocx_btree::{BTreeMap as Map, BTreeSet as Set, Backend, InsertOutcome, SetInsertOutcome};
 
 #[cfg(feature = "diagnostics")]
 use allocx_bench::{TreeMeter as Allocator, TreeShape as Shape};
 #[cfg(feature = "diagnostics")]
-use allocx_btree::BTreeStructure;
+use allocx_btree::TreeStructure;
 
 #[cfg(not(feature = "diagnostics"))]
 use allocx_bench::HostSystem as Allocator;
 
-pub(super) struct TestMap<K, V>(Map<K, V, Allocator>);
+pub(super) struct TestMap<K, V, B: Backend>(Map<K, V, Allocator, B>);
 
-pub(super) struct TestSet<K>(Set<K, Allocator>);
+pub(super) struct TestSet<K, B: Backend>(Set<K, Allocator, B>);
 
 #[cfg(feature = "diagnostics")]
-fn normalize(raw: BTreeStructure) -> Shape {
+fn normalize(raw: TreeStructure) -> Shape {
     Shape {
         node_count: raw.node_count,
         leaf_count: raw.leaf_count,
@@ -34,9 +34,9 @@ fn normalize(raw: BTreeStructure) -> Shape {
     }
 }
 
-impl<K: Word, V: Word> Tree<K, V> for TestMap<K, V> {
+impl<K: Word, V: Word, B: Backend> Tree<K, V> for TestMap<K, V, B> {
     fn empty() -> Self {
-        Self(Map::new_in(Allocator))
+        Self(Map::with_backend_in(Allocator))
     }
 
     fn len(&self) -> usize {
@@ -100,9 +100,9 @@ impl<K: Word, V: Word> Tree<K, V> for TestMap<K, V> {
     }
 }
 
-impl<K: Word> Tree<K, ()> for TestSet<K> {
+impl<K: Word, B: Backend> Tree<K, ()> for TestSet<K, B> {
     fn empty() -> Self {
-        Self(Set::new_in(Allocator))
+        Self(Set::with_backend_in(Allocator))
     }
 
     fn len(&self) -> usize {

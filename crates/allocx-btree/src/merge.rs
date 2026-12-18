@@ -1,7 +1,7 @@
 //! Decisions belong to the destination domain. No comparison, allocation or
 //! destruction of user values is allowed between detachment and publication.
 
-use crate::iter::{Evacuation, Iter};
+use crate::backend::Detached;
 use allocx_core::{RawBuffer, Release, ReserveError};
 use core::{cmp::Ordering, ptr::addr_of_mut};
 
@@ -22,11 +22,15 @@ pub(crate) struct Merge<'a, K, V, A: Release> {
 }
 
 impl<'a, K: Ord, V, A: Release> Merge<'a, K, V, A> {
-    pub(crate) fn prepare(
+    pub(crate) fn prepare<'b>(
         allocator: &'a A,
-        left: Iter<'_, K, V>,
-        right: Iter<'_, K, V>,
-    ) -> Result<Self, ReserveError> {
+        left: impl ExactSizeIterator<Item = (&'b K, &'b V)>,
+        right: impl ExactSizeIterator<Item = (&'b K, &'b V)>,
+    ) -> Result<Self, ReserveError>
+    where
+        K: 'b,
+        V: 'b,
+    {
         let n = left.len();
         let m = right.len();
         let limit = n.checked_add(m).ok_or(ReserveError::CapacityOverflow)?;
@@ -83,10 +87,10 @@ impl<'a, K: Ord, V, A: Release> Merge<'a, K, V, A> {
         self.output
     }
 
-    pub(crate) fn take<B: Release>(
+    pub(crate) fn take(
         &mut self,
-        left: &mut Evacuation<'_, K, V, A>,
-        right: &mut Evacuation<'_, K, V, B>,
+        left: &mut impl Detached<K, V>,
+        right: &mut impl Detached<K, V>,
     ) -> Option<(K, V)> {
         if self.cursor >= self.output {
             return None;

@@ -6,8 +6,12 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use allocx_btree::{BTreeMap as Map, BTreeSet as Set};
+use allocx_btree::{BTreeMap as OrderedBTreeMap, BTreeSet as OrderedBTreeSet, Classic};
+
 use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
+
+type Map<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
+type Set<K, A> = OrderedBTreeSet<K, A, Classic>;
 
 fn domain() -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
@@ -23,9 +27,9 @@ fn shuffled_union_split_and_follow_up_edits_match_the_ordered_model() {
     let a = domain();
     let b = domain();
     let n = if cfg!(miri) { 24 } else { 300 };
-    let mut actual = Map::new_in(&a);
+    let mut actual = Map::with_backend_in(&a);
     let mut expected = BTreeMap::new();
-    let mut other = Map::new_in(&b);
+    let mut other = Map::with_backend_in(&b);
     for i in 0..n {
         let k = (i * 37) % n;
         actual.try_insert(2 * k, k).expect("first tree");
@@ -114,8 +118,8 @@ fn precommit_comparison_and_postcommit_conflict_unwind_have_distinct_boundaries(
             drops: &drops,
             panic: panic_at != 0 && id == panic_at,
         };
-        let mut left = Map::new_in(&a);
-        let mut right = Map::new_in(&b);
+        let mut left = Map::with_backend_in(&a);
+        let mut right = Map::with_backend_in(&b);
         left.try_insert(item(0), item(1)).expect("left input");
         right.try_insert(item(2), item(3)).expect("right input");
         compare.set(true);
@@ -155,10 +159,10 @@ fn set_keeps_left_key_and_supports_borrowed_unsized_pivots() {
         panic: false,
     };
     let mut pair = [Some(item("a", 0)), Some(item("d", 1))];
-    let Ok(mut first) = Set::try_from_sorted_slots_in(&mut pair, &a) else {
+    let Ok(mut first) = Set::try_from_sorted_slots_with_backend_in(&mut pair, &a) else {
         panic!("sorted keys")
     };
-    let mut second = Set::new_in(&b);
+    let mut second = Set::with_backend_in(&b);
     second.try_insert(item("a", 2)).expect("other");
     second.try_insert(item("f", 3)).expect("other");
     first.try_append(&mut second).expect("set union");
@@ -180,8 +184,8 @@ fn set_keeps_left_key_and_supports_borrowed_unsized_pivots() {
 #[test]
 fn convenience_operations_use_supplied_domains() {
     let a = domain();
-    let mut map = Map::new_in(&a);
-    let mut set = Set::new_in(&a);
+    let mut map = Map::with_backend_in(&a);
+    let mut set = Set::with_backend_in(&a);
     for k in [1, 2, 3] {
         map.try_insert(k, ()).expect("map");
         set.try_insert(k).expect("set");

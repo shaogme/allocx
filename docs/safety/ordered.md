@@ -5,29 +5,35 @@
 <a id="SAFE-BTREE"></a>
 ## B 树：内节点也有真实的键值
 
-[节点](../../crates/allocx-btree/src/node.rs#L261-L420)按已初始化键值前缀和真实子边计数，不能读取暂存的空壳。高对齐、ZST 也按逻辑槽分别转移。查找先得到经过物理上界约束的间隙，比较 panic 不能让一半节点已转移。新插入的[预留与分裂](../../crates/allocx-btree/src/ops.rs#L124-L351)先计算连续满链及可能的新根；最后一次预留失败时回收未挂接空壳、交回输入，不改变旧树。等价替换不要求新节点；Entry 命中与直接插入对多余输入键的处置不同。
+[节点](../../crates/allocx-btree/src/classic/node.rs)按已初始化键值前缀和真实子边计数，不能读取暂存的空壳。高对齐、ZST 也按逻辑槽分别转移。查找先得到经过物理上界约束的间隙，比较 panic 不能让一半节点已转移。新插入的[预留与分裂](../../crates/allocx-btree/src/classic/ops.rs)先计算连续满链及可能的新根；最后一次预留失败时回收未挂接空壳、交回输入，不改变旧树。等价替换不要求新节点；Entry 命中与直接插入对多余输入键的处置不同。
 
-[删除与修复](../../crates/allocx-btree/src/ops.rs#L352-L436)若命中内部项，追前驱时要把相应子边计入路径。借位、合并会移动父节点的真实条目及子边；先撤销旧所有权、修正有效前缀和路径，再回收空壳、缩根和交出条目。过滤或双端访问须避免重复给出搬走的槽。共享游标跨线程依赖键值可共享；独占游标移动和分享分别看 Send 与 Sync，[树自身](../../crates/allocx-btree/src/map.rs#L782-L786)还要检查端点。不能从标记 trait 推出引用位置正确。
+[删除与修复](../../crates/allocx-btree/src/classic/ops.rs)若命中内部项，追前驱时要把相应子边计入路径。借位、合并会移动父节点的真实条目及子边；先撤销旧所有权、修正有效前缀和路径，再回收空壳、缩根和交出条目。过滤或双端访问须避免重复给出搬走的槽。共享游标跨线程依赖键值可共享；独占游标移动和分享分别看 Send 与 Sync，[树自身](../../crates/allocx-btree/src/map.rs)还要检查端点。不能从标记 trait 推出引用位置正确。
 
 核查 [预留故障](../../crates/allocx-btree/tests/reservations.rs)、[前后游标](../../crates/allocx-btree/tests/cursors.rs) 和 [部分克隆](../../crates/allocx-btree/tests/clone_prefix.rs)。普通合法顺序、分叉路径和少量节点形状不能证明所有错误比较下的物理边界。
 
 <a id="SAFE-BPLUS"></a>
 ## B+ 树：只有叶保存 payload
 
-[叶的顺序目录与物理槽](../../crates/allocx-bplus/src/node.rs#L307-L405)要保持活项一一对应，内部边拥有子树；前后叶链接与分隔定位不再拥有一份值。不能沿叶链和子树分别析构同一批条目。[预留池](../../crates/allocx-bplus/src/node.rs#L917-L975)取节点前验证数量和种类；[插入](../../crates/allocx-bplus/src/prepared_insertion.rs#L123)搬叶槽后修目录、相邻链接和父分隔，升上去的是定位信息。删除和合并先修子树首键依赖，确保不再持有指向待退叶的有效分隔，再退壳。空的半成品内部节点不能机械地按普通节点“长度加一”遍历子边。
+[叶的顺序目录与物理槽](../../crates/allocx-btree/src/plus/node.rs)要保持活项一一对应，内部边拥有子树；前后叶链接与分隔定位不再拥有一份值。不能沿叶链和子树分别析构同一批条目。[预留池](../../crates/allocx-btree/src/plus/node.rs)取节点前验证数量和种类；[插入](../../crates/allocx-btree/src/plus/prepared_insertion.rs)搬叶槽后修目录、相邻链接和父分隔，升上去的是定位信息。删除和合并先修子树首键依赖，确保不再持有指向待退叶的有效分隔，再退壳。空的半成品内部节点不能机械地按普通节点“长度加一”遍历子边。
 
-### 未闭合：BPLUS-RANGE
+### 范围：用实际叶顺序约束游标
 
-[端点选择](../../crates/allocx-bplus/src/iter/cursor.rs#L135-L211)涉及用户比较；[正反跳步](../../crates/allocx-bplus/src/iter/cursor.rs#L241-L281)在同叶上直接计算后端减前端再加一。`da24e653068566af1e054639124b410814bfefe0` 仅有 debug 下的减法下溢记录。`344263e` 这段代码未变。[size_hint 的受检计算](../../crates/allocx-bplus/src/iter/cursor.rs#L298-L325)不保护另外两条跳步路径。**尚未证明异常比较下的边界与引用唯一性；没有据此确认 release 越界或 UB。**
+历史 `da24e653068566af1e054639124b410814bfefe0` 只报告了 debug 下的减法下溢，不构成 release 越界或 UB 证据。候选的 [range_positions](../../crates/allocx-btree/src/plus/iter/cursor.rs) 将用户比较和物理顺序分开：
 
-签收前应逐一证明：两端落在活叶的有效前缀内；同叶满足物理顺序，跨叶按有效邻接能有界相遇；步数为零、恰好耗尽、双端互耗时都不反向越过或重复产出；最后[共享投影](../../crates/allocx-bplus/src/iter.rs#L307-L317)和[可变投影](../../crates/allocx-bplus/src/iter.rs#L466-L476)前，逻辑位置仍对应唯一活槽。尤其可变迭代器须考虑此前交出去的引用仍活。先用不含解引用的纯位置模型核对，再决定实现修正与回归；不要在未证明的路径上尝试实际越界。Map、Set 与各迭代形式分别审查，不能以排序法则或性能样例替代。
+1. 比较只负责逻辑边界与在合法节点中选择一条有界搜索路径；端点只能从非空活叶的初始化前缀取得。选择跳到下一叶或上一叶时重新校验该叶确实有活项。比较不参与裸指针算术。
+2. 同叶区间要求前槽号不大于后槽号。不同叶按各自从根记录的拥有子边序号判先后；每级六位的整数编码按编译期树高上限约束，不会溢出，等长路径的整数顺序就是字典序。平衡树的根到叶路径等长，叶链接按深度优先顺序建立和维护，因而路径字典序和物理叶序相同，与键比较的结果无关。
+3. 路由后的端点至多沿相反方向各移动一叶。若实际同叶，由槽号判定；否则原前路由必须早于原后路由，而且不能同时跨过同一条相邻叶边（此时原后叶等于现前叶）。局部叶快路只接纳同叶顺序；对上一叶的回退直接为空。
+4. 迭代阶段，结构在整个借用内不变。初始区间为有序闭区间，`next/next_back` 在投影前推进一个端点，到相同槽一次性耗尽。跳步只扣除确实经过的物理槽，触及对端叶时限制在本段，过量直接耗尽，因此不可能反向越过或重发已交出的槽。非 ZST payload 目录的活槽一一对应；ZST 的引用不占用字节。已借出的值不会被遍历过程重写，且共享键、叶头与载荷处于独立字段。
+5. [对抗比较及交错短测](../../crates/allocx-btree/tests/facade.rs) 覆盖同叶倒序、多叶反序、两端对跨同一叶边、过量跳步与同时持有多个 `&mut V`。这是对上述结构论证的回归，不以原生测试或 Miri 取代证明。
+
+`BPLUS-RANGE` 的历史记录仍可追溯；候选的界限证明待评审，不回写历史结论。小栈情况另查同文件及 `tests/bplus.rs` 的具体载荷与操作，不能把 256 KiB 的有限场景扩为任意类型或目标。
 
 ### 两树共有的失败边界
 
 | 操作 | 最后一次可失败操作与提交 | 清理不能越过的边界 |
 | --- | --- | --- |
-| [B 树批建](../../crates/allocx-btree/src/build.rs#L97) / [B+ 批建](../../crates/allocx-bplus/src/build.rs#L100) | 先只读检查缺项、重复、倒序，然后预留整个形状才取走输入。拆分也须先算实际两侧数量并为各自端点预留。 | 错误只释放空壳。摘根后填充依赖已核对的真实数量，不能把此后的防御分支解释成一次可回滚的普通预留。逐项追加则逐次提交。 |
-| [B 树合并](../../crates/allocx-btree/src/merge.rs) / [B+ 合并](../../crates/allocx-bplus/src/merge.rs) | 目标域先完成比较决策、数量核对、冲突暂存与输出预留。此前失败不摘根；随后按决策移动，不再比较。 | 先发布目标及空源，再处置重复项。左键右值保留，剩余冲突项的析构 panic 不撤销提交。旧壳各归原域，不是链表的同域接链。 |
-| [B 树存储](../../crates/allocx-btree/src/storage.rs#L109) / [B+ 存储](../../crates/allocx-bplus/src/storage.rs#L187) | 克隆按形状构造，键和值都完成才登记该项；中断只触及已建前缀、已接孩子和保留壳。clear 先摘根并清长度与高度。 | 值克隆展开时局部键也需清理。单次元素析构展开后不能重试该项；对 B+ 仍需查清所有可达节点壳的归还，不能把允许遗留 payload 解释为允许遗留壳。 |
+| [B 树批建](../../crates/allocx-btree/src/classic/build.rs) / [B+ 批建](../../crates/allocx-btree/src/plus/build.rs) | 先只读检查缺项、重复、倒序，然后预留整个形状才取走输入。拆分也须先算实际两侧数量并为各自端点预留。 | 错误只释放空壳。摘根后填充依赖已核对的真实数量，不能把此后的防御分支解释成一次可回滚的普通预留。逐项追加则逐次提交。 |
+| [B 树合并](../../crates/allocx-btree/src/merge.rs) / [B+ 合并](../../crates/allocx-btree/src/merge.rs) | 目标域先完成比较决策、数量核对、冲突暂存与输出预留。此前失败不摘根；随后按决策移动，不再比较。 | 先发布目标及空源，再处置重复项。左键右值保留，剩余冲突项的析构 panic 不撤销提交。旧壳各归原域，不是链表的同域接链。 |
+| [B 树存储](../../crates/allocx-btree/src/classic/storage.rs) / [B+ 存储](../../crates/allocx-btree/src/plus/storage.rs) | 克隆按形状构造，键和值都完成才登记该项；中断只触及已建前缀、已接孩子和保留壳。clear 先摘根并清长度与高度。 | 值克隆展开时局部键也需清理。单次元素析构展开后不能重试该项；B+ 的 TreeDropGuard 沿拥有边退回所有剩余壳而不再调用户析构，见原生 panic 回归；允许遗留载荷不是允许遗留壳。 |
 
-分别审查[经典树重建](../../crates/allocx-btree/tests/rebuild.rs)、[B+ 重建](../../crates/allocx-bplus/tests/rebuild.rs)及[叶插入移动](../../crates/allocx-bplus/tests/bplus/insert_moves.rs)。这些证据不覆盖用户回调的外部副作用、双重 panic 或上述未决跳步。
+分别审查[经典树重建](../../crates/allocx-btree/tests/rebuild.rs)、[B+ 重建](../../crates/allocx-btree/tests/plus_rebuild.rs)及[叶插入移动](../../crates/allocx-btree/tests/bplus/insert_moves.rs)。这些证据不覆盖用户回调的外部副作用、双重 panic 或超出上述结构不变量的损坏。

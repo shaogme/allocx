@@ -46,7 +46,14 @@ impl Profile {
                 }
             });
         }
-        assert_eq!(classes["internal"].len(), shape.internal_entries);
+        assert_eq!(
+            classes["internal"].len(),
+            shape
+                .internal_payload
+                .as_ref()
+                .expect("classic payload")
+                .entries
+        );
         for (name, mut group) in classes {
             let count = group.len();
             println!("available,{history},{name},{count}");

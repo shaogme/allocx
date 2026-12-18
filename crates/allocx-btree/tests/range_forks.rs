@@ -5,8 +5,12 @@ use std::{
     ops::Bound::{Excluded, Included, Unbounded},
 };
 
-use allocx_btree::{BTreeMap, BTreeSet, RangeError};
+use allocx_btree::{BTreeMap as OrderedBTreeMap, BTreeSet as OrderedBTreeSet, Classic, RangeError};
+
 use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
+
+type BTreeMap<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
+type BTreeSet<K, A> = OrderedBTreeSet<K, A, Classic>;
 
 type Domain = FaultInjectingAllocator<ModelAllocator>;
 
@@ -22,7 +26,7 @@ fn domain() -> Domain {
 
 #[test]
 fn equal_bounds_at_each_height_before_and_after_collapse() {
-    let mut map = BTreeMap::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
     for n in [0, 1, 15, 16, 160, 48, 7, 0] {
         while map.len() > n {
             map.pop_last().expect("shrink");
@@ -51,7 +55,7 @@ fn equal_bounds_at_each_height_before_and_after_collapse() {
             ));
         }
     }
-    let mut zst = BTreeMap::new_in(domain());
+    let mut zst = BTreeMap::with_backend_in(domain());
     assert_eq!(zst.try_range(..).expect("empty").count(), 0);
     zst.try_insert((), ()).expect("ZST key and value");
     assert_eq!(zst.try_range(..).expect("singleton").count(), 1);
@@ -72,8 +76,8 @@ fn shared_count_matches_std_after_consuming_both_ends() {
         }
     }
 
-    let mut map = BTreeMap::new_in(domain());
-    let mut set = BTreeSet::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
+    let mut set = BTreeSet::with_backend_in(domain());
     let mut oracle = Oracle::new();
     for i in 0..160_u16 {
         let key = [i; 32];
@@ -115,7 +119,7 @@ fn mixed_skips_hold_issued_values_across_the_fork() {
     #[derive(Debug)]
     #[repr(align(64))]
     struct Aligned(usize);
-    let mut map = BTreeMap::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
     let mut oracle = Oracle::new();
     for k in 0..160 {
         map.try_insert(k, Aligned(k)).expect("insert");
@@ -193,7 +197,7 @@ impl Ord for Changing<'_> {
 fn changing_order_during_construction_never_crosses_or_recompares() {
     let state = Cell::new(None);
     let key = |n| Changing(n, &state);
-    let mut map = BTreeMap::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
     for k in 0..160 {
         map.try_insert(key(k), k).expect("insert");
     }

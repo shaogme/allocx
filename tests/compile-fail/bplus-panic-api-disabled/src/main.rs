@@ -1,8 +1,8 @@
-use allocx_bplus::{BPlusTreeMap, BPlusTreeSet, Entry};
+use allocx_btree::{BTreeMap, BTreeSet, Entry};
 use allocx_core::Release;
 
-fn unavailable<A: Release + Default + Clone>(map: &mut BPlusTreeMap<i32, i32, A>) {
-    map.append(&mut BPlusTreeMap::new_in(A::default()));
+fn unavailable<A: Release + Default + Clone>(map: &mut BTreeMap<i32, i32, A>) {
+    map.append(&mut BTreeMap::new_in(A::default()));
     let _ = map.split_off(&1);
     map.extend([(1, 1)]);
     let _ = map[&1];
@@ -18,14 +18,14 @@ fn unavailable<A: Release + Default + Clone>(map: &mut BPlusTreeMap<i32, i32, A>
     if let Ok(entry) = map.try_entry(5) {
         let _ = entry.or_default();
     }
-    let _: BPlusTreeMap<i32, i32, A> = [(1, 1)].into_iter().collect();
+    let _: BTreeMap<i32, i32, A> = [(1, 1)].into_iter().collect();
 }
 
-fn unavailable_set<A: Release + Default + Clone>(set: &mut BPlusTreeSet<i32, A>) {
-    set.append(&mut BPlusTreeSet::new_in(A::default()));
+fn unavailable_set<A: Release + Default + Clone>(set: &mut BTreeSet<i32, A>) {
+    set.append(&mut BTreeSet::new_in(A::default()));
     let _ = set.split_off(&1);
     set.extend([1]);
-    let _: BPlusTreeSet<i32, A> = [1].into_iter().collect();
+    let _: BTreeSet<i32, A> = [1].into_iter().collect();
 }
 
 fn main() {}

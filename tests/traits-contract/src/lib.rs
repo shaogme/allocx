@@ -20,10 +20,7 @@ use ax::string::String;
 use ax::binary_heap::BinaryHeap;
 
 #[cfg(all(feature = "btree", feature = "panic-api"))]
-use ax::btree::{BTreeMap, BTreeSet};
-
-#[cfg(all(feature = "bplus", feature = "panic-api"))]
-use ax::bplus::{BPlusTreeMap, BPlusTreeSet};
+use ax::btree::{BTreeMap, BTreeSet, Classic};
 
 #[cfg(feature = "deque")]
 use ax::deque::{IntoIter, LinkedList, LinkedListIntoIter, VecDeque};
@@ -200,7 +197,6 @@ pub fn supplied_hash<A: Release, S: BuildHasher>(
         feature = "deque",
         feature = "binary-heap",
         feature = "btree",
-        feature = "bplus",
     )
 ))]
 pub fn append_in<A: Release>(a: &A) {
@@ -219,11 +215,8 @@ pub fn append_in<A: Release>(a: &A) {
     {
         BTreeMap::new_in(a).extend([(1, 1)]);
         BTreeSet::new_in(a).extend([1]);
-    }
-    #[cfg(feature = "bplus")]
-    {
-        BPlusTreeMap::new_in(a).extend([(1, 1)]);
-        BPlusTreeSet::new_in(a).extend([1]);
+        BTreeMap::<_, _, _, Classic>::with_backend_in(a).extend([(1, 1)]);
+        BTreeSet::<_, _, Classic>::with_backend_in(a).extend([1]);
     }
 }
 

@@ -9,7 +9,6 @@
 - [allocx-bench](allocx-bench.md)
 - [allocx-binary-heap](allocx-binary-heap.md)
 - [allocx-box](allocx-box.md)
-- [allocx-bplus](allocx-bplus.md)
 - [allocx-btree](allocx-btree.md)
 - [allocx-buddy](allocx-buddy.md)
 - [allocx-buffer](allocx-buffer.md)

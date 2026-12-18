@@ -17,19 +17,20 @@ use allocx_core::{
 };
 
 use crate::{
-    build::SortedBuildError,
-    filter::Filter,
-    map::{BTreeMap, InsertOutcome, RangeError},
+    BPlus,
+    backend::Backend,
+    iter::FilterCursor,
+    map::{BTreeMap, InsertOutcome, RangeError, SortedBuildError},
     set::iter::SetOperationKind,
 };
 
 #[cfg(feature = "diagnostics")]
-use crate::diagnostics::BTreeStructure;
+use crate::backend::TreeStructure;
 
 #[cfg(feature = "panic-api")]
 use core::iter::{Extend, FromIterator};
 
-/// The result of inserting a value into a B-tree set.
+/// The result of inserting a value into a A2-tree set.
 #[derive(Debug)]
 pub enum SetInsertOutcome<K> {
     /// The value was absent and was inserted.
@@ -38,7 +39,7 @@ pub enum SetInsertOutcome<K> {
     AlreadyPresent(K),
 }
 
-/// A failed B-tree set insertion that retains the input value.
+/// A failed A2-tree set insertion that retains the input value.
 #[derive(Debug)]
 pub struct SetInsertError<K> {
     error: ReserveError,
@@ -61,23 +62,23 @@ impl<K> SetInsertError<K> {
     }
 }
 
-/// An ordered set that reuses B-tree map nodes for its values.
-pub struct BTreeSet<K, A: Release> {
-    map: BTreeMap<K, (), A>,
+/// An ordered set that reuses A2-tree map nodes for its values.
+pub struct BTreeSet<K, A: Release, B: Backend = BPlus> {
+    map: BTreeMap<K, (), A, B>,
 }
 
 /// Collection failure retaining the committed set, rejected item and input tail.
-pub type TryFromIterError<I, K, A> = CollectError<BTreeSet<K, A>, K, I>;
+pub type SetTryFromIterError<I, K, A, B = BPlus> = CollectError<BTreeSet<K, A, B>, K, I>;
 /// Named resources recovered from a failed set build.
-pub type TryFromIterErrorParts<I, K, A> = CollectParts<BTreeSet<K, A>, K, I>;
+pub type SetTryFromIterErrorParts<I, K, A, B = BPlus> = CollectParts<BTreeSet<K, A, B>, K, I>;
 
 /// A mutable iterator that removes matching values from its borrowed set.
-pub struct SetExtractIf<'a, K, A: Release, F> {
-    filter: Filter<'a, K, (), A>,
+pub struct SetExtractIf<'a, K: 'a, A: Release + 'a, F, B: Backend = BPlus> {
+    filter: B::Filter<'a, K, (), A>,
     predicate: F,
 }
 
-impl<K, A: Release> AllocatorAware for BTreeSet<K, A> {
+impl<K, A: Release, B: Backend> AllocatorAware for BTreeSet<K, A, B> {
     type Allocator = A;
 
     fn allocator(&self) -> &A {
@@ -85,15 +86,15 @@ impl<K, A: Release> AllocatorAware for BTreeSet<K, A> {
     }
 }
 
-impl<K: Clone, A: Release> TryCloneIn for BTreeSet<K, A> {
-    type Cloned<B: Release> = BTreeSet<K, B>;
+impl<K: Clone, A: Release, B: Backend> TryCloneIn for BTreeSet<K, A, B> {
+    type Cloned<A2: Release> = BTreeSet<K, A2, B>;
 
-    fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
+    fn try_clone_in<A2: Release>(&self, allocator: A2) -> Result<Self::Cloned<A2>, ReserveError> {
         self.clone_storage_in(allocator)
     }
 }
 
-impl<K: Clone, A: Release + Clone> TryClone for BTreeSet<K, A> {
+impl<K: Clone, A: Release + Clone, B: Backend> TryClone for BTreeSet<K, A, B> {
     type Error = ReserveError;
 
     fn try_clone(&self) -> Result<Self, Self::Error> {
@@ -101,30 +102,30 @@ impl<K: Clone, A: Release + Clone> TryClone for BTreeSet<K, A> {
     }
 }
 
-impl<K, A: Release> NewIn for BTreeSet<K, A> {
+impl<K, A: Release, B: Backend> NewIn for BTreeSet<K, A, B> {
     fn new_in(allocator: A) -> Self {
-        Self::new_in(allocator)
+        Self::with_backend_in(allocator)
     }
 }
 
-impl<K: Ord, A: Release> TryExtend<K> for BTreeSet<K, A> {
+impl<K: Ord, A: Release, B: Backend> TryExtend<K> for BTreeSet<K, A, B> {
     fn try_extend<I: Iterator<Item = K>>(&mut self, input: &mut I) -> Result<(), PushError<K>> {
         BTreeSet::try_extend(self, input)
     }
 }
 
-impl<K: Ord, A: Release> TryFromIterIn for BTreeSet<K, A> {
+impl<K: Ord, A: Release, B: Backend> TryFromIterIn for BTreeSet<K, A, B> {
     type Item = K;
-    type Error<I: Iterator<Item = Self::Item>> = TryFromIterError<I, K, A>;
+    type Error<I: Iterator<Item = Self::Item>> = SetTryFromIterError<I, K, A, B>;
 
     fn try_from_iter_in<I: IntoIterator<Item = Self::Item>>(
         input: I,
         allocator: A,
     ) -> Result<Self, Self::Error<I::IntoIter>> {
-        let mut set = Self::new_in(allocator);
+        let mut set = Self::with_backend_in(allocator);
         let mut remaining = input.into_iter();
         if let Err(error) = set.try_extend(&mut remaining) {
-            return Err(TryFromIterError::new(
+            return Err(SetTryFromIterError::new(
                 error.error(),
                 set,
                 error.into_value(),
@@ -140,6 +141,53 @@ impl<K, A: Release> BTreeSet<K, A> {
     pub fn new_in(allocator: A) -> Self {
         Self {
             map: BTreeMap::new_in(allocator),
+        }
+    }
+
+    /// Builds a set from an iterator using a fresh default allocator handle.
+    pub fn try_from_iter<I>(items: I) -> Result<Self, SetTryFromIterError<I::IntoIter, K, A>>
+    where
+        I: IntoIterator<Item = K>,
+        K: Ord,
+        A: Default,
+    {
+        <Self as TryFromIterIn>::try_from_iter(items)
+    }
+
+    /// Builds a set in `allocator`, retaining the partial result and pending input on failure.
+    pub fn try_from_iter_in<I>(
+        items: I,
+        allocator: A,
+    ) -> Result<Self, SetTryFromIterError<I::IntoIter, K, A>>
+    where
+        I: IntoIterator<Item = K>,
+        K: Ord,
+    {
+        <Self as TryFromIterIn>::try_from_iter_in(items, allocator)
+    }
+
+    /// Builds a dense tree in linear time from strictly increasing, occupied slots.
+    ///
+    /// Validation runs before reservation. Any failure returns the original
+    /// allocator and leaves every slot intact. Only success replaces all slots
+    /// with None. Unlike streaming collection, duplicates are rejected.
+    pub fn try_from_sorted_slots_in(
+        input: &mut [Option<K>],
+        allocator: A,
+    ) -> Result<Self, SortedBuildError<A>>
+    where
+        K: Ord,
+    {
+        let map = BTreeMap::from_slots(input, allocator, |key| key, |key| (key, ()))?;
+        Ok(Self { map })
+    }
+}
+
+impl<K, A: Release, B: Backend> BTreeSet<K, A, B> {
+    /// Creates an empty set without requesting node storage.
+    pub fn with_backend_in(allocator: A) -> Self {
+        Self {
+            map: BTreeMap::with_backend_in(allocator),
         }
     }
 
@@ -160,25 +208,15 @@ impl<K, A: Release> BTreeSet<K, A> {
 
     /// Returns live node counts, tree height, and leaf/internal occupancy in a diagnostics build.
     #[cfg(feature = "diagnostics")]
-    pub fn diagnostic_structure(&self) -> BTreeStructure {
+    pub fn diagnostic_structure(&self) -> TreeStructure {
         self.map.diagnostic_structure()
     }
 
-    /// Builds a set from an iterator using a fresh default allocator handle.
-    pub fn try_from_iter<I>(items: I) -> Result<Self, TryFromIterError<I::IntoIter, K, A>>
-    where
-        I: IntoIterator<Item = K>,
-        K: Ord,
-        A: Default,
-    {
-        <Self as TryFromIterIn>::try_from_iter(items)
-    }
-
     /// Builds a set in `allocator`, retaining the partial result and pending input on failure.
-    pub fn try_from_iter_in<I>(
+    pub fn try_from_iter_with_backend_in<I>(
         items: I,
         allocator: A,
-    ) -> Result<Self, TryFromIterError<I::IntoIter, K, A>>
+    ) -> Result<Self, SetTryFromIterError<I::IntoIter, K, A, B>>
     where
         I: IntoIterator<Item = K>,
         K: Ord,
@@ -223,7 +261,7 @@ impl<K, A: Release> BTreeSet<K, A> {
     where
         K: Borrow<Q>,
     {
-        self.map.get_key_value(value).map(|pair| pair.0)
+        self.map.get_key(value)
     }
 
     /// Reports whether value is present.
@@ -271,12 +309,12 @@ impl<K, A: Release> BTreeSet<K, A> {
     }
 
     /// Returns a double-ended iterator over values in sorted order.
-    pub fn iter(&self) -> SetIter<'_, K> {
+    pub fn iter(&self) -> SetIter<'_, K, B> {
         SetIter::new(self.map.iter())
     }
 
     /// Returns an iterator over values within bounds, in sorted order.
-    pub fn try_range<Q, R>(&self, bounds: R) -> Result<SetRange<'_, K>, RangeError>
+    pub fn try_range<Q, R>(&self, bounds: R) -> Result<SetRange<'_, K, B>, RangeError>
     where
         K: Borrow<Q>,
         Q: Ord + ?Sized,
@@ -286,14 +324,20 @@ impl<K, A: Release> BTreeSet<K, A> {
     }
 
     /// Clones the set into a new explicitly supplied allocator domain.
-    pub fn try_clone_in<B: Release>(&self, allocator: B) -> Result<BTreeSet<K, B>, ReserveError>
+    pub fn try_clone_in<A2: Release>(
+        &self,
+        allocator: A2,
+    ) -> Result<BTreeSet<K, A2, B>, ReserveError>
     where
         K: Clone,
     {
         <Self as TryCloneIn>::try_clone_in(self, allocator)
     }
 
-    fn clone_storage_in<B: Release>(&self, allocator: B) -> Result<BTreeSet<K, B>, ReserveError>
+    fn clone_storage_in<A2: Release>(
+        &self,
+        allocator: A2,
+    ) -> Result<BTreeSet<K, A2, B>, ReserveError>
     where
         K: Clone,
     {
@@ -316,7 +360,7 @@ impl<K, A: Release> BTreeSet<K, A> {
     /// Validation runs before reservation. Any failure returns the original
     /// allocator and leaves every slot intact. Only success replaces all slots
     /// with None. Unlike streaming collection, duplicates are rejected.
-    pub fn try_from_sorted_slots_in(
+    pub fn try_from_sorted_slots_with_backend_in(
         input: &mut [Option<K>],
         allocator: A,
     ) -> Result<Self, SortedBuildError<A>>
@@ -330,11 +374,11 @@ impl<K, A: Release> BTreeSet<K, A> {
     /// Rebuilds the keys at or above the pivot in the supplied domain.
     /// Linear time. Both halves are reserved before consuming any keys.
     /// On failure the allocator is returned and the original set is intact.
-    pub fn try_split_off_in<Q: Ord + ?Sized, B: Release>(
+    pub fn try_split_off_in<Q: Ord + ?Sized, A2: Release>(
         &mut self,
         pivot: &Q,
-        right_allocator: B,
-    ) -> Result<BTreeSet<K, B>, BuildInError<B>>
+        right_allocator: A2,
+    ) -> Result<BTreeSet<K, A2, B>, BuildInError<A2>>
     where
         K: Borrow<Q>,
     {
@@ -355,7 +399,10 @@ impl<K, A: Release> BTreeSet<K, A> {
     /// Moves the union into this domain and empties the other set in linear
     /// time and space. This set's equal keys survive. Errors preserve both sets;
     /// duplicate keys are destroyed only after commit, and may leak on unwind.
-    pub fn try_append<B: Release>(&mut self, other: &mut BTreeSet<K, B>) -> Result<(), ReserveError>
+    pub fn try_append<A2: Release>(
+        &mut self,
+        other: &mut BTreeSet<K, A2, B>,
+    ) -> Result<(), ReserveError>
     where
         K: Ord,
     {
@@ -375,7 +422,7 @@ impl<K, A: Release> BTreeSet<K, A> {
 
     /// As try_append, but panics on reservation failure.
     #[cfg(feature = "panic-api")]
-    pub fn append<B: Release>(&mut self, other: &mut BTreeSet<K, B>)
+    pub fn append<A2: Release>(&mut self, other: &mut BTreeSet<K, A2, B>)
     where
         K: Ord,
     {
@@ -398,7 +445,7 @@ impl<K, A: Release> BTreeSet<K, A> {
     }
 
     /// Lazily removes values for which `predicate` returns `true`.
-    pub fn extract_if<F>(&mut self, predicate: F) -> SetExtractIf<'_, K, A, F>
+    pub fn extract_if<F>(&mut self, predicate: F) -> SetExtractIf<'_, K, A, F, B>
     where
         F: FnMut(&K) -> bool,
         K: Ord,
@@ -410,7 +457,10 @@ impl<K, A: Release> BTreeSet<K, A> {
     }
 
     /// Iterates over the distinct values in either set.
-    pub fn union<'a, B: Release>(&'a self, other: &'a BTreeSet<K, B>) -> SetOperation<'a, K>
+    pub fn union<'a, A2: Release, B2: Backend>(
+        &'a self,
+        other: &'a BTreeSet<K, A2, B2>,
+    ) -> SetOperation<'a, K, B, B2>
     where
         K: Ord,
     {
@@ -418,7 +468,10 @@ impl<K, A: Release> BTreeSet<K, A> {
     }
 
     /// Iterates over values present in both sets.
-    pub fn intersection<'a, B: Release>(&'a self, other: &'a BTreeSet<K, B>) -> SetOperation<'a, K>
+    pub fn intersection<'a, A2: Release, B2: Backend>(
+        &'a self,
+        other: &'a BTreeSet<K, A2, B2>,
+    ) -> SetOperation<'a, K, B, B2>
     where
         K: Ord,
     {
@@ -426,7 +479,10 @@ impl<K, A: Release> BTreeSet<K, A> {
     }
 
     /// Iterates over values present in this set and absent from `other`.
-    pub fn difference<'a, B: Release>(&'a self, other: &'a BTreeSet<K, B>) -> SetOperation<'a, K>
+    pub fn difference<'a, A2: Release, B2: Backend>(
+        &'a self,
+        other: &'a BTreeSet<K, A2, B2>,
+    ) -> SetOperation<'a, K, B, B2>
     where
         K: Ord,
     {
@@ -434,10 +490,10 @@ impl<K, A: Release> BTreeSet<K, A> {
     }
 
     /// Iterates over values present in exactly one of the two sets.
-    pub fn symmetric_difference<'a, B: Release>(
+    pub fn symmetric_difference<'a, A2: Release, B2: Backend>(
         &'a self,
-        other: &'a BTreeSet<K, B>,
-    ) -> SetOperation<'a, K>
+        other: &'a BTreeSet<K, A2, B2>,
+    ) -> SetOperation<'a, K, B, B2>
     where
         K: Ord,
     {
@@ -449,7 +505,7 @@ impl<K, A: Release> BTreeSet<K, A> {
     }
 
     /// Reports whether every value in this set is also present in `other`.
-    pub fn is_subset<B: Release>(&self, other: &BTreeSet<K, B>) -> bool
+    pub fn is_subset<A2: Release, B2: Backend>(&self, other: &BTreeSet<K, A2, B2>) -> bool
     where
         K: Ord,
     {
@@ -474,7 +530,7 @@ impl<K, A: Release> BTreeSet<K, A> {
     }
 
     /// Reports whether the two sets have no values in common.
-    pub fn is_disjoint<B: Release>(&self, other: &BTreeSet<K, B>) -> bool
+    pub fn is_disjoint<A2: Release, B2: Backend>(&self, other: &BTreeSet<K, A2, B2>) -> bool
     where
         K: Ord,
     {
@@ -497,62 +553,62 @@ impl<K, A: Release> BTreeSet<K, A> {
     }
 }
 
-impl<K, A: Release> IntoIterator for BTreeSet<K, A> {
+impl<K, A: Release, B: Backend> IntoIterator for BTreeSet<K, A, B> {
     type Item = K;
-    type IntoIter = SetIntoIter<K, A>;
+    type IntoIter = SetIntoIter<K, A, B>;
 
     fn into_iter(self) -> Self::IntoIter {
         SetIntoIter::new(self.map.into_iter())
     }
 }
 
-impl<'a, K, A: Release> IntoIterator for &'a BTreeSet<K, A> {
+impl<'a, K, A: Release, B: Backend> IntoIterator for &'a BTreeSet<K, A, B> {
     type Item = &'a K;
-    type IntoIter = SetIter<'a, K>;
+    type IntoIter = SetIter<'a, K, B>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
 }
 
-impl<K, A: Release> Default for BTreeSet<K, A>
+impl<K, A: Release, B: Backend> Default for BTreeSet<K, A, B>
 where
     A: Default,
 {
     fn default() -> Self {
-        Self::new_in(A::default())
+        Self::with_backend_in(A::default())
     }
 }
 
 #[cfg(feature = "panic-api")]
-impl<K: Ord, A: Release> Extend<K> for BTreeSet<K, A> {
+impl<K: Ord, A: Release, B: Backend> Extend<K> for BTreeSet<K, A, B> {
     fn extend<I: IntoIterator<Item = K>>(&mut self, iter: I) {
         let mut input = iter.into_iter();
         if let Err(error) = self.try_extend(&mut input) {
             drop(error);
-            panic!("B-tree set extension failed to allocate a node");
+            panic!("A2-tree set extension failed to allocate a node");
         }
     }
 }
 
 #[cfg(feature = "panic-api")]
-impl<K, A: Release> FromIterator<K> for BTreeSet<K, A>
+impl<K, A: Release, B: Backend> FromIterator<K> for BTreeSet<K, A, B>
 where
     K: Ord,
     A: Default,
 {
     fn from_iter<I: IntoIterator<Item = K>>(iter: I) -> Self {
-        match Self::try_from_iter(iter) {
+        match Self::try_from_iter_with_backend_in(iter, A::default()) {
             Ok(set) => set,
             Err(error) => {
                 drop(error);
-                panic!("B-tree set construction failed to allocate a node");
+                panic!("A2-tree set construction failed to allocate a node");
             }
         }
     }
 }
 
-impl<K, A: Release> fmt::Debug for BTreeSet<K, A>
+impl<K, A: Release, B: Backend> fmt::Debug for BTreeSet<K, A, B>
 where
     K: fmt::Debug,
 {
@@ -561,27 +617,29 @@ where
     }
 }
 
-impl<K, A: Release, B: Release> PartialEq<BTreeSet<K, B>> for BTreeSet<K, A>
+impl<K, A: Release, A2: Release, B: Backend, B2: Backend> PartialEq<BTreeSet<K, A2, B2>>
+    for BTreeSet<K, A, B>
 where
     K: PartialEq,
 {
-    fn eq(&self, other: &BTreeSet<K, B>) -> bool {
+    fn eq(&self, other: &BTreeSet<K, A2, B2>) -> bool {
         self.len() == other.len() && self.iter().eq(other.iter())
     }
 }
 
-impl<K, A: Release> Eq for BTreeSet<K, A> where K: Eq {}
+impl<K, A: Release, B: Backend> Eq for BTreeSet<K, A, B> where K: Eq {}
 
-impl<K, A: Release, B: Release> PartialOrd<BTreeSet<K, B>> for BTreeSet<K, A>
+impl<K, A: Release, A2: Release, B: Backend, B2: Backend> PartialOrd<BTreeSet<K, A2, B2>>
+    for BTreeSet<K, A, B>
 where
     K: PartialOrd,
 {
-    fn partial_cmp(&self, other: &BTreeSet<K, B>) -> Option<Ordering> {
+    fn partial_cmp(&self, other: &BTreeSet<K, A2, B2>) -> Option<Ordering> {
         self.iter().partial_cmp(other.iter())
     }
 }
 
-impl<K, A: Release> Ord for BTreeSet<K, A>
+impl<K, A: Release, B: Backend> Ord for BTreeSet<K, A, B>
 where
     K: Ord,
 {
@@ -590,7 +648,7 @@ where
     }
 }
 
-impl<K, A: Release> Hash for BTreeSet<K, A>
+impl<K, A: Release, B: Backend> Hash for BTreeSet<K, A, B>
 where
     K: Hash,
 {
@@ -602,7 +660,7 @@ where
     }
 }
 
-impl<'a, K, A: Release, F> Iterator for SetExtractIf<'a, K, A, F>
+impl<'a, K, A: Release, F, B: Backend> Iterator for SetExtractIf<'a, K, A, F, B>
 where
     K: Ord,
     F: FnMut(&K) -> bool,
@@ -620,7 +678,7 @@ where
     }
 }
 
-impl<K, A: Release, F> FusedIterator for SetExtractIf<'_, K, A, F>
+impl<K, A: Release, F, B: Backend> FusedIterator for SetExtractIf<'_, K, A, F, B>
 where
     K: Ord,
     F: FnMut(&K) -> bool,

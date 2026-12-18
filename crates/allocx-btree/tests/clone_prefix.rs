@@ -4,8 +4,11 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use allocx_btree::BTreeMap;
+use allocx_btree::{BTreeMap as OrderedBTreeMap, Classic};
+
 use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
+
+type BTreeMap<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
 
 thread_local! {
     static CLONED: Cell<usize> = const { Cell::new(0) };
@@ -70,7 +73,7 @@ fn every_partial_pair_and_allocation_roll_back_across_leaf_boundaries() {
     let src = allocator();
     let dst = allocator();
     for n in [15, 144] {
-        let mut tree = BTreeMap::new_in(&src);
+        let mut tree = BTreeMap::with_backend_in(&src);
         for i in 0..n {
             tree.try_insert(Key(i), Value).expect("insert");
         }
@@ -125,7 +128,7 @@ fn trivial_drop_still_calls_user_clone() {
     }
     let calls = Cell::new(0);
     let a = allocator();
-    let mut map = BTreeMap::new_in(&a);
+    let mut map = BTreeMap::with_backend_in(&a);
     for i in 0..32 {
         map.try_insert(i, Counter(&calls)).expect("insert");
     }

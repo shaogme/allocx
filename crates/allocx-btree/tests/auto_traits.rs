@@ -1,10 +1,27 @@
 use core::cell::Cell;
 
 use allocx_btree::{
-    BTreeMap, BTreeSet, IntoIter, Iter, IterMut, Keys, Range, RangeMut, SetIntoIter, SetIter,
-    SetRange, Values, ValuesMut,
+    BTreeMap as OrderedBTreeMap, BTreeSet as OrderedBTreeSet, Classic, IntoIter as OrderedIntoIter,
+    Iter as OrderedIter, IterMut as OrderedIterMut, Keys as OrderedKeys, Range as OrderedRange,
+    RangeMut as OrderedRangeMut, SetIntoIter as OrderedSetIntoIter, SetIter as OrderedSetIter,
+    SetRange as OrderedSetRange, Values as OrderedValues, ValuesMut as OrderedValuesMut,
 };
+
 use allocx_core::Release;
+
+type BTreeMap<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
+type BTreeSet<K, A> = OrderedBTreeSet<K, A, Classic>;
+type IntoIter<K, V, A> = OrderedIntoIter<K, V, A, Classic>;
+type Iter<'a, K, V> = OrderedIter<'a, K, V, Classic>;
+type IterMut<'a, K, V> = OrderedIterMut<'a, K, V, Classic>;
+type Keys<'a, K, V> = OrderedKeys<'a, K, V, Classic>;
+type Range<'a, K, V> = OrderedRange<'a, K, V, Classic>;
+type RangeMut<'a, K, V> = OrderedRangeMut<'a, K, V, Classic>;
+type SetIntoIter<K, A> = OrderedSetIntoIter<K, A, Classic>;
+type SetIter<'a, K> = OrderedSetIter<'a, K, Classic>;
+type SetRange<'a, K> = OrderedSetRange<'a, K, Classic>;
+type Values<'a, K, V> = OrderedValues<'a, K, V, Classic>;
+type ValuesMut<'a, K, V> = OrderedValuesMut<'a, K, V, Classic>;
 
 type SharedAllocator = &'static (dyn Release + Send + Sync);
 

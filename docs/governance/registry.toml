@@ -215,3 +215,8 @@ replace = ["LIST-NODE"]
 id = "AX-1006"
 state = "proposed"
 decision = "decisions/AX-1006-allocator-interop.md"
+
+[[rfc]]
+id = "AX-1007"
+state = "proposed"
+decision = "decisions/AX-1007-ordered-facade.md"

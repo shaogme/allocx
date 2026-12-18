@@ -59,8 +59,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | mod.deque | `deque` | `deque` | VecDeque 与 LinkedList；同域操作条件不变 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.binary_heap | `binary_heap` | `binary-heap` | BinaryHeap；内部依赖 Vec 不导出根 vec | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.boxed | `boxed` | `box` | Box；无根 Box 或 r#box 模块 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
-| mod.btree | `btree` | `btree` | BTreeMap、BTreeSet；与 B+ 可独立选择 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
-| mod.bplus | `bplus` | `bplus` | BPlusTreeMap、BPlusTreeSet；未替换经典树 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
+| mod.btree | `btree` | `btree` | BTreeMap、BTreeSet；BPlus 默认，Classic 显式选择 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.hash | `hash` | `hash` | HashMap、HashSet；默认 Swiss，不代选种子 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.cow | `cow` | `cow` | 不因内部依赖而导出根 vec 或 string | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.rc | `rc` | `rc` | Rc 与 Weak；不要求 ptr 原子 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
@@ -103,7 +102,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | events | `diagnostic-events` | 弱：buddy、slab、arena、hash | 同名转发再启用 core/diagnostic-events。单开门面此键不足以导入 core::EventCount；加 buddy 可导入 | present | exported | experimental | manifest,edges,H,Hn | WS-FEATURES | SAFE-FACADE |
 | vm.diag | `vm-diagnostics` | 弱：vm/diagnostics | 单开不选 vm。与 vm 共选且满足 V 才有 PageIndexStats、VmActivity | present | exported | unspecified | manifest,edges,vm,Hn | WS-FEATURES | SAFE-FACADE |
 | engine.diag | `engine-diagnostics` | 弱：buddy/diagnostics、slab/diagnostics | 不选引擎，不含 arena | present | exported | unspecified | manifest,edges | WS-FEATURES | SAFE-FACADE |
-| panic | `panic-api` | 弱：vec、string、deque、binary-heap、btree、bplus、hash、rc、arc | 同名转发；arc 另需 ptr 原子。还启用门面自己的 PanicClone 适配 | present | exported | unspecified | manifest,edges,tests | WS-FEATURES | SAFE-FACADE |
+| panic | `panic-api` | 弱：vec、string、deque、binary-heap、btree、hash、rc、arc | 同名转发；arc 另需 ptr 原子。还启用门面自己的 PanicClone 适配 | present | exported | unspecified | manifest,edges,tests | WS-FEATURES | SAFE-FACADE |
 | serde | `serde` | 弱：vec、string | 同名转发到叶包。借用序列化，反序列化走显式 seed，不选默认分配器 | present | exported | unspecified | manifest,edges | WS-FEATURES | SAFE-FACADE |
 
 实际隔离消费图：`string,panic-api,serde` 只给 String 增强，内部 Vec 不带这两个开关。

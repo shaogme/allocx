@@ -2,21 +2,25 @@ use core::{cmp::Ordering, iter::FusedIterator};
 
 use allocx_core::Release;
 
-use crate::iter::{IntoIter, Iter, Range};
+use crate::{
+    BPlus,
+    backend::Backend,
+    iter::{IntoIter, Iter, Range},
+};
 
 /// A double-ended iterator over set values in sorted order.
-pub struct SetIter<'a, K> {
-    inner: Iter<'a, K, ()>,
+pub struct SetIter<'a, K: 'a, B: Backend = BPlus> {
+    inner: Iter<'a, K, (), B>,
 }
 
 /// A double-ended iterator over set values selected by a range.
-pub struct SetRange<'a, K> {
-    inner: Range<'a, K, ()>,
+pub struct SetRange<'a, K: 'a, B: Backend = BPlus> {
+    inner: Range<'a, K, (), B>,
 }
 
 /// An owning double-ended iterator over set values in sorted order.
-pub struct SetIntoIter<K, A: Release> {
-    inner: IntoIter<K, (), A>,
+pub struct SetIntoIter<K, A: Release, B: Backend = BPlus> {
+    inner: IntoIter<K, (), A, B>,
 }
 
 #[derive(Clone, Copy)]
@@ -28,15 +32,15 @@ pub(super) enum SetOperationKind {
 }
 
 /// A sorted iterator over a set union, intersection, difference, or symmetric difference.
-pub struct SetOperation<'a, K> {
-    left: SetIter<'a, K>,
-    right: SetIter<'a, K>,
+pub struct SetOperation<'a, K: 'a, B: Backend = BPlus, B2: Backend = B> {
+    left: SetIter<'a, K, B>,
+    right: SetIter<'a, K, B2>,
     left_next: Option<&'a K>,
     right_next: Option<&'a K>,
     kind: SetOperationKind,
 }
 
-impl<K> Clone for SetIter<'_, K> {
+impl<K, B: Backend> Clone for SetIter<'_, K, B> {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
@@ -44,7 +48,7 @@ impl<K> Clone for SetIter<'_, K> {
     }
 }
 
-impl<K> Clone for SetRange<'_, K> {
+impl<K, B: Backend> Clone for SetRange<'_, K, B> {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
@@ -52,26 +56,30 @@ impl<K> Clone for SetRange<'_, K> {
     }
 }
 
-impl<'a, K> SetIter<'a, K> {
-    pub(super) fn new(inner: Iter<'a, K, ()>) -> Self {
+impl<'a, K, B: Backend> SetIter<'a, K, B> {
+    pub(super) fn new(inner: Iter<'a, K, (), B>) -> Self {
         Self { inner }
     }
 }
 
-impl<'a, K> SetRange<'a, K> {
-    pub(super) fn new(inner: Range<'a, K, ()>) -> Self {
+impl<'a, K, B: Backend> SetRange<'a, K, B> {
+    pub(super) fn new(inner: Range<'a, K, (), B>) -> Self {
         Self { inner }
     }
 }
 
-impl<K, A: Release> SetIntoIter<K, A> {
-    pub(super) fn new(inner: IntoIter<K, (), A>) -> Self {
+impl<K, A: Release, B: Backend> SetIntoIter<K, A, B> {
+    pub(super) fn new(inner: IntoIter<K, (), A, B>) -> Self {
         Self { inner }
     }
 }
 
-impl<'a, K> SetOperation<'a, K> {
-    pub(super) fn new(left: SetIter<'a, K>, right: SetIter<'a, K>, kind: SetOperationKind) -> Self {
+impl<'a, K, B: Backend, B2: Backend> SetOperation<'a, K, B, B2> {
+    pub(super) fn new(
+        left: SetIter<'a, K, B>,
+        right: SetIter<'a, K, B2>,
+        kind: SetOperationKind,
+    ) -> Self {
         Self {
             left,
             right,
@@ -82,7 +90,7 @@ impl<'a, K> SetOperation<'a, K> {
     }
 }
 
-impl<'a, K: Ord> Iterator for SetOperation<'a, K> {
+impl<'a, K: Ord, B: Backend, B2: Backend> Iterator for SetOperation<'a, K, B, B2> {
     type Item = &'a K;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -168,9 +176,9 @@ impl<'a, K: Ord> Iterator for SetOperation<'a, K> {
     }
 }
 
-impl<K: Ord> FusedIterator for SetOperation<'_, K> {}
+impl<K: Ord, B: Backend, B2: Backend> FusedIterator for SetOperation<'_, K, B, B2> {}
 
-impl<'a, K> Iterator for SetIter<'a, K> {
+impl<'a, K, B: Backend> Iterator for SetIter<'a, K, B> {
     type Item = &'a K;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -181,9 +189,9 @@ impl<'a, K> Iterator for SetIter<'a, K> {
         self.inner.nth(n).map(|pair| pair.0)
     }
 
-    fn fold<B, F>(self, init: B, mut f: F) -> B
+    fn fold<T, F>(self, init: T, mut f: F) -> T
     where
-        F: FnMut(B, Self::Item) -> B,
+        F: FnMut(T, Self::Item) -> T,
     {
         self.inner.fold(init, |acc, (key, _)| f(acc, key))
     }
@@ -201,7 +209,7 @@ impl<'a, K> Iterator for SetIter<'a, K> {
     }
 }
 
-impl<K> DoubleEndedIterator for SetIter<'_, K> {
+impl<K, B: Backend> DoubleEndedIterator for SetIter<'_, K, B> {
     fn next_back(&mut self) -> Option<Self::Item> {
         self.inner.next_back().map(|pair| pair.0)
     }
@@ -211,11 +219,11 @@ impl<K> DoubleEndedIterator for SetIter<'_, K> {
     }
 }
 
-impl<K> ExactSizeIterator for SetIter<'_, K> {}
+impl<K, B: Backend> ExactSizeIterator for SetIter<'_, K, B> {}
 
-impl<K> FusedIterator for SetIter<'_, K> {}
+impl<K, B: Backend> FusedIterator for SetIter<'_, K, B> {}
 
-impl<'a, K> Iterator for SetRange<'a, K> {
+impl<'a, K, B: Backend> Iterator for SetRange<'a, K, B> {
     type Item = &'a K;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -239,7 +247,7 @@ impl<'a, K> Iterator for SetRange<'a, K> {
     }
 }
 
-impl<K> DoubleEndedIterator for SetRange<'_, K> {
+impl<K, B: Backend> DoubleEndedIterator for SetRange<'_, K, B> {
     fn next_back(&mut self) -> Option<Self::Item> {
         self.inner.next_back().map(|pair| pair.0)
     }
@@ -249,9 +257,9 @@ impl<K> DoubleEndedIterator for SetRange<'_, K> {
     }
 }
 
-impl<K> FusedIterator for SetRange<'_, K> {}
+impl<K, B: Backend> FusedIterator for SetRange<'_, K, B> {}
 
-impl<K, A: Release> Iterator for SetIntoIter<K, A> {
+impl<K, A: Release, B: Backend> Iterator for SetIntoIter<K, A, B> {
     type Item = K;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -275,7 +283,7 @@ impl<K, A: Release> Iterator for SetIntoIter<K, A> {
     }
 }
 
-impl<K, A: Release> DoubleEndedIterator for SetIntoIter<K, A> {
+impl<K, A: Release, B: Backend> DoubleEndedIterator for SetIntoIter<K, A, B> {
     fn next_back(&mut self) -> Option<Self::Item> {
         self.inner.next_back().map(|pair| pair.0)
     }
@@ -285,6 +293,6 @@ impl<K, A: Release> DoubleEndedIterator for SetIntoIter<K, A> {
     }
 }
 
-impl<K, A: Release> ExactSizeIterator for SetIntoIter<K, A> {}
+impl<K, A: Release, B: Backend> ExactSizeIterator for SetIntoIter<K, A, B> {}
 
-impl<K, A: Release> FusedIterator for SetIntoIter<K, A> {}
+impl<K, A: Release, B: Backend> FusedIterator for SetIntoIter<K, A, B> {}

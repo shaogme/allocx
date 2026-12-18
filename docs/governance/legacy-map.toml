@@ -408,7 +408,7 @@ line = 1127
 title = "11.11 Independent B+ tree crate"
 action = "narrow"
 reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：B+13。"
-target = ["spec/ordered.md#ORDERED-RANGE", "status/allocx-bplus.md", "spec/ordered.md"]
+target = ["spec/ordered.md#ORDERED-RANGE", "status/allocx-btree.md", "spec/ordered.md"]
 
 [[source.section]]
 line = 1149
@@ -1513,7 +1513,7 @@ line = 381
 title = "两树的严格批建、分裂与合并"
 action = "retain"
 reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
-target = ["spec/ordered.md#ORDERED-SORTED", "spec/ordered.md#ORDERED-REBUILD", "status/allocx-btree.md", "status/allocx-bplus.md", "spec/ordered.md"]
+target = ["spec/ordered.md#ORDERED-SORTED", "spec/ordered.md#ORDERED-REBUILD", "status/allocx-btree.md", "spec/ordered.md"]
 
 [[source.section]]
 line = 391
@@ -1527,14 +1527,14 @@ line = 395
 title = "6.5 Independent B+ tree crate"
 action = "retain"
 reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
-target = ["spec/ordered.md#ORDERED-KEY", "spec/ordered.md#ORDERED-RANGE", "status/allocx-bplus.md", "governance/open-issues.md", "spec/ordered.md"]
+target = ["spec/ordered.md#ORDERED-KEY", "spec/ordered.md#ORDERED-RANGE", "status/allocx-btree.md", "governance/open-issues.md", "spec/ordered.md"]
 
 [[source.section]]
 line = 413
 title = "B+ Map/Set API 扩展"
 action = "retain"
 reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：有序树13。"
-target = ["spec/ordered.md#ORDERED-KEY", "spec/ordered.md#ORDERED-RANGE", "status/allocx-bplus.md", "governance/open-issues.md", "spec/ordered.md"]
+target = ["spec/ordered.md#ORDERED-KEY", "spec/ordered.md#ORDERED-RANGE", "status/allocx-btree.md", "governance/open-issues.md", "spec/ordered.md"]
 
 [[source.section]]
 line = 427
@@ -3024,42 +3024,42 @@ line = 9
 title = "1. 实施方案"
 action = "narrow"
 reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
-target = ["status/allocx-bplus.md", "spec/ordered.md"]
+target = ["status/allocx-btree.md", "spec/ordered.md"]
 
 [[source.section]]
 line = 11
 title = "Crate 与依赖"
 action = "narrow"
 reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
-target = ["status/allocx-bplus.md", "spec/ordered.md"]
+target = ["status/allocx-btree.md", "spec/ordered.md"]
 
 [[source.section]]
 line = 15
 title = "节点与路由"
 action = "narrow"
 reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
-target = ["status/allocx-bplus.md", "spec/ordered.md"]
+target = ["status/allocx-btree.md", "spec/ordered.md"]
 
 [[source.section]]
 line = 21
 title = "修改与资源失败"
 action = "narrow"
 reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
-target = ["status/allocx-bplus.md", "spec/ordered.md"]
+target = ["status/allocx-btree.md", "spec/ordered.md"]
 
 [[source.section]]
 line = 27
 title = "后续维护顺序"
 action = "narrow"
 reason = "仅按目标、配置、实证与相邻现行条款收窄；不继承旧全文。 责任主题：实现13。"
-target = ["status/allocx-bplus.md", "spec/ordered.md"]
+target = ["status/allocx-btree.md", "spec/ordered.md"]
 
 [[source.section]]
 line = 34
 title = "2. 验证要求"
 action = "retain"
 reason = "迁移仍适用的核心约束；标题以下的示例与实现细节不自动升级为条款。 责任主题：核验13。"
-target = ["status/allocx-bplus.md", "spec/ordered.md"]
+target = ["status/allocx-btree.md", "spec/ordered.md"]
 
 [[source.section]]
 line = 40
