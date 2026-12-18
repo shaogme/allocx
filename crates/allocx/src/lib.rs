@@ -59,6 +59,9 @@ pub use allocx_vec as vec;
 #[cfg(feature = "string")]
 pub use allocx_string as string;
 
+#[cfg(feature = "slotmap")]
+pub use allocx_slotmap as slotmap;
+
 #[cfg(feature = "deque")]
 pub use allocx_deque as deque;
 

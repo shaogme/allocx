@@ -45,6 +45,21 @@ for feature in sharded-allocator sharded-pools shard-owner-table; do
 done
 cargo check -p allocx --target thumbv6m-none-eabi --no-default-features --features sharded-allocator
 
+# SlotMap must not give the hosted comparator or allocator a production edge.
+slotmap_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-slotmap)
+if printf '%s\n' "$slotmap_tree" | rg -qv '^allocx-(slotmap|core|vec) v'; then
+    echo "unexpected SlotMap dependency: $slotmap_tree" >&2
+    exit 1
+fi
+no_slotmap=$(cargo tree --no-default-features -e normal --prefix none -p allocx)
+with_slotmap=$(cargo tree --no-default-features --features slotmap -e normal --prefix none -p allocx)
+if printf '%s\n' "$no_slotmap" | rg -q '^allocx-slotmap v' ||
+    ! printf '%s\n' "$with_slotmap" | rg -q '^allocx-slotmap v'; then
+    echo "wrong facade dependency boundary for SlotMap" >&2
+    exit 1
+fi
+cargo check -p allocx --no-default-features --features slotmap --target thumbv6m-none-eabi
+
 # Fixed Swiss groups are an opt-in edge, not permission to probe the CPU.
 plain=$(cargo tree --no-default-features --target all -e normal,build --prefix none -p allocx-hash)
 fixed=$(cargo tree --no-default-features --features simd --target all -e normal,build --prefix none -p allocx-hash)

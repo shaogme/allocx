@@ -26,6 +26,7 @@ members = [
     "crates/allocx-cache",
     "crates/allocx-vec",
     "crates/allocx-string",
+    "crates/allocx-slotmap",
     "crates/allocx-deque",
     "crates/allocx-binary-heap",
     "crates/allocx-hash",
@@ -61,6 +62,7 @@ default-members = [
     "crates/allocx-cache",
     "crates/allocx-vec",
     "crates/allocx-string",
+    "crates/allocx-slotmap",
     "crates/allocx-deque",
     "crates/allocx-binary-heap",
     "crates/allocx-hash",
@@ -101,6 +103,7 @@ allocx-stats = { path = "crates/allocx-stats", version = "0.3.0", default-featur
 allocx-cache = { path = "crates/allocx-cache", version = "0.3.0", default-features = false }
 allocx-vec = { path = "crates/allocx-vec", version = "0.3.0", default-features = false }
 allocx-string = { path = "crates/allocx-string", version = "0.3.0", default-features = false }
+allocx-slotmap = { path = "crates/allocx-slotmap", version = "0.3.0", default-features = false }
 allocx-deque = { path = "crates/allocx-deque", version = "0.3.0", default-features = false }
 allocx-binary-heap = { path = "crates/allocx-binary-heap", version = "0.3.0", default-features = false }
 allocx-simd = { path = "crates/allocx-simd", version = "=0.4.0", default-features = false }

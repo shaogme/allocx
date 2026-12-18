@@ -1,0 +1,52 @@
+# `allocx-slotmap`：直接世代槽表
+
+`no_std`、`forbid(unsafe_code)`，默认特性为空；只经 Core 与 Vec 取得存储。显式
+`A: Release`，不要求 Clone、Default 或原子。在门面显式打开 `slotmap` 后通过
+`allocx::slotmap` 使用，不打开同级 `allocx::vec`。上游 `slotmap=1.1.1` 只在开发态
+作为直接算法比较，不作为兼容层或生产依赖。
+
+这里描述 [AX-1008 候选](../decisions/AX-1008-slotmap.md)，不是现行规范批准。
+普通键相对表内，实例之间不能作为独立 ID；一个键不保有任何分配权或值的借用。
+索引不随增长而变，物理地址可变；空表可能保有曾暴露的槽历史。
+
+| api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| slotmap.new | `SlotMap / DefaultTag / new_in / with_tag_in / try_with_capacity_in / try_with_capacity_and_tag_in / NewIn / TryWithCapacityIn / AllocatorAware` | 基础 | 空构造不申请；预留至少指定次数，允许 excess；失败可消费 A。 | present | exported | experimental | SRC,RUN,TARGET | COLL-HANDLE,CORE-CAPABILITY | SAFE-SLOTMAP |
+| slotmap.keys | `SlotKey / get / get_mut / contains_key` | 基础 | 范围、占用、世代都匹配才借入；不同标签拒编，同标签异表可能命中。Copy/Eq/Hash 不要求 Tag 实现对应 trait。 | present | exported | experimental | SRC,RUN,TAG | COLL-HANDLE | SAFE-SLOTMAP |
+| slotmap.reserve | `try_reserve / try_reserve_with / TryReserve / ReservePolicy / Growth / GrantPolicy / ExactOnly` | 基础 | 按下一批插入数量预留，先算可复用洞，再算尾部。既有授权足够不重发。拒绝保留旧容量及状态；精确请求始终是归还票。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,SEQ-STORAGE,C5 | SAFE-SLOTMAP |
+| slotmap.observe | `len / is_empty / insertion_headroom / usable_slot_capacity / requested_bytes / granted_bytes` | 基础 | 记录的活项数、新增空间、总容量、请求和授权分别查询。最后的部分槽不计；退休槽不计可插入数。 | present | exported | experimental | SRC,RUN | SEQ-STORAGE | SAFE-SLOTMAP |
+| slotmap.edit | `try_insert / try_insert_with_policy / PushError / ReserveError / remove / clear` | 基础 | 插入失败返原值；删除按世代匹配。非零世代到达上限后永久退休；清空前缀先提交再析构，不重置历史。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-SLOTMAP |
+| slotmap.iter | `iter / iter_mut` | 基础 | 扫描历史高水位并跳过空、退休记录。双端、融合，不承诺插入顺序或精确迭代器长度；可变项不相互重叠。 | present | exported | experimental | SRC,RUN,MIRI | COLL-UNWIND | SAFE-SLOTMAP |
+| slotmap.absent | `Dense / Secondary / ScopedMap / raw keys / serde / preserving clone` | 全部 | 没有第二后端、附表、品牌、裸键恢复、序列化或保键克隆协议。 | absent | not-exported | n/a | SRC | n/a | n/a |
+
+## 证据
+
+| evidence_id | source | kind | target | command | revision | result |
+| --- | --- | --- | --- | --- | --- | --- |
+| SRC | `crates/allocx-slotmap/src/lib.rs`；`crates/allocx-slotmap/Cargo.toml` | source-only | 源码 | n/a | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | unknown |
+| RUN | `crates/allocx-slotmap/src/lib.rs`；`crates/allocx-slotmap/tests/slotmap.rs`；`crates/allocx-slotmap/tests/grants.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --lib --tests` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | pass |
+| TAG | `crates/allocx-slotmap/src/lib.rs` | compile-fail | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --doc` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | pass |
+| MIRI | `crates/allocx-slotmap/tests/slotmap.rs`；`crates/allocx-slotmap/tests/grants.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-slotmap --lib --tests` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | pass |
+| TARGET | `crates/allocx/Cargo.toml`；`crates/allocx/src/lib.rs` | compile | thumbv6m-none-eabi | `cargo check --locked -p allocx --no-default-features --features slotmap --target thumbv6m-none-eabi` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | pass |
+
+| PACKSET | `crates/allocx-vec/Cargo.toml`；`crates/allocx-slotmap/Cargo.toml` | packaged | x86_64-unknown-linux-gnu | `cargo package --offline --locked -p allocx-core -p allocx-vec -p allocx-slotmap` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | fail |
+
+归档清单已核对无 benches。归档集验证在既有 Vec 的开发依赖 `allocx-arena` 处停止；
+只选 Core 与 Vec 仍同错，联网重试同错。独立工作区消费端用源码路径单独选择叶包或门面，
+分别通过 x86_64 原生运行与 thumbv6m 交叉编译；不据此宣称 registry 归档验证通过。
+
+守卫覆盖放在单槽代次上限、实例语义、随机表模型、异长授权、真实 Buddy/Slab、
+请求/访问双轴 Quota、普通拒绝与用户析构展开。同一结果并不验证全部目标、全部库组合
+或未来后端；严格来源解释执行不替代 [SAFE-SLOTMAP](../safety/slotmap.md#SAFE-SLOTMAP)
+的论证。配对入口与外部比较见[基准协议](../benchmarks/README.md)；无正式性能达标承诺。
+
+## 本机 small 对照
+
+实现快照 `0ddb7dc`；Ryzen 9 7950X、CPU14、Rust 1.100.1，3 种子各 8 对，每侧有效批次
+至少 10 ms。12 格自对照稳定。候选/上游 Basic 1.1.1 的时间比：全表扫描 0.768、半表
+扫描 0.866、点查 1.060、流式增长 1.210、热槽复用 2.670、均匀复用 2.364、
+清空重填 3.060、已预留插入 4.674。基线首先保证永久退休和可恢复错误，
+不能以两个扫描优势格抵消写入的真实代价。不是正式速度门槛，也不从结果推断其他布局或平台。
+
+Buddy 审计同一 96 B 请求精确授权 96 B、允许余量授权 128 B、有界授权 97 B；
+按完整槽分别可插入 3、4、3 项。填满第四项后的故障注入拒绝第五项，归还仍按 96 B。

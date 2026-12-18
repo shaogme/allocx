@@ -94,6 +94,12 @@ jobs:
               python3 scripts/bench.py verify --input "$RUNNER_TEMP/simd-$variant-$part"
             done
           done
+      - name: Check direct SlotMap benchmark plans
+        run: |
+          for part in timing audit; do
+            python3 scripts/bench.py run -p allocx-slotmap --bench slotmap_ops --variant direct --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/slotmap-$part"
+            python3 scripts/bench.py verify --input "$RUNNER_TEMP/slotmap-$part"
+          done
       - name: Verify benchmark protocol and offline reduction
         run: |
           python3 scripts/bench.py self-test --out "$RUNNER_TEMP/allocx-bench-protocol"
@@ -267,6 +273,10 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-vec --all-features --test vec --test ranges
+      - name: SlotMap key retirement, grants and drop boundaries
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx-slotmap --lib --tests
       - name: Standard allocator bridge, fitting layouts and scope lifetimes
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
