@@ -2,6 +2,8 @@
 
 > **实现迁移，未改变下列现行条款：** [AX-1005 候选](../decisions/AX-1005-live-grants.md) 只保留一个 `Vec`。新调用方用 `try_exchange_range` 作下文的即时交换；按需预留分增长与授权，缩申请量和收窄访问权是两个操作。接口及下游默认见[向量状态页](../status/allocx-vec.md)。
 
+**便利入口。** `try_vec![in a; x, y]` 在求值元素前一次预留；`try_vec![in a; value; n]` 依次求值三个输入，成功后克隆前 n−1 项（n=0 不克隆仍析构 value）。`try_format!(in a; …)` 一次调用下述格式化路径；`FormatBuildError::into_parts()` 交还已提交的完整 UTF-8 及原因。`vec!`、`format!` 只在 `panic-api` 开启时可用。无显式分配器时必须由结果类型确定默认句柄；不会暗选系统堆。Deque/List 以逻辑队首至队尾写序列，Heap 写借用迭代序而不保证排序或字节稳定。Heap seed 用既有逐项插入，不改变默认授权策略。
+
 <a id="SEQ-STORAGE"></a>
 ## 长度以内才有值
 

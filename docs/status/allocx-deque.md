@@ -11,6 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| deque.serde | `Serialize, VecDequeDeserializeSeed, LinkedListDeserializeSeed` | serde | 按照队首至队尾传输逻辑序列，读回逐项 try_push_back。环可绕回，不要求重新连续化。 | present | exported | unspecified | ADAPTER | COLL-HANDLE | SAFE-DEQUE |
 | deque.new | `D/L::new_in, NewIn, AllocatorAware, allocator, len, is_empty` | 基础 | 空构造持 A，不申请队列缓冲或链表哨兵。 | present | exported | unspecified | BASE | COLL-HANDLE | SAFE-DEQUE |
 | deque.cap | `D::usable_capacity, try_with_capacity_in / TryWithCapacityIn` | 基础 | 按元素容量申请，失败给 ReserveError，不返 A。 | present | exported | unspecified | RING,APPEND | SEQ-STORAGE | SAFE-DEQUE |
 | deque.policy | `D::try_with_capacity_with_policy_in, D::try_reserve_with` | 基础 | 传入的两项策略只作用于新的票；可用容量已足时不重签。 | present | exported | unspecified | GRANT | SEQ-RING | SAFE-DEQUE |
@@ -61,6 +62,7 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| ADAPTER | `crates/allocx/tests/serde_collections.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test serde_collections` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | BASE | `crates/allocx-deque/src/lib.rs:23,25,30`；`crates/allocx-deque/src/vec_deque.rs:165`；`crates/allocx-deque/src/linked_list.rs:525` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | RING | `crates/allocx-deque/src/vec_deque.rs:174,204,316,338,397,449` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | ENDS | `crates/allocx-deque/src/vec_deque.rs:229,251,280,301`；`crates/allocx-deque/src/linked_list.rs:591,601,611,632` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

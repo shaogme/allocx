@@ -11,6 +11,7 @@ exclude = ["/benches/**"]
 workspace = true
 
 [dependencies]
+serde = { workspace = true, optional = true }
 allocx-core.workspace = true
 
 [dev-dependencies]
@@ -21,6 +22,7 @@ allocx-buffer.workspace = true
 allocx-testkit.workspace = true
 
 [features]
+serde = ["dep:serde"]
 default = []
 panic-api = []
 

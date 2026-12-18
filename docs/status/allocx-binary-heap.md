@@ -11,6 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| binary-heap.serde | `Serialize, BinaryHeapDeserializeSeed` | serde | 借用遍历序写出；读回使用指定域逐项建最大堆，只保证多重集与优先级。 | present | exported | unspecified | ADAPTER | SEQ-HEAP | SAFE-BINARY-HEAP |
 | binary-heap.new | `new_in / NewIn, allocator / AllocatorAware, len, usable_capacity, is_empty` | 基础 | 空构造无申请，观察不移交。 | present | exported | unspecified | BASE,APPEND | COLL-HANDLE | SAFE-BINARY-HEAP |
 | binary-heap.cap | `try_with_capacity_in / TryWithCapacityIn` | 基础 | 按元素预留，失败只返 ReserveError。 | present | exported | unspecified | BASE | SEQ-STORAGE | SAFE-BINARY-HEAP |
 | binary-heap.policy | `try_with_capacity_with_policy_in, try_reserve, try_reserve_with / TryReserve` | 基础 | 传入的两项策略只作用于新的票；可用容量已足时不重签。 | present | exported | unspecified | GRANT,APPEND | SEQ-STORAGE | SAFE-BINARY-HEAP |
@@ -47,6 +48,7 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| ADAPTER | `crates/allocx/tests/serde_collections.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test serde_collections` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | BASE | `crates/allocx-binary-heap/src/lib.rs:36,43,87,94,151` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | COPY | `crates/allocx-binary-heap/src/lib.rs:51,125,142` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | ITER | `crates/allocx-binary-heap/src/lib.rs:120,428,437` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

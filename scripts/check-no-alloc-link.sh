@@ -15,7 +15,10 @@ case "$target" in
     *windows*) binary_suffix=.exe ;;
     *) binary_suffix= ;;
 esac
-binary="$target_root/${target:+$target/}debug/allocx-no-alloc-link$binary_suffix"
+# Explicit native target keeps the freestanding linker flags off host build scripts
+# (serde and serde_core both run ordinary hosted build-time programs).
+build_target=${target:-$(rustc -vV | sed -n 's/^host: //p')}
+binary="$target_root/$build_target/debug/allocx-no-alloc-link$binary_suffix"
 
 if [ "$target" = x86_64-pc-windows-msvc ]; then
     symbol_tool=${ALLOCX_NM:-llvm-nm}
@@ -46,9 +49,7 @@ trap 'rm -f "$symbol_file"' EXIT
 build_and_inspect() {
     mode=$1
     shift
-    if [ -n "$target" ]; then
-        set -- --target "$target" "$@"
-    fi
+    set -- --target "$build_target" "$@"
     case "$target" in
         ""|x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|aarch64-linux-android)
             RUSTFLAGS="-C link-arg=-nostartfiles -C link-arg=-Wl,-e,_start" \
@@ -125,9 +126,16 @@ build_and_inspect() {
         done
     fi
 
+    if [ -z "$target" ] && [ "$mode" = serde ]; then
+        for probe in "serde_paths::exercise" "allocx_btree::serde_impl" "allocx_hash::serde_impl" "allocx_deque::serde_impl" "allocx_binary_heap::serde_impl"; do
+            rg -q "$probe" "$symbol_file" || { echo "missing real no-alloc serde path: $probe" >&2; exit 1; };
+        done
+    fi
+
     echo "no-alloc link passed: mode=$mode target=${target:-host} binary=$binary symbols=$symbol_tool"
 }
 
 build_and_inspect default
 build_and_inspect panic-api --features panic-api
 build_and_inspect inspect-ext --features inspect-ext
+build_and_inspect serde --features serde

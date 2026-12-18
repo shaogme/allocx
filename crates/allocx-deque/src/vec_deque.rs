@@ -1,3 +1,6 @@
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer, ser::SerializeSeq};
+
 use core::{
     iter::FusedIterator,
     marker::PhantomData,
@@ -1070,4 +1073,19 @@ fn whole_copy_matches_std_at_every_small_tail_and_preserves_head_on_a_hit() {
         }
     }
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+#[cfg(feature = "serde")]
+impl<T, A> Serialize for VecDeque<T, A>
+where
+    A: Release,
+    T: Serialize,
+{
+    fn serialize<Out: Serializer>(&self, serializer: Out) -> Result<Out::Ok, Out::Error> {
+        let mut output = serializer.serialize_seq(Some(self.len()))?;
+        for value in self.iter() {
+            output.serialize_element(value)?;
+        }
+        output.end()
+    }
 }

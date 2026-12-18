@@ -11,6 +11,7 @@ exclude = ["/benches/**"]
 workspace = true
 
 [dependencies]
+serde = { workspace = true, optional = true }
 allocx-core.workspace = true
 allocx-simd = { workspace = true, optional = true }
 
@@ -26,6 +27,7 @@ allocx-string.workspace = true
 allocx-vec.workspace = true
 
 [features]
+serde = ["dep:serde"]
 inspect-ext = ["allocx-core/inspect-ext"]
 diagnostic-events = ["allocx-core/diagnostic-events"]
 default = []
