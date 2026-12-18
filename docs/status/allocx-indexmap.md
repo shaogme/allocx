@@ -1,0 +1,56 @@
+# `allocx-indexmap`：顺序由条目拥有
+
+门面显式开启 `indexmap`；仅开启它不公开 `allocx::hash`。生产依赖 Core 和 Hash 的定宽
+字节探测，不选全局分配器和散列种子。可选 `simd`（门面 `indexmap-simd`）与现有 Hash
+共享定宽掩码；IndexMap/Set 不执行运行时探测，不承诺 AVX2/AVX-512 路径。裸机继续使用
+标量。上游 [indexmap 2.15.0](https://docs.rs/crate/indexmap/2.15.0/source/) 是开发比较对象，
+不是生产依赖或兼容性要求。
+
+## 当前顺序与恢复契约
+
+- 新键追加到当前顺序末尾。重复等价键保留原代表与秩，Map 交还未用的输入键和旧值，
+  Set 交还未用输入。位置是当前的稠密秩，不是代次键；`get(&0usize)` 和 `get_at(0)`
+  分别查整数键与首项。含歧义的 `map[n]`、可变键、默认 `remove` 均不提供。
+- 保序删除移动整个后缀并修正目录的活秩。当前对非空后缀扫描全部 m 个目录槽，
+  不能声称与移动元素数完全等价。尾项补位只修复一条，先定位要删除的秩和可能搬动的末项。
+  `PartialEq` 比映射或成员，`ordered_eq` 也比顺序。按秩 O(1)、活值遍历 O(n)；
+  键查均匀散列时预计 O(1)，极端碰撞仍可扫描整个目录。
+- 成功的预留保证接下来 k 个连续不同的新键，不保证任意删插混合序列。保证的总量是
+  完整授权条目槽与去除墓碑后的目录接纳量的较小值。目录始终精确；默认让条目接受
+  能被目录接纳的完整额外条目，`ExactOnly` 或单次 `ReservePolicy` 可限制。
+  预留已足时不抬高、也不撤销原有授权。
+- 双侧变更先准备独立目录并用缓存 hash 填秩，再做最后一次条目续签。普通资源拒绝
+  不改变原票、内容或可插入量，也不补一轮用户 Hash 来翻修目录。首个 `None` 停止
+  流式追加；返回失败项和剩余迭代器，已替换值不重放。析构的 panic 与普通资源错误
+  是不同边界，详见[安全说明](../safety/indexmap.md#SAFE-INDEXMAP)。
+
+| api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| indexmap.identity | `with_hasher_in / get / get_at / get_at_mut / rank_of / try_insert / ordered_eq` | 基础 | 同一键只拥有一份，替换不改代表或秩。键查与位置查分开，哈希不一致不得影响内存安全。 | present | exported | experimental | SRC,TEST,MIRI | HASH-IDENTITY,CORE-RECOVERY | SAFE-INDEXMAP |
+| indexmap.capacity | `try_reserve / try_reserve_with / try_insert_with / insertion_capacity / spare_insertions / storage_stats` | 基础 | 条目按实际票与目录可接纳量使用额外授权；两侧先准备后提交，释放用各自原请求。 | present | exported | experimental | SRC,TEST,MIRI,TREE,M32,LINK | CORE-RESIZE,C4,C5 | SAFE-INDEXMAP |
+| indexmap.order | `shift_remove_at / swap_remove_at / shift_remove_key / swap_remove_key / swap_ranks / clear / pop_last / Iter / IterMut / IntoIter` | 基础 | 两种删除明确区分；rank 重排无用户回调。按值迭代接管剩余值和精确条目票。 | present | exported | experimental | SRC,TEST,MIRI,TREE,LINK | COLL-UNWIND,C7 | SAFE-INDEXMAP |
+| indexmap.stream | `TryExtend / TryFromIterIn / Extend / FromIterator` | 标准两个适配需 `feature="panic-api"` | 保留成功前缀；默认构造只询问调用方选择的句柄/种子类型。 | present | exported | experimental | SRC,TEST,MIRI | COLL-STREAM,COLL-ADAPTER | SAFE-INDEXMAP |
+| indexmap.set | `IndexSet / SetIter / SetIntoIter` | 基础 | 单位值 Map；秩和授权语义相同，键不提供可变借用。 | present | exported | experimental | SRC,TEST,MIRI,LINK | HASH-IDENTITY,CORE-RECOVERY | SAFE-INDEXMAP |
+| indexmap.absent | `serde / stable-key / key mutation / sorting / custom matcher` | 全部 | 未实现这些能力，不把 rank 当可序列化的稳定身份。 | absent | not-exported | n/a | SRC | n/a | n/a |
+
+| evidence_id | source | kind | target | command | revision | result |
+| --- | --- | --- | --- | --- | --- | --- |
+| SRC | `crates/allocx-indexmap/src/lib.rs`；`crates/allocx-hash/src/grouped.rs` | source-only | 源码 | n/a | 24f4c2b | unknown |
+| TEST | `crates/allocx-indexmap/tests/order.rs`；`crates/allocx-indexmap/tests/grants.rs`；`crates/allocx-indexmap/tests/transaction.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -p allocx-indexmap -p allocx-hash --all-features` | 24f4c2b | pass |
+| MIRI | `crates/allocx-indexmap/tests/transaction.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --offline -p allocx-indexmap --all-features --lib --tests` | 24f4c2b | pass |
+| TREE | `crates/allocx-indexmap/tests/transaction.rs`；`crates/allocx-indexmap/tests/grants.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-tree-borrows" cargo +nightly miri test --locked --offline -p allocx-indexmap --all-features --test transaction --test grants` | 24f4c2b | pass |
+| M32 | `crates/allocx-indexmap/tests/order.rs`；`crates/allocx-indexmap/tests/grants.rs` | miri | i686-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --offline --target i686-unknown-linux-gnu -p allocx-indexmap --test order --test grants` | 24f4c2b | pass |
+| LINK | `tests/no-alloc-link/src/main.rs`；`scripts/check-no-alloc-link.sh` | compile | x86_64-unknown-linux-gnu | `sh scripts/check-no-alloc-link.sh` | 24f4c2b | pass |
+
+## 空间和失败边界（Linux x86_64）
+
+`indexmap_ops:ordered` 的 HostSystem 14→15 项增长，以 24 B 条目计算，增长前两票
+合计 480 B，替换期间同时存活的客户请求达 1,440 B，提交后 960 B。这是按
+HostSystem 已知替换流程复原的请求峰值，不是 allocator 保留量或 RSS。拒绝候选目录、
+拒绝其后条目续签都退回原输入，仍有原 14 项、两张原票和 480 B 活请求。
+
+真实 Buddy 五项实验中，精确策略的两块活请求/授权为 336/336 B，续签 1 次、
+96 B 初始化记录换址搬移；默认有界授权为 240/272 B、零续签、零搬移。Slab
+验证不足一条的余量不算容量，随后可同址续签并按新请求还票。Quota 独立限制访问字节
+时，条目续签被拒导致准备好的目录退款，旧请求额度与访问额度均不变。不同机器/布局/预算
+无需表现相同。计时配对和审计边界见[基准协议](../benchmarks/README.md#有序哈希-indexmap--indexset)。

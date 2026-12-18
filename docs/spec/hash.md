@@ -1,5 +1,8 @@
 # 哈希 Map 与 Set
 
+本页的数据布局与迭代说明面向普通 HashMap/HashSet。有序的 IndexMap/IndexSet 另见
+[组件状态与顺序契约](../status/allocx-indexmap.md)，仍遵守共同的散列身份与失败恢复约束。
+
 [构造 API 与迁移示例](../status/allocx-hash.md)区分默认 builder 的构造和显式配置后的逐项追加，恢复边界见[集合协议](collection-common.md#COLL-STREAM)。
 
 **逻辑传输。** `serde` 下 Map 写 map、Set 写 sequence，不承诺字节顺序，不把键强制转换为 JSON 字符串。Swiss 与 Chained 可在共同支持的键域上互读。种子要求从调用方取得 builder、分配器及显式选择的预算端口（或无计费构造函数）；不会解码控制组、hash 值、布局、种子密钥和预算。等价键取首个代表，Map 取最后一次成功值。在要求规范字节流时由调用者选有序去向。
