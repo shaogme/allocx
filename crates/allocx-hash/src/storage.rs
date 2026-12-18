@@ -1,3 +1,7 @@
+mod traversal;
+
+use self::traversal::Traversal;
+
 use core::{
     hash::{BuildHasher, Hash},
     marker::PhantomData,
@@ -581,36 +585,33 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         Ok(unsafe { self.raw.insert_at(hash, token, pair) })
     }
 
-    pub(crate) fn cursor_hit(&self, cursor: &mut Cursor) -> Option<Hit> {
-        let g = self.raw.geometry;
-        #[cfg(feature = "tpht-chained")]
-        if g.heads() != 0 {
-            return Chains::scan(self.raw.meta(), g, cursor);
-        }
-        Groups::scan(&self.raw.meta()[..g.slots()], cursor)
+    #[inline(always)]
+    pub(crate) fn retain_swiss(&mut self, keep: impl FnMut(&K, &mut V) -> bool) {
+        Traversal::retain_swiss(self, keep);
     }
 
+    #[inline(always)]
+    pub(crate) fn cursor_hit(&self, cursor: &mut Cursor) -> Option<Hit> {
+        Traversal::cursor_hit(self, cursor)
+    }
+
+    #[inline(always)]
     pub(crate) fn keep(&self, cursor: &mut Cursor, hit: Hit) {
-        #[cfg(feature = "tpht-chained")]
-        if self.raw.geometry.heads() != 0 {
-            Chains::advance(cursor, hit);
-        }
-        #[cfg(not(feature = "tpht-chained"))]
-        let _ = (cursor, hit);
+        Traversal::keep(self, cursor, hit);
     }
 
     // Caller must provide a hit on this table, without intervening edits.
+    #[inline(always)]
     pub(crate) unsafe fn remove(&mut self, hit: Hit) -> (K, V) {
-        let tail = self.raw.erase(hit);
-        // SAFETY: hit and the replacement tail both referred to initialized
-        // slots before metadata was updated. No callback can observe the move.
-        unsafe {
-            let pair = self.raw.read(hit.slot);
-            if tail != hit.slot {
-                self.raw.write(hit.slot, self.raw.read(tail));
-            }
-            pair
-        }
+        // SAFETY: Forward the same table and unchanged live hit.
+        unsafe { Traversal::remove(self, hit) }
+    }
+
+    // Only the consuming iterator may call this; no subsequent probes are allowed.
+    #[inline(always)]
+    pub(crate) unsafe fn consume(&mut self, cursor: &mut usize) -> Option<(K, V)> {
+        // SAFETY: The caller has permanently taken ownership of the table.
+        unsafe { Traversal::consume(self, cursor) }
     }
 
     pub(crate) fn reserve<E: From<ReserveError>>(
@@ -826,16 +827,6 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             raw: &mut self.raw,
             slots: LiveCursor::default(),
         }
-    }
-
-    // Only the consuming iterator may call this. Its remaining entries are
-    // visited by physical occupancy and the table must never again be probed.
-    pub(crate) unsafe fn consume(&mut self, cursor: &mut usize) -> Option<(K, V)> {
-        let slot = (*cursor..self.raw.geometry.slots()).find(|&i| self.raw.live(i))?;
-        *cursor = slot + 1;
-        self.raw.retire(slot);
-        // SAFETY: One occupied slot was retired and will not be revisited.
-        Some(unsafe { self.raw.read(slot) })
     }
 
     #[cfg(feature = "diagnostics")]

@@ -319,6 +319,16 @@ impl Groups {
         bits & (bits << 1) & u128::from_ne_bytes([0x80; WIDTH]) != 0
     }
 
+    // Removing entries never changes whether their group contains EMPTY:
+    // an entry becomes EMPTY only if an EMPTY already exists, otherwise DELETED.
+    pub(crate) fn removal(group: &[u8; WIDTH]) -> (u8, usize) {
+        if Self::has_empty(group) {
+            (EMPTY, 0)
+        } else {
+            (DELETED, 1)
+        }
+    }
+
     pub(crate) fn erase(ctrl: &mut [u8], slot: usize, deleted: &mut usize) {
         let group = &ctrl.as_chunks::<WIDTH>().0[slot / WIDTH];
         // Fixed group boundaries: a group containing EMPTY has never been full
