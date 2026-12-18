@@ -98,11 +98,24 @@ jobs:
         run: |
           python3 scripts/bench.py run -p allocx-rangemap --bench rangemap_ops --variant compare --part all --size smoke --lanes verify --out "$RUNNER_TEMP/rangemap"
           python3 scripts/bench.py verify --input "$RUNNER_TEMP/rangemap"
+      - name: Check packed BitVec benchmark plans
+        run: |
+          for part in timing audit; do
+            python3 scripts/bench.py run -p allocx-bitvec --bench bitvec_ops --variant packed --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/bitvec-$part"
+            python3 scripts/bench.py verify --input "$RUNNER_TEMP/bitvec-$part"
+          done
       - name: Check direct SlotMap benchmark plans
         run: |
           for part in timing audit; do
             python3 scripts/bench.py run -p allocx-slotmap --bench slotmap_ops --variant direct --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/slotmap-$part"
             python3 scripts/bench.py verify --input "$RUNNER_TEMP/slotmap-$part"
+          done
+      - name: Check ThinVec archive and benchmark protocols
+        run: |
+          cargo package --offline --locked -p allocx-core -p allocx-thinvec --target-dir "$RUNNER_TEMP/thinvec-package"
+          for part in timing audit; do
+            python3 scripts/bench.py run -p allocx-thinvec --bench thinvec_ops --variant direct --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/thinvec-$part"
+            python3 scripts/bench.py verify --input "$RUNNER_TEMP/thinvec-$part"
           done
       - name: Verify benchmark protocol and offline reduction
         run: |
@@ -281,10 +294,19 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-btree -p allocx-rangemap --test sorted_run --test range_edits
+      - name: BitVec packed words, grant rounding and exact repayment
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx-bitvec --lib --tests
       - name: SlotMap key retirement, grants and drop boundaries
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-slotmap --lib --tests
+      - name: ThinVec in-block ticket, rollback and drop under both borrow models
+        run: |
+          for flags in '-Zmiri-strict-provenance' '-Zmiri-strict-provenance -Zmiri-tree-borrows'; do
+            MIRIFLAGS="$flags" cargo miri test --locked -p allocx-thinvec --lib --tests
+          done
       - name: Standard allocator bridge, fitting layouts and scope lifetimes
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

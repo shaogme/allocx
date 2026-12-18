@@ -11,6 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| btree.serde | `Serialize, BTreeMapDeserializeSeed, BTreeSetDeserializeSeed` | serde | 写逻辑有序 map 或序列；目标 seed 选择 B+/Classic、承接域；读入可无序和重复。 | present | exported | unspecified | ADAPTER | ORDERED-KEY | SAFE-BTREE,SAFE-BPLUS |
 | btree.new | `M/S::new_in, with_backend_in, NewIn, allocator, AllocatorAware, len, is_empty` | 基础 | 无 Ord 要求；空树持句柄，不申请节点。 | present | exported | unspecified | BASE,THUMB | COLL-HANDLE | SAFE-BTREE,SAFE-BPLUS |
 | btree.default | `Default for M/S` | A: Default | 只调用选定类型的默认构造。 | present | exported | unspecified | BASE | COLL-HANDLE | SAFE-BTREE,SAFE-BPLUS |
 | btree.lookup | `M::get, get_key_value, contains_key; S::get, contains` | Q | 只借原键或值。缺项 None 或 false。 | present | exported | unspecified | VIEW | ORDERED-KEY | SAFE-BTREE,SAFE-BPLUS |
@@ -75,6 +76,7 @@
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
 | RUNEDIT | `crates/allocx-btree/src/run.rs`；`crates/allocx-btree/tests/sorted_run.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-btree --test sorted_run` | b1899e3326d7fbc7e47a93fed2e32ff89c7b5e2c | pass |
+| ADAPTER | `crates/allocx/tests/serde_collections.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test serde_collections` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | EXP | `crates/allocx-btree/src/lib.rs` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | BASE | `crates/allocx-btree/src/map.rs`；`crates/allocx-btree/src/set.rs` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | VIEW | `crates/allocx-btree/src/map.rs`；`crates/allocx-btree/src/set.rs` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

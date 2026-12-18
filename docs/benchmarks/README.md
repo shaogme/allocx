@@ -150,3 +150,42 @@ python3 scripts/bench.py verify --input "$OUT/range"
 ```
 
 不能用全表复杂写的一个样本推断已有局部替换，不能把不同 K/V 或其他上游版本的比值混为一谈。
+
+## ThinVec：单字句柄与持块的代价
+
+`allocx-thinvec/thinvec_ops:direct` 的 `timing` 以同端点、同预留策略的 allocx Vec
+为主要参考；动态组的两方都是 `&dyn Release`。另两格以固定的 Mozilla thin-vec 0.2.21
+对照，其系统 realloc 与 allocx 的后端协议不同，不能把增长差异全归给头布局。
+空/10% 一项/50% 四项/90% 十六项分别测构建，清空保留、乱序查长度和连续扫描将准备排除在外。
+pop、移动已有宿主、克隆分别计时。small 为 256 个宿主，长扫描另取 4 条 256 项序列；
+配对分母/析构是否在窗内均见 plan.csv 的 unit/setup。
+
+`audit` 的 `space,failure` 用同一个 Buddy 配置检查带一个字节标志的宿主实际 stride；
+按 100 个宿主的 stride 加 Buddy 实际占用的所有 order 字节比较**整体空间**。
+对两种容器分别记请求、授权、元素字节、偏移和 live/归还数。10%/50%/90% 的 u64
+之外有 u8、24 B 和高对齐的类型。根保留量单独报告，不把占用减少说成 RSS 或 OS
+物理释放。限额拒绝另报事务前后的请求。仅提交运行入口；CSV 输出到调用方指定的位置。
+
+
+例：从项目根执行 `python3 scripts/bench.py run -p allocx-thinvec --bench thinvec_ops
+--variant direct --part timing --lanes timing --size small --cpu 14 --out "$OUT/time"`
+（命令写成一行）；空间与失败将参数换为 `--part audit --lanes space,failure` 并为
+`--out` 选新目录。两路可分别用 `python3 scripts/bench.py verify --input 目录` 离线核验。
+集合宏与 Serde 的[同域配对基准](../../crates/allocx/benches/README.md)使用同样的时间协议；受控端点的峰值和失败项另用计数夹具验证，不用时间轨迹猜测空间。
+
+### BitVec：相同位序和位串的稠密基线
+
+`allocx-bitvec/bitvec_ops:packed` 比较 `bit-vec=0.10.1` 的默认 `u32` 字和显式
+`usize` 字。两路基线独立，不混合：增长/已预留/复用、随机读写、稀疏和稠密位迭代、计数、
+异或、对齐与错位追加、LSB0 输出。主机端点与上游全局分配器的增长或 realloc 可能不同；
+LSB0 包括结果分配，并为上游逐字节翻转；ones 比的是返回置位位置的逻辑工作。verify 先检查
+每个变更轨迹的最终位串。timing 单位为每个输入位，不把零命中除为每个输出位。
+独立 audit 轨记录原始请求、已授权字节、完整字容量、活字、续签次数与已知复制量；槽 stride
+是本场景的物理粒度，不是全局 RSS。拒绝收集失败位置、旧票余额和返回值；不宣称整个 allocator
+峰值是一次槽申请大小。
+```sh
+python3 scripts/bench.py run -p allocx-bitvec --bench bitvec_ops --variant packed --part timing --lanes timing --size small --cpu 14 --out "$OUT/timing"
+python3 scripts/bench.py run -p allocx-bitvec --bench bitvec_ops --variant packed --part audit --lanes space,failure --size small --cpu 14 --out "$OUT/audit"
+python3 scripts/bench.py verify --input "$OUT/timing"
+python3 scripts/bench.py verify --input "$OUT/audit"
+```

@@ -6,7 +6,12 @@ use core::{
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+#[cfg(miri)]
+use allocx_bench::HostSystem;
+
 use allocx_btree::BTreeMap;
+
+#[cfg(not(miri))]
 use allocx_testkit::{ModelAllocator, ModelConfig};
 
 #[cfg(feature = "diagnostics")]
@@ -137,25 +142,47 @@ fn check_route(query: u32, last_leaf: u32, operation: impl FnOnce()) {
 // Keep this test isolated: the comparison counter is process-wide.
 #[test]
 fn borrowed_lookups_and_removals_keep_the_upper_bound_route_after_splits() {
-    for count in [31, 32, 33] {
+    // Keep the exact 32-child branch, and the deeper tree, under Miri.
+    // Adjacent fanouts and every individual query remain native coverage.
+    let root_counts: &[u32] = if cfg!(miri) { &[32] } else { &[31, 32, 33] };
+    let leaf_counts: &[u32] = if cfg!(miri) { &[96] } else { &[96, 97] };
+    for &count in root_counts {
         check_root(count);
     }
-    for leaf_count in [96, 97] {
+    for &leaf_count in leaf_counts {
         check_tree(leaf_count);
     }
 }
 
-fn build_tree(leaf_count: u32) -> BTreeMap<Key, u32, ModelAllocator> {
+fn trace_query(query: u32, max_key: u32) -> bool {
+    !cfg!(miri)
+        || query <= 2
+        || query >= max_key - 2
+        || query.abs_diff(64) <= 1
+        || query.abs_diff(2048) <= 1
+        || query.abs_diff(3072) <= 1
+}
+
+#[cfg(not(miri))]
+type TraceDomain = ModelAllocator;
+#[cfg(miri)]
+type TraceDomain = HostSystem;
+
+fn build_tree(leaf_count: u32) -> BTreeMap<Key, u32, TraceDomain> {
     let last_leaf = (leaf_count - 1) * 64;
     let max_key = last_leaf + 64;
-    let mut map = BTreeMap::new_in(
-        ModelAllocator::new(ModelConfig {
-            region_bytes: 256 * 1024,
-            max_alignment: 64,
-            max_metadata_records: 128,
-        })
-        .expect("test allocator"),
-    );
+    #[cfg(not(miri))]
+    let allocator = ModelAllocator::new(ModelConfig {
+        region_bytes: 256 * 1024,
+        max_alignment: 64,
+        max_metadata_records: 128,
+    })
+    .expect("test allocator");
+    // Only comparison order matters here. Keep the real fanout without
+    // interpreting a full reference-allocation scan at each split.
+    #[cfg(miri)]
+    let allocator = HostSystem;
+    let mut map = BTreeMap::new_in(allocator);
     for i in 0..=max_key / 2 {
         map.try_insert(Key(Probe(2 * i)), i).expect("insert");
     }
@@ -177,13 +204,13 @@ fn check_tree(leaf_count: u32) {
             assert_eq!(*trace, expected_lookup(query, last_leaf), "query={query}")
         });
     };
-    for query in 0..=max_key + 2 {
+    for query in (0..=max_key + 2).filter(|&q| trace_query(q, max_key)) {
         check_get(query);
     }
     // Interleave scattered queries with both edge hotspots. Whether descent
     // is on either edge must be local to this lookup.
     let mut state = 0xc0ff_ee11_u32;
-    for _ in 0..1024 {
+    for _ in 0..if cfg!(miri) { 8 } else { 1024 } {
         state ^= state << 13;
         state ^= state >> 17;
         state ^= state << 5;
@@ -192,7 +219,11 @@ fn check_tree(leaf_count: u32) {
         check_get(max_key - state % 128);
     }
 
-    for query in (1..max_key + 2).step_by(2).chain([max_key + 2]) {
+    for query in (1..max_key + 2)
+        .step_by(2)
+        .chain([max_key + 2])
+        .filter(|&q| trace_query(q, max_key))
+    {
         check_route(query, last_leaf, || {
             assert_eq!(map.remove(&Probe(query)), None)
         });
@@ -221,7 +252,7 @@ fn check_root(count: u32) {
     let mut map = build_tree(count + 1);
     let last_leaf = count * 64;
     let max_key = last_leaf + 64;
-    for query in 0..=max_key + 2 {
+    for query in (0..=max_key + 2).filter(|&q| trace_query(q, max_key)) {
         let prefix = root_trace(count, query, count == 32);
         assert!(prefix.len() <= 6);
         TRACE.with_borrow_mut(Vec::clear);
@@ -237,7 +268,10 @@ fn check_root(count: u32) {
     }
     if count == 32 {
         // Keyed deletion still takes the balanced root path even on this shape.
-        for query in (1..max_key + 2).step_by(2) {
+        for query in (1..max_key + 2)
+            .step_by(2)
+            .filter(|&q| trace_query(q, max_key))
+        {
             TRACE.with_borrow_mut(Vec::clear);
             assert_eq!(map.remove(&Probe(query)), None);
             TRACE.with_borrow(|trace| assert!(trace.starts_with(&root_trace(count, query, false))));

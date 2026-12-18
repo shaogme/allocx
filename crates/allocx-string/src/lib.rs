@@ -10,7 +10,8 @@ pub use write_fmt::{WriteFmtCause, WriteFmtError};
 
 use core::{
     borrow::{Borrow, BorrowMut},
-    fmt::{self, Display, Formatter},
+    error::Error,
+    fmt::{self, Arguments, Debug, Display, Formatter},
     hash::{Hash, Hasher},
     ops::{Deref, DerefMut},
     str::{self, Utf8Error, from_utf8_unchecked, from_utf8_unchecked_mut},
@@ -629,4 +630,84 @@ impl<A: Release> Display for String<A> {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         Display::fmt(self.as_str(), formatter)
     }
+}
+
+/// A fresh formatting operation stopped. The partial text still owns its allocator.
+pub struct FormatBuildError<A: Release> {
+    partial: String<A>,
+    error: WriteFmtError,
+}
+
+impl<A: Release> FormatBuildError<A> {
+    /// Describes the first failure and the exact number of committed UTF-8 bytes.
+    pub const fn error(&self) -> WriteFmtError {
+        self.error
+    }
+
+    /// Borrows every complete fragment written before the failure.
+    pub const fn partial(&self) -> &String<A> {
+        &self.partial
+    }
+
+    /// Recovers both the partially built string and its original diagnostic.
+    pub fn into_parts(self) -> (String<A>, WriteFmtError) {
+        (self.partial, self.error)
+    }
+}
+
+impl<A: Release> Display for FormatBuildError<A> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.error, f)
+    }
+}
+
+impl<A: Release> Debug for FormatBuildError<A> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FormatBuildError")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<A: Release> Error for FormatBuildError<A> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+/// Writes the supplied arguments once, directly into a new string in this domain.
+pub fn try_format_in<A: Release>(
+    allocator: A,
+    args: Arguments<'_>,
+) -> Result<String<A>, FormatBuildError<A>> {
+    let mut partial = String::new_in(allocator);
+    match partial.try_write_fmt(args) {
+        Ok(()) => Ok(partial),
+        Err(error) => Err(FormatBuildError { partial, error }),
+    }
+}
+
+/// Formats directly into a new allocator-aware string. Accepts
+/// `try_format!(in allocator; "…", args…)`, or a default allocator selected
+/// by the result type. Errors retain the partial output; callbacks are not replayed.
+#[macro_export]
+macro_rules! try_format {
+    (in $allocator:expr; $($args:tt)+) => {
+        $crate::try_format_in($allocator, $crate::__format::format_args!($($args)+))
+    };
+    ($($args:tt)+) => {
+        $crate::try_format!(in $crate::__format::Default::default(); $($args)+)
+    };
+}
+
+/// Panic-on-error counterpart of [`try_format!`]; it never replays a formatter.
+#[cfg(feature = "panic-api")]
+#[macro_export]
+macro_rules! format {
+    ($($args:tt)+) => { $crate::try_format!($($args)+).expect("allocx formatted string construction failed") };
+}
+
+#[doc(hidden)]
+pub mod __format {
+    pub use core::{default::Default, format_args};
 }

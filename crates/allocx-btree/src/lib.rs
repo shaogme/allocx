@@ -31,6 +31,9 @@
 #[cfg(test)]
 extern crate std;
 
+#[cfg(feature = "serde")]
+mod serde_impl;
+
 mod backend;
 mod classic;
 mod entry;
@@ -40,6 +43,9 @@ mod merge;
 mod plus;
 mod run;
 mod set;
+
+#[cfg(feature = "serde")]
+pub use serde_impl::{BTreeMapDeserializeSeed, BTreeSetDeserializeSeed};
 
 pub use self::{
     backend::Backend,

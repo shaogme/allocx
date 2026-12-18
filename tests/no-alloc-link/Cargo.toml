@@ -5,11 +5,13 @@ edition = "2024"
 publish = false
 
 [features]
+serde = ["allocx/serde", "dep:serde"]
 inspect-ext = ["allocx/inspect-ext", "allocx/diagnostic-events", "allocx/vm-diagnostics"]
 panic-api = ["allocx/panic-api"]
 default = ["allocx/hash-tpht", "allocx/hash-simd", "allocx/sharded-pools", "allocx/shard-owner-table"]
 
 [dependencies]
+serde = { version = "1", default-features = false, optional = true }
 allocx-simd = { path = "../../crates/allocx-simd", features = ["runtime-dispatch"] }
 allocx = { path = "../../crates/allocx", default-features = false, features = ["interop", "bootstrap", "composition", "slab-window", "sync", "blocking-mutex", "tls", "stats", "quota-stats-lanes", "shared-book", "cache", "managed-retire", "btree", "box", "string", "deque", "binary-heap", "cow", "rc", "arc", "numa"] }
 allocx-lock = { path = "../../crates/allocx-lock", default-features = false }

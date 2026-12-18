@@ -1,3 +1,6 @@
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer, ser::SerializeSeq};
+
 use core::{
     borrow::Borrow,
     fmt,
@@ -665,5 +668,22 @@ impl<K, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>> HashS
         K: Borrow<Q>,
     {
         self.map.observed_pair(key, samples).map(|(k, _)| k)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<K, A, S, B, P> Serialize for HashSet<K, A, S, B, P>
+where
+    A: Release,
+    B: Backend<K>,
+    P: BudgetPort<Rebuild>,
+    K: Serialize,
+{
+    fn serialize<Out: Serializer>(&self, serializer: Out) -> Result<Out::Ok, Out::Error> {
+        let mut output = serializer.serialize_seq(Some(self.len()))?;
+        for value in self.iter() {
+            output.serialize_element(value)?;
+        }
+        output.end()
     }
 }

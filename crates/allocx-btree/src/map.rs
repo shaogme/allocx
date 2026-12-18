@@ -1,3 +1,6 @@
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer, ser::SerializeMap};
+
 use core::{
     borrow::Borrow,
     cmp::Ordering,
@@ -844,3 +847,20 @@ unsafe impl<K: Send, V: Send, A: Release + Send, B: Backend> Send for BTreeMap<K
 
 // SAFETY: Both engines' shared operations read only initialized slots and allocator state.
 unsafe impl<K: Sync, V: Sync, A: Release + Sync, B: Backend> Sync for BTreeMap<K, V, A, B> {}
+
+#[cfg(feature = "serde")]
+impl<K, V, A, B> Serialize for BTreeMap<K, V, A, B>
+where
+    A: Release,
+    B: Backend,
+    K: Serialize,
+    V: Serialize,
+{
+    fn serialize<Out: Serializer>(&self, serializer: Out) -> Result<Out::Ok, Out::Error> {
+        let mut output = serializer.serialize_map(Some(self.len()))?;
+        for (key, value) in self.iter() {
+            output.serialize_entry(key, value)?;
+        }
+        output.end()
+    }
+}

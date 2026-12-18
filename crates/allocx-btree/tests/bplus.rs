@@ -28,6 +28,7 @@ use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
 struct CountingAllocator {
     allocations: AtomicUsize,
     releases: AtomicUsize,
+    reject_in: AtomicUsize,
 }
 
 #[derive(Clone)]
@@ -39,6 +40,12 @@ static KEY_COMPARISONS: AtomicUsize = AtomicUsize::new(0);
 
 fn test_leaf_capacity() -> usize {
     64
+}
+
+// Miri checks the extremes and both sides of the midpoint; native runs still
+// cover every physical insertion position with the production node geometry.
+fn exercise_gap(index: usize, last: usize) -> bool {
+    !cfg!(miri) || index <= 1 || index + 1 >= last || index.abs_diff(last / 2) <= 1
 }
 
 struct CountedKey(u32);
@@ -70,6 +77,7 @@ impl CountingAllocator {
         Self {
             allocations: AtomicUsize::new(0),
             releases: AtomicUsize::new(0),
+            reject_in: AtomicUsize::new(0),
         }
     }
 
@@ -104,6 +112,15 @@ impl Ord for CountedKey {
 // SAFETY: System allocation preserves the exact non-zero layout and returns independent live blocks.
 unsafe impl Allocate for CountingAllocator {
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        if self
+            .reject_in
+            .try_update(AtomicOrdering::Relaxed, AtomicOrdering::Relaxed, |left| {
+                left.checked_sub(1)
+            })
+            == Ok(1)
+        {
+            return Err(AllocError::exhausted());
+        }
         let request = goal.request();
         // SAFETY: AllocRequest contains a valid non-zero layout accepted by the global allocator.
         let pointer = unsafe { alloc(*request.layout()) };
@@ -143,7 +160,7 @@ fn allocator() -> ModelAllocator {
     match ModelAllocator::new(ModelConfig {
         region_bytes: 2_000_000,
         max_alignment: 256,
-        max_metadata_records: 1_024,
+        max_metadata_records: if cfg!(miri) { 64 } else { 1_024 },
     }) {
         Ok(allocator) => allocator,
         Err(error) => panic!("model allocator setup failed: {error}"),
@@ -301,7 +318,7 @@ fn small_payload_insertions_and_replacements_match_std_across_levels() {
     let mut map_oracle = OracleMap::new();
     let mut set = BTreeSet::new_in(allocator());
     let mut set_oracle = OracleSet::new();
-    let keys = shuffled_keys(4_096);
+    let keys = shuffled_keys(if cfg!(miri) { 193 } else { 4_096 });
 
     for key in keys.iter().copied() {
         assert!(matches!(
@@ -316,7 +333,9 @@ fn small_payload_insertions_and_replacements_match_std_across_levels() {
         set_oracle.insert(key);
     }
 
-    let removed_keys: Vec<i32> = (0..4_096).filter(|key| key % 3 == 1).collect();
+    let removed_keys: Vec<i32> = (0..(if cfg!(miri) { 193 } else { 4_096 }))
+        .filter(|key| key % 3 == 1)
+        .collect();
     for key in &removed_keys {
         assert_eq!(map.remove_entry(key), map_oracle.remove_entry(key));
         assert_eq!(set.remove(key), set_oracle.remove(key));
@@ -375,13 +394,14 @@ fn small_payload_insertions_and_replacements_match_std_across_levels() {
 fn wide_key_lookups_match_map_and_set_results_after_multi_level_splits() {
     let mut map = BTreeMap::new_in(allocator());
     let mut set = BTreeSet::new_in(allocator());
-    for value in (0..8_192_u64).rev() {
+    let len = if cfg!(miri) { 193 } else { 8_192_u64 };
+    for value in (0..len).rev() {
         let key = WideSearchKey::for_value(value);
         assert!(map.try_insert(key, [value; 4]).is_ok());
         assert!(set.try_insert(key).is_ok());
     }
 
-    for value in 0..8_192_u64 {
+    for value in 0..len {
         let key = WideSearchKey::for_value(value);
         assert_eq!(map.get(&key), Some(&[value; 4]));
         assert_eq!(set.get(&key), Some(&key));
@@ -416,7 +436,7 @@ fn single_leaf_split_and_separator_route_preserve_entries() {
 fn map_randomized_operations_match_std_and_rebalance_multiple_levels() {
     let mut map = BTreeMap::new_in(allocator());
     let mut oracle = OracleMap::new();
-    let keys = shuffled_keys(6_000);
+    let keys = shuffled_keys(if cfg!(miri) { 193 } else { 6_000 });
     for key in keys.iter().copied() {
         assert!(matches!(
             map.try_insert(key, key * 9),
@@ -461,7 +481,8 @@ fn masked_search_boundaries_match_std_after_randomized_splits() {
     let mut set = BTreeSet::new_in(allocator());
     let mut set_oracle = OracleSet::new();
 
-    for key in shuffled_keys(4_096) {
+    let len = if cfg!(miri) { 193 } else { 4_096 };
+    for key in shuffled_keys(len) {
         let even_key = key * 2;
         assert!(map.try_insert(even_key, even_key * 7).is_ok());
         assert!(set.try_insert(even_key).is_ok());
@@ -469,19 +490,19 @@ fn masked_search_boundaries_match_std_after_randomized_splits() {
         set_oracle.insert(even_key);
     }
 
-    for query in -1..=8_192 {
+    for query in -1..=len * 2 {
         assert_eq!(map.get(&query), map_oracle.get(&query));
         assert_eq!(set.contains(&query), set_oracle.contains(&query));
     }
 
-    for key in (1..8_192).step_by(2) {
+    for key in (1..len * 2).step_by(2) {
         assert!(map.try_insert(key, key * 7).is_ok());
         assert!(set.try_insert(key).is_ok());
         map_oracle.insert(key, key * 7);
         set_oracle.insert(key);
     }
 
-    for query in -1..=8_192 {
+    for query in -1..=len * 2 {
         assert_eq!(map.get(&query), map_oracle.get(&query));
         assert_eq!(set.contains(&query), set_oracle.contains(&query));
     }
@@ -490,7 +511,7 @@ fn masked_search_boundaries_match_std_after_randomized_splits() {
 #[test]
 fn descending_insertions_keep_wrapped_leaf_prefix_sorted() {
     let mut map = BTreeMap::new_in(allocator());
-    for key in (0..4_096_i32).rev() {
+    for key in (0..(if cfg!(miri) { 193 } else { 4_096_i32 })).rev() {
         assert!(matches!(
             map.try_insert(key, key * 7),
             Ok(InsertOutcome::Inserted)
@@ -498,7 +519,9 @@ fn descending_insertions_keep_wrapped_leaf_prefix_sorted() {
     }
 
     let actual: Vec<(i32, i32)> = map.iter().map(|(key, value)| (*key, *value)).collect();
-    let expected: Vec<(i32, i32)> = (0..4_096_i32).map(|key| (key, key * 7)).collect();
+    let expected: Vec<(i32, i32)> = (0..(if cfg!(miri) { 193 } else { 4_096_i32 }))
+        .map(|key| (key, key * 7))
+        .collect();
     assert_eq!(actual, expected);
 }
 
@@ -587,6 +610,9 @@ fn slot_directory_leaf_insert_search_covers_every_gap_for_map_and_set() {
     let base_keys: Vec<i32> = seed_map_oracle.keys().copied().collect();
 
     for insertion_index in 0..=base_keys.len() {
+        if !exercise_gap(insertion_index, base_keys.len()) {
+            continue;
+        }
         let query = if insertion_index == 0 {
             base_keys[0] - 1
         } else if insertion_index == base_keys.len() {
@@ -657,6 +683,9 @@ fn leaf_splits_cover_every_insertion_position() {
     let split_key = first_split_key();
     let entry_count = split_key + 1;
     for missing in 0..entry_count {
+        if !exercise_gap(missing as usize, (entry_count - 1) as usize) {
+            continue;
+        }
         let mut map = BTreeMap::new_in(allocator());
         for key in 0..entry_count {
             if key != missing {
@@ -683,7 +712,7 @@ fn mixed_insert_remove_and_pop_operations_match_std() {
     let mut map = BTreeMap::new_in(allocator());
     let mut oracle = OracleMap::new();
     let mut state = 0x2a6d_365a_9b3c_17e1_u64;
-    for step in 0..20_000_i32 {
+    for step in 0..if cfg!(miri) { 512 } else { 20_000_i32 } {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
@@ -737,19 +766,21 @@ fn mixed_insert_remove_and_pop_operations_match_std() {
 #[test]
 fn map_insert_replace_range_clone_and_mutable_double_ended_iteration_work() {
     let mut map = BTreeMap::new_in(allocator());
-    for key in 0..2_000 {
+    let len = if cfg!(miri) { 257 } else { 2_000 };
+    let changed = if cfg!(miri) { 117 } else { 417 };
+    for key in 0..len {
         assert!(map.try_insert(key, key * 2).is_ok());
     }
     assert!(matches!(
-        map.try_insert(417, -1),
+        map.try_insert(changed, -1),
         Ok(InsertOutcome::Replaced {
-            unused_key: 417,
-            old_value: 834
-        })
+            unused_key,
+            old_value
+        }) if unused_key == changed && old_value == changed * 2
     ));
-    assert_eq!(map.get(&417), Some(&-1));
-    if let Some(value) = map.get_mut(&417) {
-        *value = 834;
+    assert_eq!(map.get(&changed), Some(&-1));
+    if let Some(value) = map.get_mut(&changed) {
+        *value = changed * 2;
     }
     {
         let mut iter = map.iter_mut();
@@ -764,7 +795,7 @@ fn map_insert_replace_range_clone_and_mutable_double_ended_iteration_work() {
         }
     }
     assert_eq!(map.get(&0), Some(&100));
-    assert_eq!(map.get(&1_999), Some(&(1_999 * 2 + 200)));
+    assert_eq!(map.get(&(len - 1)), Some(&((len - 1) * 2 + 200)));
 
     let bounds = (Bound::Excluded(205), Bound::Included(217));
     let mut range = match map.try_range(bounds) {
@@ -803,8 +834,8 @@ fn map_insert_replace_range_clone_and_mutable_double_ended_iteration_work() {
     for (key, value) in clone.iter() {
         assert_eq!(clone.get(key), Some(value));
     }
-    assert!(clone.try_insert(2_000, 4_000).is_ok());
-    assert_eq!(clone.get(&2_000), Some(&4_000));
+    assert!(clone.try_insert(len, len * 2).is_ok());
+    assert_eq!(clone.get(&len), Some(&(len * 2)));
 }
 
 #[test]
@@ -851,7 +882,8 @@ fn iterators_skip_by_leaf_and_clone_shared_cursors() {
     let mut map = BTreeMap::new_in(allocator());
     let mut oracle = OracleMap::new();
     let mut set = BTreeSet::new_in(allocator());
-    for key in 0..640 {
+    let len = if cfg!(miri) { 385 } else { 640 };
+    for key in 0..len {
         assert!(map.try_insert(key, key * 5).is_ok());
         oracle.insert(key, key * 5);
         assert!(matches!(
@@ -893,8 +925,8 @@ fn iterators_skip_by_leaf_and_clone_shared_cursors() {
 
     let mut set_iter = set.iter();
     assert_eq!(set_iter.nth(127), Some(&127));
-    assert_eq!(set_iter.nth_back(63), Some(&576));
-    assert_eq!(set_iter.count(), 448);
+    assert_eq!(set_iter.nth_back(63), Some(&(len - 64)));
+    assert_eq!(set_iter.count(), (len - 192) as usize);
 
     let mut compact = BTreeMap::new_in(allocator());
     for key in 0..20 {
@@ -964,7 +996,8 @@ fn mutable_iteration_reads_node_fields_while_value_borrows_live() {
 fn map_and_set_ranges_skip_by_leaf_without_crossing_their_bounds() {
     let mut map = BTreeMap::new_in(allocator());
     let mut set = BTreeSet::new_in(allocator());
-    for key in 0..640 {
+    let len = if cfg!(miri) { 161 } else { 640 };
+    for key in 0..len {
         assert!(map.try_insert(key, key * 5).is_ok());
         assert!(matches!(
             set.try_insert(key),
@@ -1036,6 +1069,9 @@ fn split_reservation_failures_return_inputs_and_preserve_the_tree() {
     }
 }
 
+// This exhaustive append-built fixture remains a native integration test. Miri
+// runs a dense fixture below with the same root reservation failure points.
+#[cfg(not(miri))]
 #[test]
 fn cascading_root_split_reservation_failures_preserve_the_tree() {
     let mut baseline = BTreeMap::new_in(CountingAllocator::new());
@@ -1089,6 +1125,45 @@ fn cascading_root_split_reservation_failures_preserve_the_tree() {
         );
         assert_eq!(target_allocator.live_blocks(), blocks_before);
     }
+}
+
+#[test]
+fn dense_cascading_root_split_reservation_failures_preserve_the_tree() {
+    // B+ puts a maximum of 63 leaves under one internal node. Filling every
+    // leaf in that node makes one append split the leaf and the root.
+    let len = (63 * test_leaf_capacity()) as i32;
+    let mut slots: Vec<_> = (0..len).map(|key| Some((key, key * 5))).collect();
+    let mut map = BTreeMap::try_from_sorted_slots_in(&mut slots, CountingAllocator::new())
+        .ok()
+        .expect("dense root fixture");
+    let before = map.allocator().live_blocks();
+    assert_eq!(before, 64);
+
+    // A new leaf, sibling internal node, and new root must all be reserved.
+    // Reuse the unchanged old tree after each rejected reserve.
+    for fail in 1..=3 {
+        map.allocator()
+            .reject_in
+            .store(fail, AtomicOrdering::Relaxed);
+        let err = map
+            .try_insert(len, len * 5)
+            .expect_err("selected split must fail");
+        assert_eq!(err.error(), ReserveError::Alloc(AllocError::exhausted()));
+        assert_eq!(err.into_inputs(), (len, len * 5));
+        assert_eq!(map.allocator().live_blocks(), before);
+        assert_eq!(map.len(), len as usize);
+        assert!(
+            map.iter()
+                .map(|(&k, &v)| (k, v))
+                .eq((0..len).map(|k| (k, k * 5)))
+        );
+    }
+    assert!(matches!(
+        map.try_insert(len, len * 5),
+        Ok(InsertOutcome::Inserted)
+    ));
+    assert_eq!(map.allocator().live_blocks() - before, 3);
+    assert_eq!(map.get(&len), Some(&(len * 5)));
 }
 
 struct DropValue;
@@ -1311,6 +1386,9 @@ fn slot_directory_wrapped_leaf_split_moves_non_copy_entries_once_at_every_positi
     let total_values = capacity + rotations + 1;
 
     for insertion_index in 0..=capacity {
+        if !exercise_gap(insertion_index, capacity) {
+            continue;
+        }
         let drops = Arc::new(
             (0..total_values)
                 .map(|_| AtomicUsize::new(0))
@@ -1648,7 +1726,7 @@ fn cloned_map_preserves_tree_order_without_comparing_keys() {
 
     static COMPARISONS: AtomicUsize = AtomicUsize::new(0);
     let mut map = BTreeMap::new_in(allocator());
-    for key in 0..6_000 {
+    for key in 0..if cfg!(miri) { 193 } else { 6_000 } {
         assert!(map.try_insert(CountedKey(key, &COMPARISONS), key).is_ok());
     }
     COMPARISONS.store(0, AtomicOrdering::Relaxed);
@@ -1675,7 +1753,8 @@ fn cloned_map_preserves_tree_order_without_comparing_keys() {
 #[test]
 fn clone_allocation_failure_releases_partial_target_tree() {
     let mut source = BTreeMap::new_in(allocator());
-    for key in 0..256 {
+    let len = if cfg!(miri) { 65 } else { 256 };
+    for key in 0..len {
         assert!(source.try_insert(key, key * 3).is_ok());
     }
 
@@ -1699,13 +1778,13 @@ fn clone_allocation_failure_releases_partial_target_tree() {
             Err(error) => error,
         };
         assert_eq!(error, ReserveError::Alloc(AllocError::exhausted()));
-        assert_eq!(source.len(), 256);
+        assert_eq!(source.len(), len as usize);
         assert_eq!(
             source
                 .iter()
                 .map(|(key, value)| (*key, *value))
                 .collect::<Vec<_>>(),
-            (0..256).map(|key| (key, key * 3)).collect::<Vec<_>>()
+            (0..len).map(|key| (key, key * 3)).collect::<Vec<_>>()
         );
         assert_eq!(inner_stats(&target_allocator).live_blocks(), Some(0));
     }
@@ -1729,7 +1808,8 @@ impl Clone for PanicCloneKey {
 #[test]
 fn clone_panic_cleans_partial_target_tree_and_preserves_source() {
     let mut source = BTreeMap::new_in(allocator());
-    for key in 0..256 {
+    let len = if cfg!(miri) { 65 } else { 256 };
+    for key in 0..len {
         assert!(source.try_insert(PanicCloneKey(key), key * 2).is_ok());
     }
     let target_allocator = allocator();
@@ -1737,7 +1817,7 @@ fn clone_panic_cleans_partial_target_tree_and_preserves_source() {
     let result = catch_unwind(AssertUnwindSafe(|| source.try_clone_in(&target_allocator)));
     PANIC_CLONE.store(false, AtomicOrdering::Relaxed);
     assert!(result.is_err());
-    assert_eq!(source.len(), 256);
+    assert_eq!(source.len(), len as usize);
     assert_eq!(
         source.iter().next().map(|(key, value)| (key.0, *value)),
         Some((0, 0))
@@ -2040,61 +2120,82 @@ fn borrowed_ranges_resolve_sparse_leaf_edges_and_empty_gaps_in_both_directions()
     ] {
         bounds.extend([Bound::Included(key), Bound::Excluded(key)]);
     }
-    for &start in &bounds {
-        for &end in &bounds {
-            let lower = start.map(|key| format!("{key:05}"));
-            let upper = end.map(|key| format!("{key:05}"));
-            let pair = (
-                lower.as_ref().map(String::as_str),
-                upper.as_ref().map(String::as_str),
+    // Exercise an actual internal-subtree seam and leaf seams under Miri,
+    // but don't re-scan every suffix and prefix for the 31 × 31 native matrix.
+    let narrow: &[(Bound<i32>, Bound<i32>)] = &[
+        (Bound::Unbounded, Bound::Included(2)),
+        (Bound::Included(63), Bound::Excluded(67)),
+        (Bound::Excluded(64), Bound::Included(130)),
+        (Bound::Included(2047), Bound::Included(2050)),
+        (Bound::Excluded(2048), Bound::Excluded(2050)),
+        (Bound::Included(2049), Bound::Included(2049)),
+        (Bound::Excluded(2049), Bound::Excluded(2049)),
+        (Bound::Included(2050), Bound::Included(2048)),
+        (Bound::Included(4159), Bound::Unbounded),
+        (Bound::Included(4163), Bound::Unbounded),
+    ];
+    let full = bounds
+        .iter()
+        .copied()
+        .flat_map(|start| bounds.iter().copied().map(move |end| (start, end)));
+    for (start, end) in narrow
+        .iter()
+        .copied()
+        .filter(|_| cfg!(miri))
+        .chain(full.filter(|_| !cfg!(miri)))
+    {
+        let lower = start.map(|key| format!("{key:05}"));
+        let upper = end.map(|key| format!("{key:05}"));
+        let pair = (
+            lower.as_ref().map(String::as_str),
+            upper.as_ref().map(String::as_str),
+        );
+        if !bounds_are_valid(&start, &end) {
+            assert_eq!(
+                map.try_range::<str, _>(pair).err(),
+                Some(RangeError::InvalidBounds)
             );
-            if !bounds_are_valid(&start, &end) {
-                assert_eq!(
-                    map.try_range::<str, _>(pair).err(),
-                    Some(RangeError::InvalidBounds)
-                );
-                assert_eq!(
-                    map.try_range_mut::<str, _>(pair).err(),
-                    Some(RangeError::InvalidBounds)
-                );
-                assert_eq!(
-                    set.try_range::<str, _>(pair).err(),
-                    Some(RangeError::InvalidBounds)
-                );
-                continue;
-            }
-            let mut expected = oracle.range::<str, _>(pair);
-            assert!(
-                map.try_range::<str, _>(pair)
-                    .expect("valid map")
-                    .eq(expected.clone())
+            assert_eq!(
+                map.try_range_mut::<str, _>(pair).err(),
+                Some(RangeError::InvalidBounds)
             );
-            assert!(
-                set.try_range::<str, _>(pair)
-                    .expect("valid set")
-                    .rev()
-                    .eq(expected.clone().rev().map(|(k, _)| k))
+            assert_eq!(
+                set.try_range::<str, _>(pair).err(),
+                Some(RangeError::InvalidBounds)
             );
-            let mut actual = map
-                .try_range_mut::<str, _>(pair)
-                .expect("valid mutable map");
-            while let Some((k, v)) = expected.next() {
+            continue;
+        }
+        let mut expected = oracle.range::<str, _>(pair);
+        assert!(
+            map.try_range::<str, _>(pair)
+                .expect("valid map")
+                .eq(expected.clone())
+        );
+        assert!(
+            set.try_range::<str, _>(pair)
+                .expect("valid set")
+                .rev()
+                .eq(expected.clone().rev().map(|(k, _)| k))
+        );
+        let mut actual = map
+            .try_range_mut::<str, _>(pair)
+            .expect("valid mutable map");
+        while let Some((k, v)) = expected.next() {
+            assert_eq!(
+                actual.next().map(|(key, value)| (key, &*value)),
+                Some((k, v))
+            );
+            if let Some((k, v)) = expected.next_back() {
                 assert_eq!(
-                    actual.next().map(|(key, value)| (key, &*value)),
+                    actual.next_back().map(|(key, value)| (key, &*value)),
                     Some((k, v))
                 );
-                if let Some((k, v)) = expected.next_back() {
-                    assert_eq!(
-                        actual.next_back().map(|(key, value)| (key, &*value)),
-                        Some((k, v))
-                    );
-                }
             }
-            assert_eq!(actual.size_hint(), (0, Some(0)));
-            assert!(actual.next_back().is_none());
-            assert!(actual.next().is_none());
-            assert!(actual.nth_back(1).is_none());
         }
+        assert_eq!(actual.size_hint(), (0, Some(0)));
+        assert!(actual.next_back().is_none());
+        assert!(actual.next().is_none());
+        assert!(actual.nth_back(1).is_none());
     }
 }
 

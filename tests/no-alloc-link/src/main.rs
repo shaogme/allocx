@@ -2,6 +2,9 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(feature = "serde")]
+mod serde_paths;
+
 use allocx_simd::Engine;
 
 use core::{
@@ -747,6 +750,14 @@ pub extern "C" fn main() -> i32 {
     let iterated = arena.try_scope(|frame| iterator_roundtrip(frame));
     if !matches!(iterated, Ok(ScopeOutcome::Rewound(true))) || arena.used() != 0 {
         return -109;
+    }
+    #[cfg(feature = "serde")]
+    if !matches!(
+        arena.try_scope(|frame| serde_paths::exercise(&frame)),
+        Ok(ScopeOutcome::Rewound(true))
+    ) || arena.used() != 0
+    {
+        return -120;
     }
     let budgeted = arena.try_scope(|frame| budget_roundtrip(frame));
     if !matches!(budgeted, Ok(ScopeOutcome::Rewound(true))) || arena.used() != 0 {
