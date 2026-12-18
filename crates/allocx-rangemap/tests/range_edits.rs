@@ -412,3 +412,18 @@ fn high_alignment_and_wide_values_on_a_256k_worker_stack() {
             .expect("join");
     }
 }
+
+#[test]
+fn fused_gaps_stay_exhausted_when_query_cells_change() {
+    let m = RangeMap::<Cell<i32>, (), _>::new_in(HostSystem);
+    let lo = Cell::new(8);
+    let hi = Cell::new(8);
+    let mut gaps = m.gaps_within(&lo..&hi).expect("empty");
+    assert!(gaps.next().is_none());
+    lo.set(3);
+    assert!(gaps.next().is_none());
+    let mut single = m.gaps_within(&lo..&hi).expect("one gap");
+    assert_eq!(single.next(), Some(&lo..&hi));
+    hi.set(11);
+    assert!(single.next().is_none());
+}

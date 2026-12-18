@@ -320,7 +320,7 @@ pub struct Overlapping<'a, K, V> {
 /// Maximal uncovered subranges, clipped to the supplied window.
 pub struct Gaps<'a, K, V> {
     remaining: Overlapping<'a, K, V>,
-    cursor: &'a K,
+    cursor: Option<&'a K>,
     end: &'a K,
 }
 
@@ -407,7 +407,7 @@ impl<K: Ord, V, A: Release> RangeMap<K, V, A> {
     pub fn gaps_within<'a>(&'a self, query: Range<&'a K>) -> Result<Gaps<'a, K, V>, InvalidBounds> {
         Ok(Gaps {
             remaining: self.overlapping(query.clone())?,
-            cursor: query.start,
+            cursor: Some(query.start),
             end: query.end,
         })
     }
@@ -429,16 +429,19 @@ impl<'a, K: Ord, V> Iterator for Gaps<'a, K, V> {
     type Item = Range<&'a K>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.cursor < self.end {
-            let lo = self.cursor;
+        // A query endpoint can legally use interior mutability. Once no range
+        // remains we must never call its comparator again or resurrect the iterator.
+        while let Some(lo) = self.cursor.take() {
+            if lo >= self.end {
+                return None;
+            }
             if let Some(s) = self.remaining.next() {
-                self.cursor = min(self.end, max(lo, s.end_exclusive));
+                self.cursor = Some(min(self.end, max(lo, s.end_exclusive)));
                 let hi = min(self.end, s.start);
                 if lo < hi {
                     return Some(lo..hi);
                 }
             } else {
-                self.cursor = self.end;
                 return Some(lo..self.end);
             }
         }
