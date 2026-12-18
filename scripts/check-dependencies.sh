@@ -45,6 +45,21 @@ for feature in sharded-allocator sharded-pools shard-owner-table; do
 done
 cargo check -p allocx --target thumbv6m-none-eabi --no-default-features --features sharded-allocator
 
+# BitVec must not give the hosted comparator or allocator a production edge.
+bitvec_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-bitvec)
+if printf '%s\n' "$bitvec_tree" | rg -qv '^allocx-(bitvec|core|vec) v'; then
+    echo "unexpected BitVec dependency: $bitvec_tree" >&2
+    exit 1
+fi
+no_bitvec=$(cargo tree --no-default-features -e normal --prefix none -p allocx)
+with_bitvec=$(cargo tree --no-default-features --features bitvec -e normal --prefix none -p allocx)
+if printf '%s\n' "$no_bitvec" | rg -q '^allocx-bitvec v' ||
+    ! printf '%s\n' "$with_bitvec" | rg -q '^allocx-bitvec v'; then
+    echo "wrong facade dependency boundary for BitVec" >&2
+    exit 1
+fi
+cargo check -p allocx --no-default-features --features bitvec --target thumbv6m-none-eabi
+
 # SlotMap must not give the hosted comparator or allocator a production edge.
 slotmap_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-slotmap)
 if printf '%s\n' "$slotmap_tree" | rg -qv '^allocx-(slotmap|core|vec) v'; then

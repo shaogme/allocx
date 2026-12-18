@@ -19,6 +19,7 @@ dependencies = [
  "allocx-arena",
  "allocx-bench",
  "allocx-binary-heap",
+ "allocx-bitvec",
  "allocx-box",
  "allocx-btree",
  "allocx-buddy",
@@ -91,6 +92,21 @@ dependencies = [
  "allocx-testkit",
  "allocx-vec",
  "serde",
+]
+
+[[package]]
+name = "allocx-bitvec"
+version = "0.3.0"
+dependencies = [
+ "allocx-bench",
+ "allocx-buddy",
+ "allocx-buffer",
+ "allocx-core",
+ "allocx-quota",
+ "allocx-slab",
+ "allocx-testkit",
+ "allocx-vec",
+ "bit-vec",
 ]
 
 [[package]]
@@ -405,6 +421,12 @@ dependencies = [
  "allocx-quota",
  "allocx-source",
 ]
+
+[[package]]
+name = "bit-vec"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5727b15fa97d4f4fee0a3b7c3d550ed0269f54329207b86388de918604e31269"
 
 [[package]]
 name = "cfg-if"

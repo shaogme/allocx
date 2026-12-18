@@ -65,6 +65,9 @@ pub use allocx_string::{self as string, try_format};
 #[cfg(all(feature = "string", feature = "panic-api"))]
 pub use allocx_string::format;
 
+#[cfg(feature = "bitvec")]
+pub use allocx_bitvec as bitvec;
+
 #[cfg(feature = "slotmap")]
 pub use allocx_slotmap as slotmap;
 
