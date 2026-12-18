@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     io::{Error, Result},
     num::NonZeroUsize,
 };
@@ -17,21 +18,45 @@ struct Peak {
     after: usize,
     removed: usize,
     output: usize,
+    clones: usize,
 }
+
+// This payload only exists in the audit lane; it lets the benchmark distinguish
+// actual user Clone calls from logical transfers through the rebuilt tree.
+#[derive(Debug)]
+struct Counted<'a>(u32, &'a Cell<usize>);
+
+impl Clone for Counted<'_> {
+    fn clone(&self) -> Self {
+        self.1.set(self.1.get() + 1);
+        Self(self.0, self.1)
+    }
+}
+
+impl PartialEq for Counted<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for Counted<'_> {}
 
 fn peak(seed: u64) -> Result<Peak> {
     let a = TracingAllocator::new(HostSystem, 1024).map_err(Error::other)?;
+    let clones = Cell::new(0);
     let mut m = RangeMap::new_in(&a);
     for i in 0..128_u32 {
-        m.try_assign(4 * i..4 * i + 2, i).expect("host memory");
+        m.try_assign(4 * i..4 * i + 2, Counted(i, &clones))
+            .expect("host memory");
     }
     let pre = a.try_snapshot().map_err(Error::other)?.events.len();
     let v = (seed % 7) as u32 + 140;
-    m.try_assign(60..260, v).expect("rewrite");
+    clones.set(0);
+    m.try_assign(61..260, Counted(v, &clones)).expect("rewrite");
     let post = a.try_snapshot().map_err(Error::other)?.events.len();
     let count = m.segment_count();
-    let removed = 128 + 1 - count;
-    if count != 79 || m.value_at(&128) != Some(&v) {
+    let removed = 128 + 2 - count;
+    if count != 80 || m.value_at(&128).map(|x| x.0) != Some(v) || clones.get() != 1 {
         return Err(Error::other("unexpected interval shape"));
     }
     drop(m);
@@ -72,6 +97,7 @@ fn peak(seed: u64) -> Result<Peak> {
         after,
         removed,
         output: count,
+        clones: clones.get(),
     })
 }
 
@@ -104,7 +130,7 @@ impl Audit {
                 let items = if lane == Stage::Space { 128 } else { 1 };
                 let expected = Datum {
                     units_per_iter: 1,
-                    digest: if lane == Stage::Space { 79 } else { 2 },
+                    digest: if lane == Stage::Space { 80 } else { 2 },
                 };
                 let w = Workload {
                     id,
@@ -139,6 +165,8 @@ impl Audit {
                             ("new", (p.after, "byte")),
                             ("retired", (p.removed, "segment")),
                             ("output", (p.output, "segment")),
+                            ("survivor_transfers", (128 - p.removed, "segment")),
+                            ("value_clone_calls", (p.clones, "call")),
                         ] {
                             output.observation(
                                 &w,

@@ -1,6 +1,7 @@
 //! Paired interval workloads; audit instrumentation stays out of timing.
 
 mod audit;
+mod keyed;
 mod timing;
 
 use std::{
@@ -11,6 +12,7 @@ use std::{
 use allocx_bench::{BenchConfig, Output, Stage, pin_current_worker};
 
 use audit::Audit;
+use keyed::Keyed;
 use timing::Timing;
 
 fn main() -> Result<()> {
@@ -34,13 +36,17 @@ fn main() -> Result<()> {
         "all" => {
             if matches!(input.stage, Stage::Plan | Stage::Verify | Stage::Timing) {
                 Timing::run(&config, &mut output)?;
+                Keyed::run(&config, &mut output)?;
             }
             if !matches!(input.stage, Stage::Timing) {
                 Audit::run(&config, &mut output)?;
             }
             Ok(())
         }
-        "timing" => Timing::run(&config, &mut output),
+        "timing" => {
+            Timing::run(&config, &mut output)?;
+            Keyed::run(&config, &mut output)
+        }
         "audit" => Audit::run(&config, &mut output),
         _ => Err(Error::other("unknown rangemap benchmark part")),
     }
