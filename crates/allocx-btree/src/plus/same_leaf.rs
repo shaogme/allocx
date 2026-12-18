@@ -56,8 +56,8 @@ impl<K, V> SameLeaf<K, V> {
     }
 
     const fn inline_fits() -> bool {
-        size_of::<Retired<K, V>>() <= INLINE_BYTES / INLINE_ITEMS
-            && align_of::<Retired<K, V>>() <= INLINE_ALIGNMENT
+        size_of::<Option<Retired<K, V>>>() <= INLINE_BYTES / INLINE_ITEMS
+            && align_of::<Option<Retired<K, V>>>() <= INLINE_ALIGNMENT
     }
 
     // Keep generic large values out of this helper's fixed-count stack array.
@@ -77,7 +77,7 @@ impl<K, V> SameLeaf<K, V> {
 
     pub(super) fn dispose(pair: Retired<K, V>) {
         // Never start the other user destructor while unwinding. The tuple
-        // and any remaining rounded slots have no automatic user destructors.
+        // and any remaining retired slots have no automatic user destructors.
         drop(ManuallyDrop::into_inner(pair.0));
         drop(ManuallyDrop::into_inner(pair.1));
     }
