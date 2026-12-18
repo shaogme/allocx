@@ -11,6 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| vec.literal | `try_vec!, vec!` | 基础；vec! 另需 panic-api | 列表先预留后求值；重复值只求值一次。显式 in 或从结果类型取得默认句柄。 | present | exported | unspecified | ADAPTER | COLL-ADAPTER | SAFE-VEC |
 | GRANT01 | `Vec / Drain / IntoIter / Prefix` | A: Release | 同一前缀持有实际发放的唯一票；完整元素容量按 g，增长基数按请求。 | present | exported | experimental | PREFIX,PREFIX-MIRI | SEQ-STORAGE | SAFE-VEC |
 | GRANT02 | `try_with_capacity_with_policy_in / allocation_request / requested_bytes / granted_bytes / requested_capacity / usable_capacity / spare_capacity` | 显式授权 | 只限制本次发放；逻辑容量、请求和字节授权分开。ZST 无请求、无授权。 | present | exported | experimental | PREFIX,PREFIX-MIRI | SEQ-STORAGE | SAFE-VEC |
 | vec.transfer | `into_prefix / from_prefix / try_into_exact_only / into_unrestricted` | A: Release | 消费整个 owner 与实际句柄；无票或 r=g 方可包 ExactOnly，其他情况交回原向量；不泄露裸部件。 | present | exported | experimental | PREFIX,PREFIX-MIRI | SEQ-STORAGE,DOMAIN-ENDPOINT | SAFE-VEC |
@@ -66,6 +67,7 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| ADAPTER | `crates/allocx-vec/tests/literal.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-vec --all-features --test literal` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | PREFIX-MIRI | `crates/allocx-vec/tests/ranges.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-vec --all-features --test vec --test ranges` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | PREFIX | `crates/allocx/tests/live_block_grant.rs`；`crates/allocx-core/tests/live_slot.rs`；`crates/allocx-vec/tests/ranges.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-core -p allocx-vec -p allocx --all-features --test typed --test live_slot --test live_block_grant --test ranges --test vec` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |

@@ -120,16 +120,24 @@ impl Trace {
         match case {
             Case::List => {
                 let v = if ADAPT {
-                    try_vec![in HostSystem; val, val+1, val+2, val+3].map_err(Error::other)?
+                    try_vec![in HostSystem; val, val.wrapping_add(1), val.wrapping_add(2), val.wrapping_add(3)].map_err(Error::other)?
                 } else {
                     let mut v =
                         Buffer::try_with_capacity_in(4, HostSystem).map_err(Error::other)?;
-                    for item in [val, val + 1, val + 2, val + 3] {
+                    for item in [
+                        val,
+                        val.wrapping_add(1),
+                        val.wrapping_add(2),
+                        val.wrapping_add(3),
+                    ] {
                         v.try_push_reserved(item).expect("space");
                     }
                     v
                 };
-                Ok(black_box(v.as_slice()).iter().sum())
+                Ok(black_box(v.as_slice())
+                    .iter()
+                    .copied()
+                    .fold(0, u64::wrapping_add))
             }
             Case::Repeat => {
                 let v = if ADAPT {

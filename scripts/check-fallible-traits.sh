@@ -127,3 +127,4 @@ if cargo tree --locked --manifest-path "$manifest" --features string,serde -e no
     echo "String serde activated its Vec representation's serde" >&2
     exit 1
 fi
+reject nested_seed_required E0599 --features btree,string,serde

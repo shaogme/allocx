@@ -38,6 +38,7 @@ use serde::{
             Error, MapAccessDeserializer, MapDeserializer, SeqAccessDeserializer, SeqDeserializer,
         },
     },
+    forward_to_deserialize_any,
     ser::Error as SerError,
 };
 use serde_json::{Deserializer as Json, to_string};
@@ -479,4 +480,59 @@ fn nested_allocator_aware_values_use_their_own_seed() {
     assert_eq!(m.get(&2).expect("key").as_str(), "界");
     drop(m);
     assert_eq!(a.live(), 0);
+}
+
+/// A schema-delimited, untagged byte payload. Every pair of bytes is one
+/// key/value; there is no self-describing dispatch or intermediate value tree.
+struct BareBytes<'a>(&'a [u8]);
+
+impl<'de> Deserializer<'de> for BareBytes<'de> {
+    type Error = Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Error> {
+        Err(<Error as DeError>::custom("wire has no type tags"))
+    }
+
+    fn deserialize_map<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Error> {
+        if !self.0.len().is_multiple_of(2) {
+            return Err(<Error as DeError>::custom("incomplete wire pair"));
+        }
+        v.visit_map(MapDeserializer::new(
+            self.0.chunks_exact(2).map(|p| (p[0], p[1])),
+        ))
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Error> {
+        v.visit_seq(SeqDeserializer::new(self.0.iter().copied()))
+    }
+
+    forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option
+        unit unit_struct newtype_struct tuple tuple_struct struct enum identifier ignored_any
+    }
+}
+
+#[test]
+fn a_typed_non_self_describing_byte_format_reads_maps_and_sequences() {
+    let a = model();
+    let input = &[3, 9, 1, 5, 3, 7];
+    let tree = BTreeMapDeserializeSeed::<u8, u8, _, BPlus>::new(&a)
+        .deserialize(BareBytes(input))
+        .expect("map");
+    assert_eq!(tree.get(&3), Some(&7));
+    let hash =
+        HashMapDeserializeSeed::<u8, u8, _, _, Swiss>::with_hasher_in(Builder::default(), &a)
+            .deserialize(BareBytes(input))
+            .expect("hash map");
+    assert_eq!(hash.get(&1), Some(&5));
+    let ring = VecDequeDeserializeSeed::<u8, _>::new(&a)
+        .deserialize(BareBytes(input))
+        .expect("seq");
+    assert!(ring.iter().copied().eq(input.iter().copied()));
+    let rejected =
+        BTreeMapDeserializeSeed::<u8, u8, _, Classic>::new(&a).deserialize(BareBytes(&[1]));
+    assert_eq!(
+        rejected.expect_err("truncated pair").to_string(),
+        "incomplete wire pair"
+    );
 }
