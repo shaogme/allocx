@@ -24,6 +24,12 @@ struct Peak {
     allocations: usize,
 }
 
+struct Rejection {
+    requests: usize,
+    before: usize,
+    after: usize,
+}
+
 // This payload only exists in the audit lane; it lets the benchmark distinguish
 // actual user Clone calls from logical transfers through the rebuilt tree.
 #[derive(Debug)]
@@ -119,8 +125,29 @@ fn peak(seed: u64) -> Result<Peak> {
     })
 }
 
-fn reject(seed: u64) -> Result<usize> {
-    let a = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(3));
+fn live_blocks(a: &TracingAllocator<HostSystem>) -> Result<usize> {
+    let trace = a.try_snapshot().map_err(Error::other)?;
+    if trace.overflowed {
+        return Err(Error::other("truncated refusal trace"));
+    }
+    let mut live = 0_usize;
+    for event in trace.events {
+        match event {
+            TraceEvent::Allocate { result: Ok(()), .. } => live += 1,
+            TraceEvent::Release { .. } => {
+                live = live
+                    .checked_sub(1)
+                    .ok_or_else(|| Error::other("released a receipt not in the trace"))?
+            }
+            _ => {}
+        }
+    }
+    Ok(live)
+}
+
+fn reject(seed: u64) -> Result<Rejection> {
+    let trace = TracingAllocator::new(HostSystem, 16).map_err(Error::other)?;
+    let a = FaultInjectingAllocator::new(&trace, NonZeroUsize::new(3));
     let mut m = RangeMap::new_in(&a);
     for k in 0..64 {
         m.try_assign(4 * k..4 * k + 3, seed).expect("fill a leaf");
@@ -128,6 +155,7 @@ fn reject(seed: u64) -> Result<usize> {
     if a.requests_seen() != 1 {
         return Err(Error::other("test must start with one full leaf"));
     }
+    let before = live_blocks(&trace)?;
     let e = m
         .try_assign(1..2, seed.wrapping_add(1))
         .expect_err("refuse the second structural reservation");
@@ -141,7 +169,16 @@ fn reject(seed: u64) -> Result<usize> {
             "rejection did not preserve map and original input",
         ));
     }
-    Ok(a.requests_seen())
+    let after = live_blocks(&trace)?;
+    drop(m);
+    if before != 1 || before != after || live_blocks(&trace)? != 0 {
+        return Err(Error::other("reservations were not returned"));
+    }
+    Ok(Rejection {
+        requests: a.requests_seen(),
+        before,
+        after,
+    })
 }
 
 fn local() -> Result<usize> {
@@ -213,7 +250,7 @@ impl Audit {
                             digest: match id {
                                 "rangemap.peak" => peak(seed)?.output as u64,
                                 "rangemap.locality" => local()? as u64,
-                                _ => reject(seed)? as u64,
+                                _ => reject(seed)?.requests as u64,
                             },
                         },
                     )?,
@@ -265,18 +302,18 @@ impl Audit {
                         )?;
                     }
                     Stage::Failure if lane == Stage::Failure => {
-                        let attempts = reject(seed)?;
+                        let rejected = reject(seed)?;
                         output.failure(
                             &w,
                             Failure {
-                                step: attempts as u64,
+                                step: rejected.requests as u64,
                                 cause: "injected-exhausted",
                                 expected: true,
                                 completed: 64,
                                 returned: 1,
-                                live_before: 1,
-                                live_after: 1,
-                                digest: attempts as u64,
+                                live_before: rejected.before as u64,
+                                live_after: rejected.after as u64,
+                                digest: rejected.requests as u64,
                             },
                         )?;
                     }
