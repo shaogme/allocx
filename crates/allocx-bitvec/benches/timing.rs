@@ -14,6 +14,8 @@ type Check = Result<(Datum, Duration)>;
 trait Bits: Sized {
     fn reserve(n: usize) -> Result<Self>;
 
+    fn copy_template(&self) -> Result<Self>;
+
     fn push(&mut self, v: bool) -> Result<()>;
 
     fn get(&self, i: usize) -> bool;
@@ -42,6 +44,10 @@ impl Bits for Local {
         Ok(Self(
             BitVec::try_with_capacity_bits_in(n, HostSystem).map_err(Error::other)?,
         ))
+    }
+
+    fn copy_template(&self) -> Result<Self> {
+        Ok(Self(self.0.try_clone_in(HostSystem).map_err(Error::other)?))
     }
 
     fn push(&mut self, b: bool) -> Result<()> {
@@ -89,6 +95,10 @@ impl Bits for Local {
 impl<B: BitBlock> Bits for Ref<B> {
     fn reserve(n: usize) -> Result<Self> {
         Ok(Self(Upstream::with_capacity_general(n)))
+    }
+
+    fn copy_template(&self) -> Result<Self> {
+        Ok(Self(self.0.clone()))
     }
 
     fn push(&mut self, b: bool) -> Result<()> {
@@ -293,10 +303,30 @@ impl Trace {
                 }
             }
             _ => {
+                // Prepare identical packed templates outside the timed operation. Rebuilding
+                // them by pushing each bit per repetition would dominate wall-clock time for
+                // word-wise XOR and append while contributing nothing to the measured interval.
+                let sequence = if matches!(self.case.op, Op::Reuse | Op::Xor | Op::Append(_)) {
+                    Some(self.filled::<T>()?)
+                } else {
+                    None
+                };
+                let ones = if matches!(self.case.op, Op::Xor) {
+                    let mut t = T::reserve(n)?;
+                    for _ in 0..n {
+                        t.push(true)?;
+                    }
+                    Some(t)
+                } else {
+                    None
+                };
                 for _ in 0..reps {
                     let mut t = match self.case.op {
                         Op::Growth => T::reserve(0)?,
-                        Op::Reuse | Op::Xor => self.filled::<T>()?,
+                        Op::Reuse | Op::Xor => sequence
+                            .as_ref()
+                            .expect("prepared source")
+                            .copy_template()?,
                         Op::Append(p) => {
                             let mut t = T::reserve(p + n)?;
                             for _ in 0..p {
@@ -306,16 +336,15 @@ impl Trace {
                         }
                         _ => T::reserve(n)?,
                     };
-                    let mut rhs = match self.case.op {
-                        Op::Append(_) => Some(self.filled::<T>()?),
-                        Op::Xor => {
-                            let mut t = T::reserve(n)?;
-                            for _ in 0..n {
-                                t.push(true)?;
-                            }
-                            Some(t)
-                        }
-                        _ => None,
+                    let mut rhs = if matches!(self.case.op, Op::Append(_)) {
+                        Some(
+                            sequence
+                                .as_ref()
+                                .expect("append template")
+                                .copy_template()?,
+                        )
+                    } else {
+                        None
                     };
                     if matches!(self.case.op, Op::Set) {
                         for _ in 0..n {
@@ -333,7 +362,7 @@ impl Trace {
                                 t.set(i, self.values[i]);
                             }
                         }
-                        Op::Xor => t.xor(rhs.as_ref().expect("xor argument")),
+                        Op::Xor => t.xor(ones.as_ref().expect("xor argument")),
                         Op::Append(_) => t.append(rhs.as_mut().expect("append source")),
                         _ => {
                             for &b in &self.values {
