@@ -1,0 +1,121 @@
+[package]
+name = "allocx-thinvec"
+description = "Fallible contiguous sequences with an in-block length and allocation receipt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autobenches = false
+exclude = ["/benches/**", "/tests/**"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]
+allocx-core.workspace = true
+
+[dev-dependencies]
+# Repo-only integration and benchmark fixtures, not dependencies of the published leaf.
+allocx-testkit = { path = "../allocx-testkit" }
+allocx-buffer = { path = "../allocx-buffer" }
+allocx-buddy = { path = "../allocx-buddy", features = ["inspect-ext"] }
+allocx-slab = { path = "../allocx-slab" }
+allocx-quota = { path = "../allocx-quota" }
+allocx-shard = { path = "../allocx-shard", features = ["pools"] }
+allocx-vec = { path = "../allocx-vec" }
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+thin-vec = "=0.2.21"
+
+[[bench]]
+name = "thinvec_ops"
+path = "benches/thinvec_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "thinvec_ops"
+variant = "direct"
+features = []
+parts = ["timing", "audit"]
+lanes = ["timing", "space", "failure"]
+placement = "single"
+policy = "thinvec-v1"
+cases = [
+    "thinvec.empty",
+    "thinvec.sparse-one",
+    "thinvec.half-four",
+    "thinvec.dense-sixteen",
+    "thinvec.cleared-len",
+    "thinvec.random-len",
+    "thinvec.long-scan",
+    "thinvec.grow",
+    "thinvec.reserved",
+    "thinvec.pop",
+    "thinvec.move",
+    "thinvec.clone",
+    "thinvec.dynamic-grow",
+    "thinvec.upstream-grow",
+    "thinvec.upstream-len",
+    "thinvec.space-tenth",
+    "thinvec.space-half",
+    "thinvec.space-dense",
+    "thinvec.space-byte",
+    "thinvec.space-24",
+    "thinvec.space-wide",
+    "thinvec.refuse"
+]
+part_cases.timing = [
+    "thinvec.empty",
+    "thinvec.sparse-one",
+    "thinvec.half-four",
+    "thinvec.dense-sixteen",
+    "thinvec.cleared-len",
+    "thinvec.random-len",
+    "thinvec.long-scan",
+    "thinvec.grow",
+    "thinvec.reserved",
+    "thinvec.pop",
+    "thinvec.move",
+    "thinvec.clone",
+    "thinvec.dynamic-grow",
+    "thinvec.upstream-grow",
+    "thinvec.upstream-len"
+]
+part_cases.audit = [
+    "thinvec.space-tenth",
+    "thinvec.space-half",
+    "thinvec.space-dense",
+    "thinvec.space-byte",
+    "thinvec.space-24",
+    "thinvec.space-wide",
+    "thinvec.refuse"
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"thinvec.empty" = ["timing"]
+"thinvec.sparse-one" = ["timing"]
+"thinvec.half-four" = ["timing"]
+"thinvec.dense-sixteen" = ["timing"]
+"thinvec.cleared-len" = ["timing"]
+"thinvec.random-len" = ["timing"]
+"thinvec.long-scan" = ["timing"]
+"thinvec.grow" = ["timing"]
+"thinvec.reserved" = ["timing"]
+"thinvec.pop" = ["timing"]
+"thinvec.move" = ["timing"]
+"thinvec.clone" = ["timing"]
+"thinvec.dynamic-grow" = ["timing"]
+"thinvec.upstream-grow" = ["timing"]
+"thinvec.upstream-len" = ["timing"]
+"thinvec.space-tenth" = ["space"]
+"thinvec.space-half" = ["space"]
+"thinvec.space-dense" = ["space"]
+"thinvec.space-byte" = ["space"]
+"thinvec.space-24" = ["space"]
+"thinvec.space-wide" = ["space"]
+"thinvec.refuse" = ["failure"]

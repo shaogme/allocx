@@ -43,6 +43,7 @@ dependencies = [
  "allocx-string",
  "allocx-sync",
  "allocx-testkit",
+ "allocx-thinvec",
  "allocx-tls",
  "allocx-vec",
  "allocx-vm",
@@ -393,6 +394,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-thinvec"
+version = "0.3.0"
+dependencies = [
+ "allocx-bench",
+ "allocx-buddy",
+ "allocx-buffer",
+ "allocx-core",
+ "allocx-quota",
+ "allocx-shard",
+ "allocx-slab",
+ "allocx-testkit",
+ "allocx-vec",
+ "thin-vec",
+]
+
+[[package]]
 name = "allocx-tls"
 version = "0.3.0"
 dependencies = [
@@ -656,6 +673,12 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "thin-vec"
+version = "0.2.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
 
 [[package]]
 name = "thread_local"
