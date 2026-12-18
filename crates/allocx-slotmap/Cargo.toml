@@ -1,0 +1,101 @@
+[package]
+name = "allocx-slotmap"
+description = "Fallible, allocator-aware slot storage with table-relative generational keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-vec.workspace = true
+
+[dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-buddy.workspace = true
+allocx-buffer.workspace = true
+allocx-quota.workspace = true
+allocx-slab.workspace = true
+allocx-testkit.workspace = true
+slotmap = "=1.1.1"
+
+[features]
+default = []
+
+[[bench]]
+name = "slotmap_ops"
+path = "benches/slotmap_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "slotmap_ops"
+variant = "direct"
+features = []
+parts = ["timing", "audit"]
+lanes = ["timing", "space", "failure"]
+placement = "single"
+policy = "slotmap-v1"
+cases = [
+    "slotmap.reserve-insert",
+    "slotmap.growth-insert",
+    "slotmap.hit",
+    "slotmap.stale",
+    "slotmap.churn-hot",
+    "slotmap.churn-uniform",
+    "slotmap.clear-refill",
+    "slotmap.scan-full",
+    "slotmap.scan-half",
+    "slotmap.scan-tenth",
+    "slotmap.scan-percent",
+    "slotmap.scan-cluster",
+    "slotmap.exact",
+    "slotmap.granted",
+    "slotmap.bounded",
+    "slotmap.refuse-growth",
+]
+part_cases.timing = [
+    "slotmap.reserve-insert",
+    "slotmap.growth-insert",
+    "slotmap.hit",
+    "slotmap.stale",
+    "slotmap.churn-hot",
+    "slotmap.churn-uniform",
+    "slotmap.clear-refill",
+    "slotmap.scan-full",
+    "slotmap.scan-half",
+    "slotmap.scan-tenth",
+    "slotmap.scan-percent",
+    "slotmap.scan-cluster",
+]
+part_cases.audit = [
+    "slotmap.exact",
+    "slotmap.granted",
+    "slotmap.bounded",
+    "slotmap.refuse-growth",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"slotmap.reserve-insert" = ["timing"]
+"slotmap.growth-insert" = ["timing"]
+"slotmap.hit" = ["timing"]
+"slotmap.stale" = ["timing"]
+"slotmap.churn-hot" = ["timing"]
+"slotmap.churn-uniform" = ["timing"]
+"slotmap.clear-refill" = ["timing"]
+"slotmap.scan-full" = ["timing"]
+"slotmap.scan-half" = ["timing"]
+"slotmap.scan-tenth" = ["timing"]
+"slotmap.scan-percent" = ["timing"]
+"slotmap.scan-cluster" = ["timing"]
+"slotmap.exact" = ["space"]
+"slotmap.granted" = ["space"]
+"slotmap.bounded" = ["space"]
+"slotmap.refuse-growth" = ["failure"]

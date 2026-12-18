@@ -215,3 +215,14 @@ replace = ["LIST-NODE"]
 id = "AX-1006"
 state = "proposed"
 decision = "decisions/AX-1006-allocator-interop.md"
+
+[[rfc]]
+id = "AX-1008"
+state = "proposed"
+decision = "decisions/AX-1008-slotmap.md"
+
+[[rfc.change]]
+scope = "collection.slotmap"
+introduces = true
+add = ["SLOTMAP-KEY", "SLOTMAP-GRANT", "SLOTMAP-COMMIT"]
+requires = ["core.invariants/C5", "core/CORE-RECOVERY", "collection.common/COLL-UNWIND", "collection.sequence/SEQ-STORAGE"]
