@@ -502,7 +502,16 @@ impl<'a> Trace<'a> {
     }
 
     fn edit_count(&self) -> usize {
-        self.order.len().min(32)
+        let n = self.order.len();
+        match self.case.job {
+            // A short tail trajectory would need to rebuild a full fixture
+            // thousands of times to calibrate one 10ms span. Amortize setup
+            // over half a table without timing it.
+            Job::Swap | Job::ShiftLast | Job::Churn => (n / 2).max(1),
+            // Front/middle have a linear cost per edit. Bound the number of
+            // movements while leaving a large suffix live.
+            _ => (n / 2).clamp(1, 128),
+        }
     }
 
     fn units(&self) -> u64 {

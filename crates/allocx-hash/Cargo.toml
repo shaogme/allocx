@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 autobenches = false
-exclude = ["/benches/**"]
+exclude = ["/benches/**", "/tests/**", "/examples/**"]
 
 [lints]
 workspace = true
@@ -17,14 +17,14 @@ allocx-simd = { workspace = true, optional = true }
 
 [dev-dependencies]
 allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
-allocx-testkit.workspace = true
-allocx-buffer.workspace = true
-allocx-buddy.workspace = true
-allocx-arena.workspace = true
-allocx-quota.workspace = true
-allocx-stats.workspace = true
-allocx-string.workspace = true
-allocx-vec.workspace = true
+allocx-testkit = { path = "../allocx-testkit", default-features = false }
+allocx-buffer = { path = "../allocx-buffer", default-features = false }
+allocx-buddy = { path = "../allocx-buddy", default-features = false }
+allocx-arena = { path = "../allocx-arena", default-features = false }
+allocx-quota = { path = "../allocx-quota", default-features = false }
+allocx-stats = { path = "../allocx-stats", default-features = false }
+allocx-string = { path = "../allocx-string", default-features = false }
+allocx-vec = { path = "../allocx-vec", default-features = false }
 
 [features]
 serde = ["dep:serde"]

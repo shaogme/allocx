@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 autobenches = false
-exclude = ["/benches/**"]
+exclude = ["/benches/**", "/tests/**"]
 
 [lints]
 workspace = true
@@ -17,11 +17,11 @@ allocx-hash.workspace = true
 
 [dev-dependencies]
 allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
-allocx-buddy.workspace = true
-allocx-buffer.workspace = true
-allocx-quota.workspace = true
-allocx-slab.workspace = true
-allocx-testkit.workspace = true
+allocx-buddy = { path = "../allocx-buddy", default-features = false }
+allocx-buffer = { path = "../allocx-buffer", default-features = false }
+allocx-quota = { path = "../allocx-quota", default-features = false }
+allocx-slab = { path = "../allocx-slab", default-features = false }
+allocx-testkit = { path = "../allocx-testkit", default-features = false }
 indexmap = { version = "=2.15.0", default-features = false }
 
 [features]

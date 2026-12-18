@@ -87,7 +87,8 @@ python3 scripts/bench.py verify --input "$OUT"
 同种子 builder 与相同 rank 删除语义作对照，验证双方的顺序摘要与独立线性向量一致。
 smoke 取 64 项，small 取 4096 项；另有固定 1/8/14/15/28/29 项边界。双方使用 System
 资源；参考经 Rust 全局分配，候选的显式 HostSystem 使用默认申请/复制/归还，增长不是同
-realloc 轨迹。计时单线程，准备与变更后的终态摘要在计时外；复合 churn 每次删除加一次追加。
+realloc 轨迹。计时单线程，准备与变更后的终态摘要在计时外；复合 churn 每次删除加一次追加。尾删、
+补位与 churn 以半表轨迹摊薄夹具准备，前/中保序删除最多 128 次。
 该变体测试默认标量控制组，不代表开启 `indexmap-simd` 的结果。
 
 audit 单独记录 14→15 项双块扩容的同时存活请求峰值（不是 RSS），真实 Buddy 下五项
