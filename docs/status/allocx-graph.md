@@ -3,7 +3,7 @@
 `no_std`、禁止 unsafe、默认 feature 为空；正常依赖只含 Core、SlotMap、Vec 与 BitVec。
 `allocx::graph` 为可选门面；选择 graph 不打开门面的 slotmap、vec 和 bitvec。开发对照
 `petgraph=0.8.3` 不进入生产依赖图。当前不做紧凑无向点对表、不迁移为 CSR、不自动做
-Topo/SCC/Dijkstra；不提供跨实例保键 Clone、SerDe 或全局图品牌。
+Topo/SCC/Dijkstra；不提供跨实例保键 Clone、Serde 或全局图品牌。
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -17,12 +17,21 @@ Topo/SCC/Dijkstra；不提供跨实例保键 Clone、SerDe 或全局图品牌。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
-| SRC | `crates/allocx-graph/src` | source-only | 源码 | n/a | Graph 候选 | unknown |
-| RUN | `crates/allocx-graph/tests`、文档示例与 `allocx-slotmap` 前置 | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-graph -p allocx-slotmap` | Graph 候选 | pass |
-| MIRI | `tests/{topology,grants,recovery,traversal}.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-graph --lib --tests` | Graph 候选 | pass |
-| TARGET | `scripts/check-dependencies.sh` | compile | thumbv6m-none-eabi | `cargo check --locked -p allocx --no-default-features --features graph --target thumbv6m-none-eabi` | Graph 候选 | pass |
-| LINK | `tests/no-alloc-link/src/graph_paths.rs` | native | x86_64-unknown-linux-gnu | `scripts/check-no-alloc-link.sh`（链接和符号审计，未运行） | Graph 候选 | pass |
+| SRC | `crates/allocx-graph/src/graph.rs`；`crates/allocx-graph/src/interface.rs` | source-only | 源码 | n/a | 2672fcf104a4 | unknown |
+| RUN | `crates/allocx-graph/tests/topology.rs`；`crates/allocx-graph/tests/grants.rs`；`crates/allocx-graph/tests/recovery.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-graph -p allocx-slotmap` | 2672fcf104a4 | pass |
+| MIRI | `crates/allocx-graph/tests/traversal.rs`；`crates/allocx-graph/tests/topology.rs`；`crates/allocx-graph/tests/recovery.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-graph --lib --tests` | 2672fcf104a4 | pass |
+| TARGET | `scripts/check-dependencies.sh` | compile | thumbv6m-none-eabi | `cargo check --locked -p allocx --no-default-features --features graph --target thumbv6m-none-eabi` | 2672fcf104a4 | pass |
+| LINK | `tests/no-alloc-link/src/graph_paths.rs` | compile | x86_64-unknown-linux-gnu | `scripts/check-no-alloc-link.sh`（链接和符号审计，未运行） | 2672fcf104a4 | pass |
 
 性能记录以 [graph-v1 的同轨协议](../benchmarks/README.md#graph-measurement) 为准。无同等
 错误/身份契约的操作不伪造 petgraph 对照。归档排除 bench，未据本地源码或目标检查推断
 已发布包可消费。
+
+## 本机 small 对照
+
+快照 `2672fcf104a4`，home-7950x，CPU14，同轨每种子 8 对（种子 1/2/3，至少 10 ms/侧）。
+已知最旧边摘销再重连，d=256 有向 0.0650×、无向 0.0605×，d=4096 有向 0.0039×、
+无向 0.0039× 对 StableGraph。但有向、无向各有 11/14 格较慢；预留插入分别
+2.43×/2.81×；复用工作区的链 BFS 分别 1.61×/2.10×，星型 BFS 分别 1.77×/2.00×。
+无向首轮一次控制不稳，整轮重测后稳定。时间比不能代替空间、旧键不复活或恢复错误证据。
+首要用例是高出度动态图维护，不是通用替换或相关集合的正式速度保证。
