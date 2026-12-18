@@ -1,0 +1,96 @@
+[package]
+name = "allocx-indexmap"
+description = "Fallible ordered hash maps and sets in an explicit allocator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autobenches = false
+exclude = ["/benches/**", "/tests/**"]
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-hash.workspace = true
+
+[dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-buddy = { path = "../allocx-buddy", default-features = false }
+allocx-buffer = { path = "../allocx-buffer", default-features = false }
+allocx-quota = { path = "../allocx-quota", default-features = false }
+allocx-slab = { path = "../allocx-slab", default-features = false }
+allocx-testkit = { path = "../allocx-testkit", default-features = false }
+indexmap = { version = "=2.15.0", default-features = false }
+
+[features]
+default = []
+panic-api = []
+simd = ["allocx-hash/simd"]
+
+[[bench]]
+name = "indexmap_ops"
+path = "benches/indexmap_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "indexmap_ops"
+variant = "ordered"
+features = []
+forbidden_features = ["panic-api", "simd"]
+identity_capability = "none"
+parts = ["timing", "audit"]
+lanes = ["timing", "space", "failure"]
+policy = "ordered-index-v1"
+placement = "single"
+cases = [
+    "map.hit", "map.miss", "map.rank", "map.scan", "map.scan.reverse", "map.append.reserved",
+    "map.append.grow", "map.overwrite", "map.swap.middle", "map.shift.front", "map.shift.middle",
+    "map.shift.last", "map.churn", "map.clear-refill", "map.wide.shift.front", "map.wide.churn",
+    "set.hit", "set.scan", "set.swap.churn", "set.shift.middle", "map.boundary.1", "map.boundary.8",
+    "map.boundary.14", "map.boundary.15", "map.boundary.28", "map.boundary.29",
+    "indexmap.peak", "indexmap.grant", "indexmap.refuse",
+]
+part_cases.timing = [
+    "map.hit", "map.miss", "map.rank", "map.scan", "map.scan.reverse", "map.append.reserved",
+    "map.append.grow", "map.overwrite", "map.swap.middle", "map.shift.front", "map.shift.middle",
+    "map.shift.last", "map.churn", "map.clear-refill", "map.wide.shift.front", "map.wide.churn",
+    "set.hit", "set.scan", "set.swap.churn", "set.shift.middle", "map.boundary.1", "map.boundary.8",
+    "map.boundary.14", "map.boundary.15", "map.boundary.28", "map.boundary.29",
+]
+part_cases.audit = ["indexmap.peak", "indexmap.grant", "indexmap.refuse"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"map.hit" = ["timing"]
+"map.miss" = ["timing"]
+"map.rank" = ["timing"]
+"map.scan" = ["timing"]
+"map.scan.reverse" = ["timing"]
+"map.append.reserved" = ["timing"]
+"map.append.grow" = ["timing"]
+"map.overwrite" = ["timing"]
+"map.swap.middle" = ["timing"]
+"map.shift.front" = ["timing"]
+"map.shift.middle" = ["timing"]
+"map.shift.last" = ["timing"]
+"map.churn" = ["timing"]
+"map.clear-refill" = ["timing"]
+"map.wide.shift.front" = ["timing"]
+"map.wide.churn" = ["timing"]
+"set.hit" = ["timing"]
+"set.scan" = ["timing"]
+"set.swap.churn" = ["timing"]
+"set.shift.middle" = ["timing"]
+"map.boundary.1" = ["timing"]
+"map.boundary.8" = ["timing"]
+"map.boundary.14" = ["timing"]
+"map.boundary.15" = ["timing"]
+"map.boundary.28" = ["timing"]
+"map.boundary.29" = ["timing"]
+"indexmap.peak" = ["space"]
+"indexmap.grant" = ["space"]
+"indexmap.refuse" = ["failure"]

@@ -39,6 +39,7 @@ use allocx::{
     cow::Cow,
     deque::{LinkedList, VecDeque},
     hash::{Backend, HashMap, HashSet, Swiss, TphtChained},
+    indexmap::{IndexMap, IndexSet},
     interop::{FromAllocator, LocalStdBridge, StdOps},
     numa::{Enforcement, NumaPolicy, NumaSetup, NumaVmSource, PlacementPolicy, PlacementResult},
     quota::{BudgetLimits, Overlap, Quota, QuotaLimits, ShardedQuota, SharedBook, Watermarks},
@@ -127,6 +128,21 @@ fn hash_roundtrip<B: Backend<u32>, A: Release>(alloc: &A) -> bool {
         && map.remove(&1) == Some(7)
         && set.contains(&2)
         && set.remove(&2)
+}
+
+fn indexmap_roundtrip<A: Release>(alloc: &A) -> bool {
+    let mut map = IndexMap::with_hasher_in(Builder::default(), alloc);
+    let mut set = IndexSet::with_hasher_in(Builder::default(), alloc);
+    map.try_insert(11_u32, 5_u32).is_ok()
+        && map.try_insert(8, 7).is_ok()
+        && map.try_reserve(19).is_ok()
+        && map.get_at(0) == Some((&11, &5))
+        && map.shift_remove_key(&11) == Some((11, 5))
+        && map.rank_of(&8) == Some(0)
+        && set.try_insert(25_u32).is_ok()
+        && set.try_insert(17).is_ok()
+        && set.swap_remove_at(0) == Some(25)
+        && set.into_iter().next() == Some(17)
 }
 
 struct TlsAllocator {
@@ -770,6 +786,13 @@ pub extern "C" fn main() -> i32 {
         || arena.used() != 0
     {
         return -102;
+    }
+    if !matches!(
+        arena.try_scope(|frame| indexmap_roundtrip(frame)),
+        Ok(ScopeOutcome::Rewound(true))
+    ) || arena.used() != 0
+    {
+        return -121;
     }
     let mut values = Vec::new_in(&arena);
     for value in [7_u32, 8, 9, 10, 11] {

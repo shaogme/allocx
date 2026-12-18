@@ -107,6 +107,7 @@ mod serde_impl;
 
 mod backend;
 mod entry;
+mod grouped;
 #[cfg(test)]
 mod invariants;
 mod iter;
@@ -122,6 +123,9 @@ mod tpht;
 
 #[cfg(feature = "serde")]
 pub use serde_impl::{HashMapDeserializeSeed, HashSetDeserializeSeed};
+
+#[doc(hidden)]
+pub use grouped::ControlGroup16;
 
 pub use self::{
     backend::{Backend, DuplicateHit, RebuildError, Swiss},

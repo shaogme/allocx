@@ -95,6 +95,22 @@ fi
 cargo check -p allocx-rangemap --no-default-features --target thumbv6m-none-eabi
 cargo check -p allocx --no-default-features --features rangemap --target thumbv6m-none-eabi
 
+# The ordered hash directory shares byte groups but does not select a
+# hosted allocator or pull in the upstream benchmark reference.
+indexmap_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-indexmap)
+if printf '%s\n' "$indexmap_tree" | rg -qv '^allocx-(indexmap|core|hash|simd) v'; then
+    echo "unexpected IndexMap dependency: $indexmap_tree" >&2
+    exit 1
+fi
+no_indexmap=$(cargo tree --no-default-features -e normal --prefix none -p allocx)
+with_indexmap=$(cargo tree --no-default-features --features indexmap -e normal --prefix none -p allocx)
+if printf '%s\n' "$no_indexmap" | rg -q '^allocx-indexmap v' ||
+    ! printf '%s\n' "$with_indexmap" | rg -q '^allocx-indexmap v'; then
+    echo "wrong facade dependency boundary for IndexMap" >&2
+    exit 1
+fi
+cargo check -p allocx --no-default-features --features indexmap --target thumbv6m-none-eabi
+
 # Fixed Swiss groups are an opt-in edge, not permission to probe the CPU.
 plain=$(cargo tree --no-default-features --target all -e normal,build --prefix none -p allocx-hash)
 fixed=$(cargo tree --no-default-features --features simd --target all -e normal,build --prefix none -p allocx-hash)

@@ -92,6 +92,9 @@ pub use allocx_rangemap as rangemap;
 #[cfg(feature = "hash")]
 pub use allocx_hash as hash;
 
+#[cfg(feature = "indexmap")]
+pub use allocx_indexmap as indexmap;
+
 #[cfg(feature = "cow")]
 pub use allocx_cow as cow;
 
