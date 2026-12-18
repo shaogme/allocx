@@ -25,3 +25,5 @@
 - [tls-cache](tls-cache.md)
 - [vm](vm.md)
 - [workspace](workspace.md)
+
+直接槽表沿用现有集合与存储条款；[SlotMap 独立作用域](../decisions/AX-1008-slotmap.md)仍是提案。
