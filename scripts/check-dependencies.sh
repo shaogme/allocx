@@ -95,6 +95,29 @@ fi
 cargo check -p allocx-rangemap --no-default-features --target thumbv6m-none-eabi
 cargo check -p allocx --no-default-features --features rangemap --target thumbv6m-none-eabi
 
+# The ordered forest may reuse SlotMap storage, not its hosted comparator.
+forest_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-indextree)
+if printf '%s\n' "$forest_tree" | rg -qv '^allocx-(indextree|slotmap|vec|core) v'; then
+    echo "unexpected IndexTree dependency: $forest_tree" >&2
+    exit 1
+fi
+if cargo tree --no-default-features -e normal --prefix none -p allocx | rg -q '^allocx-indextree v'; then
+    echo "IndexTree must be opt-in in the facade" >&2
+    exit 1
+fi
+forest_facade=$(cargo tree --no-default-features --features indextree -e normal --prefix none -p allocx)
+if ! printf '%s\n' "$forest_facade" | rg -q '^allocx-indextree v'; then
+    echo "IndexTree facade feature must enable the leaf package" >&2
+    exit 1
+fi
+forest_features=$(cargo tree --no-default-features --features indextree -e normal,features --prefix none -i allocx)
+if printf '%s\n' "$forest_features" | rg -q '^allocx feature "(slotmap|vec)"'; then
+    echo "IndexTree must not enable the sibling facade features" >&2
+    exit 1
+fi
+cargo check -p allocx-indextree --no-default-features --target thumbv6m-none-eabi
+cargo check -p allocx --no-default-features --features indextree --target thumbv6m-none-eabi
+
 # Fixed Swiss groups are an opt-in edge, not permission to probe the CPU.
 plain=$(cargo tree --no-default-features --target all -e normal,build --prefix none -p allocx-hash)
 fixed=$(cargo tree --no-default-features --features simd --target all -e normal,build --prefix none -p allocx-hash)

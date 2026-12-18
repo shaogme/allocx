@@ -19,6 +19,7 @@ dependencies = [
  "allocx-cow",
  "allocx-deque",
  "allocx-hash",
+ "allocx-indextree",
  "allocx-interop",
  "allocx-numa",
  "allocx-quota",
@@ -142,6 +143,14 @@ name = "allocx-index"
 version = "0.3.0"
 
 [[package]]
+name = "allocx-indextree"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-slotmap",
+]
+
+[[package]]
 name = "allocx-interop"
 version = "0.3.0"
 dependencies = [
@@ -219,6 +228,14 @@ dependencies = [
  "allocx-core",
  "allocx-index",
  "allocx-source",
+]
+
+[[package]]
+name = "allocx-slotmap"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-vec",
 ]
 
 [[package]]

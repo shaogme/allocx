@@ -1,0 +1,131 @@
+[package]
+name = "allocx-indextree"
+description = "Fallible allocator-aware ordered forests with generational node IDs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-slotmap.workspace = true
+
+[dev-dependencies]
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-buddy.workspace = true
+allocx-buffer.workspace = true
+allocx-quota.workspace = true
+allocx-slab.workspace = true
+allocx-testkit.workspace = true
+indextree = { version = "=4.9.2", default-features = false }
+
+[features]
+default = []
+
+[[bench]]
+name = "indextree_ops"
+path = "benches/indextree_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "indextree_ops"
+variant = "direct"
+features = []
+parts = ["timing", "audit"]
+lanes = ["timing", "space", "failure"]
+placement = "single"
+policy = "indextree-ordered-v1"
+cases = [
+    "indextree.build-star",
+    "indextree.build-chain",
+    "indextree.build-growth",
+    "indextree.roots-dense",
+    "indextree.roots-sparse",
+    "indextree.preorder-binary",
+    "indextree.preorder-wide-value",
+    "indextree.events-binary",
+    "indextree.children-star",
+    "indextree.lookup-mixed",
+    "indextree.move-same-parent",
+    "indextree.move-leaf",
+    "indextree.move-shallow-subtree",
+    "indextree.move-deep-subtree",
+    "indextree.reject-cycle",
+    "indextree.promote-single",
+    "indextree.promote-wide",
+    "indextree.erase-chain",
+    "indextree.clear",
+    "indextree.exact",
+    "indextree.granted",
+    "indextree.bounded",
+    "indextree.layout-zst",
+    "indextree.layout-wide",
+    "indextree.layout-aligned",
+    "indextree.refuse",
+]
+part_cases.timing = [
+    "indextree.build-star",
+    "indextree.build-chain",
+    "indextree.build-growth",
+    "indextree.roots-dense",
+    "indextree.roots-sparse",
+    "indextree.preorder-binary",
+    "indextree.preorder-wide-value",
+    "indextree.events-binary",
+    "indextree.children-star",
+    "indextree.lookup-mixed",
+    "indextree.move-same-parent",
+    "indextree.move-leaf",
+    "indextree.move-shallow-subtree",
+    "indextree.move-deep-subtree",
+    "indextree.reject-cycle",
+    "indextree.promote-single",
+    "indextree.promote-wide",
+    "indextree.erase-chain",
+    "indextree.clear",
+]
+part_cases.audit = [
+    "indextree.exact",
+    "indextree.granted",
+    "indextree.bounded",
+    "indextree.layout-zst",
+    "indextree.layout-wide",
+    "indextree.layout-aligned",
+    "indextree.refuse",
+]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"indextree.build-star" = ["timing"]
+"indextree.build-chain" = ["timing"]
+"indextree.build-growth" = ["timing"]
+"indextree.roots-dense" = ["timing"]
+"indextree.roots-sparse" = ["timing"]
+"indextree.preorder-binary" = ["timing"]
+"indextree.preorder-wide-value" = ["timing"]
+"indextree.events-binary" = ["timing"]
+"indextree.children-star" = ["timing"]
+"indextree.lookup-mixed" = ["timing"]
+"indextree.move-same-parent" = ["timing"]
+"indextree.move-leaf" = ["timing"]
+"indextree.move-shallow-subtree" = ["timing"]
+"indextree.move-deep-subtree" = ["timing"]
+"indextree.reject-cycle" = ["timing"]
+"indextree.promote-single" = ["timing"]
+"indextree.promote-wide" = ["timing"]
+"indextree.erase-chain" = ["timing"]
+"indextree.clear" = ["timing"]
+"indextree.exact" = ["space"]
+"indextree.granted" = ["space"]
+"indextree.bounded" = ["space"]
+"indextree.layout-zst" = ["space"]
+"indextree.layout-wide" = ["space"]
+"indextree.layout-aligned" = ["space"]
+"indextree.refuse" = ["failure"]

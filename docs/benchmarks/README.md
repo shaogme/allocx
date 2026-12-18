@@ -94,6 +94,20 @@ python3 scripts/bench.py verify --input "$OUT"
 完整槽/续签尝试；另注入增长拒绝，验证原票及输入留还。访问授权不等于物理驻留或所有引擎
 向上游实际保留。smoke verification 不必请求计时；通过表示轨迹和输出可以复核，不表示速度达标。
 
+## 有序 IndexTree：按真实访问节点而不是历史槽位归一
+
+`allocx-indextree/indextree_ops:direct` 的 `timing` part 使用同一 System 与
+allocate/copy/release 路径，同轨比较 upstream indextree 4.9.2 的 checked 结构写入、
+新值插入和读取。挪动已有节点、拒绝成环、建树、遍历、提升和销毁的准备/验证均在
+计时窗之外（流式建树计入增长）。稀疏根保留固定顺序与存活集合，比较 O(活根数) 的根链
+和上游过滤历史槽。数据用 8 B 或 256 B 值；不以槽序遍历冒充森林序。保留世代的 clear
+没有等价上游对照，只记录绝对时间。
+
+`audit` part 单独检查 Buddy 请求/授权、完整槽、三类 payload 布局、拒绝与原票归还；
+不把授予范围冒充 RSS，也不把未提供的搬迁计数写成零。验证模式覆盖轨迹和 CSV，
+不是速度达标。目录和启动手法与其他套件相同（`--part timing`、`--part audit`、
+`--size small`），控制窗之外不做性能推断。
+
 ## 结果与判读
 
 表格为 UTF-8、CSV 标准转义、LF，固定列头以及同一个 schema_version 和 run_id；整数十进制，未测/不适用的值留空，不混作零。正式结果仅有下列表，失败目录可以额外保有诊断。原始纳秒是单调时间，不把墙时钟差作为运行时长。

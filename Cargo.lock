@@ -30,6 +30,7 @@ dependencies = [
  "allocx-cow",
  "allocx-deque",
  "allocx-hash",
+ "allocx-indextree",
  "allocx-interop",
  "allocx-numa",
  "allocx-quota",
@@ -222,6 +223,21 @@ dependencies = [
 [[package]]
 name = "allocx-index"
 version = "0.3.0"
+
+[[package]]
+name = "allocx-indextree"
+version = "0.3.0"
+dependencies = [
+ "allocx-bench",
+ "allocx-buddy",
+ "allocx-buffer",
+ "allocx-core",
+ "allocx-quota",
+ "allocx-slab",
+ "allocx-slotmap",
+ "allocx-testkit",
+ "indextree",
+]
 
 [[package]]
 name = "allocx-interop"
@@ -475,6 +491,12 @@ dependencies = [
  "windows-core",
  "windows-sys",
 ]
+
+[[package]]
+name = "indextree"
+version = "4.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3662f57019121dcb767b3d68df6868daf61c8e2ec8205709aea7e75b301a4ecc"
 
 [[package]]
 name = "itoa"

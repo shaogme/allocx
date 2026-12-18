@@ -117,6 +117,12 @@ jobs:
             python3 scripts/bench.py run -p allocx-thinvec --bench thinvec_ops --variant direct --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/thinvec-$part"
             python3 scripts/bench.py verify --input "$RUNNER_TEMP/thinvec-$part"
           done
+      - name: Verify ordered forest benchmark traces
+        run: |
+          for part in timing audit; do
+            python3 scripts/bench.py run -p allocx-indextree --bench indextree_ops --variant direct --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/indextree-$part"
+            python3 scripts/bench.py verify --input "$RUNNER_TEMP/indextree-$part"
+          done
       - name: Verify benchmark protocol and offline reduction
         run: |
           python3 scripts/bench.py self-test --out "$RUNNER_TEMP/allocx-bench-protocol"
@@ -302,6 +308,10 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-slotmap --lib --tests
+      - name: Verify IndexTree topology and exact tickets under strict provenance
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx-indextree --lib --tests
       - name: ThinVec in-block ticket, rollback and drop under both borrow models
         run: |
           for flags in '-Zmiri-strict-provenance' '-Zmiri-strict-provenance -Zmiri-tree-borrows'; do

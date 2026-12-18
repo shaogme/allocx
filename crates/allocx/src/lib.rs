@@ -71,6 +71,9 @@ pub use allocx_bitvec as bitvec;
 #[cfg(feature = "slotmap")]
 pub use allocx_slotmap as slotmap;
 
+#[cfg(feature = "indextree")]
+pub use allocx_indextree as indextree;
+
 #[cfg(feature = "thinvec")]
 pub use allocx_thinvec as thinvec;
 

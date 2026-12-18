@@ -126,6 +126,15 @@ build_and_inspect() {
         done
     fi
 
+    if [ -z "$target" ]; then
+        for probe in 'indextree_paths::exercise' 'allocx_indextree::.*erase_live_subtree'; do
+            if ! rg -q "$probe" "$symbol_file"; then
+                echo "no-alloc fixture did not link the ordered forest probe: $probe" >&2
+                exit 1
+            fi
+        done
+    fi
+
     if [ -z "$target" ] && [ "$mode" = serde ]; then
         for probe in "serde_paths::exercise" "allocx_btree::serde_impl" "allocx_hash::serde_impl" "allocx_deque::serde_impl" "allocx_binary_heap::serde_impl"; do
             rg -q "$probe" "$symbol_file" || { echo "missing real no-alloc serde path: $probe" >&2; exit 1; };
