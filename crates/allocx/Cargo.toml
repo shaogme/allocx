@@ -30,6 +30,7 @@ allocx-stats = { workspace = true, optional = true }
 allocx-cache = { workspace = true, optional = true }
 allocx-vec = { workspace = true, optional = true }
 allocx-string = { workspace = true, optional = true }
+allocx-bitvec = { workspace = true, optional = true }
 allocx-slotmap = { workspace = true, optional = true }
 allocx-deque = { workspace = true, optional = true }
 allocx-binary-heap = { workspace = true, optional = true }
@@ -84,6 +85,7 @@ thread-cache = ["cache", "allocx-cache/thread-local"]
 managed-retire = ["thread-cache", "allocx-cache/managed-retire"]
 vec = ["dep:allocx-vec"]
 string = ["dep:allocx-string"]
+bitvec = ["dep:allocx-bitvec"]
 slotmap = ["dep:allocx-slotmap"]
 deque = ["dep:allocx-deque"]
 binary-heap = ["dep:allocx-binary-heap"]
