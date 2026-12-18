@@ -36,7 +36,6 @@ allocx-binary-heap = { workspace = true, optional = true }
 allocx-box = { workspace = true, optional = true }
 allocx-btree = { workspace = true, optional = true }
 allocx-hash = { workspace = true, optional = true }
-allocx-bplus = { workspace = true, optional = true }
 allocx-cow = { workspace = true, optional = true }
 allocx-rc = { workspace = true, optional = true }
 
@@ -90,7 +89,6 @@ deque = ["dep:allocx-deque"]
 binary-heap = ["dep:allocx-binary-heap"]
 box = ["dep:allocx-box"]
 btree = ["dep:allocx-btree"]
-bplus = ["dep:allocx-bplus"]
 hash = ["dep:allocx-hash"]
 hash-tpht = ["hash", "allocx-hash/tpht-chained"]
 hash-simd = ["hash", "allocx-hash/simd"]
@@ -99,7 +97,7 @@ cow = ["dep:allocx-cow"]
 rc = ["dep:allocx-rc"]
 arc = ["dep:allocx-arc"]
 bootstrap = ["buffer", "arena", "vec"]
-panic-api = ["allocx-vec?/panic-api", "allocx-string?/panic-api", "allocx-deque?/panic-api", "allocx-binary-heap?/panic-api", "allocx-btree?/panic-api", "allocx-bplus?/panic-api", "allocx-hash?/panic-api", "allocx-rc?/panic-api", "allocx-arc?/panic-api"]
+panic-api = ["allocx-vec?/panic-api", "allocx-string?/panic-api", "allocx-deque?/panic-api", "allocx-binary-heap?/panic-api", "allocx-btree?/panic-api", "allocx-hash?/panic-api", "allocx-rc?/panic-api", "allocx-arc?/panic-api"]
 serde = ["allocx-vec?/serde", "allocx-string?/serde"]
 
 [[bench]]

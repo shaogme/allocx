@@ -1,6 +1,11 @@
 use std::{cell::Cell, rc::Rc};
 
-use allocx_btree::{BTreeMap, BTreeSet, Iter, RangeMut};
+use allocx_btree::{Classic, BTreeMap as OrderedBTreeMap, BTreeSet as OrderedBTreeSet, Iter as OrderedIter, RangeMut as OrderedRangeMut};
+
+type BTreeMap<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
+type BTreeSet<K, A> = OrderedBTreeSet<K, A, Classic>;
+type Iter<'a, K, V> = OrderedIter<'a, K, V, Classic>;
+type RangeMut<'a, K, V> = OrderedRangeMut<'a, K, V, Classic>;
 use allocx_core::Release;
 
 type SharedAllocator = &'static (dyn Release + Send + Sync);

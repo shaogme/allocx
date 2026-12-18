@@ -6,8 +6,15 @@ use std::{
     ptr::eq,
 };
 
-use allocx_btree::{BTreeMap, BTreeSet, Entry, InsertOutcome, RangeError};
+use allocx_btree::{
+    BTreeMap as OrderedBTreeMap, BTreeSet as OrderedBTreeSet, Classic, Entry, InsertOutcome,
+    RangeError,
+};
+
 use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
+
+type BTreeMap<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
+type BTreeSet<K, A> = OrderedBTreeSet<K, A, Classic>;
 
 type Domain = FaultInjectingAllocator<ModelAllocator>;
 
@@ -81,7 +88,7 @@ fn oracle(len: i32, q: i32) -> (i32, Vec<(i32, i32)>) {
 #[test]
 fn every_node_size_hit_gap_and_comparison_panic() {
     let trace = Trace::default();
-    let mut map = BTreeMap::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
     let mut cases = 0;
     for len in 0_i32..=15 {
         if len != 0 {
@@ -169,7 +176,7 @@ fn word_sized_keys_follow_the_editor_midpoints_for_borrowed_queries() {
     // Keys are stored in reverse address order: the probe must still use Ord.
     let keys: Vec<_> = (0..=320).rev().map(|n| Key(n, &trace)).collect();
     let key = |n| &keys[320 - n];
-    let mut map = BTreeMap::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
     for len in [6, 7, 8, 16, 160] {
         for i in map.len()..len {
             map.try_insert(Indirect(key(2 * i + 1)), i).expect("insert");
@@ -216,7 +223,7 @@ fn wide_probes_borrow_once_per_midpoint_and_stop_on_equality() {
 
     let trace = Trace::default();
     let wide = |k| Wide(Key(k, &trace));
-    let mut map = BTreeMap::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
     for len in [6, 7, 8, 15, 16, 160] {
         for i in map.len() as i32..len {
             map.try_insert(wide(2 * i + 1), i).expect("insert");
@@ -275,8 +282,8 @@ fn wide_probes_borrow_once_per_midpoint_and_stop_on_equality() {
 
 #[test]
 fn wide_probes_use_the_entire_borrowed_slice_across_splits() {
-    let mut map = BTreeMap::new_in(domain());
-    let mut set = BTreeSet::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
+    let mut set = BTreeSet::with_backend_in(domain());
     let key = |i| [42_u64, 42, 42, i];
     for i in 0..160 {
         map.try_insert(key(2 * i), i).expect("map insert");
@@ -298,7 +305,7 @@ fn wide_probes_use_the_entire_borrowed_slice_across_splits() {
 fn terminal_gap_is_empty_but_leaf_gap_keeps_ancestor() {
     let trace = Trace::default();
     let key = |k| Key(k, &trace);
-    let mut map = BTreeMap::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
     for k in 0..160 {
         map.try_insert(key(k), k).expect("insert");
     }
@@ -355,7 +362,7 @@ fn terminal_gap_is_empty_but_leaf_gap_keeps_ancestor() {
 
 #[test]
 fn projecting_borrowed_set_bounds_checks_errors_before_empty_shortcuts() {
-    let mut set = BTreeSet::new_in(domain());
+    let mut set = BTreeSet::with_backend_in(domain());
     for count in [0, 32] {
         for i in 0..count {
             set.try_insert(format!("k{i:02}")).expect("insert");
@@ -395,7 +402,7 @@ fn projecting_borrowed_set_bounds_checks_errors_before_empty_shortcuts() {
 fn diagnostics_report_physical_edges_and_stop_at_the_first_hit() {
     let trace = Trace::default();
     let key = |i| Key(i, &trace);
-    let mut map = BTreeMap::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
     for i in 0..160 {
         map.try_insert(key(2 * i), i).expect("insert");
     }
@@ -441,7 +448,14 @@ fn diagnostics_report_physical_edges_and_stop_at_the_first_hit() {
             }
         }
     }
-    assert_eq!(internal, shape.internal_entries);
+    assert_eq!(
+        internal,
+        shape
+            .internal_payload
+            .as_ref()
+            .expect("classic payload")
+            .entries
+    );
     assert_eq!(leaf, shape.leaf_entries);
     assert_eq!(map.allocator().requests_seen(), requests);
 }
@@ -450,7 +464,7 @@ fn diagnostics_report_physical_edges_and_stop_at_the_first_hit() {
 fn bounds_are_checked_before_yielding_mutable_slots() {
     let trace = Trace::default();
     let key = |i| Key(i, &trace);
-    let mut map = BTreeMap::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
     for k in 0..32 {
         map.try_insert(key(k * 2), k).expect("insert");
     }
@@ -497,7 +511,7 @@ fn insert_probes_only_the_unbroken_left_spine_before_any_edit() {
         max_metadata_records: 256,
     })
     .expect("model");
-    let mut map = BTreeMap::new_in(FaultInjectingAllocator::new(model, None));
+    let mut map = BTreeMap::with_backend_in(FaultInjectingAllocator::new(model, None));
     // Four levels with a single separator (511) in the root. Distinguish
     // staying on edge zero from taking it again after leaving the spine.
     for i in 0..1100 {
@@ -558,7 +572,7 @@ fn insert_probes_only_the_unbroken_left_spine_before_any_edit() {
 #[test]
 fn insert_departure_search_excludes_the_probed_key_in_a_full_leaf() {
     let trace = Trace::default();
-    let mut map = BTreeMap::new_in(domain());
+    let mut map = BTreeMap::with_backend_in(domain());
     let key = |i| Key(i, &trace);
     // Root [14], left leaf [-1..=13]. One root comparison, one first
     // key probe and at most four midpoint probes in the 14-key suffix.

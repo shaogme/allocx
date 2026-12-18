@@ -3,17 +3,17 @@
 version = 4
 
 [[package]]
-name = "allocx-bplus"
+name = "allocx-bplus-panic-api-disabled-compile-fail"
 version = "0.3.0"
 dependencies = [
+ "allocx-btree",
  "allocx-core",
 ]
 
 [[package]]
-name = "allocx-bplus-panic-api-disabled-compile-fail"
+name = "allocx-btree"
 version = "0.3.0"
 dependencies = [
- "allocx-bplus",
  "allocx-core",
 ]
 

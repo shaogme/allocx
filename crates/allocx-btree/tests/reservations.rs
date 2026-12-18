@@ -1,11 +1,14 @@
 use std::{cell::Cell, num::NonZeroUsize};
 
-use allocx_btree::{BTreeMap, Entry};
+use allocx_btree::{BTreeMap as OrderedBTreeMap, Classic, Entry};
+
 use allocx_core::AllocRequest;
 use allocx_testkit::{
     FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig, TraceEvent,
     TracingAllocator,
 };
+
+type BTreeMap<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
 
 #[derive(Debug)]
 struct Payload<'a>(usize, &'a Cell<usize>);
@@ -43,7 +46,7 @@ fn split_guards_release_only_the_reserved_prefix_and_transfer_retry_once() {
             let drops = Cell::new(0);
             let fault = FaultInjectingAllocator::new(&model, NonZeroUsize::new(17 + offset));
             let trace = TracingAllocator::new(fault, 64).expect("trace");
-            let mut map = BTreeMap::new_in(&trace);
+            let mut map = BTreeMap::with_backend_in(&trace);
             let key = |i| if reverse { count - i } else { i };
             for i in 0..count {
                 map.try_insert(key(i), Payload(i, &drops)).expect("fill");

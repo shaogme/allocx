@@ -20,8 +20,7 @@ use allocx::{
     arena::{Arena, Bump, ScopeOutcome, TailReclaim},
     binary_heap::BinaryHeap,
     boxed::Box,
-    bplus::{BPlusTreeMap, BPlusTreeSet},
-    btree::{BTreeMap, BTreeSet, Entry},
+    btree::{BTreeMap as OrderedMap, BTreeSet as OrderedSet, Classic, Entry},
     buddy::{Allocated, Borrowed, Buddy, BuddyOptions, Geometry, Index16, Index32, Inline4K},
     buffer::BufferSource,
     cache::{
@@ -74,6 +73,11 @@ impl Hasher for FixtureHash {
         }
     }
 }
+
+type BTreeMap<K, V, A> = OrderedMap<K, V, A, Classic>;
+type BTreeSet<K, A> = OrderedSet<K, A, Classic>;
+type PlusMap<K, V, A> = OrderedMap<K, V, A>;
+type PlusSet<K, A> = OrderedSet<K, A>;
 
 fn budget_roundtrip<A: Release>(allocator: &A) -> bool {
     let book = SharedBook::<2>::new(
@@ -296,14 +300,14 @@ fn linked_algorithms<A: Release>(a: &A) -> bool {
     use allocx::core::{ViaClone, typed::ReservePolicy};
 
     let mut data = [Some((1_u32, 2)), Some((3, 4))];
-    let Ok(mut index) = BTreeMap::try_from_sorted_slots_in(&mut data, a) else {
+    let Ok(mut index) = BTreeMap::try_from_sorted_slots_with_backend_in(&mut data, a) else {
         return false;
     };
     let Ok(mut right) = index.try_split_off_in(&2, a) else {
         return false;
     };
     let mut keys = [Some(1_u32), Some(3)];
-    let Ok(mut set) = BPlusTreeSet::try_from_sorted_slots_in(&mut keys, a) else {
+    let Ok(mut set) = PlusSet::try_from_sorted_slots_in(&mut keys, a) else {
         return false;
     };
     let Ok(mut rest) = set.try_split_off_in(&2, a) else {
@@ -762,7 +766,7 @@ pub extern "C" fn main() -> i32 {
             return -4;
         }
     }
-    let mut index = BTreeMap::new_in(&arena);
+    let mut index = BTreeMap::with_backend_in(&arena);
     if index
         .try_extend(&mut [(3_u32, 12_u32)].into_iter())
         .is_err()
@@ -787,14 +791,14 @@ pub extern "C" fn main() -> i32 {
     if index.extract_if(|key, _| *key == 4).next() != Some((4, 17)) {
         return -73;
     }
-    let mut keys = BTreeSet::new_in(&arena);
+    let mut keys = BTreeSet::with_backend_in(&arena);
     if keys.try_extend(&mut [17_u32].into_iter()).is_err() {
         return -7;
     }
     if !keys.contains(&17) {
         return -8;
     }
-    let mut plus_index = BPlusTreeMap::new_in(&arena);
+    let mut plus_index = PlusMap::new_in(&arena);
     if plus_index
         .try_extend(&mut (0_u32..96).map(|key| (key, key * 2)))
         .is_err()
@@ -804,7 +808,7 @@ pub extern "C" fn main() -> i32 {
     if plus_index.get(&73) != Some(&146) || plus_index.iter().len() != 96 {
         return -68;
     }
-    let mut plus_keys = BPlusTreeSet::new_in(&arena);
+    let mut plus_keys = PlusSet::new_in(&arena);
     if plus_keys.try_extend(&mut [23_u32].into_iter()).is_err() || !plus_keys.contains(&23) {
         return -69;
     }

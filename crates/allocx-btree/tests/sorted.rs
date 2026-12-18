@@ -1,8 +1,14 @@
 use std::{num::NonZeroUsize, ptr};
 
-use allocx_btree::{BTreeMap as Map, BTreeSet as Set, SortedBuildCause};
+use allocx_btree::{
+    BTreeMap as OrderedBTreeMap, BTreeSet as OrderedBTreeSet, Classic, SortedBuildCause,
+};
+
 use allocx_core::{AllocError, ReserveError};
 use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
+
+type Map<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
+type Set<K, A> = OrderedBTreeSet<K, A, Classic>;
 
 fn domain() -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
@@ -32,8 +38,8 @@ fn every_invalid_slot_precedes_reservation() {
                 _ => input[index] = Some(2 * index as isize - 3),
             }
             let before = input.clone();
-            let failure =
-                Set::try_from_sorted_slots_in(&mut input, &allocation).expect_err("invalid input");
+            let failure = Set::try_from_sorted_slots_with_backend_in(&mut input, &allocation)
+                .expect_err("invalid input");
             assert_eq!(failure.error(), cause);
             assert!(ptr::eq(*failure.allocator(), &allocation));
             assert_eq!(input, before);
@@ -50,7 +56,7 @@ fn every_node_failure_returns_allocator_and_untouched_slots() {
     let original = input.clone();
     for at in 1..=96 {
         let allocation = FaultInjectingAllocator::new(&actual_domain, NonZeroUsize::new(at));
-        match Map::try_from_sorted_slots_in(&mut input, allocation) {
+        match Map::try_from_sorted_slots_with_backend_in(&mut input, allocation) {
             Ok(map) => {
                 assert_eq!(map.allocator().requests_seen(), at - 1);
                 assert_eq!(map.len(), len);
@@ -88,7 +94,7 @@ fn dense_move_only_overaligned_entries_and_zst_sets() {
     let mut slots: Vec<_> = (0..67)
         .map(|i| Some((MoveOnly(i), Wide([i as u8; 256]))))
         .collect();
-    let Ok(mut map) = Map::try_from_sorted_slots_in(&mut slots, &a) else {
+    let Ok(mut map) = Map::try_from_sorted_slots_with_backend_in(&mut slots, &a) else {
         panic!("dense map")
     };
     let mut range = map
@@ -99,7 +105,7 @@ fn dense_move_only_overaligned_entries_and_zst_sets() {
     assert_eq!(map.get(&MoveOnly(1)).expect("new value").0[0], 111);
     assert_eq!(map.remove(&MoveOnly(65)).expect("removed value").0[0], 222);
     let mut keys: Vec<_> = (0..129).map(|i| Some(i * 3)).collect();
-    let Ok(set) = Set::try_from_sorted_slots_in(&mut keys, &a) else {
+    let Ok(set) = Set::try_from_sorted_slots_with_backend_in(&mut keys, &a) else {
         panic!("set")
     };
     let copied = set.try_clone_in(&a).expect("set clone");
@@ -115,7 +121,7 @@ fn dense_move_only_overaligned_entries_and_zst_sets() {
     drop(copied);
     drop(map);
     let mut zst = [Some(())];
-    let Ok(singleton) = Set::try_from_sorted_slots_in(&mut zst, &a) else {
+    let Ok(singleton) = Set::try_from_sorted_slots_with_backend_in(&mut zst, &a) else {
         panic!("zst")
     };
     assert_eq!(singleton.first(), Some(&()));

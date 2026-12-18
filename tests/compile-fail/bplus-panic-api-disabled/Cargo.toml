@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-allocx-bplus = { path = "../../../crates/allocx-bplus", default-features = false }
+allocx-btree = { path = "../../../crates/allocx-btree", default-features = false }
 allocx-core = { path = "../../../crates/allocx-core", default-features = false }
 
 [workspace]

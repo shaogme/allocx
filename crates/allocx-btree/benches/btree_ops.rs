@@ -4,6 +4,8 @@ mod adapter;
 
 use std::io::Result;
 
+use allocx_btree::Classic;
+
 use allocx_bench::{TreeMode, TreeProvider, TreeSuite, TreeWord};
 
 use adapter::{TestMap, TestSet};
@@ -18,8 +20,8 @@ static SYSTEM: TreeMeter = TreeMeter;
 struct Candidate;
 
 impl TreeProvider for Candidate {
-    type Map<K: TreeWord, V: TreeWord> = TestMap<K, V>;
-    type Set<K: TreeWord> = TestSet<K>;
+    type Map<K: TreeWord, V: TreeWord> = TestMap<K, V, Classic>;
+    type Set<K: TreeWord> = TestSet<K, Classic>;
 
     const MODE: TreeMode = if cfg!(feature = "diagnostics") {
         TreeMode::Audit

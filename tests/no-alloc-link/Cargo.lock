@@ -10,7 +10,6 @@ dependencies = [
  "allocx-arena",
  "allocx-binary-heap",
  "allocx-box",
- "allocx-bplus",
  "allocx-btree",
  "allocx-buddy",
  "allocx-buffer",
@@ -62,13 +61,6 @@ dependencies = [
 
 [[package]]
 name = "allocx-box"
-version = "0.3.0"
-dependencies = [
- "allocx-core",
-]
-
-[[package]]
-name = "allocx-bplus"
 version = "0.3.0"
 dependencies = [
  "allocx-core",

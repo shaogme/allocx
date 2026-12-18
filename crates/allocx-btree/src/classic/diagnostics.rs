@@ -1,0 +1,121 @@
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::{
+    backend::{InternalPayload, TreeStructure},
+    classic::node::{MAX_CHILDREN, MAX_KEYS, NodePtr},
+};
+
+static SPLITS: AtomicUsize = AtomicUsize::new(0);
+static BORROWS: AtomicUsize = AtomicUsize::new(0);
+static MERGES: AtomicUsize = AtomicUsize::new(0);
+
+/// One physical node visited by a diagnostic point lookup. The root has depth zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BTreeSearchStep {
+    /// Edge distance from the root.
+    pub depth: usize,
+    /// Initialized key count in this node.
+    pub entries: usize,
+    /// Matching key index, or lower-bound gap (a child edge on internal misses).
+    pub slot: usize,
+    /// Whether this node is a leaf.
+    pub leaf: bool,
+    /// Whether comparison stopped on an equal key.
+    pub found: bool,
+}
+
+/// A snapshot of structural changes made by allocator-aware B-tree mutations.
+pub struct BTreeMutationCounts {
+    /// Number of node split operations.
+    pub splits: usize,
+    /// Number of sibling rotations that repaired underflow.
+    pub borrows: usize,
+    /// Number of sibling merge operations that repaired underflow.
+    pub merges: usize,
+}
+
+/// Resets and reads process-wide B-tree mutation counters for diagnostic runs.
+pub struct BTreeDiagnostics;
+
+impl BTreeDiagnostics {
+    /// Resets counters before one isolated diagnostic workload.
+    pub fn reset() {
+        SPLITS.store(0, Ordering::Relaxed);
+        BORROWS.store(0, Ordering::Relaxed);
+        MERGES.store(0, Ordering::Relaxed);
+    }
+
+    /// Returns the structural mutation counts since the last reset.
+    pub fn snapshot() -> BTreeMutationCounts {
+        BTreeMutationCounts {
+            splits: SPLITS.load(Ordering::Relaxed),
+            borrows: BORROWS.load(Ordering::Relaxed),
+            merges: MERGES.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn record_split() {
+        SPLITS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_borrow() {
+        BORROWS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_merge() {
+        MERGES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Per-tree counts. Unlike a B+ tree, both leaves and internal nodes own entries.
+impl BTreeDiagnostics {
+    pub(crate) fn measure_tree<K, V>(root: Option<NodePtr<K, V>>, height: usize) -> TreeStructure {
+        let mut counts = TreeStructure {
+            height,
+            internal_payload: Some(InternalPayload::default()),
+            ..TreeStructure::default()
+        };
+        if let Some(root) = root {
+            Self::visit(root, &mut counts);
+        }
+        counts
+    }
+
+    // Only owning child edges are traversed. Recursion is bounded by MAX_HEIGHT.
+    fn visit<K, V>(node: NodePtr<K, V>, counts: &mut TreeStructure) {
+        let len = node.len();
+        counts.entries += len;
+        counts.node_count += 1;
+        if node.is_leaf() {
+            counts.min_leaf_entries = if counts.leaf_count == 0 {
+                len
+            } else {
+                counts.min_leaf_entries.min(len)
+            };
+            counts.max_leaf_entries = counts.max_leaf_entries.max(len);
+            counts.leaf_count += 1;
+            counts.leaf_capacity += MAX_KEYS;
+            counts.leaf_entries += len;
+        } else {
+            let children = len + 1;
+            counts.min_internal_children = if counts.internal_count == 0 {
+                children
+            } else {
+                counts.min_internal_children.min(children)
+            };
+            counts.max_internal_children = counts.max_internal_children.max(children);
+            counts.internal_count += 1;
+            counts.internal_child_count += children;
+            counts.internal_child_capacity += MAX_CHILDREN;
+            if let Some(payload) = &mut counts.internal_payload {
+                payload.entries += len;
+                payload.capacity += MAX_KEYS;
+            }
+            for index in 0..children {
+                if let Some(child) = node.child(index) {
+                    Self::visit(child, counts);
+                }
+            }
+        }
+    }
+}

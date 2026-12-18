@@ -4,8 +4,15 @@ use std::{
     vec::Vec,
 };
 
-use allocx_btree::{BTreeMap, BTreeSet, Entry, RangeError};
+use allocx_btree::{
+    BPlus, BTreeMap as OrderedBTreeMap, BTreeSet as OrderedBTreeSet, Backend, Classic, Entry,
+    RangeError,
+};
+
 use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
+
+type BTreeMap<K, V, A> = OrderedBTreeMap<K, V, A, Classic>;
+type BTreeSet<K, A> = OrderedBTreeSet<K, A, Classic>;
 
 fn allocator() -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
@@ -50,7 +57,7 @@ fn entry_tracks_promotions_and_deletion_without_second_lookup() {
         rank,
         comparisons: &comparisons,
     };
-    let mut map = BTreeMap::new_in(FaultInjectingAllocator::new(allocator(), None));
+    let mut map = BTreeMap::with_backend_in(FaultInjectingAllocator::new(allocator(), None));
     for rank in (0..16).filter(|i| *i != 7) {
         map.try_insert(key(rank), rank).expect("fill leaf");
     }
@@ -104,7 +111,7 @@ fn entry_tracks_promotions_and_deletion_without_second_lookup() {
 
 #[test]
 fn mutable_ranges_keep_both_ends_live_across_internal_keys() {
-    let mut map = BTreeMap::new_in(allocator());
+    let mut map = BTreeMap::with_backend_in(allocator());
     for i in 0..48 {
         map.try_insert(i, i).expect("insert");
     }
@@ -149,7 +156,7 @@ fn mutable_ranges_keep_both_ends_live_across_internal_keys() {
 
 #[test]
 fn range_bounds_keep_query_lifetimes_and_zst_slots_separate() {
-    let mut map = BTreeMap::new_in(allocator());
+    let mut map = BTreeMap::with_backend_in(allocator());
     for k in ["aa", "bb", "cc"] {
         map.try_insert(k.to_owned(), ()).expect("insert");
     }
@@ -196,7 +203,7 @@ fn range_bounds_keep_query_lifetimes_and_zst_slots_separate() {
 
 #[test]
 fn extraction_preserves_progress_on_early_drop_and_callback_panic() {
-    let mut map = BTreeMap::new_in(allocator());
+    let mut map = BTreeMap::with_backend_in(allocator());
     for i in 0..56 {
         map.try_insert(i, i).expect("insert");
     }
@@ -233,8 +240,8 @@ fn extraction_preserves_progress_on_early_drop_and_callback_panic() {
 fn set_projection_and_algebra_preserve_the_left_representative_across_domains() {
     let calls = Cell::new(0);
     let domain = allocator();
-    let mut left = BTreeSet::new_in(&domain);
-    let mut right = BTreeSet::new_in(allocator());
+    let mut left = BTreeSet::with_backend_in(&domain);
+    let mut right = BTreeSet::with_backend_in(allocator());
     for i in 0..32 {
         left.try_insert(Key {
             rank: i,
@@ -271,8 +278,8 @@ fn set_projection_and_algebra_preserve_the_left_representative_across_domains() 
 #[test]
 fn leaf_runs_and_separator_skips_match_all_bound_kinds() {
     use std::collections::{BTreeMap as Oracle, BTreeSet as OracleSet};
-    let mut map = BTreeMap::new_in(allocator());
-    let mut set = BTreeSet::new_in(allocator());
+    let mut map = BTreeMap::with_backend_in(allocator());
+    let mut set = BTreeSet::with_backend_in(allocator());
     let mut oracle = Oracle::new();
     let mut oracle_set = OracleSet::new();
     let count = if cfg!(miri) { 18 } else { 280 };
@@ -356,16 +363,15 @@ fn leaf_runs_and_separator_skips_match_all_bound_kinds() {
     }
 }
 
-#[test]
-fn shared_folds_clip_leaf_runs_after_skips_from_both_ends() {
+fn check_shared_fold_clipping<B: Backend>() {
     let sizes: &[usize] = if cfg!(miri) {
         &[0, 16]
     } else {
-        &[0, 1, 15, 16, 136, 257]
+        &[0, 1, 15, 16, 64, 65, 136, 257]
     };
     for &len in sizes {
-        let mut map = BTreeMap::new_in(allocator());
-        let mut set = BTreeSet::new_in(allocator());
+        let mut map: OrderedBTreeMap<_, _, _, B> = OrderedBTreeMap::with_backend_in(allocator());
+        let mut set: OrderedBTreeSet<_, _, B> = OrderedBTreeSet::with_backend_in(allocator());
         for i in 0..len {
             map.try_insert(i, i + 1).expect("ascending");
             set.try_insert(i * 73 % len).expect("permuted");
@@ -408,7 +414,12 @@ fn shared_folds_clip_leaf_runs_after_skips_from_both_ends() {
 }
 
 #[test]
-fn shared_fold_unwind_leaves_pairs_owned_by_the_map() {
+fn shared_folds_clip_leaf_runs_after_skips_from_both_ends() {
+    check_shared_fold_clipping::<Classic>();
+    check_shared_fold_clipping::<BPlus>();
+}
+
+fn check_shared_fold_unwind<B: Backend>() {
     #[derive(Debug)]
     struct Tracked<'a>(&'a Cell<usize>);
 
@@ -419,11 +430,11 @@ fn shared_fold_unwind_leaves_pairs_owned_by_the_map() {
     }
 
     let drops = Cell::new(0);
-    let mut map = BTreeMap::new_in(allocator());
-    for key in 0..24 {
+    let mut map: OrderedBTreeMap<_, _, _, B> = OrderedBTreeMap::with_backend_in(allocator());
+    for key in 0..136 {
         map.try_insert(key, Tracked(&drops)).expect("insert");
     }
-    for stop in [7, 8] {
+    for stop in [7, 8, 31, 32, 63, 64] {
         let mut it = map.iter();
         it.next_back();
         it.next();
@@ -441,10 +452,16 @@ fn shared_fold_unwind_leaves_pairs_owned_by_the_map() {
             assert!(eq(value, map.get(&key).expect("stored value")));
         }
         assert_eq!(drops.get(), 0);
-        assert!(map.keys().copied().eq(0..24));
+        assert!(map.keys().copied().eq(0..136));
     }
     drop(map);
-    assert_eq!(drops.get(), 24);
+    assert_eq!(drops.get(), 136);
+}
+
+#[test]
+fn shared_fold_unwind_leaves_pairs_owned_by_the_map() {
+    check_shared_fold_unwind::<Classic>();
+    check_shared_fold_unwind::<BPlus>();
 }
 
 #[test]
@@ -452,7 +469,7 @@ fn skipped_mutable_runs_never_reborrow_an_issued_slot() {
     #[derive(Debug)]
     #[repr(align(64))]
     struct Aligned(i32);
-    let mut map = BTreeMap::new_in(allocator());
+    let mut map = BTreeMap::with_backend_in(allocator());
     for k in 0..160 {
         map.try_insert(k, Aligned(k)).expect("insert");
     }
@@ -554,7 +571,7 @@ fn inconsistent_comparison_cannot_cross_a_mutable_cursor() {
             }
         }
     }
-    let mut map = BTreeMap::new_in(allocator());
+    let mut map = BTreeMap::with_backend_in(allocator());
     for i in 0..48 {
         map.try_insert(Bad(i), i).expect("insert");
     }
@@ -593,7 +610,7 @@ fn every_fallible_comparison_precedes_the_first_structural_edit() {
     }
     let remaining = Cell::new(usize::MAX);
     let key = |n| Checked(n, &remaining);
-    let mut map = BTreeMap::new_in(FaultInjectingAllocator::new(allocator(), None));
+    let mut map = BTreeMap::with_backend_in(FaultInjectingAllocator::new(allocator(), None));
     let n = if cfg!(miri) { 15 } else { 135 };
     for k in 0..n {
         map.try_insert(key(k), k).expect("build");
@@ -635,13 +652,13 @@ fn clear_skips_only_columns_without_drop_glue() {
         }
     }
     let drops = Cell::new(0);
-    let mut map = BTreeMap::new_in(allocator());
+    let mut map = BTreeMap::with_backend_in(allocator());
     for i in 0..48 {
         map.try_insert(i, Payload(&drops)).expect("insert");
     }
     map.clear();
     assert_eq!(drops.get(), 48);
-    let mut keys = BTreeMap::new_in(allocator());
+    let mut keys = BTreeMap::with_backend_in(allocator());
     for key in 0..48 {
         keys.try_insert(key.to_string(), ())
             .expect("key owns a string");

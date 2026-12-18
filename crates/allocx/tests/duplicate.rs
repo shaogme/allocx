@@ -5,7 +5,6 @@
     feature = "binary-heap",
     feature = "deque",
     feature = "btree",
-    feature = "bplus",
 ))]
 
 use core::{cell::Cell, cmp::Ordering, num::NonZeroUsize, ptr};
@@ -14,8 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use allocx::{
     binary_heap::BinaryHeap,
     boxed::Box,
-    bplus::{BPlusTreeMap, BPlusTreeSet},
-    btree::{BTreeMap, BTreeSet},
+    btree::{BTreeMap as OrderedMap, BTreeSet as OrderedSet, Classic},
     core::{
         AllocError, AllocGoal, Allocate, AllocatorAware, CloneBuildError, LiveBlock, Release,
         ReserveError, TryClone, TryCloneIn,
@@ -28,6 +26,11 @@ use allocx_testkit::{
     FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig, TraceEvent,
     TracingAllocator,
 };
+
+type BTreeMap<K, V, A> = OrderedMap<K, V, A, Classic>;
+type BTreeSet<K, A> = OrderedSet<K, A, Classic>;
+type PlusMap<K, V, A> = OrderedMap<K, V, A>;
+type PlusSet<K, A> = OrderedSet<K, A>;
 
 fn domain() -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
@@ -188,10 +191,10 @@ fn all_storage_owners_preserve_contents_requests_and_drop_ownership() {
         let mut deque = VecDeque::try_with_capacity_in(8, &src).expect("ring");
         let mut list = LinkedList::new_in(&src);
         let mut heap = BinaryHeap::new_in(&src);
-        let mut tree = BTreeMap::new_in(&src);
-        let mut plus = BPlusTreeMap::new_in(&src);
-        let mut set = BTreeSet::new_in(&src);
-        let mut plus_set = BPlusTreeSet::new_in(&src);
+        let mut tree = BTreeMap::with_backend_in(&src);
+        let mut plus = PlusMap::new_in(&src);
+        let mut set = BTreeSet::with_backend_in(&src);
+        let mut plus_set = PlusSet::new_in(&src);
         // Span multiple leaves in both trees, including the 64-entry B+ leaves.
         for id in 0..72 {
             assert!(tree.try_insert(key(id), id).is_ok());
@@ -268,10 +271,10 @@ fn empty_owners_and_unordered_payloads_do_not_allocate_or_need_ord() {
     empty_copy(VecDeque::<u8, _>::new_in(&src));
     empty_copy(LinkedList::<u8, _>::new_in(&src));
     empty_copy(BinaryHeap::<NotOrd, _>::new_in(&src));
-    empty_copy(BTreeMap::<NotOrd, u8, _>::new_in(&src));
-    empty_copy(BPlusTreeMap::<NotOrd, u8, _>::new_in(&src));
-    empty_copy(BTreeSet::<NotOrd, _>::new_in(&src));
-    empty_copy(BPlusTreeSet::<NotOrd, _>::new_in(&src));
+    empty_copy(BTreeMap::<NotOrd, u8, _>::with_backend_in(&src));
+    empty_copy(PlusMap::<NotOrd, u8, _>::new_in(&src));
+    empty_copy(BTreeSet::<NotOrd, _>::with_backend_in(&src));
+    empty_copy(PlusSet::<NotOrd, _>::new_in(&src));
     empty_copy(Box::try_new_in(NotOrd, &src).ok().expect("ZST box"));
     assert_eq!(src.requests_seen(), 0);
 }
@@ -297,10 +300,10 @@ fn zero_sized_values_keep_logical_lengths_without_zero_byte_requests() {
     assert_eq!(rebind(&list, &target).expect("list").len(), 5);
     assert_eq!(target.requests_seen(), 5);
     let counts = Counts::default();
-    let mut tree = BTreeMap::new_in(&src);
-    let mut plus = BPlusTreeMap::new_in(&src);
-    let mut set = BTreeSet::new_in(&src);
-    let mut plus_set = BPlusTreeSet::new_in(&src);
+    let mut tree = BTreeMap::with_backend_in(&src);
+    let mut plus = PlusMap::new_in(&src);
+    let mut set = BTreeSet::with_backend_in(&src);
+    let mut plus_set = PlusSet::new_in(&src);
     tree.try_insert((), ()).expect("tree");
     plus.try_insert((), ()).expect("plus");
     set.try_insert(()).expect("set");

@@ -74,9 +74,6 @@ pub use allocx_box as boxed;
 #[cfg(feature = "btree")]
 pub use allocx_btree as btree;
 
-#[cfg(feature = "bplus")]
-pub use allocx_bplus as bplus;
-
 #[cfg(feature = "hash")]
 pub use allocx_hash as hash;
 

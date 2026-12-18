@@ -22,11 +22,8 @@ pub fn collect_in<A: Release + Default, S: BuildHasher + Default>() {
     {
         both::<_, ax::btree::BTreeMap<u32, u32, A>>((1, 2));
         both::<_, ax::btree::BTreeSet<u32, A>>(1);
-    }
-    #[cfg(feature = "bplus")]
-    {
-        both::<_, ax::bplus::BPlusTreeMap<u32, u32, A>>((1, 2));
-        both::<_, ax::bplus::BPlusTreeSet<u32, A>>(1);
+        both::<_, ax::btree::BTreeMap<u32, u32, A, ax::btree::Classic>>((1, 2));
+        both::<_, ax::btree::BTreeSet<u32, A, ax::btree::Classic>>(1);
     }
     #[cfg(feature = "hash")]
     {

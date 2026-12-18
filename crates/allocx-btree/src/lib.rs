@@ -1,11 +1,11 @@
-//! Allocator-aware B-tree maps and sets with fallible mutation and ordered iteration.
-//! Allocation-failure conveniences such as `collect` require the opt-in `panic-api` feature.
-//! Nodes are allocated from the caller-supplied domain; no global allocator is used.
+//! Fallible ordered maps and sets backed by caller-allocated nodes.
 //!
-//! Keep the caller's allocator and recover both inputs on allocation failure:
+//! [`BTreeMap`] and [`BTreeSet`] select the [`BPlus`] backend by default. Use
+//! [`Classic`] as the last type parameter to select the classic B tree. Both
+//! can be used in one program without a dynamic tag or hidden allocator.
 //!
 //! ```
-//! use allocx_btree::{BTreeMap, Entry};
+//! use allocx_btree::{BTreeMap, Classic, Entry};
 //! use allocx_core::Release;
 //!
 //! fn add<A: Release>(map: &mut BTreeMap<u32, u32, A>, key: u32) -> Result<(), u32> {
@@ -17,42 +17,48 @@
 //!     }
 //!     Ok(())
 //! }
+//!
+//! fn classic<A: Release>(allocator: A) -> BTreeMap<u32, u32, A, Classic> {
+//!     BTreeMap::with_backend_in(allocator)
+//! }
 //! ```
+//!
+//! Allocation-failure conveniences such as `collect` require `panic-api`.
+
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(test)]
 extern crate std;
 
-mod build;
-#[cfg(feature = "diagnostics")]
-mod diagnostics;
+mod backend;
+mod classic;
 mod entry;
-mod filter;
 mod iter;
 mod map;
 mod merge;
-mod node;
-mod ops;
-mod search;
+mod plus;
 mod set;
-mod storage;
 
 pub use self::{
-    build::{SortedBuildCause, SortedBuildError},
+    backend::Backend,
+    classic::Classic,
     entry::{Entry, OccupiedEntry, TryEntryError, VacantEntry},
-    filter::ExtractIf,
-    iter::{IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
+    iter::{ExtractIf, IntoIter, Iter, IterMut, Keys, Range, RangeMut, Values, ValuesMut},
     map::{
-        BTreeMap, InsertOutcome, RangeError, TreeInsertError,
-        TryFromIterError as MapTryFromIterError, TryFromIterErrorParts as MapTryFromIterErrorParts,
+        BTreeMap, InsertOutcome, MapTryFromIterError, MapTryFromIterErrorParts, RangeError,
+        SortedBuildCause, SortedBuildError, TreeInsertError,
     },
+    plus::BPlus,
     set::{
         BTreeSet, SetExtractIf, SetInsertError, SetInsertOutcome, SetIntoIter, SetIter,
-        SetOperation, SetRange, TryFromIterError as SetTryFromIterError,
-        TryFromIterErrorParts as SetTryFromIterErrorParts,
+        SetOperation, SetRange, SetTryFromIterError, SetTryFromIterErrorParts,
     },
 };
 
 #[cfg(feature = "diagnostics")]
-pub use diagnostics::{BTreeDiagnostics, BTreeMutationCounts, BTreeSearchStep, BTreeStructure};
+pub use self::{
+    backend::{InternalPayload, TreeStructure},
+    classic::{BTreeDiagnostics, BTreeMutationCounts, BTreeSearchStep},
+    plus::{BPlusDiagnostics, BPlusDiagnosticsSnapshot},
+};

@@ -4,7 +4,7 @@ use std::{
     ptr::NonNull,
 };
 
-use allocx_btree::BTreeMap;
+use allocx_btree::{BTreeMap, Classic};
 use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 
 pub const BATCH: usize = 4_096;
@@ -14,7 +14,7 @@ pub struct Heap(Cell<usize>);
 
 pub struct Rng(u64);
 
-pub type Map = BTreeMap<u32, u32, Heap>;
+pub type Map = BTreeMap<u32, u32, Heap, Classic>;
 pub type Queries = Vec<(String, Vec<u32>)>;
 
 impl Heap {

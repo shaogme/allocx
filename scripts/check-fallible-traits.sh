@@ -28,18 +28,17 @@ reject() {
 
 check
 check --no-default-features --features panic-api
-for feature in vec string box binary-heap deque cow rc arc btree bplus hash hash-tpht hash-simd hash-diagnostics; do
+for feature in vec string box binary-heap deque cow rc arc btree hash hash-tpht hash-simd hash-diagnostics; do
     check --no-default-features --features "$feature"
     check --no-default-features --features "$feature,panic-api"
 done
 check --no-default-features --features vec,string,serde
-check --no-default-features --features btree,bplus
 check --all-features
 check --example arc_without_atomics --features arc
 check --all-features --target "$target"
 
 panic_tree=$(cargo tree --locked --manifest-path "$manifest" --features panic-api -e normal,features)
-if printf '%s\n' "$panic_tree" | rg 'allocx-(vec|string|box|deque|binary-heap|btree|bplus|hash|cow|rc|arc) v'; then
+if printf '%s\n' "$panic_tree" | rg 'allocx-(vec|string|box|deque|binary-heap|btree|hash|cow|rc|arc) v'; then
     echo "panic-api pulled an optional collection into the dependency graph" >&2
     exit 1
 fi
@@ -59,11 +58,12 @@ reject deep_clone E0277 --features vec,panic-api
 reject arc_without_atomics E0432 --target "$target" --features arc
 
 # A workspace --all-features run cannot detect accidentally unified feature flags.
-for feature in vec string deque binary-heap btree bplus hash; do
+for feature in vec string deque binary-heap btree hash; do
     check --example iterator_standard --features "$feature,panic-api"
     reject iterator_standard E0277 --features "$feature"
     case "$feature" in
         vec|string|binary-heap) expected_failures=2 ;;
+        btree) expected_failures=8 ;; # Map and Set for each static backend.
         *) expected_failures=4 ;;
     esac
     if [ "$(rg -c '^error\[E0277\]' "$diagnostic_file")" -ne "$expected_failures" ] \

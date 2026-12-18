@@ -5,7 +5,6 @@
     feature = "binary-heap",
     feature = "box",
     feature = "btree",
-    feature = "bplus",
     feature = "rc",
     feature = "cow",
 ))]
@@ -27,8 +26,7 @@ use allocx::{
     ViaClone,
     binary_heap::BinaryHeap,
     boxed::Box,
-    bplus::{BPlusTreeMap, BPlusTreeSet},
-    btree::{BTreeMap, BTreeSet},
+    btree::{BTreeMap as OrderedMap, BTreeSet as OrderedSet, Classic},
     core::{
         AllocError, BuildError, CollectParts, InsertErrorKind, InspectableRelease, NewIn,
         PushError, RecoverBuild, RefCountError, Release, ReserveError, TryClone, TryDowngrade,
@@ -48,6 +46,11 @@ use allocx::arc::Arc;
 
 #[cfg(feature = "panic-api")]
 use allocx::PanicClone;
+
+type BTreeMap<K, V, A> = OrderedMap<K, V, A, Classic>;
+type BTreeSet<K, A> = OrderedSet<K, A, Classic>;
+type PlusMap<K, V, A> = OrderedMap<K, V, A>;
+type PlusSet<K, A> = OrderedSet<K, A>;
 
 fn domain() -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
@@ -221,7 +224,7 @@ fn trees_always_return_an_item_and_keep_the_first_equal_key_in_the_prefix() {
         }};
     }
     check!(BTreeMap, BTreeSet);
-    check!(BPlusTreeMap, BPlusTreeSet);
+    check!(PlusMap, PlusSet);
     assert_eq!(domain.inspect_stats().live_blocks(), Some(0));
 }
 
@@ -442,7 +445,7 @@ fn every_observed_allocation_can_fail_without_losing_the_prefix_or_pending_input
         }};
     }
     trees!(BTreeMap, BTreeSet);
-    trees!(BPlusTreeMap, BPlusTreeSet);
+    trees!(PlusMap, PlusSet);
 }
 
 #[test]

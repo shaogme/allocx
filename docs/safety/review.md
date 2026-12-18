@@ -31,7 +31,7 @@
 | [allocx-tls](contexts.md#SAFE-TLS)、[allocx-cache](contexts.md#SAFE-CACHE) | 三个声明块、两类各两个退出入口；原生撤销先于跨代复用。 |
 | [allocx-vec](sequence.md#SAFE-VEC)、[allocx-string](sequence.md#SAFE-STRING)、[allocx-deque](sequence.md#SAFE-DEQUE)、[allocx-binary-heap](sequence.md#SAFE-BINARY-HEAP) | 有效区间、UTF-8、同域接链与索引置换。 |
 | [allocx-box](owners.md#SAFE-BOX)、[allocx-cow](owners.md#SAFE-COW)、[allocx-rc](owners.md#SAFE-RC)、[allocx-arc](owners.md#SAFE-ARC) | 载荷、句柄与块的三种寿命；末票与升级。 |
-| [allocx-btree](ordered.md#SAFE-BTREE)、[allocx-bplus](ordered.md#SAFE-BPLUS)、[allocx-hash](hash.md#SAFE-HASH) | 拥有边、可变投影、槽号、索引与重建的两阶段提交。 |
+| [allocx-btree](ordered.md#SAFE-BTREE)、[B+ 后端](ordered.md#SAFE-BPLUS)、[allocx-hash](hash.md#SAFE-HASH) | 拥有边、可变投影、槽号、索引与重建的两阶段提交。 |
 | [allocx-bench](#SAFE-BENCH) | 非生产工具：Linux 亲和性、显式宿主分配器。 |
 
 ## 每一个字面位置怎么查
@@ -75,4 +75,4 @@ git grep -nE 'asm!|extern "(C|system)" fn' -- 'crates/*/src/*.rs'
 
 [绑核](../../crates/allocx-bench/src/lib.rs#L28-L104)只针对 Linux 调用线程，掩码保持对齐、注明字节数，设置后读回单核才算成功。回读失败不保证撤销先前设置。启用宿主分配器时，[HostSystem](../../crates/allocx-bench/src/lib.rs#L114-L133)只配对同一个 System 和精确布局，不能把这条工具路径当生产默认分配器。[TreeMeter](../../crates/allocx-bench/src/trees/meter.rs) 仅由树审计入口安装为全局分配器，拒绝注入只拦截显式候选请求，不拦截 std 的全局分配。
 
-额外 ABI 边界分开查：[B+ 计数](../../crates/allocx-bplus/benches/lookup/counters.rs#L75)、[锁测量](../../crates/allocx-lock/benches/native.rs#L28)、[VM 测量](../../crates/allocx-vm/benches/vm_recovery.rs#L21)和 [TLS fiber 测试](../../crates/allocx-tls/tests/local_key.rs#L27)。逐例检查缓冲与回调活期、错误码、线程及资源清理。终止测试进程不保证业务析构；通过[测量协议](../benchmarks/README.md)只说明相应轨迹与输出受检，不是全路径安全证明或性能达标。
+额外 ABI 边界分开查：[B+ 计数](../../crates/allocx-btree/benches/lookup/counters.rs#L75)、[锁测量](../../crates/allocx-lock/benches/native.rs#L28)、[VM 测量](../../crates/allocx-vm/benches/vm_recovery.rs#L21)和 [TLS fiber 测试](../../crates/allocx-tls/tests/local_key.rs#L27)。逐例检查缓冲与回调活期、错误码、线程及资源清理。终止测试进程不保证业务析构；通过[测量协议](../benchmarks/README.md)只说明相应轨迹与输出受检，不是全路径安全证明或性能达标。

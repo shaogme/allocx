@@ -51,9 +51,6 @@ jobs:
       - run: cargo check -p allocx --no-default-features --features vec,panic-api
       - run: cargo check -p allocx --no-default-features --features btree
       - run: cargo check -p allocx --no-default-features --features btree,panic-api
-      - run: cargo check -p allocx-bplus --no-default-features
-      - run: cargo check -p allocx --no-default-features --features bplus
-      - run: cargo check -p allocx --no-default-features --features btree,bplus
       - run: cargo check -p allocx --no-default-features --features rc
       - run: cargo check -p allocx --no-default-features --features rc,panic-api
       - run: cargo check -p allocx --no-default-features --features arc
@@ -111,7 +108,7 @@ jobs:
         run: |
           for variant in timing audit; do
             python3 scripts/bench.py run -p allocx-btree --bench btree_ops --variant "$variant" --part all --size smoke --lanes verify --out "$RUNNER_TEMP/btree-$variant"
-            python3 scripts/bench.py run -p allocx-bplus --bench bplus_ops --variant "$variant" --part all --size smoke --lanes verify --out "$RUNNER_TEMP/bplus-$variant"
+            python3 scripts/bench.py run -p allocx-btree --bench bplus_ops --variant "$variant" --part all --size smoke --lanes verify --out "$RUNNER_TEMP/bplus-$variant"
             python3 scripts/bench.py align --left "$RUNNER_TEMP/btree-$variant" --right "$RUNNER_TEMP/bplus-$variant"
           done
       - name: Run and verify Hash Core-26 smoke for all three backends

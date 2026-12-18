@@ -39,7 +39,7 @@ fn main() {
         if history == "random" {
             Rng::new(seed ^ 0x719d_41ae_b48f_900b).shuffle(&mut keys);
         }
-        let mut map = Map::new_in(Heap::default());
+        let mut map = Map::with_backend_in(Heap::default());
         for &k in &keys {
             map.try_insert(k, k * 17).expect("insert");
         }
