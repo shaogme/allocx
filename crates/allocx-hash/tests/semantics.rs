@@ -540,10 +540,13 @@ fn arena_backed_set_operations() {
     );
     assert_eq!(left.difference(&right).count(), 10);
     assert_eq!(left.symmetric_difference(&right).count(), 20);
+    assert_eq!(right.symmetric_difference(&left).count(), 20);
     assert!(!left.is_subset(&right));
     assert!(!left.is_disjoint(&right));
     assert_eq!(left.extract_if(|k| *k < 10).count(), 10);
     assert!(left.is_subset(&right));
+    assert_eq!(left.symmetric_difference(&right).count(), 10);
+    assert_eq!(right.symmetric_difference(&left).count(), 10);
     assert_eq!(left.union(&right).count(), 20);
     assert_eq!(right.union(&left).count(), 20);
     left.retain(|k| *k < 10);
@@ -748,4 +751,74 @@ fn union_does_not_restart_after_a_panicking_lookup() {
     assert!(catch_unwind(AssertUnwindSafe(|| union.next())).is_err());
     assert_eq!(union.count(), 3);
     assert_eq!(left.union(&right).count(), 5);
+}
+
+#[test]
+fn symmetric_difference_counts_only_unconsumed_keys() {
+    let a = allocator();
+    let mut left = HashSet::<u64, _, _>::with_hasher_in(Builder::default(), &a);
+    let mut right =
+        HashSet::<u64, _, _>::with_hasher_in(BuildHasherDefault::<Constant>::default(), &a);
+    assert_eq!(left.symmetric_difference(&right).count(), 0);
+    left.try_extend(&mut (0..8)).expect("left");
+    assert_eq!(left.symmetric_difference(&right).count(), 8);
+    assert_eq!(right.symmetric_difference(&left).count(), 8);
+    left.try_reserve(512).expect("sparse left");
+    right.try_extend(&mut (4..16)).expect("right");
+    assert_eq!(left.symmetric_difference(&left).count(), 0);
+    assert_eq!(right.symmetric_difference(&left).count(), 12);
+    let expected: Vec<_> = left
+        .difference(&right)
+        .chain(right.difference(&left))
+        .collect();
+    assert_eq!(expected.len(), 12);
+    for n in 0..=expected.len() {
+        let mut it = left.symmetric_difference(&right);
+        for key in &expected[..n] {
+            assert!(ptr::eq(it.next().expect("next"), *key));
+        }
+        assert_eq!(it.count(), expected.len() - n);
+    }
+    // Compare addresses rather than key equality to check the stored representative.
+    let addresses = left
+        .symmetric_difference(&right)
+        .fold(Vec::new(), |mut v, key| {
+            v.push(ptr::from_ref(key));
+            v
+        });
+    assert_eq!(
+        addresses,
+        expected.into_iter().map(ptr::from_ref).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn symmetric_difference_count_does_not_restart_after_a_panicking_lookup() {
+    let a = allocator();
+    let reject = Cell::new(false);
+    let mut left = HashSet::<u64, _, _>::with_hasher_in(Builder::default(), &a);
+    let mut right = HashSet::<u64, _, _>::with_hasher_in(RejectOnce(&reject), &a);
+    left.try_extend(&mut (0..4)).expect("left");
+    right.try_extend(&mut (5..8)).expect("right");
+    let mut it = left.symmetric_difference(&right);
+    reject.set(true);
+    assert!(catch_unwind(AssertUnwindSafe(|| it.next())).is_err());
+    assert_eq!(it.count(), 6);
+    assert_eq!(left.symmetric_difference(&right).count(), 7);
+}
+
+#[test]
+fn symmetric_difference_fresh_count_probes_only_the_other_builder() {
+    let domain = allocator();
+    let reject = Cell::new(false);
+    let mut few = HashSet::<u64, _, _>::with_hasher_in(RejectOnce(&reject), &domain);
+    let mut many = HashSet::<u64, _, _>::with_hasher_in(Builder::default(), &domain);
+    few.try_extend(&mut (3..7)).expect("few");
+    many.try_extend(&mut (4..32)).expect("many");
+    // An unconsumed count may choose the smaller set independently of
+    // argument order, but it must hash with the *probed* set's builder.
+    reject.set(true);
+    assert_eq!(few.symmetric_difference(&many).count(), 26);
+    assert_eq!(many.symmetric_difference(&few).count(), 26);
+    assert!(reject.get());
 }

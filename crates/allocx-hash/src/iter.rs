@@ -3,10 +3,21 @@ use core::iter::FusedIterator;
 use allocx_core::{BudgetPort, Rebuild, Release, Unmetered};
 
 use crate::{
-    backend::{Backend, Swiss},
+    backend::{Backend, Geometry, Swiss},
     storage::{Table, View, ViewMut},
     swiss::Groups,
 };
+
+#[cfg(feature = "tpht-chained")]
+use crate::tpht::Chains;
+
+/// A cursor never revisits a submitted word/slot. It is inseparable from its
+/// exclusive table view: passing in unrelated metadata could invalidate that proof.
+#[derive(Default)]
+pub(crate) struct LiveCursor {
+    cursor: usize,
+    pending: u64,
+}
 
 /// An unordered, shared view of live entries.
 pub struct Iter<'a, K, V> {
@@ -18,7 +29,6 @@ pub struct Iter<'a, K, V> {
 /// An exclusive traversal yielding disjoint values but never mutable keys.
 pub struct IterMut<'a, K, V> {
     view: ViewMut<'a, K, V>,
-    cursor: usize,
     remaining: usize,
 }
 
@@ -36,6 +46,46 @@ pub struct Values<'a, K, V>(Iter<'a, K, V>);
 
 /// Mutable values in physical traversal order.
 pub struct ValuesMut<'a, K, V>(IterMut<'a, K, V>);
+
+impl LiveCursor {
+    #[inline(always)]
+    pub(crate) fn next(&mut self, _geometry: Geometry, meta: &[u8]) -> Option<usize> {
+        #[cfg(feature = "tpht-chained")]
+        if !_geometry.grouped() {
+            return self.next_slot(_geometry.slots(), |&i| Chains::live(meta, _geometry, i));
+        }
+        if self.pending == 0 {
+            // Consume the contiguous live prefix directly. This is the entire
+            // traversal of many small maps, with no mask to initialize.
+            let start = self.cursor;
+            if start >= meta.len() {
+                return None;
+            }
+            if Groups::live(meta, start) {
+                self.cursor += 1;
+                return Some(start);
+            }
+            let (words, _) = meta.as_chunks::<8>();
+            let word = start / 8;
+            self.pending = Groups::live_mask(*words.get(word)?) & (u64::MAX << (start % 8 * 8));
+            self.cursor = word * 8 + 8;
+            while self.pending == 0 {
+                self.pending = Groups::live_mask(*words.get(self.cursor / 8)?);
+                self.cursor += 8;
+            }
+        }
+        let lane = self.pending.trailing_zeros() as usize / 8;
+        self.pending &= self.pending - 1;
+        Some(self.cursor - 8 + lane)
+    }
+
+    #[cfg(feature = "tpht-chained")]
+    fn next_slot(&mut self, slots: usize, live: impl FnMut(&usize) -> bool) -> Option<usize> {
+        let slot = (self.cursor..slots).find(live)?;
+        self.cursor = slot + 1;
+        Some(slot)
+    }
+}
 
 impl<'a, K, V> Iter<'a, K, V> {
     pub(crate) fn new(view: View<'a, K, V>, remaining: usize) -> Self {
@@ -125,11 +175,7 @@ impl<K, V> FusedIterator for Iter<'_, K, V> {}
 
 impl<'a, K, V> IterMut<'a, K, V> {
     pub(crate) fn new(view: ViewMut<'a, K, V>, remaining: usize) -> Self {
-        Self {
-            view,
-            cursor: 0,
-            remaining,
-        }
+        Self { view, remaining }
     }
 
     pub(crate) fn values(self) -> ValuesMut<'a, K, V> {
@@ -140,13 +186,12 @@ impl<'a, K, V> IterMut<'a, K, V> {
 impl<'a, K, V> Iterator for IterMut<'a, K, V> {
     type Item = (&'a K, &'a mut V);
 
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         if self.remaining == 0 {
             return None;
         }
-        // SAFETY: The private cursor begins at zero, advances past every
-        // yielded slot and is never copied, reset or exposed.
-        let pair = unsafe { self.view.next(&mut self.cursor) }?;
+        let pair = self.view.next()?;
         self.remaining -= 1;
         Some(pair)
     }

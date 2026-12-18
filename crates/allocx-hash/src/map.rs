@@ -264,7 +264,11 @@ impl<K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>> HashMap<K, V, A
 
     /// Keeps only matching entries without allocating.
     pub fn retain(&mut self, mut predicate: impl FnMut(&K, &mut V) -> bool) {
-        self.extract_if(|k, v| !predicate(k, v)).for_each(drop);
+        if B::SLACK == 0 {
+            self.table.retain_swiss(predicate);
+        } else {
+            self.extract_if(|k, v| !predicate(k, v)).for_each(drop);
+        }
     }
 
     pub(crate) fn extract_next(
