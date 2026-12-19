@@ -10,6 +10,12 @@
 `Release` 和 Vec 仍须遵守 [C4](../../crates/allocx-core/src/invariants.md#C4)、
 [C5](../../crates/allocx-core/src/invariants.md#C5) 和 [序列搬迁证明](sequence.md#SAFE-VEC)。
 
+`root_entries()` 共享借用森林，以真实链接为顺序。正向 `fold` 可根据两个连续访问槽号
+预测后续地址，但只有该位置存在活记录、其完整 ID（含世代）等于上一个已验证节点的
+`next`，才向调用方交出该记录；不符就从真实链接重启，至多两次错误猜测，之后只跟链。
+首尾键用于终止剩余闭区间，包括前后交错消费。猜测不证明根序、不产生键、不读取未初始化的
+预留空间，也不给结构写入或节点增加元数据。
+
 ## 链接不变量
 
 每个活节点只属于一条无环兄弟链：如无父，则在 forest 自有 roots 链；否则恰在父的 child 链。

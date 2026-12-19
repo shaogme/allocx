@@ -14,6 +14,7 @@
 | indextree.move | `move_subtree / make_root_last / NodeRole / EditError / MissingNode` | 基础 | 重新接线，不搬值、不分配；同父定次操作；跨父最坏按目标深度排除环。 | present | exported | experimental | SRC,NATIVE,MIRI,LINK | COLL-HANDLE,COLL-UNWIND | SAFE-INDEXTREE |
 | indextree.erase | `remove_promote_children / erase_subtree / clear` | 基础 | 提升直接孩子与销毁后代分别显式指定；逐节点结束所有权后执行析构；展开后保留合法幸存结构。 | present | exported | experimental | SRC,NATIVE,MIRI,LINK | COLL-UNWIND | SAFE-INDEXTREE,SAFE-SLOTMAP |
 | indextree.walk | `roots / children / ancestors_including_self / preorder_including_self / events / Siblings / Ancestors / Preorder / Events / Event` | 基础 | 根与直接子代保持有序且可双端读取；DFS 有界于指定子树，不递归、不申请；不以槽序冒充拓扑序。 | present | exported | experimental | SRC,NATIVE,MIRI | COLL-HANDLE,COLL-UNWIND | SAFE-INDEXTREE |
+| indextree.root-entries | `root_entries / RootEntries` | 基础 | 只读根键与根值；跟随真实有序链接，最多两次地址预测失配，反向/两端交错不重复；不新增写状态或堆块。 | present | exported | experimental | ROOTVAL,ROOTMIRI | COLL-HANDLE,COLL-UNWIND | SAFE-INDEXTREE,SAFE-SLOTMAP |
 | indextree.absent | `raw key import / cross-forest graft / get_many_mut / BFS / Serde` | 全部 | 不提供跨实例身份、跨分配域转接、同时可变节点借用、隐式 BFS 缓冲或键的传输协议。 | absent | not-exported | n/a | SRC | n/a | n/a |
 
 ## 证据
@@ -26,6 +27,8 @@
 | MIRI | `crates/allocx-indextree/tests/forest.rs`；`crates/allocx-indextree/tests/grants.rs`；`crates/allocx-indextree/tests/model.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-indextree --lib --tests` | 3ee6d31e6a056cf822e6ff5aac5d469a095a9f61 | pass |
 | TARGET | `scripts/check-dependencies.sh` | compile | thumbv6m-none-eabi | `cargo check --locked -p allocx --no-default-features --features indextree --target thumbv6m-none-eabi` | 3ee6d31e6a056cf822e6ff5aac5d469a095a9f61 | pass |
 | LINK | `tests/no-alloc-link/src/indextree_paths.rs`；`scripts/check-no-alloc-link.sh` | compile | x86_64-unknown-linux-gnu | `sh scripts/check-no-alloc-link.sh` | 3ee6d31e6a056cf822e6ff5aac5d469a095a9f61 | pass |
+| ROOTVAL | `crates/allocx-indextree/tests/model.rs`；`crates/allocx-indextree/tests/forest.rs`；`crates/allocx-indextree/tests/grants.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-indextree --release --all-features` | c9236bdde3d6f4fffcc460b62482761b211e1256 | pass |
+| ROOTMIRI | `crates/allocx-indextree/tests/model.rs`；`crates/allocx-indextree/tests/forest.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-indextree --lib --tests` | c9236bdde3d6f4fffcc460b62482761b211e1256 | pass |
 
 原生与严格来源解释执行采用分开的尺寸：原生深链 30,000 节点、独立模型 12 个种子；
 Miri CI 的小模型和短链不取代原生样本。本机链接验证检查宿主常规、panic-api、

@@ -14,5 +14,5 @@ pub use allocx_core::{
 
 pub use self::forest::{
     Ancestors, DefaultTag, EditError, Event, Events, Forest, InsertError, InsertErrorKind,
-    MissingNode, NodeId, NodeRef, NodeRole, Position, Preorder, Siblings,
+    MissingNode, NodeId, NodeRef, NodeRole, Position, Preorder, RootEntries, Siblings,
 };

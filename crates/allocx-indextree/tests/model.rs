@@ -146,6 +146,41 @@ impl Model {
     fn verify(&self, forest: &Forest<usize, HostSystem>, keys: &[NodeId]) {
         let expected = self.roots.iter().map(|&id| keys[id]).collect::<Vec<_>>();
         assert_eq!(forest.roots().collect::<Vec<_>>(), expected);
+        let expected_entries: Vec<_> = self.roots.iter().map(|&i| (keys[i], i)).collect();
+        let project = |(key, value): (NodeId, &usize)| (key, *value);
+        assert_eq!(
+            forest.root_entries().map(project).collect::<Vec<_>>(),
+            expected_entries
+        );
+        assert!(
+            forest
+                .root_entries()
+                .rev()
+                .map(project)
+                .eq(expected_entries.iter().rev().copied())
+        );
+        let mut entries = forest.root_entries();
+        let mut oracle = expected_entries.iter().copied();
+        for step in 0..expected_entries.len() {
+            if step % 3 == 0 {
+                assert_eq!(entries.next_back().map(project), oracle.next_back());
+            } else {
+                assert_eq!(entries.next().map(project), oracle.next());
+            }
+        }
+        assert!(entries.next().is_none() && entries.next_back().is_none());
+        let mut middle = forest.root_entries();
+        middle.next();
+        middle.next_back();
+        assert_eq!(
+            middle.fold(Vec::new(), |mut out, item| {
+                out.push(project(item));
+                out
+            }),
+            expected_entries
+                .get(1..expected_entries.len().saturating_sub(1))
+                .unwrap_or(&[])
+        );
         let mut count = 0;
         for (id, node) in self.nodes.iter().enumerate() {
             let Some(entry) = node else {

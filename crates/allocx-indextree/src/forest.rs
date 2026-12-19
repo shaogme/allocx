@@ -244,6 +244,92 @@ impl<T, A: Release, Tag> DoubleEndedIterator for Siblings<'_, T, A, Tag> {
 
 impl<T, A: Release, Tag> FusedIterator for Siblings<'_, T, A, Tag> {}
 
+/// Visits root IDs and borrowed values together in structural order.
+pub struct RootEntries<'a, T, A: Release, Tag = DefaultTag> {
+    forest: &'a Forest<T, A, Tag>,
+    ends: Ends<NodeId<Tag>>,
+}
+
+impl<'a, T, A: Release, Tag> Iterator for RootEntries<'a, T, A, Tag> {
+    type Item = (NodeId<Tag>, &'a T);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let id = self.ends.first?;
+        let node = self.forest.record(id);
+        if self.ends.last == Some(id) {
+            self.ends = Ends::EMPTY;
+        } else {
+            self.ends.first = node.gap.next;
+        }
+        Some((id, &node.value))
+    }
+
+    #[inline]
+    fn fold<B, F: FnMut(B, Self::Item) -> B>(self, mut state: B, mut f: F) -> B {
+        let (Some(mut id), Some(last)) = (self.ends.first, self.ends.last) else {
+            return state;
+        };
+        // Real links determine the order. An address hypothesis only lets
+        // the CPU begin the next load before it has resolved the link. Try
+        // a second run after a gap, then revert to linked traversal. Thus
+        // an arbitrary order incurs at most two unsuccessful slot probes.
+        for _ in 0..2 {
+            let node = self.forest.record(id);
+            state = f(state, (id, &node.value));
+            if id == last {
+                return state;
+            }
+            let previous = id.0.slot_index() as i64;
+            id = node.gap.next.expect("root chain reaches its remaining end");
+            let mut predicted = id.0.slot_index() as i64;
+            let stride = predicted - previous;
+            while let Ok(index) = usize::try_from(predicted) {
+                let Some((key, node)) = self.forest.slots.entry_at_slot(index) else {
+                    break;
+                };
+                if key != id.0 {
+                    break;
+                }
+                state = f(state, (id, &node.value));
+                if id == last {
+                    return state;
+                }
+                id = node.gap.next.expect("root chain reaches its remaining end");
+                // A successful position is a u32 slot number, and a difference
+                // of two u32s is in +/- u32::MAX. Their sum always fits i64.
+                predicted += stride;
+            }
+        }
+        Siblings {
+            forest: self.forest,
+            ends: Ends {
+                first: Some(id),
+                last: Some(last),
+            },
+        }
+        .fold(state, |acc, key| {
+            f(acc, (key, &self.forest.record(key).value))
+        })
+    }
+}
+
+impl<T, A: Release, Tag> DoubleEndedIterator for RootEntries<'_, T, A, Tag> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let id = self.ends.last?;
+        let node = self.forest.record(id);
+        if self.ends.first == Some(id) {
+            self.ends = Ends::EMPTY;
+        } else {
+            self.ends.last = node.gap.prev;
+        }
+        Some((id, &node.value))
+    }
+}
+
+impl<T, A: Release, Tag> FusedIterator for RootEntries<'_, T, A, Tag> {}
+
 /// An inclusive parent walk.
 pub struct Ancestors<'a, T, A: Release, Tag = DefaultTag> {
     forest: &'a Forest<T, A, Tag>,
@@ -512,6 +598,15 @@ impl<T, A: Release, Tag> Forest<T, A, Tag> {
     /// Visits roots in their structural order, without scanning vacant slots.
     pub fn roots(&self) -> Siblings<'_, T, A, Tag> {
         Siblings {
+            forest: self,
+            ends: self.roots,
+        }
+    }
+
+    /// Visits root identifiers and values together in the same order as
+    /// [Self::roots]. The shared borrow keeps both the values and links live.
+    pub fn root_entries(&self) -> RootEntries<'_, T, A, Tag> {
+        RootEntries {
             forest: self,
             ends: self.roots,
         }

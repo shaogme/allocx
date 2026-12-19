@@ -123,6 +123,19 @@ allocate/copy/release 路径，同轨比较 upstream indextree 4.9.2 的 checked
 `--size small`），控制窗之外不做性能推断。
 
 <a id="graph-measurement"></a>
+`indextree_ops:direct --part roots` 单独比较旧 `roots()+get` 与带值的
+`root_entries()`，原 timing 中的读路径不变。主对照为同一森林、不同入口；另有未编辑
+全根对上游 4.9.2 的同轨对照。删除留洞与活子节点形成不同的稀疏情况；同首尾乱序、
+高世代复用、两个根、单步和反向都报告自身的耗时。各臂以独立根顺序数组校验有序摘要；
+仅 ID 一项是同实现控制，不是加速成绩。前向完整 `fold`（包括 `.for_each()`）
+才有已验证的地址步进；手写 `for` / `next()` 与反向读取仍沿链，不能把前向折叠的结果
+当成它们的加速，也不改变原 `roots()+get`。时间不含建树和析构。
+
+`--part root-protection` 分开输出 12 个对照：1 个或 64 个根、256 B 值、只占物理中段的根、
+随机重排、删除留洞或活子节点形成的 10%/50% 根，以及每次改序后 1/8/64 次完整读。
+混合样本中的一次循环移走首根再移回，两次改序都计时；每种状态读相同次数，以两个顺序各自的
+独立摘要验收。不在查找路径上加入持久证书，也不改变根序。
+
 ## 双回链 Graph
 
 `allocx-graph/graph_ops:adjacency` 的 `directed` 与 `undirected` 记录各自的配对结果。默认

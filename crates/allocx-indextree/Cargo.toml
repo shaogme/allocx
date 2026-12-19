@@ -39,11 +39,34 @@ schema = 1
 target = "indextree_ops"
 variant = "direct"
 features = []
-parts = ["timing", "audit"]
+parts = ["timing", "audit", "roots","root-protection"]
 lanes = ["timing", "space", "failure"]
 placement = "single"
 policy = "indextree-ordered-v1"
 cases = [
+    "indextree.roots-one",
+    "indextree.roots-64",
+    "indextree.roots-wide",
+    "indextree.roots-subrange",
+    "indextree.roots-shuffled",
+    "indextree.roots-holes10",
+    "indextree.roots-holes50",
+    "indextree.roots-children10",
+    "indextree.roots-children50",
+    "indextree.roots-write-read1",
+    "indextree.roots-write-read8",
+    "indextree.roots-write-read64",
+    "indextree.entries-vs-linked",
+    "indextree.entries-dense",
+    "indextree.entries-upstream",
+    "indextree.entries-sparse",
+    "indextree.entries-children",
+    "indextree.entries-reordered",
+    "indextree.entries-reused",
+    "indextree.entries-small",
+    "indextree.entries-next",
+    "indextree.entries-reverse",
+    "indextree.entries-keys",
     "indextree.build-star",
     "indextree.build-chain",
     "indextree.build-growth",
@@ -92,6 +115,33 @@ part_cases.timing = [
     "indextree.erase-chain",
     "indextree.clear",
 ]
+part_cases.roots = [
+    "indextree.entries-vs-linked",
+    "indextree.entries-dense",
+    "indextree.entries-upstream",
+    "indextree.entries-sparse",
+    "indextree.entries-children",
+    "indextree.entries-reordered",
+    "indextree.entries-reused",
+    "indextree.entries-small",
+    "indextree.entries-next",
+    "indextree.entries-reverse",
+    "indextree.entries-keys",
+]
+part_cases.root-protection = [
+    "indextree.roots-one",
+    "indextree.roots-64",
+    "indextree.roots-wide",
+    "indextree.roots-subrange",
+    "indextree.roots-shuffled",
+    "indextree.roots-holes10",
+    "indextree.roots-holes50",
+    "indextree.roots-children10",
+    "indextree.roots-children50",
+    "indextree.roots-write-read1",
+    "indextree.roots-write-read8",
+    "indextree.roots-write-read64",
+]
 part_cases.audit = [
     "indextree.exact",
     "indextree.granted",
@@ -129,3 +179,26 @@ part_cases.audit = [
 "indextree.layout-wide" = ["space"]
 "indextree.layout-aligned" = ["space"]
 "indextree.refuse" = ["failure"]
+"indextree.entries-dense" = ["timing"]
+"indextree.entries-upstream" = ["timing"]
+"indextree.entries-sparse" = ["timing"]
+"indextree.entries-children" = ["timing"]
+"indextree.entries-reordered" = ["timing"]
+"indextree.entries-reused" = ["timing"]
+"indextree.entries-small" = ["timing"]
+"indextree.entries-next" = ["timing"]
+"indextree.entries-reverse" = ["timing"]
+"indextree.entries-keys" = ["timing"]
+"indextree.entries-vs-linked" = ["timing"]
+"indextree.roots-one" = ["timing"]
+"indextree.roots-64" = ["timing"]
+"indextree.roots-wide" = ["timing"]
+"indextree.roots-subrange" = ["timing"]
+"indextree.roots-shuffled" = ["timing"]
+"indextree.roots-holes10" = ["timing"]
+"indextree.roots-holes50" = ["timing"]
+"indextree.roots-children10" = ["timing"]
+"indextree.roots-children50" = ["timing"]
+"indextree.roots-write-read1" = ["timing"]
+"indextree.roots-write-read8" = ["timing"]
+"indextree.roots-write-read64" = ["timing"]
