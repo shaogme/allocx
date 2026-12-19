@@ -39,6 +39,7 @@ allocx-binary-heap = { workspace = true, optional = true }
 allocx-box = { workspace = true, optional = true }
 allocx-btree = { workspace = true, optional = true }
 allocx-hash = { workspace = true, optional = true }
+allocx-hasher = { workspace = true, optional = true }
 allocx-indexmap = { workspace = true, optional = true }
 allocx-rangemap = { workspace = true, optional = true }
 allocx-graph = { workspace = true, optional = true }
@@ -104,6 +105,10 @@ btree = ["dep:allocx-btree"]
 rangemap = ["dep:allocx-rangemap"]
 graph = ["dep:allocx-graph"]
 hash = ["dep:allocx-hash"]
+hasher = ["dep:allocx-hasher"]
+hasher-simd = ["hasher", "allocx-hasher/simd"]
+hasher-os-seed = ["hasher", "allocx-hasher/os-seed"]
+hasher-ahash = ["hasher", "allocx-hasher/ahash"]
 indexmap = ["dep:allocx-indexmap"]
 indexmap-simd = ["indexmap", "allocx-indexmap/simd"]
 hash-tpht = ["hash", "allocx-hash/tpht-chained"]

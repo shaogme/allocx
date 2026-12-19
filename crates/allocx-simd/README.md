@@ -71,6 +71,20 @@ Rust; `NoAvx512` excludes both F and BW. Neither setting revokes prior
 bindings, affects other handles or changes fixed blocks. They restrict the
 dispatcher, not compiler auto-vectorization or other libraries.
 
+## Binding external kernels
+
+Use `Capabilities::current()` to read a snapshot without initiating a probe,
+or `Capabilities::initialize_auto()` to attempt the ordinary safe initializer.
+These read the **same** publication as `Engine`. A leaf outside this crate must
+check the complete `KernelClass` that its compiler-generated code needs, not
+deduce it from a vector width or an operation's `Backend`. `Avx512FAndDq` and
+`Avx512FAndBw` are independent. `AesXmm` only covers x86 AES/SSE2;
+`ArmAes` is separate and requires little-endian AArch64 AES/NEON at build time.
+Win32 restricted leaves add **no** consumer Rust ISA above the build floor.
+There is no public way to supply raw feature bits. Copy/restrict a snapshot
+before binding; choose input thresholds separately and keep a portable path.
+Neither `ScalarOnly` nor `NoAvx512` overrides the compiler's deployment floor.
+
 ## Initialization and platform scope
 
 | Target | Safe automatic result beyond `for_build()` | Explicit qualified host |

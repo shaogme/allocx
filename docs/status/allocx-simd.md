@@ -14,6 +14,7 @@
 | SIMD06 | `Engine::find_byte / count_byte / find_u32` | 默认 | 返回首个元素索引或精确命中数。F 支持字搜索，字节搜索和计数另需 BW。 | present | exported | experimental | HOST,ARM,ASAN | WS-TARGETS | SAFE-SIMD |
 | SIMD07 | `Engine::bytes_equal / xor_into / LengthMismatch` | 默认 | 等值可早退，异长异或不写。F 支持异或，不依赖 BW；字节比较使用 AVX-512 时另需 BW。 | present | exported | experimental | HOST,ARM,ASAN | WS-TARGETS | SAFE-SIMD |
 | SIMD08 | `Engine::bind_find / bind_count / bind_equal / bind_find_u32 / bind_xor; FindByte / CountByte / EqualBytes / FindU32 / XorInto / Unavailable` | 默认 | 仅能绑定当前操作已有资格的实现；run 和 explain 对不足整组的输入均走便携逻辑。 | present | exported | experimental | ENGINE,HOST,ARM,LEGACYCPU | WS-TARGETS | SAFE-SIMD |
+| SIMD09 | `Capabilities::{scalar,for_build,current,initialize_auto,supports,restrict} / KernelClass` | 默认；已有的 runtime-dispatch 能力只取终态的一次性发布 | 构建基线外只授予证据完备的 Rust 指令闭包；F、DQ、BW、x86 AES 分别核对。Win32 受限汇编不等于通用 Rust 资格。没有公开的位构造、合并或函数注册入口。 | present | exported | experimental | CAPS-NATIVE,CAPS-GLIBC,CAPS-MIRI,CAPS-CROSS | WS-TARGETS | SAFE-SIMD |
 
 ## 证据与适用范围
 
@@ -42,6 +43,12 @@
 | INIT-MIRI | crates/allocx-simd/tests/contracts.rs、crates/allocx-hash/tests/boundaries.rs、crates/allocx-hash/tests/ownership.rs | miri | x86_64-unknown-linux-gnu | `cargo +nightly miri test -p allocx-simd --all-features --lib --test contracts`，Hash 同样以严格出处运行 lib/boundaries/ownership | f4c0397e45e3088a3344b0fef2d2b4b34ff91531 | pass |
 | INIT-ARM-QEMU | crates/allocx-simd/tests/contracts.rs、crates/allocx-simd/tests/protected.rs | emulated | aarch64-unknown-linux-gnu，QEMU | `cargo test --locked --release --target aarch64-unknown-linux-gnu -p allocx-simd --features runtime-dispatch --lib --test contracts --test protected`；仅静态 NEON 行 | f4c0397e45e3088a3344b0fef2d2b4b34ff91531 | pass |
 | INIT-ANDROID | crates/allocx-simd/src/engine.rs | compile | aarch64、armv7、x86_64、i686 Android | 按 ABI 分别 `cargo check --locked --target TARGET -p allocx-simd -p allocx-hash --features allocx-hash/simd`；不是 NDK 链接或设备运行 | f4c0397e45e3088a3344b0fef2d2b4b34ff91531 | pass |
+| CAPS-NATIVE | crates/allocx-simd/src/detect/publication.rs、crates/allocx-simd/tests/contracts.rs | native | x86_64-unknown-linux-gnu，7950X | `cargo test --offline --locked --release --all-features -p allocx-simd`：旧内核绑定及原生资格对照、非法编码、独立特性组合、保护页 | 522a86e8239c8dd809b77db901b5d10972df9250d917a5b7d611e56de7444960 | pass |
+| CAPS-GLIBC | crates/allocx-simd/src/detect/platform/glibc.rs、crates/allocx-simd/tests/platform_init.rs | native | x86_64-unknown-linux-gnu，动态 glibc | `RUSTFLAGS="--cfg allocx_glibc_2_33" cargo test --offline --locked --all-features -p allocx-simd --lib --test platform_init`：新进程禁用 AVX2/F/BW/DQ；AES 的缺席/禁用以独立 present/active 组合单测覆盖，不假设加载器实现 -AES tunable | 522a86e8239c8dd809b77db901b5d10972df9250d917a5b7d611e56de7444960 | pass |
+| CAPS-MIRI | crates/allocx-simd/src/detect/publication.rs | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --offline --locked --all-features -p allocx-simd --lib`；合成状态不执行硬件叶 | 522a86e8239c8dd809b77db901b5d10972df9250d917a5b7d611e56de7444960 | pass |
+| CAPS-CROSS | crates/allocx-simd/src/capabilities.rs、crates/allocx-simd/src/detect.rs | compile | thumbv6m-none-eabi、i686 GNU、AArch64/ARMv7/x86_64 Android、x86_64 musl、Windows GNU/MSVC | `cargo check --offline --locked --all-features -p allocx-simd --target TARGET`；目标检查不是 Windows 或 Android 原生验收 | 522a86e8239c8dd809b77db901b5d10972df9250d917a5b7d611e56de7444960 | pass |
+
+CAPS 行的 revision 为源码内容摘要：在仓库根对 `crates/allocx-simd/src` 和 `crates/allocx-simd/tests` 内所有 `*.rs` 文件按相对路径的字节序排序，逐行输出 `sha256sum`，再对全部行求 SHA-256。合成闭包用例覆盖真实机器上不一定存在的组合；不能据此断言在该组合的实体机器上运行过。
 
 新版证据中，GNU 的通用入口与专用构建中的安全入口都保留构建基线。专用宿主选择 glibc 快照才扩充资格；测试不把 loader 当前核快照当作跨 CPU 保证。通用 no-CRT 动态夹具另在 Debian glibc 2.31 加载器运行，不依赖 `GLIBC_2.33` 符号；这是定向兼容证据，不承诺完整工作区的 Rust 运行时可在所有旧 glibc 上启动。
 

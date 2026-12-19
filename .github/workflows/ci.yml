@@ -85,6 +85,19 @@ jobs:
           cargo package -p allocx-core --locked --offline --target-dir "$RUNNER_TEMP/core-package"
       - name: Check the packaged standard allocator bridge and Core offline
         run: cargo package -p allocx-core -p allocx-interop --locked --offline --target-dir "$RUNNER_TEMP/interop-package"
+      - name: Check standalone hashing routes, then verify both Swiss probe builds
+        run: |
+          cargo package --locked --offline -p allocx-simd -p allocx-hasher --target-dir "$RUNNER_TEMP/hasher-package"
+          cargo test --locked -p allocx-hasher --no-default-features
+          cargo test --locked -p allocx-hasher --all-features
+          cargo check --locked -p allocx --features hasher,hasher-simd --target thumbv6m-none-eabi
+          for variant in portable qualified; do
+            for part in kernels tables; do
+              out="$RUNNER_TEMP/hasher-$variant-$part"
+              python3 scripts/bench.py run -p allocx-hasher --bench hasher_ops --variant "$variant" --part "$part" --size smoke --lanes verify --out "$out"
+              python3 scripts/bench.py verify --input "$out"
+            done
+          done
       - name: Check the extractable SIMD package offline
         run: |
           cargo package -p allocx-simd --locked --offline --target-dir "$RUNNER_TEMP/simd-package"

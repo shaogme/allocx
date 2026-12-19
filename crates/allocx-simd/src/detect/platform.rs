@@ -14,8 +14,10 @@ use core::arch::x86_64::{__cpuid_count, _xgetbv};
 use crate::{
     BuildOnlyReason, InitSource,
     detect::publication::{Cache, Grant, Sealed},
-    engine::Profile,
 };
+
+#[cfg(test)]
+use crate::engine::Profile;
 
 #[cfg(all(target_os = "linux", target_env = "musl"))]
 use core::arch::asm;
@@ -35,7 +37,7 @@ impl Provider {
             target_os = "windows" => {
                 windows::Windows::profile().map_or(
                     Sealed::BuildOnly(BuildOnlyReason::MissingPlatformEvidence),
-                    |profile| Sealed::Ready(Grant { profile, source: InitSource::Windows }),
+                    |profile| Sealed::Ready(Grant::base(InitSource::Windows, profile)),
                 )
             }
             _ => {
@@ -47,10 +49,10 @@ impl Provider {
     }
 
     pub(crate) unsafe fn qualified(source: InitSource) -> Sealed {
-        let profile = match source {
+        let grant = match source {
             // SAFETY: The host contract covers the current detector and
             // all future users. musl additionally gates the current thread.
-            InitSource::LocalCpuid => unsafe { Self::local() },
+            InitSource::LocalCpuid => unsafe { Self::local(InitSource::LocalCpuid) },
             InitSource::MuslCpuid => return unsafe { Self::musl() },
             InitSource::GlibcSnapshot => {
                 cfg_select! {
@@ -62,7 +64,7 @@ impl Provider {
                     ) => {
                         // SAFETY: The host commits to an initialized, authentic
                         // glibc runtime and its CPU range for this plan.
-                        unsafe { glibc::Glibc::profile() }
+                        unsafe { glibc::Glibc::grant() }
                     }
                     _ => {
                         return Sealed::BuildOnly(BuildOnlyReason::NotCompiled);
@@ -71,16 +73,15 @@ impl Provider {
             }
             InitSource::Windows => return Sealed::Failed,
         };
-        profile.map_or(Sealed::Failed, |profile| {
-            Sealed::Ready(Grant { profile, source })
-        })
+        grant.map_or(Sealed::Failed, Sealed::Ready)
     }
 
     // Keep CPUID out of the guarded caller even with LTO.
     #[inline(never)]
-    unsafe fn local() -> Option<Profile> {
+    unsafe fn local(source: InitSource) -> Option<Grant> {
         let max = __cpuid_count(0, 0).eax;
         Cache::classify(
+            source,
             max,
             || {
                 let leaf = __cpuid_count(1, 0);
@@ -118,7 +119,7 @@ impl Provider {
         Self::after_get(result, || {
             // SAFETY: after_get calls us only after exactly 1. The host
             // ensures no permission revocation during the probe.
-            unsafe { Self::local() }
+            unsafe { Self::local(InitSource::MuslCpuid) }
         })
     }
 
@@ -128,16 +129,11 @@ impl Provider {
     }
 
     #[cfg(any(test, all(target_os = "linux", target_env = "musl")))]
-    fn after_get(result: isize, read: impl FnOnce() -> Option<Profile>) -> Sealed {
+    fn after_get(result: isize, read: impl FnOnce() -> Option<Grant>) -> Sealed {
         if result != 1 {
             return Sealed::BuildOnly(BuildOnlyReason::HostProbeRejected);
         }
-        read().map_or(Sealed::Failed, |profile| {
-            Sealed::Ready(Grant {
-                profile,
-                source: InitSource::MuslCpuid,
-            })
-        })
+        read().map_or(Sealed::Failed, Sealed::Ready)
     }
 }
 
@@ -150,10 +146,10 @@ fn only_exactly_one_allows_the_cpuid_callback() {
         );
     }
     assert_eq!(
-        Provider::after_get(1, || Some(Profile::Avx2)),
-        Sealed::Ready(Grant {
-            profile: Profile::Avx2,
-            source: InitSource::MuslCpuid,
-        })
+        Provider::after_get(1, || Some(Grant::base(
+            InitSource::MuslCpuid,
+            Profile::Avx2
+        ))),
+        Sealed::Ready(Grant::base(InitSource::MuslCpuid, Profile::Avx2))
     );
 }

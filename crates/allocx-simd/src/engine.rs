@@ -21,7 +21,7 @@ use crate::x86::{Avx2, Avx512};
     not(miri),
     target_arch = "x86_64",
     target_pointer_width = "64",
-    target_has_atomic = "8",
+    target_has_atomic = "32",
     target_os = "windows",
     any(target_env = "msvc", target_env = "gnu")
 ))]
@@ -55,13 +55,13 @@ pub(crate) enum Profile {
     Avx512Bw,
     Neon,
     #[cfg(any(
-        all(test, target_has_atomic = "8"),
+        all(test, target_has_atomic = "32"),
         all(
             feature = "runtime-dispatch",
             not(miri),
             target_arch = "x86_64",
             target_pointer_width = "64",
-            target_has_atomic = "8",
+            target_has_atomic = "32",
             any(
                 all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
                 all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
@@ -70,13 +70,13 @@ pub(crate) enum Profile {
     ))]
     WindowsAvx2,
     #[cfg(any(
-        all(test, target_has_atomic = "8"),
+        all(test, target_has_atomic = "32"),
         all(
             feature = "runtime-dispatch",
             not(miri),
             target_arch = "x86_64",
             target_pointer_width = "64",
-            target_has_atomic = "8",
+            target_has_atomic = "32",
             any(
                 all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
                 all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
@@ -524,7 +524,7 @@ impl Plan {
         not(miri),
         target_arch = "x86_64",
         target_pointer_width = "64",
-        target_has_atomic = "8",
+        target_has_atomic = "32",
         target_os = "windows",
         any(target_env = "msvc", target_env = "gnu")
     ))]
@@ -547,7 +547,7 @@ impl Plan {
         not(miri),
         target_arch = "x86_64",
         target_pointer_width = "64",
-        target_has_atomic = "8",
+        target_has_atomic = "32",
         target_os = "windows",
         any(target_env = "msvc", target_env = "gnu")
     ))]
@@ -630,7 +630,7 @@ impl Engine {
                 not(miri),
                 target_arch = "x86_64",
                 target_pointer_width = "64",
-                target_has_atomic = "8",
+                target_has_atomic = "32",
                 target_os = "windows",
                 any(target_env = "msvc", target_env = "gnu")
             ))]
@@ -640,7 +640,7 @@ impl Engine {
                 not(miri),
                 target_arch = "x86_64",
                 target_pointer_width = "64",
-                target_has_atomic = "8",
+                target_has_atomic = "32",
                 target_os = "windows",
                 any(target_env = "msvc", target_env = "gnu")
             ))]
@@ -753,7 +753,9 @@ impl Engine {
     /// dynamic glibc (2.33+) and the authentic symbol in the base runtime;
     /// no custom CRT or interposition supplying untrusted data.
     ///
-    /// All threads and CPUs which may ever execute a published kernel must
+    /// This evidence can also authorize other safe consumers to bind a Rust
+    /// leaf (including independent DQ or AES). All threads and CPUs which
+    /// may ever execute any of these published kernels must
     /// have the applicable ISA and OS register state, including after
     /// affinity changes, hotplug, migration and inherited state after fork.
     /// The API grants no permission to call non-async-signal-safe code after
@@ -784,7 +786,7 @@ impl Engine {
                 not(miri),
                 target_arch = "x86_64",
                 target_pointer_width = "64",
-                target_has_atomic = "8",
+                target_has_atomic = "32",
                 target_os = "windows",
                 any(target_env = "msvc", target_env = "gnu")
             ))]
