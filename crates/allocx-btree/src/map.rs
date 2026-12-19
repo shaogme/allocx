@@ -29,6 +29,8 @@ use crate::{
 use crate::{Classic, backend::TreeStructure, classic::BTreeSearchStep};
 
 #[cfg(feature = "panic-api")]
+use crate::Entry;
+#[cfg(feature = "panic-api")]
 use core::ops::Index;
 
 /// The first invalid input or a failure to reserve the output tree.
@@ -326,6 +328,23 @@ impl<K, V, A: Release, B: Backend> BTreeMap<K, V, A, B> {
         B::entry(&mut self.tree, key)
     }
 
+    /// Returns the cached entry for this key, without searching twice.
+    ///
+    /// # Panics
+    /// Panics if entry preparation fails.
+    /// For a recoverable error use [`Self::try_entry`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn entry(&mut self, key: K) -> Entry<'_, K, V, A, B>
+    where
+        K: Ord,
+    {
+        if let Ok(value) = self.try_entry(key) {
+            return value;
+        }
+        panic!("BTreeMap entry failed")
+    }
+
     /// Inserts or replaces a pair. Allocation failure leaves the tree unchanged.
     #[inline]
     pub fn try_insert(
@@ -337,6 +356,23 @@ impl<K, V, A: Release, B: Backend> BTreeMap<K, V, A, B> {
         K: Ord,
     {
         B::insert(&mut self.tree, key, value)
+    }
+
+    /// Inserts a pair, returning any unused equal key and replaced value.
+    ///
+    /// # Panics
+    /// Panics if insertion cannot reserve storage.
+    /// For a recoverable error use [`Self::try_insert`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn insert(&mut self, key: K, value: V) -> InsertOutcome<K, V>
+    where
+        K: Ord,
+    {
+        if let Ok(value) = self.try_insert(key, value) {
+            return value;
+        }
+        panic!("BTreeMap insertion failed")
     }
 
     /// Detaches the stored pair before returning it.
@@ -421,6 +457,23 @@ impl<K, V, A: Release, B: Backend> BTreeMap<K, V, A, B> {
         B::range(&self.tree, bounds).map(Range::new)
     }
 
+    /// Returns an ordered iterator over the selected entries.
+    ///
+    /// # Panics
+    /// Panics if the range bounds are invalid.
+    /// For a recoverable error use [`Self::try_range`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn range<Q: Ord + ?Sized, R: RangeBounds<Q>>(&self, bounds: R) -> Range<'_, K, V, B>
+    where
+        K: Borrow<Q>,
+    {
+        if let Ok(value) = self.try_range(bounds) {
+            return value;
+        }
+        panic!("BTreeMap range bounds invalid")
+    }
+
     /// Selects a range whose value borrows are exclusive and visit distinct slots.
     #[inline]
     pub fn try_range_mut<Q: Ord + ?Sized, R: RangeBounds<Q>>(
@@ -431,6 +484,26 @@ impl<K, V, A: Release, B: Backend> BTreeMap<K, V, A, B> {
         K: Borrow<Q>,
     {
         B::range_mut(&mut self.tree, bounds).map(RangeMut::new)
+    }
+
+    /// Returns an ordered iterator over the selected mutable entries.
+    ///
+    /// # Panics
+    /// Panics if the range bounds are invalid.
+    /// For a recoverable error use [`Self::try_range_mut`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn range_mut<Q: Ord + ?Sized, R: RangeBounds<Q>>(
+        &mut self,
+        bounds: R,
+    ) -> RangeMut<'_, K, V, B>
+    where
+        K: Borrow<Q>,
+    {
+        if let Ok(value) = self.try_range_mut(bounds) {
+            return value;
+        }
+        panic!("BTreeMap range bounds invalid")
     }
 
     /// Copies into a new allocator using the same tree engine, without comparing keys.

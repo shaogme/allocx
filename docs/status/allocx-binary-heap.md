@@ -34,6 +34,8 @@
 | binary-heap.from | `FromIterator<T>` | panic-api, Ord | A: Default；失败 panic。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-BINARY-HEAP |
 | binary-heap.standard | `Extend<T>` | panic-api, Ord | 不要求 A 默认值，失败 panic。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-BINARY-HEAP |
 | binary-heap.off | `push, FromIterator, Extend` | 未启用 panic-api | 保持 fallible 入口。 | present | not-exported | unspecified | PAN | COLL-ADAPTER | SAFE-BINARY-HEAP |
+| binary-heap.panic-capacity | `BinaryHeap::with_capacity_in / reserve` | panic-api | 空堆以显式 A 按原策略预留；拒绝转 panic，已有堆序不变。两项均不要求 T: Ord，不替代可恢复批写。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,SEQ-STORAGE | SAFE-BINARY-HEAP |
+| binary-heap.panic-additions-off | `BinaryHeap::with_capacity_in / reserve` | 未启用 panic-api | 预留及携带 BatchError 的 try_append_batch[_with] 保持可恢复。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-BINARY-HEAP |
 | binary-heap.absent | `iter_mut, peek_mut, 堆间 append` | 所有特性组合 | 不提供堆内可变切片或堆间块转交。 | absent | not-exported | n/a | ITER,BASE,BATCH | n/a | n/a |
 
 ## 证据
@@ -48,6 +50,9 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 binary-heap + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 binary-heap，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-binary-heap/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-binary-heap --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | ADAPTER | `crates/allocx/tests/serde_collections.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test serde_collections` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | BASE | `crates/allocx-binary-heap/src/lib.rs:36,43,87,94,151` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | COPY | `crates/allocx-binary-heap/src/lib.rs:51,125,142` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

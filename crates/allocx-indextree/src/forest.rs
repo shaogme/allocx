@@ -565,6 +565,19 @@ impl<T, A: Release, Tag> Forest<T, A, Tag> {
         self.try_reserve_nodes_with(additional, ReservePolicy::GROW)
     }
 
+    /// Reserves room for additional nodes without publishing any.
+    ///
+    /// # Panics
+    /// Panics when the node table cannot reserve storage.
+    /// For a recoverable error use [`Self::try_reserve_nodes`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn reserve_nodes(&mut self, additional: usize) {
+        if self.try_reserve_nodes(additional).is_err() {
+            panic!("Forest reservation failed");
+        }
+    }
+
     /// Prepares for the next `additional` insertions under this growth and grant
     /// policy. A returned error preserves all links, keys, values and capacity.
     pub fn try_reserve_nodes_with(
@@ -619,6 +632,27 @@ impl<T, A: Release, Tag> Forest<T, A, Tag> {
         value: T,
     ) -> Result<NodeId<Tag>, InsertError<T>> {
         self.try_insert_at_with_policy(position, value, ReservePolicy::GROW)
+    }
+
+    /// Inserts one leaf at the requested position and returns its identity.
+    ///
+    /// # Panics
+    /// Panics if the parent or sibling is absent, or storage cannot be reserved.
+    /// For a recoverable error use [`Self::try_insert_at`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn insert_at_or_panic(&mut self, position: Position<NodeId<Tag>>, value: T) -> NodeId<Tag> {
+        match self.try_insert_at(position, value) {
+            Ok(value) => value,
+            Err(error) => {
+                let cause = error.kind();
+                drop(error);
+                match cause {
+                    InsertErrorKind::Missing(_) => panic!("Forest insertion position is not live"),
+                    InsertErrorKind::Reserve(_) => panic!("Forest insertion reservation failed"),
+                }
+            }
+        }
     }
 
     /// Inserts a fresh leaf with the requested allocation policy.

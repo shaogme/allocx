@@ -78,9 +78,37 @@ impl<K: Ord + Clone, A: Release> RangeSet<K, A> {
             .map_err(|e| e.map_input(|(r, ())| r))
     }
 
+    /// Covers a nonempty half-open interval.
+    ///
+    /// # Panics
+    /// Panics on invalid bounds, inconsistent ordering or reservation failure.
+    /// For a recoverable error use [`Self::try_cover`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn cover_or_panic(&mut self, range: Range<K>) {
+        match self.try_cover(range) {
+            Ok(()) => (),
+            Err(error) => error.panic_on_edit(),
+        }
+    }
+
     /// Removes coverage in the supplied nonempty interval.
     pub fn try_uncover(&mut self, range: Range<K>) -> Result<(), EditError<Range<K>>> {
         self.map.try_erase(range)
+    }
+
+    /// Removes coverage in a nonempty half-open interval.
+    ///
+    /// # Panics
+    /// Panics on invalid bounds, inconsistent ordering or reservation failure.
+    /// For a recoverable error use [`Self::try_uncover`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn uncover_or_panic(&mut self, range: Range<K>) {
+        match self.try_uncover(range) {
+            Ok(()) => (),
+            Err(error) => error.panic_on_edit(),
+        }
     }
 }
 

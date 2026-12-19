@@ -60,6 +60,10 @@
 | btree.panic-split | `M/S::split_off` | panic-api, Q, A: Clone | 预留错 panic。 | present | exported | unspecified | PAN | ORDERED-REBUILD | SAFE-BTREE,SAFE-BPLUS |
 | btree.panic-append | `M/S::append` | panic-api, K: Ord | 允许跨分配器；预留错 panic。 | present | exported | unspecified | PAN | ORDERED-REBUILD | SAFE-BTREE,SAFE-BPLUS |
 | btree.off | `Index、Entry 便捷插入、FromIterator、Extend、split_off、append` | 未启用 panic-api | 保留显式 fallible 操作。 | present | not-exported | unspecified | PAN | COLL-ADAPTER | SAFE-BTREE,SAFE-BPLUS |
+| btree.panic-map-edit | `M::insert / entry` | panic-api, K: Ord；B+ / Classic | 一次插入或准备 Entry。保留等价键代表并原样返回 InsertOutcome，Entry 仍在必要时才插入；错误转 panic，不重做定位。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,ORDERED-KEY | SAFE-BTREE,SAFE-BPLUS |
+| btree.panic-set-insert | `S::insert` | panic-api, K: Ord；B+ / Classic | 原样返回 SetInsertOutcome，重复项交回未用的输入；预留拒绝转 panic。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,ORDERED-KEY | SAFE-BTREE,SAFE-BPLUS |
+| btree.panic-range | `M::range / range_mut；S::range` | panic-api, Q + RangeBounds<Q>；B+ / Classic | 保留借用、双端迭代与合法空范围。仅把反向或同一键双排除的 InvalidBounds 转为 panic，不申请节点。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,ORDERED-RANGE | SAFE-BTREE,SAFE-BPLUS |
+| btree.panic-additions-off | `M::insert / entry / range / range_mut；S::insert / range` | 未启用 panic-api | 两后端仍提供原 try 版；合法空区间与非法边界继续区分。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-BTREE,SAFE-BPLUS |
 | btree.off-diag | `diagnostic_structure 及诊断类型` | 未启用 diagnostics | 非默认导出。 | present | not-exported | unspecified | EXP | n/a | SAFE-BTREE,SAFE-BPLUS |
 | btree.thumb | `包的 lib 目标` | diagnostics, thumbv6m-none-eabi | AtomicUsize 无 fetch_add，报 E0599；同目标默认构建可过。 | present | compile-error | unspecified | DIAG,THUMB,THUMB-DIAG | n/a | SAFE-BTREE,SAFE-BPLUS |
 | btree.absent | `公开节点度数、可变 Set 迭代、自动排序、跨树转根` | 所有特性组合 | 布局是私有细节；有序批建不排序，append 重建不转根。 | absent | not-exported | n/a | EXP,SORT,REBUILD | n/a | n/a |
@@ -76,6 +80,9 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 btree + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 btree，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-btree/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-btree --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | RUNEDIT | `crates/allocx-btree/src/run.rs`；`crates/allocx-btree/tests/sorted_run.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-btree --test sorted_run` | b1899e3326d7fbc7e47a93fed2e32ff89c7b5e2c | pass |
 | KEYWIN | `crates/allocx-btree/src/plus/local_edit/tests.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-btree --lib local_tree` | d4cba7614a5fc76cfbe26778a848b3f62124e0fe | pass |
 | KEYWIN-MIRI | `crates/allocx-btree/src/plus/local_edit/tests.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-btree --lib local_tree` | d4cba7614a5fc76cfbe26778a848b3f62124e0fe | pass |

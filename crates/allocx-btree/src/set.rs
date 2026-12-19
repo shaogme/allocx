@@ -259,6 +259,23 @@ impl<K, A: Release, B: Backend> BTreeSet<K, A, B> {
         }
     }
 
+    /// Inserts a value, returning the unused input on equality.
+    ///
+    /// # Panics
+    /// Panics if insertion cannot reserve storage.
+    /// For a recoverable error use [`Self::try_insert`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn insert(&mut self, value: K) -> SetInsertOutcome<K>
+    where
+        K: Ord,
+    {
+        if let Ok(value) = self.try_insert(value) {
+            return value;
+        }
+        panic!("BTreeSet insertion failed")
+    }
+
     /// Returns the stored value equal to value, if present.
     pub fn get<Q: Ord + ?Sized>(&self, value: &Q) -> Option<&K>
     where
@@ -324,6 +341,25 @@ impl<K, A: Release, B: Backend> BTreeSet<K, A, B> {
         R: RangeBounds<Q>,
     {
         Ok(SetRange::new(self.map.try_range(bounds)?))
+    }
+
+    /// Returns an ordered iterator over the selected values.
+    ///
+    /// # Panics
+    /// Panics if the range bounds are invalid.
+    /// For a recoverable error use [`Self::try_range`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn range<Q, R>(&self, bounds: R) -> SetRange<'_, K, B>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+        R: RangeBounds<Q>,
+    {
+        if let Ok(value) = self.try_range(bounds) {
+            return value;
+        }
+        panic!("BTreeSet range bounds invalid")
     }
 
     /// Clones the set into a new explicitly supplied allocator domain.

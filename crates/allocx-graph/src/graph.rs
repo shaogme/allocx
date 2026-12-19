@@ -184,6 +184,20 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         self.try_add_node_with_policy(weight, ReservePolicy::GROW)
     }
 
+    /// Adds an isolated node and returns its identity.
+    ///
+    /// # Panics
+    /// Panics if the node table cannot reserve a slot.
+    /// For a recoverable error use [`Self::try_add_node`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn add_node(&mut self, weight: N) -> NodeId<Tag> {
+        if let Ok(value) = self.try_add_node(weight) {
+            return value;
+        }
+        panic!("Graph node reservation failed")
+    }
+
     /// Applies this policy only if the node table needs a new grant.
     pub fn try_add_node_with_policy(
         &mut self,
@@ -209,6 +223,33 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         weight: E,
     ) -> Result<EdgeId<Tag>, LinkError<E>> {
         self.try_link_with_policy(source, target, weight, ReservePolicy::GROW)
+    }
+
+    /// Links two live nodes and returns the identity of the new edge.
+    ///
+    /// # Panics
+    /// Panics on an invalid source, invalid target, or edge reservation failure.
+    /// For a recoverable error use [`Self::try_link`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn link_or_panic(
+        &mut self,
+        source: NodeId<Tag>,
+        target: NodeId<Tag>,
+        weight: E,
+    ) -> EdgeId<Tag> {
+        match self.try_link(source, target, weight) {
+            Ok(value) => value,
+            Err(error) => {
+                let cause = error.kind();
+                drop(error);
+                match cause {
+                    LinkErrorKind::InvalidSource => panic!("Graph link source is not live"),
+                    LinkErrorKind::InvalidTarget => panic!("Graph link target is not live"),
+                    LinkErrorKind::Reserve(_) => panic!("Graph link reservation failed"),
+                }
+            }
+        }
     }
 
     /// Validates endpoints before issuing storage; on refusal, topology and both grants are unchanged.

@@ -19,6 +19,7 @@ allocx-testkit.workspace = true
 
 [features]
 default = []
+panic-api = []
 
 [[bench]]
 name = "box_ops"

@@ -29,6 +29,8 @@
 | rc.panic-copy | `Clone for Rc / Weak` | panic-api | 分别增加强票或弱票，溢出 panic。 | present | exported | unspecified | PAN | OWNER-SHARED | SAFE-RC |
 | rc.panic-convert | `Rc::downgrade, Weak::upgrade` | panic-api | 溢出 panic；无可用强票仍返回 None。 | present | exported | unspecified | PAN | OWNER-SHARED | SAFE-RC |
 | rc.off | `Clone, downgrade, upgrade` | 未启用 panic-api | 本体仅提供相应可恢复操作。 | present | not-exported | unspecified | PAN | OWNER-SHARED | SAFE-RC |
+| rc.panic-new | `Rc::new_in` | panic-api | 用显式 A 申请一个控制块；成功取得原始强票，拒绝清理 T 与 A 后 panic。循环初始化和复制回调的错误仍由 try 入口处理。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,OWNER-SHARED | SAFE-RC |
+| rc.panic-additions-off | `Rc::new_in` | 未启用 panic-api | try_new_in 仍返含 T、A 的 SharedAllocError；Weak 过期和 try_unwrap 非唯一的结果不变。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-RC |
 | rc.missing | `Weak::new, Weak: Deref, Rc::get_mut, DerefMut, 裸块转换` | 所有特性组合 | 没有绕过升级、分离或控制块持有关系的入口。 | absent | not-exported | n/a | T,VIEW,WRITE | n/a | n/a |
 | rc.thread | `Rc, Weak 的 Send / Sync` | 所有特性组合 | 强弱票都限定单线程，不因 T、A 可跨线程而放开。 | absent | not-exported | n/a | T | OWNER-SHARED | n/a |
 
@@ -41,6 +43,9 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 rc + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 rc，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-rc/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-rc --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | T | `crates/allocx-rc/src/lib.rs:64,90` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | NEW | `crates/allocx-rc/src/lib.rs:187,227,243` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | ERR | `crates/allocx-rc/src/lib.rs:22,29,47`；`crates/allocx-core/src/recovery.rs:98,109` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

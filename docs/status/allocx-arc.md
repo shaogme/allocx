@@ -29,6 +29,8 @@
 | arc.panic-copy | `Clone for Arc / Weak` | ptr 原子 · panic-api | 分别增加强票或弱票，溢出 panic。 | present | exported | unspecified | PAN | OWNER-SHARED | SAFE-ARC |
 | arc.panic-convert | `Arc::downgrade, Weak::upgrade` | ptr 原子 · panic-api | 溢出 panic；无可用强票仍返回 None。 | present | exported | unspecified | PAN | OWNER-SHARED | SAFE-ARC |
 | arc.off | `Clone, downgrade, upgrade` | ptr 原子 · 未启用 panic-api | 本体仅提供相应可恢复操作。 | present | not-exported | unspecified | PAN | OWNER-SHARED | SAFE-ARC |
+| arc.panic-new | `Arc::new_in` | panic-api, ptr 原子 | 用显式 A 申请一个控制块；成功取得原始强票，拒绝清理 T 与 A 后 panic。不改变线程界或指针宽原子要求。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,OWNER-SHARED | SAFE-ARC |
+| arc.panic-additions-off | `Arc::new_in` | 未启用 panic-api, ptr 原子 | try_new_in 仍返含 T、A 的 SharedAllocError；循环初始化仍保留回调错误。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-ARC |
 | arc.missing | `Weak::new, Weak: Deref, Arc::get_mut, DerefMut, 裸块转换` | ptr 原子 · 所有特性组合 | 没有绕过升级、分离或控制块持有关系的入口。 | absent | not-exported | n/a | T,VIEW,WRITE | n/a | n/a |
 | arc.thread | `Arc, Weak: Send + Sync` | ptr 原子 · 基础 | T: Send + Sync、A: Send；句柄可由末次释放者销毁，不能因此任意共享借出 A。 | present | exported | unspecified | T,MODEL,RUN | OWNER-SHARED | SAFE-ARC |
 | arc.off-target | `Arc, Weak 及关联接口` | 无 ptr 原子 | 整包 cfg 不导出这些名字；thumbv6m-none-eabi 上空库能通过编译。 | present | not-exported | unspecified | T,THUMB | OWNER-SHARED | SAFE-ARC |
@@ -42,6 +44,9 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 arc + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 arc，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-arc/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-arc --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | T | `crates/allocx-arc/src/lib.rs:4,81,87,852,861` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | NEW | `crates/allocx-arc/src/lib.rs:165,205,221` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | ERR | `crates/allocx-arc/src/lib.rs:22,46,64`；`crates/allocx-core/src/recovery.rs:98,109` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

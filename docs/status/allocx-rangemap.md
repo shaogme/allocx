@@ -10,6 +10,8 @@
 | rangemap.get | `RangeMap::value_at, segment_at, segments, SegmentRef; RangeSet::contains_point, ranges` | point: K: Ord | 已有段按起点升序；点命中须小于段尾。不复制端点或值。 | present | exported | experimental | SRC,RUN,MIRI | ORDERED-RANGE | SAFE-RANGEMAP |
 | rangemap.window | `overlapping, intersects, gaps_within, Overlapping, Gaps, InvalidBounds` | K: Ord | 等端点为空，反向拒绝。重叠输出原整段；间隙借树或窗口端点且截断到窗口。 | present | exported | experimental | SRC,RUN,MIRI,BORROW | ORDERED-RANGE | SAFE-RANGEMAP |
 | rangemap.edit | `RangeMap::try_assign, try_erase, EditCause, EditError` | 写入: K: Ord + Clone；V: Clone，覆盖另需 Eq | 最后写入胜出，相接等值段合并。空或反向写拒绝。普通 Err 保留映射，交还原件；吐出 Err 不掩盖用户回调 panic。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-RANGEMAP |
+| rangemap.panic-edit | `RangeMap::assign_or_panic / erase_or_panic；RangeSet::cover_or_panic / uncover_or_panic` | panic-api, K: Ord + Clone；Map: V: Clone，assign 另需 Eq | 复用一次局部事务。空或反向写、比较顺序不一致、预留拒绝分别转 panic；普通拒绝保留原映射，不退回整树重建。 | present | exported | experimental | PAPI-ON,PAPI-RUN | COLL-ADAPTER,ORDERED-RANGE,CORE-RECOVERY,COLL-UNWIND | SAFE-RANGEMAP |
+| rangemap.panic-additions-off | `RangeMap::assign_or_panic / erase_or_panic；RangeSet::cover_or_panic / uncover_or_panic` | 未启用 panic-api | try 写入仍返回拒绝原件，查询中的合法空窗口语义不变。 | present | not-exported | experimental | PAPI-OFF | COLL-ADAPTER | SAFE-RANGEMAP |
 | rangemap.cover | `RangeSet::try_cover, try_uncover` | K: Ord + Clone | 委托同一个事务内核；相邻覆盖归并。拒绝交还拥有的范围。 | present | exported | experimental | SRC,RUN | CORE-RECOVERY | SAFE-RANGEMAP |
 | rangemap.absent | `闭区间、原地可变端点/值、Serde、可失败复制钩子` | 全部 | 不长期借出可随意改写的逻辑内容，不承诺任意大小载荷在任意栈上运行。 | absent | not-exported | n/a | SRC | n/a | n/a |
 
@@ -38,6 +40,9 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 rangemap + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 rangemap，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-rangemap/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-rangemap --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | SRC | `crates/allocx-rangemap/src/map.rs`；`crates/allocx-rangemap/src/set.rs`；`crates/allocx-btree/src/plus/key_window.rs`；`crates/allocx-btree/src/plus/local_edit.rs` | source-only | 源码 | n/a | d4cba7614a5fc76cfbe26778a848b3f62124e0fe | unknown |
 | RUN | `crates/allocx-rangemap/tests/range_edits.rs`；`crates/allocx-btree/tests/sorted_run.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-btree -p allocx-rangemap --test sorted_run --test range_edits` | d4cba7614a5fc76cfbe26778a848b3f62124e0fe | pass |
 | MIRI | `crates/allocx-rangemap/tests/range_edits.rs`；`crates/allocx-btree/tests/sorted_run.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-btree -p allocx-rangemap --test sorted_run --test range_edits` | d4cba7614a5fc76cfbe26778a848b3f62124e0fe | pass |

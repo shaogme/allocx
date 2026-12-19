@@ -160,3 +160,24 @@ fn sharded_pool_routes_the_full_receipt_after_growth() {
     drop(v);
     assert_eq!((rec.live(), rec.mismatches()), (0, 0));
 }
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn panic_api_consumes_buddy_grant_then_rejects_without_reissuing_the_old_block() {
+    let mut bytes = Bytes::new();
+    let buddy = bytes.buddy();
+    let a = GrantRecorder::<_, 1>::new(&buddy);
+    let mut v = ThinVec::<u64, _>::with_capacity_in(1, &a);
+    let usable = v.usable_capacity();
+    assert!(usable > 1);
+    v.extend(0..usable as u64);
+    let old = (v.as_ptr(), v.allocation_request());
+    let grant = v.granted_bytes();
+    a.inject(GrantFault::Refuse(AllocError::exhausted()));
+    assert!(catch_unwind(AssertUnwindSafe(|| v.push(111))).is_err());
+    assert_eq!(old, (v.as_ptr(), v.allocation_request()));
+    assert_eq!(grant, v.granted_bytes());
+    assert!(v.as_slice().iter().copied().eq(0..usable as u64));
+    drop(v);
+    assert_eq!([a.live(), a.mismatches(), buddy.live_blocks()], [0, 0, 0]);
+}

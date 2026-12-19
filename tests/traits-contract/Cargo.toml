@@ -15,6 +15,14 @@ kernel = { package = "allocx-core", path = "../../crates/allocx-core", default-f
 [features]
 default = []
 panic-api = ["ax/panic-api"]
+scratch = ["ax/arena", "ax/vec"]
+indexmap = ["ax/indexmap"]
+thinvec = ["ax/thinvec"]
+bitvec = ["ax/bitvec"]
+slotmap = ["ax/slotmap"]
+indextree = ["ax/indextree"]
+graph = ["ax/graph"]
+rangemap = ["ax/rangemap"]
 vec = ["ax/vec"]
 string = ["ax/string"]
 box = ["ax/box"]
@@ -34,3 +42,7 @@ serde = ["ax/serde", "dep:serde"]
 name = "arc_without_atomics"
 crate-type = ["lib"]
 required-features = ["arc"]
+
+[[example]]
+name = "panic_abort"
+required-features = ["vec", "panic-api"]

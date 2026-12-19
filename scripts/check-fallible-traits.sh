@@ -37,11 +37,7 @@ check --all-features
 check --example arc_without_atomics --features arc
 check --all-features --target "$target"
 
-panic_tree=$(cargo tree --locked --manifest-path "$manifest" --features panic-api -e normal,features)
-if printf '%s\n' "$panic_tree" | rg 'allocx-(vec|string|box|deque|binary-heap|btree|hash|cow|rc|arc) v'; then
-    echo "panic-api pulled an optional collection into the dependency graph" >&2
-    exit 1
-fi
+# The panic-surface consumer below checks the complete isolated dependency tree.
 duplicates=$(cargo tree --quiet --locked --manifest-path "$manifest" --all-features -e normal -d)
 if printf '%s\n' "$duplicates" | rg '^allocx-core v'; then
     echo "multiple Core identities" >&2
@@ -58,11 +54,11 @@ reject deep_clone E0277 --features vec,panic-api
 reject arc_without_atomics E0432 --target "$target" --features arc
 
 # A workspace --all-features run cannot detect accidentally unified feature flags.
-for feature in vec string deque binary-heap btree hash; do
+for feature in vec string deque binary-heap btree hash indexmap thinvec bitvec; do
     check --example iterator_standard --features "$feature,panic-api"
     reject iterator_standard E0277 --features "$feature"
     case "$feature" in
-        vec|string|binary-heap) expected_failures=2 ;;
+        vec|string|binary-heap|thinvec|bitvec) expected_failures=2 ;;
         btree) expected_failures=8 ;; # Map and Set for each static backend.
         *) expected_failures=4 ;;
     esac
@@ -78,7 +74,12 @@ check --features string,serde
 check --features string,serde,panic-api
 check --example iterator_standard --features string,serde,panic-api
 reject iterator_standard FromIterator --features string,serde
-reject iterator_missing_allocator_default 'A: Default' --features deque,panic-api
+for feature in thinvec bitvec; do
+    check --example extend_in_place --features "$feature,panic-api"
+done
+for feature in deque thinvec bitvec; do
+    reject iterator_missing_allocator_default 'A: Default' --features "$feature,panic-api"
+done
 reject iterator_missing_builder_default 'S: Default' --features hash,panic-api
 rg -qF 'FromIterator' "$diagnostic_file"
 reject iterator_string IntoIterator --features string,panic-api
@@ -99,6 +100,9 @@ for feature in string deque binary-heap; do
         rg -qF 'the trait bound `T: Copy` is not satisfied' "$diagnostic_file"
     fi
 done
+
+# Each newly added inherent method must fail for the intended reason *at its own call site*.
+python3 scripts/check-panic-surface.py
 
 # External crates see the defining leaf even through a renamed facade and without
 # an implicit prelude. Run feature combinations separately to avoid unification.
