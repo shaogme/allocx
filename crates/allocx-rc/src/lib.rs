@@ -27,6 +27,12 @@ use allocx_core::{
 #[cfg(test)]
 use std::assert_eq;
 
+#[cfg(feature = "serde")]
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{DeserializeSeed, Error as SerdeError},
+};
+
 /// A weak self-reference could not be constructed.
 pub enum CyclicError<F, A, E> {
     /// Allocation failed before invoking the initializer. Both inputs are recoverable.
@@ -616,5 +622,41 @@ impl<T, A: Release> Weak<T, A> {
             Ok(owner) => owner,
             Err(_) => panic!("Rc strong count overflow"),
         }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<T: Serialize, A: Release> Rc<T, A> {
+    /// Encodes the payload only; repeated references encode repeated values.
+    /// Use an application identity table to represent sharing or cycles.
+    pub fn as_serde_value(&self) -> &impl Serialize {
+        self.get()
+    }
+}
+
+#[cfg(feature = "serde")]
+/// Constructs a **new**, unshared strong owner in the supplied domain for each payload.
+pub struct RcValueSeed<T, A> {
+    allocator: A,
+    value: PhantomData<fn() -> T>,
+}
+
+#[cfg(feature = "serde")]
+impl<T, A> RcValueSeed<T, A> {
+    /// Selects the destination without serializing its allocator.
+    pub const fn new(allocator: A) -> Self {
+        Self {
+            allocator,
+            value: PhantomData,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, T: Deserialize<'de>, A: Release> DeserializeSeed<'de> for RcValueSeed<T, A> {
+    type Value = Rc<T, A>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        Rc::try_new_in(T::deserialize(d)?, self.allocator).map_err(|e| D::Error::custom(e.error()))
     }
 }

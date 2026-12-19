@@ -119,7 +119,7 @@ rc = ["dep:allocx-rc"]
 arc = ["dep:allocx-arc"]
 bootstrap = ["buffer", "arena", "vec"]
 panic-api = ["allocx-vec?/panic-api", "allocx-string?/panic-api", "allocx-deque?/panic-api", "allocx-binary-heap?/panic-api", "allocx-btree?/panic-api", "allocx-hash?/panic-api", "allocx-indexmap?/panic-api", "allocx-rc?/panic-api", "allocx-arc?/panic-api"]
-serde = ["allocx-vec?/serde", "allocx-string?/serde", "allocx-deque?/serde", "allocx-binary-heap?/serde", "allocx-btree?/serde", "allocx-hash?/serde"]
+serde = ["allocx-vec?/serde", "allocx-string?/serde", "allocx-deque?/serde", "allocx-binary-heap?/serde", "allocx-btree?/serde", "allocx-hash?/serde", "allocx-cow?/serde", "allocx-rc?/serde", "allocx-arc?/serde", "allocx-thinvec?/serde", "allocx-bitvec?/serde", "allocx-box?/serde", "allocx-indexmap?/serde", "allocx-rangemap?/serde", "allocx-slotmap?/serde", "allocx-indextree?/serde", "allocx-graph?/serde"]
 
 [[bench]]
 name = "integration_paths"

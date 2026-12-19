@@ -12,12 +12,16 @@ exclude = ["/benches/**", "/tests/**"]
 workspace = true
 
 [features]
+serde = ["dep:serde"]
 default = []
 
 [dependencies]
+serde = { workspace = true, optional = true }
 allocx-core.workspace = true
 
 [dev-dependencies]
+serde_json = "1"
+serde_test.workspace = true
 # Repo-only integration and benchmark fixtures, not dependencies of the published leaf.
 allocx-testkit = { path = "../allocx-testkit" }
 allocx-buffer = { path = "../allocx-buffer" }

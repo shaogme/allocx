@@ -7,6 +7,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| thinvec.serde | `ThinVec::serialize / ThinVecDeserializeSeed` | feature = "serde" | 本体与 Vec 使用同一元素序列；不传块头或授权容量。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
 | thinvec.new | `ThinVec / new_in / try_with_capacity_in / try_with_capacity_with_policy_in / allocator` | 基础 | 在完整分配域内申请；空态与 ZST 不申请。 | present | exported | experimental | SRC,RUN,TARGET | COLL-HANDLE,CORE-CAPABILITY | SAFE-THINVEC |
 | thinvec.observe | `len / is_empty / requested_capacity / usable_capacity / spare_capacity / granted_bytes / requested_bytes / allocation_request / as_slice / as_mut_slice` | 基础 | 票字节含头及对齐；实际元素容量仅算完整槽，不是物理 slack。 | present | exported | experimental | SRC,RUN,MIRI | SEQ-STORAGE,C5 | SAFE-THINVEC |
 | thinvec.write | `try_reserve / try_reserve_with / try_push / try_push_with / try_push_reserved / try_extend / try_extend_with` | 基础 | 已知数量用 KNOWN，流式增长用 GROW。显式策略控制新票，无须时不续签；拒绝交回单项并保留前缀。 | present | exported | experimental | RUN,MIRI | CORE-RECOVERY,COLL-STREAM | SAFE-THINVEC |
@@ -22,6 +23,7 @@
 | SRC | `crates/allocx-thinvec/src/lib.rs`；`crates/allocx-thinvec/src/storage.rs` | source-only | 源码 | n/a | 9e32896c2bcbe52c78c868f261bcb38b79a8f174 | unknown |
 | RUN | `crates/allocx-thinvec/tests/sequence.rs`；`crates/allocx-thinvec/tests/grants.rs`；`crates/allocx-thinvec/src/storage.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-thinvec --lib --tests` | 9e32896c2bcbe52c78c868f261bcb38b79a8f174 | pass |
 | TAG | `crates/allocx-thinvec/src/lib.rs` | compile-fail | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-thinvec --doc` | 9e32896c2bcbe52c78c868f261bcb38b79a8f174 | pass |
+| SERDE | `crates/allocx-thinvec/tests/serde_values.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-thinvec --features serde --test serde_values` | 08681ecaeb7c | pass |
 | MIRI | `crates/allocx-thinvec/src/storage.rs`；`crates/allocx-thinvec/tests/grants.rs`；`crates/allocx-thinvec/tests/sequence.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-thinvec --lib --tests` | 9e32896c2bcbe52c78c868f261bcb38b79a8f174 | pass |
 | TARGET | `crates/allocx/Cargo.toml`；`crates/allocx/src/lib.rs` | compile | thumbv6m-none-eabi | `cargo check --locked -p allocx --no-default-features --features thinvec --target thumbv6m-none-eabi` | 9e32896c2bcbe52c78c868f261bcb38b79a8f174 | pass |
 | PACKAGE | `crates/allocx-core/Cargo.toml`；`crates/allocx-thinvec/Cargo.toml` | packaged | x86_64-unknown-linux-gnu | `cargo package --offline --locked -p allocx-core -p allocx-thinvec` | 9e32896c2bcbe52c78c868f261bcb38b79a8f174 | pass |

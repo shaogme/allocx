@@ -11,13 +11,17 @@ exclude = ["/benches/**"]
 workspace = true
 
 [dependencies]
+serde = { workspace = true, optional = true }
 allocx-core.workspace = true
 
 [dev-dependencies]
+serde_json = "1"
+serde_test.workspace = true
 allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-testkit.workspace = true
 
 [features]
+serde = ["dep:serde"]
 default = []
 
 [[bench]]

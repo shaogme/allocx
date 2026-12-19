@@ -8,15 +8,21 @@ version = "0.3.0"
 dependencies = [
  "allocx-arc",
  "allocx-binary-heap",
+ "allocx-bitvec",
  "allocx-box",
  "allocx-btree",
  "allocx-core",
  "allocx-cow",
  "allocx-deque",
+ "allocx-graph",
  "allocx-hash",
  "allocx-indexmap",
+ "allocx-indextree",
+ "allocx-rangemap",
  "allocx-rc",
+ "allocx-slotmap",
  "allocx-string",
+ "allocx-thinvec",
  "allocx-vec",
 ]
 
@@ -25,6 +31,7 @@ name = "allocx-arc"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "serde",
 ]
 
 [[package]]
@@ -37,10 +44,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-bitvec"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-vec",
+ "serde",
+]
+
+[[package]]
 name = "allocx-box"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "serde",
 ]
 
 [[package]]
@@ -62,6 +79,7 @@ dependencies = [
  "allocx-core",
  "allocx-string",
  "allocx-vec",
+ "serde",
 ]
 
 [[package]]
@@ -69,6 +87,17 @@ name = "allocx-deque"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "serde",
+]
+
+[[package]]
+name = "allocx-graph"
+version = "0.3.0"
+dependencies = [
+ "allocx-bitvec",
+ "allocx-core",
+ "allocx-slotmap",
+ "allocx-vec",
  "serde",
 ]
 
@@ -87,6 +116,25 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-hash",
+ "serde",
+]
+
+[[package]]
+name = "allocx-indextree"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-slotmap",
+ "serde",
+]
+
+[[package]]
+name = "allocx-rangemap"
+version = "0.3.0"
+dependencies = [
+ "allocx-btree",
+ "allocx-core",
+ "serde",
 ]
 
 [[package]]
@@ -94,6 +142,7 @@ name = "allocx-rc"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "serde",
 ]
 
 [[package]]
@@ -101,11 +150,28 @@ name = "allocx-simd"
 version = "0.4.0"
 
 [[package]]
+name = "allocx-slotmap"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-vec",
+ "serde",
+]
+
+[[package]]
 name = "allocx-string"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-vec",
+ "serde",
+]
+
+[[package]]
+name = "allocx-thinvec"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
  "serde",
 ]
 

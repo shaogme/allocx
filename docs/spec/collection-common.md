@@ -6,6 +6,31 @@
 
 **构造与传输是两件事。** 可选 Serde 适配写出逻辑值，不写分配器或授权票。`DeserializeSeed` 消费调用方指定的目标资源；不提供容器本体的 `Deserialize`。默认 visitor 不因 `size_hint` 预留；真正收到的元素仍会消耗输入次数和资源。解码中途出错时临时容器析构，不交还部分集合或可重启的 decoder。分配拒绝只在此边界转成格式的错误，比较／散列／格式化回调可能自行分配、展开或产生副作用。嵌套自定义 owner 需在对应字段传另一枚 seed，见[可运行的嵌套示例](../../crates/allocx/tests/serde_collections.rs)。
 
+### 可选 Serde 的线形（既有类型的格式不变）
+
+线形以 Serde 数据模型为准，不规定某种格式的底层字节布局。下表均无容器本体的
+`Deserialize`；读取必须选择目标域。限额约束实际输入项（含重复项）、位数、字节或深度，
+不能限制用户载荷、格式本身的临时分配或外部副作用。未设置逻辑限额时仍可提供字节配额。
+长度和 hint 均不是整批预留的授权。出错可释放暂存数据，不保证将输入游标或输出 sink 回滚。
+
+| 值或显式视图 | 线形及往返承诺 |
+| --- | --- |
+| Box、ThinVec、Cow | Box 透明地传 Sized 载荷（编码可以变长）；ThinVec 传和 Vec 相同的元素序列。Cow 传借用视图，不传状态位，字符串/切片的 seed 总是在指定域新建 Owned。 |
+| BitVec v1 | 三元组 `(1u8, bit_len:u64, seq<u8>)`。每字节低位在前；必须恰有 `bit_len.div_ceil(8)` 字节，末字节无效高位为零。与本机字长、字节序和多授权容量无关。 |
+| IndexMap / IndexSet | 按当前 rank 顺序传键值二元组序列 / 键序列。等价键占原 rank，Map 取后值；解码重选 builder。不是依赖字段顺序的 map 对象。 |
+| RangeMap / RangeSet | 按起点升序传 `(start,end_exclusive,value)` / `(start,end_exclusive)`。不接受空、逆序、交叠或未经合并的相邻等值段；合法间隙保留，不做端点算术。 |
+| Rc / Arc 的 `as_serde_value()` | 只编码载荷；每次读取新建一个强所有者，不保持共享、Weak、计数或环。Arc 仍要求目标支持指针宽原子操作。 |
+| SlotMap 的 `values_snapshot_v1()` | `(1u8, seq<T>)`，目标重新签发键；不传槽、generation、空洞或内嵌于业务值的旧键。 |
+| Forest 的 `snapshot_v1()` | `(1u8, seq<(depth:u32,value)>)`，保留根与同胞顺序。首条深度为 0，每步最多增加 1；拒绝非法跳层。 |
+| Graph 的 `try_snapshot_in(scratch)` | `(1u8,directed:bool,seq<N>,seq<(src:u64,dst:u64,E)>)`。端点是本份文档的点序号。孤点、自环、平行边及端点角色保留；不保持遍历/邻接顺序。解码显式选择点、边与临时域；只接受目标方向与有效序号。 |
+
+Forest 和 Graph 的节点身份只在各自实例中解释。不同实例即使碰巧生成数值相同的键，也
+不构成所有权转移；需要跨文档引用时，请在 payload 中提供自己的业务 ID 与映射协议。
+图导出从冻结的活点视图制作 O(V) 项索引，内部按槽序排序、比较完整键；额外计算最坏
+O(V log V + E log V)，另外全槽扫描受历史点/边跨度影响。解码的序号表也只随实际点数增长。
+各接口见对应[组件状态表](../status/README.md)；二进制用例见
+[显式 schema 测试](../../crates/allocx/tests/serde_schema.rs)。
+
 <a id="COLL-HANDLE"></a>
 ## 存储从哪来
 

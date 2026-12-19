@@ -97,6 +97,7 @@ pub use allocx_graph as graph;
 
 #[cfg(feature = "hash")]
 pub use allocx_hash as hash;
+
 #[cfg(feature = "hasher")]
 pub use allocx_hasher as hasher;
 

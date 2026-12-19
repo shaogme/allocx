@@ -45,9 +45,23 @@ for feature in sharded-allocator sharded-pools shard-owner-table; do
 done
 cargo check -p allocx --target thumbv6m-none-eabi --no-default-features --features sharded-allocator
 
+# Inspect all target-specific edges of our crates. Serde itself has an intentionally
+# unreachable cfg(any()) edge to serde_derive, which cargo tree --target all expands.
+# Prune only that third-party subtree here and separately check the actual feature
+# graph on both a hosted and a freestanding target; do not whitelist proc macros.
+for serde_leaf in allocx-box allocx-thinvec allocx-bitvec allocx-indexmap allocx-rangemap allocx-cow allocx-rc allocx-arc allocx-slotmap allocx-indextree allocx-graph; do
+    for target in x86_64-unknown-linux-gnu thumbv6m-none-eabi; do
+        serde_tree=$(cargo tree --locked --no-default-features --features serde --target "$target" -e normal,features --prefix none -p "$serde_leaf")
+        if printf '%s\n' "$serde_tree" | rg -q '^serde(_core)? feature "(alloc|std|derive|rc)"|^serde_derive v'; then
+            echo "unexpected Serde feature for $serde_leaf on $target" >&2
+            exit 1
+        fi
+    done
+done
+
 # BitVec must not give the hosted comparator or allocator a production edge.
-bitvec_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-bitvec)
-if printf '%s\n' "$bitvec_tree" | rg -qv '^allocx-(bitvec|core|vec) v'; then
+bitvec_tree=$(cargo tree --all-features --target all -e normal,build --prefix none --prune serde -p allocx-bitvec)
+if printf '%s\n' "$bitvec_tree" | rg -qv '^(allocx-(bitvec|core|vec)|serde(_core)?) v'; then
     echo "unexpected BitVec dependency: $bitvec_tree" >&2
     exit 1
 fi
@@ -61,8 +75,8 @@ fi
 cargo check -p allocx --no-default-features --features bitvec --target thumbv6m-none-eabi
 
 # SlotMap must not give the hosted comparator or allocator a production edge.
-thin_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-thinvec)
-if printf '%s\n' "$thin_tree" | rg -qv '^allocx-(thinvec|core) v'; then
+thin_tree=$(cargo tree --all-features --target all -e normal,build --prefix none --prune serde -p allocx-thinvec)
+if printf '%s\n' "$thin_tree" | rg -qv '^(allocx-(thinvec|core)|serde(_core)?) v'; then
     echo "unexpected ThinVec production dependency: $thin_tree" >&2
     exit 1
 fi
@@ -72,8 +86,8 @@ if cargo tree --no-default-features -e normal --prefix none -p allocx | rg -q '^
 fi
 cargo check -p allocx --no-default-features --features thinvec --target thumbv6m-none-eabi
 
-slotmap_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-slotmap)
-if printf '%s\n' "$slotmap_tree" | rg -qv '^allocx-(slotmap|core|vec) v'; then
+slotmap_tree=$(cargo tree --all-features --target all -e normal,build --prefix none --prune serde -p allocx-slotmap)
+if printf '%s\n' "$slotmap_tree" | rg -qv '^(allocx-(slotmap|core|vec)|serde(_core)?) v'; then
     echo "unexpected SlotMap dependency: $slotmap_tree" >&2
     exit 1
 fi
@@ -87,8 +101,8 @@ fi
 cargo check -p allocx --no-default-features --features slotmap --target thumbv6m-none-eabi
 
 # The interval table must not import its development-only upstream or host allocator.
-range_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-rangemap)
-if printf '%s\n' "$range_tree" | rg -qv '^allocx-(rangemap|btree|core) v'; then
+range_tree=$(cargo tree --all-features --target all -e normal,build --prefix none --prune serde -p allocx-rangemap)
+if printf '%s\n' "$range_tree" | rg -qv '^(allocx-(rangemap|btree|core)|serde(_core)?) v'; then
     echo "unexpected RangeMap dependency: $range_tree" >&2
     exit 1
 fi
@@ -97,8 +111,8 @@ cargo check -p allocx --no-default-features --features rangemap --target thumbv6
 
 # The ordered hash directory shares byte groups but does not select a
 # hosted allocator or pull in the upstream benchmark reference.
-indexmap_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-indexmap)
-if printf '%s\n' "$indexmap_tree" | rg -qv '^allocx-(indexmap|core|hash|simd) v'; then
+indexmap_tree=$(cargo tree --all-features --target all -e normal,build --prefix none --prune serde -p allocx-indexmap)
+if printf '%s\n' "$indexmap_tree" | rg -qv '^(allocx-(indexmap|core|hash|simd)|serde(_core)?) v'; then
     echo "unexpected IndexMap dependency: $indexmap_tree" >&2
     exit 1
 fi
@@ -112,8 +126,8 @@ fi
 cargo check -p allocx --no-default-features --features indexmap --target thumbv6m-none-eabi
 
 # The ordered forest may reuse SlotMap storage, not its hosted comparator.
-forest_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-indextree)
-if printf '%s\n' "$forest_tree" | rg -qv '^allocx-(indextree|slotmap|vec|core) v'; then
+forest_tree=$(cargo tree --all-features --target all -e normal,build --prefix none --prune serde -p allocx-indextree)
+if printf '%s\n' "$forest_tree" | rg -qv '^(allocx-(indextree|slotmap|vec|core)|serde(_core)?) v'; then
     echo "unexpected IndexTree dependency: $forest_tree" >&2
     exit 1
 fi
@@ -135,8 +149,8 @@ cargo check -p allocx-indextree --no-default-features --target thumbv6m-none-eab
 cargo check -p allocx --no-default-features --features indextree --target thumbv6m-none-eabi
 
 # The graph's storage and scratch have portable, non-hosted production dependencies.
-graph_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-graph)
-if printf '%s\n' "$graph_tree" | rg -qv '^allocx-(graph|bitvec|slotmap|core|vec) v'; then
+graph_tree=$(cargo tree --all-features --target all -e normal,build --prefix none --prune serde -p allocx-graph)
+if printf '%s\n' "$graph_tree" | rg -qv '^(allocx-(graph|bitvec|slotmap|core|vec)|serde(_core)?) v'; then
     echo "unexpected Graph production dependency: $graph_tree" >&2
     exit 1
 fi

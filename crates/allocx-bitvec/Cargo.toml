@@ -12,10 +12,13 @@ exclude = ["/benches/**"]
 workspace = true
 
 [dependencies]
+serde = { workspace = true, optional = true }
 allocx-core.workspace = true
 allocx-vec.workspace = true
 
 [dev-dependencies]
+serde_json = "1"
+serde_test.workspace = true
 allocx-testkit.workspace = true
 allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-buddy.workspace = true
@@ -25,6 +28,7 @@ allocx-quota = { workspace = true, features = ["sharded"] }
 bit-vec = { version = "=0.10.1", default-features = false }
 
 [features]
+serde = ["dep:serde"]
 default = []
 
 [[bench]]

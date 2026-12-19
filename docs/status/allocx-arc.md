@@ -1,6 +1,6 @@
 # `allocx-arc`：原子共享所有权
 
-生产库，`no_std`，可直接依赖，默认特性为空。普通依赖：allocx-core（仅 ptr 原子目标）。
+生产库，`no_std`，可直接依赖，默认特性为空。默认普通依赖：allocx-core（仅 ptr 原子目标）。
 [清单](../../crates/allocx-arc/Cargo.toml) 未禁止发布；不表示已发布或独立归档验证通过。
 下表相对 [`allocx_arc`](../../crates/allocx-arc/src/lib.rs)；门面 `arc` 对应 `allocx::arc`，另需指针宽原子。
 
@@ -11,6 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| arc.serde | `Arc::as_serde_value / ArcValueSeed` | feature = "serde"、目标有指针原子 | 只编码显式值视图；在支持指针原子的目标上每次读取产生新的强所有者，不恢复别名或 Weak。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
 | arc.new | `Arc::try_new_in, TryNewIn` | ptr 原子 · 基础 | 失败以 SharedAllocError 完整返还 T、A；成功取得强票。 | present | exported | unspecified | NEW,RUN | OWNER-SHARED | SAFE-ARC |
 | arc.parts | `SharedAllocError, SharedAllocParts` | ptr 原子 · 基础 | 再导出 Core BuildError/BuildParts，into_parts 取出 error、value、allocator。 | present | exported | unspecified | ERR | OWNER-SHARED | SAFE-ARC |
 | arc.cyclic | `Arc::try_new_cyclic_in, CyclicError` | ptr 原子 · 基础 | Allocate 带未调用回调和 A，Init 仅带回调错误。回调中 Weak 未发布，失败后逃逸票仍可持块。 | present | exported | unspecified | NEW,ERR,RUN | OWNER-CYCLIC | SAFE-ARC |
@@ -45,6 +46,7 @@
 | T | `crates/allocx-arc/src/lib.rs:4,81,87,852,861` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | NEW | `crates/allocx-arc/src/lib.rs:165,205,221` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | ERR | `crates/allocx-arc/src/lib.rs:22,46,64`；`crates/allocx-core/src/recovery.rs:98,109` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| SERDE | `crates/allocx/tests/serde_owners.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --features rc,arc,cow,serde --test serde_owners` | 08681ecaeb7c | pass |
 | VIEW | `crates/allocx-arc/src/lib.rs:332,755` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | RC | `crates/allocx-arc/src/lib.rs:171,187,355,378,445,465` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | COUNT | `crates/allocx-arc/src/lib.rs:341,347,426,433,717` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

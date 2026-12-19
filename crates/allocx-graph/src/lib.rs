@@ -3,6 +3,12 @@
 //! Node and edge keys survive unrelated edits, but identify entries only within the
 //! issuing graph. No global allocator is selected, including by the traversal helpers.
 //!
+//! The optional `serde` feature exports topology, not process-local keys. Use
+//! `try_snapshot_in(scratch)` to serialize a v1 tuple containing direction, node values
+//! and edges addressed by zero-based ordinals. `GraphSeed::with_allocators` takes separate
+//! endpoints for nodes, edges and temporary ordinal storage. Parallel edges and self-loops
+//! survive; adjacency order and keys embedded in payloads are not restored.
+//!
 //! ```
 //! # use allocx_bench::HostSystem;
 //! use allocx_graph::{BfsScratch, DiGraph, RemovedEdges};
@@ -27,7 +33,11 @@
 
 mod graph;
 mod interface;
+#[cfg(feature = "serde")]
+mod snapshot;
 mod traversal;
+#[cfg(feature = "serde")]
+pub use snapshot::{GraphSeed, GraphSnapshot};
 
 pub use allocx_core::{
     ExactOnly, PushError, ReserveError,

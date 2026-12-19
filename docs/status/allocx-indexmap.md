@@ -26,18 +26,20 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| indexmap.serde | `IndexMapDeserializeSeed / IndexSetDeserializeSeed` | feature = "serde" | 本体按 rank 编码。Map 使用键值二元组序列而非对象；指定目标 builder 和分配器，重复键占原 rank。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
 | indexmap.identity | `with_hasher_in / get / get_at / get_at_mut / rank_of / try_insert / ordered_eq` | 基础 | 同一键只拥有一份，替换不改代表或秩。键查与位置查分开，哈希不一致不得影响内存安全。 | present | exported | experimental | SRC,TEST,MIRI | HASH-IDENTITY,CORE-RECOVERY | SAFE-INDEXMAP |
 | indexmap.capacity | `try_reserve / try_reserve_with / try_insert_with / insertion_capacity / spare_insertions / storage_stats` | 基础 | 条目按实际票与目录可接纳量使用额外授权；两侧先准备后提交，释放用各自原请求。 | present | exported | experimental | SRC,TEST,MIRI,TREE,M32,LINK | CORE-RESIZE,C4,C5 | SAFE-INDEXMAP |
 | indexmap.order | `shift_remove_at / swap_remove_at / shift_remove_key / swap_remove_key / swap_ranks / clear / pop_last / Iter / IterMut / IntoIter` | 基础 | 两种删除明确区分；rank 重排无用户回调。按值迭代接管剩余值和精确条目票。 | present | exported | experimental | SRC,TEST,MIRI,TREE,LINK | COLL-UNWIND,C7 | SAFE-INDEXMAP |
 | indexmap.stream | `TryExtend / TryFromIterIn / Extend / FromIterator` | 标准两个适配需 `feature="panic-api"` | 保留成功前缀；默认构造只询问调用方选择的句柄/种子类型。 | present | exported | experimental | SRC,TEST,MIRI | COLL-STREAM,COLL-ADAPTER | SAFE-INDEXMAP |
 | indexmap.set | `IndexSet / SetIter / SetIntoIter` | 基础 | 单位值 Map；秩和授权语义相同，键不提供可变借用。 | present | exported | experimental | SRC,TEST,MIRI,LINK | HASH-IDENTITY,CORE-RECOVERY | SAFE-INDEXMAP |
-| indexmap.absent | `serde / stable-key / key mutation / sorting / custom matcher` | 全部 | 未实现这些能力，不把 rank 当可序列化的稳定身份。 | absent | not-exported | n/a | SRC | n/a | n/a |
+| indexmap.absent | `stable-key / key mutation / sorting / custom matcher` | 全部 | 未实现这些能力，不把 rank 当可序列化的稳定身份。 | absent | not-exported | n/a | SRC | n/a | n/a |
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
 | SRC | `crates/allocx-indexmap/src/lib.rs`；`crates/allocx-hash/src/grouped.rs` | source-only | 源码 | n/a | 24f4c2b | unknown |
 | TEST | `crates/allocx-indexmap/tests/order.rs`；`crates/allocx-indexmap/tests/grants.rs`；`crates/allocx-indexmap/tests/transaction.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -p allocx-indexmap -p allocx-hash --all-features` | 24f4c2b | pass |
 | MIRI | `crates/allocx-indexmap/tests/transaction.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --offline -p allocx-indexmap --all-features --lib --tests` | 24f4c2b | pass |
+| SERDE | `crates/allocx-indexmap/tests/serde_values.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-indexmap --features serde --test serde_values` | 08681ecaeb7c | pass |
 | TREE | `crates/allocx-indexmap/tests/transaction.rs`；`crates/allocx-indexmap/tests/grants.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-tree-borrows" cargo +nightly miri test --locked --offline -p allocx-indexmap --all-features --test transaction --test grants` | 24f4c2b | pass |
 | M32 | `crates/allocx-indexmap/tests/order.rs`；`crates/allocx-indexmap/tests/grants.rs` | miri | i686-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --offline --target i686-unknown-linux-gnu -p allocx-indexmap --test order --test grants` | 24f4c2b | pass |
 | LINK | `tests/no-alloc-link/src/main.rs`；`scripts/check-no-alloc-link.sh` | compile | x86_64-unknown-linux-gnu | `sh scripts/check-no-alloc-link.sh` | 24f4c2b | pass |

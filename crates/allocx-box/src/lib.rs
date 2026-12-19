@@ -3,7 +3,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "serde")]
+pub use serde_impl::BoxDeserializeSeed;
+
 pub use allocx_core::{BuildError as BoxAllocError, BuildParts as BoxAllocParts};
+
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
 
 use core::ops::{Deref, DerefMut};
 
@@ -112,5 +118,50 @@ impl<T, A: Release> Deref for Box<T, A> {
 impl<T, A: Release> DerefMut for Box<T, A> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.get_mut()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<T: Serialize, A: Release> Serialize for Box<T, A> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.get().serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+mod serde_impl {
+    //! A sized box transmits its value, not the storage or its allocation domain.
+    use allocx_core::Release;
+    use core::marker::PhantomData;
+    use serde::{
+        Deserialize, Deserializer,
+        de::{DeserializeSeed, Error},
+    };
+
+    use crate::Box;
+
+    /// Decodes a sized payload into a fresh owner using only the supplied allocator.
+    pub struct BoxDeserializeSeed<T, A> {
+        allocator: A,
+        marker: PhantomData<fn() -> T>,
+    }
+
+    impl<T, A> BoxDeserializeSeed<T, A> {
+        /// Selects the box's destination allocation domain.
+        pub const fn new(allocator: A) -> Self {
+            Self {
+                allocator,
+                marker: PhantomData,
+            }
+        }
+    }
+
+    impl<'de, T: Deserialize<'de>, A: Release> DeserializeSeed<'de> for BoxDeserializeSeed<T, A> {
+        type Value = Box<T, A>;
+
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            let value = T::deserialize(d)?;
+            Box::try_new_in(value, self.allocator).map_err(|e| D::Error::custom(e.error()))
+        }
     }
 }

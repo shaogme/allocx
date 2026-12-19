@@ -2,11 +2,21 @@
 //!
 //! Keys survive relocation, not removal. They are not pointers or identities
 //! shared across tables. No global allocator is selected by this crate.
+//!
+//! With the optional `serde` feature, `values_snapshot_v1()` exports only live
+//! values; `SlotMapValuesSeed::with_tag_in(a)` issues fresh keys in the destination.
+//! Identical numeric keys in two tables do not establish identity. Include an
+//! application-level ID explicitly when cross-document references are needed.
 #![no_std]
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
 extern crate std;
+
+#[cfg(feature = "serde")]
+mod snapshot;
+#[cfg(feature = "serde")]
+pub use snapshot::{SlotMapValuesSeed, SlotMapValuesSnapshot};
 
 pub use allocx_core::{
     ExactOnly, PushError, ReserveError,
@@ -197,6 +207,13 @@ impl<T, A: Release> SlotMap<T, A> {
 }
 
 impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
+    #[cfg(feature = "serde")]
+    /// Encodes `(1u8, [live values])`. Slots, generations, holes and tags are not serialized.
+    /// Payload references to old keys are not remapped. Requires no scratch allocation.
+    pub fn values_snapshot_v1(&self) -> SlotMapValuesSnapshot<'_, T, A, Tag> {
+        SlotMapValuesSnapshot::new(self)
+    }
+
     /// Creates an empty table with the selected key tag, without issuing a block.
     pub fn with_tag_in(allocator: A) -> Self {
         Self {

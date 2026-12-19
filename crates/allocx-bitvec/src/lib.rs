@@ -21,13 +21,23 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "serde")]
+mod serde_impl;
 mod traversal;
+
+#[cfg(feature = "serde")]
+pub use serde_impl::BitVecDeserializeSeed;
 
 pub use allocx_core::{
     ExactOnly, PushError, ReserveError,
     typed::{GrantPolicy, Growth, ReservePolicy},
 };
 pub use traversal::{Iter, Ones};
+
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
+#[cfg(feature = "serde")]
+use serde_impl::WireV1;
 
 use allocx_core::{
     AllocRequest, AllocatorAware, CollectError, NewIn, Release, TryClone, TryCloneIn, TryExtend,
@@ -635,5 +645,12 @@ impl<'a, A: Release> IntoIterator for &'a BitVec<A> {
 
     fn into_iter(self) -> Iter<'a> {
         self.iter()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<A: Release> Serialize for BitVec<A> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        WireV1::new(self).serialize(s)
     }
 }

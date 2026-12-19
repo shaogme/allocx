@@ -1,6 +1,6 @@
 # `allocx-cow`：借用与拥有态转换
 
-生产库，`no_std`，可直接依赖，默认特性为空。普通依赖：allocx-core、allocx-string、allocx-vec。
+生产库，`no_std`，可直接依赖，默认特性为空。默认普通依赖：allocx-core、allocx-string、allocx-vec。
 [清单](../../crates/allocx-cow/Cargo.toml) 未禁止发布；不表示已发布或独立归档验证通过。
 下表相对 [`allocx_cow`](../../crates/allocx-cow/src/lib.rs)；门面 `cow` 对应 `allocx::cow`。
 
@@ -11,6 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| cow.serde | `Cow::serialize / CowStrOwnedSeed / CowSliceOwnedSeed` | feature = "serde" | 本体只写视图；字符串与切片在目标域生成 Owned，不从 wire 借出临时存储。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
 | cow.protocol | `ToOwnedIn<H>::Owned, try_to_owned_in` | H: Release | O 须实现 TryFromBorrowedIn；默认委托目标构造，可由实现者改写。 | present | exported | unspecified | MAP | OWNER-COW | SAFE-COW |
 | cow.text | `ToOwnedIn<&A> for str` | 基础 | 目标 `String<&A>`，申请失败带回借用句柄。 | present | exported | unspecified | MAP | OWNER-COW | SAFE-COW |
 | cow.slice | `ToOwnedIn<&A> for [T]` | T: Clone | 目标 `Vec<T,&A>`，元素 Clone 展开不是资源错误。 | present | exported | unspecified | MAP | OWNER-COW | SAFE-COW |
@@ -40,6 +41,7 @@
 | MAP | `crates/allocx-cow/src/lib.rs:13,23,27`；`crates/allocx-core/src/capabilities.rs:85` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | STATE | `crates/allocx-cow/src/lib.rs:31,52,56,61` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | VIEW | `crates/allocx-cow/src/lib.rs:87,99` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| SERDE | `crates/allocx/tests/serde_owners.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --features rc,arc,cow,serde --test serde_owners` | 08681ecaeb7c | pass |
 | EDIT | `crates/allocx-cow/src/lib.rs:71,78` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | ERR | `crates/allocx-cow/src/lib.rs:7`；`crates/allocx-core/src/recovery.rs:138,160` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | RUN | `crates/allocx-cow/tests/cow.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 4 -p allocx-cow --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |

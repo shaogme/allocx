@@ -1,3 +1,8 @@
+#[cfg(feature = "serde")]
+use crate::map::CanonicalError;
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
+
 use allocx_core::{AllocatorAware, NewIn, Release};
 use core::{iter::FusedIterator, ops::Range};
 
@@ -95,5 +100,19 @@ impl<K, A: Release> AllocatorAware for RangeSet<K, A> {
 impl<K, A: Release> NewIn for RangeSet<K, A> {
     fn new_in(allocator: A) -> Self {
         Self::new_in(allocator)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<K: Ord, A: Release> RangeSet<K, A> {
+    pub(super) fn try_append_canonical(&mut self, start: K, end: K) -> Result<(), CanonicalError> {
+        self.map.try_append_canonical(start, end, ())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<K: Serialize, A: Release> Serialize for RangeSet<K, A> {
+    fn serialize<Out: Serializer>(&self, s: Out) -> Result<Out::Ok, Out::Error> {
+        s.collect_seq(self.ranges().map(|range| (range.start, range.end)))
     }
 }

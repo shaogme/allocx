@@ -6,6 +6,8 @@ mod graph_paths;
 mod indextree_paths;
 
 #[cfg(feature = "serde")]
+mod serde_coverage;
+#[cfg(feature = "serde")]
 mod serde_paths;
 
 use allocx_simd::Engine;
@@ -782,7 +784,7 @@ pub extern "C" fn main() -> i32 {
     }
     #[cfg(feature = "serde")]
     if !matches!(
-        arena.try_scope(|frame| serde_paths::exercise(&frame)),
+        arena.try_scope(|frame| serde_paths::exercise(&frame) && serde_coverage::exercise(&frame)),
         Ok(ScopeOutcome::Rewound(true))
     ) || arena.used() != 0
     {

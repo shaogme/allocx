@@ -1,12 +1,13 @@
 # `allocx-graph`：带世代键的动态多重图
 
-`no_std`、禁止 unsafe、默认 feature 为空；正常依赖只含 Core、SlotMap、Vec 与 BitVec。
+`no_std`、禁止 unsafe、默认 feature 为空；默认正常依赖只含 Core、SlotMap、Vec 与 BitVec。
 `allocx::graph` 为可选门面；选择 graph 不打开门面的 slotmap、vec 和 bitvec。开发对照
 `petgraph=0.8.3` 不进入生产依赖图。当前不做紧凑无向点对表、不迁移为 CSR、不自动做
-Topo/SCC/Dijkstra；不提供跨实例保键 Clone、Serde 或全局图品牌。
+Topo/SCC/Dijkstra；不提供跨实例保键 Clone、保键 Serde 或全局图品牌。
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| graph.serde | `Graph::try_snapshot_in / GraphSeed` | feature = "serde" | 显式版本化快照使用本页序号保留方向、自环、平行边及端点角色；不承诺邻接顺序。点、边、临时索引的域都要指定。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
 | graph.keys | `DiGraph / UnGraph / Graph / NodeId / EdgeId / DefaultTag` | 基础 | 表内身份，不随无关编辑或缓冲区移动变化；删除换代，异图同标签仍可碰巧匹配。 | present | exported | experimental | SRC,RUN,MIRI | COLL-HANDLE | SAFE-GRAPH |
 | graph.storage | `with_allocators / with_tag_and_allocators / node_allocator / edge_allocator / node_storage / edge_storage / try_reserve_nodes_with / try_reserve_edges_with` | 基础 | 空图无申请；每次预留仅变一张表，独立按原请求归还。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,C5 | SAFE-GRAPH |
 | graph.edit | `try_add_node / try_link / *_with_policy / unlink / take_isolated_node / try_extract_node_into / RemovedEdges` | 基础 | 拒绝返输入；按 ID 摘边常数步；拆节点预付输出，不先删走客户边而后申请。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-GRAPH |
@@ -20,6 +21,7 @@ Topo/SCC/Dijkstra；不提供跨实例保键 Clone、Serde 或全局图品牌。
 | SRC | `crates/allocx-graph/src/graph.rs`；`crates/allocx-graph/src/interface.rs` | source-only | 源码 | n/a | 2672fcf104a4 | unknown |
 | RUN | `crates/allocx-graph/tests/topology.rs`；`crates/allocx-graph/tests/grants.rs`；`crates/allocx-graph/tests/recovery.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-graph -p allocx-slotmap` | 2672fcf104a4 | pass |
 | MIRI | `crates/allocx-graph/tests/traversal.rs`；`crates/allocx-graph/tests/topology.rs`；`crates/allocx-graph/tests/recovery.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-graph --lib --tests` | 2672fcf104a4 | pass |
+| SERDE | `crates/allocx-graph/tests/snapshot.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-graph --features serde --test snapshot` | 08681ecaeb7c | pass |
 | TARGET | `scripts/check-dependencies.sh` | compile | thumbv6m-none-eabi | `cargo check --locked -p allocx --no-default-features --features graph --target thumbv6m-none-eabi` | 2672fcf104a4 | pass |
 | LINK | `tests/no-alloc-link/src/graph_paths.rs` | compile | x86_64-unknown-linux-gnu | `scripts/check-no-alloc-link.sh`（链接和符号审计，未运行） | 2672fcf104a4 | pass |
 
