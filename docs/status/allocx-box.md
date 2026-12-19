@@ -1,6 +1,6 @@
 # `allocx-box`：单值独占
 
-生产库，`no_std`，可直接依赖，默认特性为空。普通依赖：allocx-core。
+生产库，`no_std`，可直接依赖，默认特性为空。默认普通依赖：allocx-core。
 [清单](../../crates/allocx-box/Cargo.toml) 未禁止发布；不表示已发布或独立归档验证通过。
 下表相对 [`allocx_box`](../../crates/allocx-box/src/lib.rs)；门面 `box` 对应 `allocx::boxed`。
 
@@ -11,6 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| box.serde | `Box::serialize / BoxDeserializeSeed` | feature = "serde" | 本体编码 Sized 载荷，seed 选择目标域；不传地址和授权票。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
 | box.new | `Box::try_new_in, TryNewIn` | 基础 | 成功取得一个值；失败 BoxAllocError 同时保留 T 与 A。 | present | exported | unspecified | NEW,RUN | OWNER-BOX | SAFE-BOX |
 | box.panic-new | `Box::new_in` | panic-api | 以显式 A 独占一个 Sized 值；拒绝清理 T 与 A 后 panic，不要求它们实现 Debug、Clone 或 Default。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,OWNER-BOX | SAFE-BOX |
 | box.panic-additions-off | `Box::new_in` | 未启用 panic-api | try_new_in 仍返含值与分配器的 BoxAllocError；不增加 DST 或深拷贝 Clone。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-BOX |
@@ -40,6 +41,7 @@
 | NEW | crates/allocx-box/src/lib.rs:15,43,51 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | ERR | crates/allocx-box/src/lib.rs:6; crates/allocx-core/src/recovery.rs:98,109,131 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | VIEW | crates/allocx-box/src/lib.rs:19,61,66,111,119 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
+| SERDE | `crates/allocx-box/tests/serde_values.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-box --features serde --test serde_values` | 08681ecaeb7c | pass |
 | TAKE | crates/allocx-box/src/lib.rs:71; crates/allocx-core/src/prefix.rs:193,346 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | COPY | crates/allocx-box/src/lib.rs:27,35,80,102 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | THREAD | crates/allocx-box/src/lib.rs:15; crates/allocx-core/src/ownership.rs:89,93 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |

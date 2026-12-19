@@ -214,3 +214,42 @@ fn recover_build_distinguishes_preflight_from_partial_and_leaves_tail() {
     assert_eq!(e.failed, Some(true));
     assert_eq!(e.remaining.collect::<Vec<_>>(), [false, true]);
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn decode_uses_the_target_grant_and_a_short_sink_does_not_change_the_source() {
+    use allocx_bitvec::BitVecDeserializeSeed;
+    use serde::de::DeserializeSeed;
+    use serde_json::{Deserializer, to_vec, to_writer};
+
+    let mut store = Store::new();
+    let buddy = store.buddy();
+    let slab = Slab::try_indexed_in(
+        &buddy,
+        SlabOptions {
+            slot_size: 9 * S + 1,
+            slot_align: align_of::<usize>(),
+            slab_size: 1024,
+        },
+        Inline::<1>::new(),
+    )
+    .expect("slab");
+    let a = GrantRecorder::<_, 2>::new(&slab);
+    let raw = b"[1,9,[165,1]]";
+    let v = BitVecDeserializeSeed::new(&a)
+        .deserialize(&mut Deserializer::from_slice(raw))
+        .expect("granted");
+    let exact = BitVecDeserializeSeed::new(ExactOnly::new(&a))
+        .deserialize(&mut Deserializer::from_slice(raw))
+        .expect("exact");
+    assert_eq!(v.requested_bytes(), exact.requested_bytes());
+    assert_eq!(exact.granted_bytes(), exact.requested_bytes());
+    assert!(v.granted_bytes() > exact.granted_bytes());
+    assert!(v.iter().eq(exact.iter()));
+    let mut prefix = [0; 6];
+    assert!(to_writer(prefix.as_mut_slice(), &v).is_err());
+    assert_eq!(prefix, raw[..6]);
+    assert_eq!(to_vec(&v).expect("source remains readable"), raw);
+    drop((v, exact));
+    assert_eq!((a.live(), a.mismatches()), (0, 0));
+}

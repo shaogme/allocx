@@ -116,11 +116,11 @@ reject literal_inference 'type annotations needed' --features vec
 reject no_implicit_seed E0277 --features btree,serde
 
 serde_tree=$(cargo tree --locked --manifest-path "$manifest" --features serde -e normal,features)
-if printf '%s\n' "$serde_tree" | rg 'allocx-(vec|string|deque|binary-heap|btree|hash) v'; then
+if printf '%s\n' "$serde_tree" | rg 'allocx-(vec|string|deque|binary-heap|btree|hash|box|thinvec|bitvec|indexmap|rangemap|cow|rc|arc|slotmap|indextree|graph) v'; then
     echo "serde alone activated a collection" >&2
     exit 1
 fi
-for feature in btree hash hash-tpht deque binary-heap string vec; do
+for feature in btree hash hash-tpht deque binary-heap string vec bitvec thinvec box indexmap rangemap cow rc arc slotmap indextree graph; do
     check --features "$feature,serde" --lib --target "$target"
     if cargo tree --locked --manifest-path "$manifest" --features "$feature,serde" -e normal,features | rg 'serde(_core)? feature "(std|alloc)"'; then
         echo "production serde edge activated Rust std/alloc in $feature" >&2
@@ -132,3 +132,38 @@ if cargo tree --locked --manifest-path "$manifest" --features string,serde -e no
     exit 1
 fi
 reject nested_seed_required E0599 --features btree,string,serde
+
+
+# Distinct target resources are required even if A implements Default.
+for feature in bitvec thinvec box indexmap rangemap cow rc arc slotmap indextree graph; do
+    reject serde_explicit_domain E0277 --features "$feature,serde"
+    case "$feature" in
+        rangemap|indexmap) failures=2 ;;
+        *) failures=1 ;;
+    esac
+    if [ "$(rg -c '^error\[E0277\]' "$diagnostic_file")" -ne "$failures" ]; then
+        cat "$diagnostic_file" >&2
+        echo "expected one missing Deserialize per public owner of $feature" >&2
+        exit 1
+    fi
+done
+for feature in slotmap indextree graph rc arc; do
+    reject serde_no_identity E0277 --features "$feature,serde"
+    case "$feature" in
+        graph) failures=5 ;;
+        *) failures=3 ;;
+    esac
+    if [ "$(rg -c '^error\[E0277\]' "$diagnostic_file")" -ne "$failures" ]; then
+        cat "$diagnostic_file" >&2
+        echo "incomplete isolation of $feature identities" >&2
+        exit 1
+    fi
+done
+for pair in 'indextree slotmap' 'graph slotmap' 'indexmap hash' 'rangemap btree' 'cow string' 'bitvec vec'; do
+    set -- $pair
+    edges=$(cargo tree --locked --manifest-path "$manifest" --features "$1,serde" -e normal,features -i "allocx-$2")
+    if printf '%s\n' "$edges" | rg -q "allocx-$2 feature \"serde\""; then
+        echo "$1 activated the internal representation's serde" >&2
+        exit 1
+    fi
+done

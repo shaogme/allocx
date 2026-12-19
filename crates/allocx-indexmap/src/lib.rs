@@ -40,8 +40,13 @@ extern crate std;
 mod directory;
 mod iter;
 mod map;
+#[cfg(feature = "serde")]
+mod serde_impl;
 mod set;
 mod store;
+
+#[cfg(feature = "serde")]
+pub use serde_impl::{IndexMapDeserializeSeed, IndexSetDeserializeSeed};
 
 pub use allocx_core::{
     ExactOnly, PushError, ReserveError,

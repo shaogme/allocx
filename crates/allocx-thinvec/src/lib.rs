@@ -5,10 +5,16 @@
 
 mod storage;
 
+#[cfg(feature = "serde")]
+pub use serde_impl::ThinVecDeserializeSeed;
+
 pub use allocx_core::{
     ExactOnly, PushError, ReserveError,
     typed::{GrantPolicy, Growth, ReservePolicy},
 };
+
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
 
 use core::{
     iter::FusedIterator,
@@ -547,6 +553,90 @@ impl<T, A: Release> Drop for IntoIter<T, A> {
         unsafe {
             let data = self.owner.storage.data().as_ptr().add(first);
             drop_in_place(slice_from_raw_parts_mut(data, self.back - first));
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<T: Serialize, A: Release> Serialize for ThinVec<T, A> {
+    fn serialize<Out: Serializer>(&self, s: Out) -> Result<Out::Ok, Out::Error> {
+        self.as_slice().serialize(s)
+    }
+}
+
+#[cfg(feature = "serde")]
+mod serde_impl {
+    //! Only logical values are serialized. Seeds select resources and never reserve from a size hint.
+    use crate::ThinVec;
+    use allocx_core::Release;
+    use core::{
+        fmt::{self, Formatter},
+        marker::PhantomData,
+    };
+    use serde::{
+        Deserialize, Deserializer,
+        de::{DeserializeSeed, Error, SeqAccess, Visitor},
+    };
+
+    // At the caller's bound, test for sequence termination without decoding an extra payload.
+    struct Excess;
+
+    impl<'de> Deserialize<'de> for Excess {
+        fn deserialize<D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+            Err(D::Error::custom("input item limit exceeded"))
+        }
+    }
+
+    /// Decodes a sequence of elements, using caller-selected resources.
+    pub struct ThinVecDeserializeSeed<T, A> {
+        allocator: A,
+        max_items: usize,
+        marker: PhantomData<fn(T)>,
+    }
+
+    impl<T, A> ThinVecDeserializeSeed<T, A> {
+        /// Selects the allocator for the result. Nothing is allocated yet.
+        pub const fn new(allocator: A) -> Self {
+            Self {
+                allocator,
+                max_items: usize::MAX,
+                marker: PhantomData,
+            }
+        }
+
+        /// Caps the number of input items, including duplicates. Does not cap resources used by user payloads.
+        pub const fn with_item_limit(mut self, max_items: usize) -> Self {
+            self.max_items = max_items;
+            self
+        }
+    }
+
+    impl<'de, T: Deserialize<'de>, A: Release> DeserializeSeed<'de> for ThinVecDeserializeSeed<T, A> {
+        type Value = ThinVec<T, A>;
+
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_seq(self)
+        }
+    }
+
+    impl<'de, T: Deserialize<'de>, A: Release> Visitor<'de> for ThinVecDeserializeSeed<T, A> {
+        type Value = ThinVec<T, A>;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a sequence of elements")
+        }
+
+        fn visit_seq<I: SeqAccess<'de>>(self, mut input: I) -> Result<Self::Value, I::Error> {
+            let mut out = ThinVec::new_in(self.allocator);
+            for _ in 0..self.max_items {
+                let Some(value) = input.next_element::<T>()? else {
+                    return Ok(out);
+                };
+                out.try_push(value)
+                    .map_err(|e| I::Error::custom(e.error()))?;
+            }
+            input.next_element::<Excess>()?;
+            Ok(out)
         }
     }
 }

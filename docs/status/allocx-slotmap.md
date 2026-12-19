@@ -11,6 +11,7 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| slotmap.serde | `SlotMap::values_snapshot_v1 / SlotMapValuesSeed` | feature = "serde" | 显式版本化快照只传活值；目标重新签发键。槽号、世代、空洞及旧外部引用不传。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
 | slotmap.new | `SlotMap / DefaultTag / new_in / with_tag_in / try_with_capacity_in / try_with_capacity_and_tag_in / NewIn / TryWithCapacityIn / AllocatorAware` | 基础 | 空构造不申请；预留至少指定次数，允许 excess；失败可消费 A。 | present | exported | experimental | SRC,RUN,TARGET | COLL-HANDLE,CORE-CAPABILITY | SAFE-SLOTMAP |
 | slotmap.keys | `SlotKey / get / get_mut / get_pair_mut / SlotPairMut / MissingKey / contains_key` | 基础 | 范围、占用、世代都匹配才借入；双键按实参顺序判失效，同键只给一份可变引用；不同标签拒编，同标签异表可能命中。Copy/Eq/Hash 不要求 Tag 实现对应 trait。 | present | exported | experimental | SRC,RUN,TAG | COLL-HANDLE | SAFE-SLOTMAP |
 | slotmap.position | `SlotKey::slot_index / SlotMap::issued_slot_span` | 基础 | 只读临时数组下标和历史跨度，不鉴别存活或世代，不计未发放尾部。 | present | exported | experimental | SPAN | COLL-HANDLE | SAFE-SLOTMAP |
@@ -22,7 +23,7 @@
 | slotmap.panic-insert | `SlotMap::insert` | panic-api | 成功返回当前 SlotKey<Tag>；拒绝清理未发布值后 panic，不预耗世代。过期键查询/删除仍返回 Option。 | present | exported | experimental | PAPI-ON,PAPI-RUN | COLL-ADAPTER,CORE-RECOVERY,COLL-UNWIND | SAFE-SLOTMAP |
 | slotmap.panic-additions-off | `SlotMap::with_capacity_in / with_capacity_and_tag_in / reserve / insert` | 未启用 panic-api | 保留可恢复且返原值的 try_insert；不新增丢弃键的标准 Extend。 | present | not-exported | experimental | PAPI-OFF | COLL-ADAPTER | SAFE-SLOTMAP |
 | slotmap.iter | `iter / iter_mut` | 基础 | 扫描历史高水位并跳过空、退休记录。双端、融合，不承诺插入顺序或精确迭代器长度；可变项不相互重叠。 | present | exported | experimental | SRC,RUN,MIRI | COLL-UNWIND | SAFE-SLOTMAP |
-| slotmap.absent | `Dense / Secondary / ScopedMap / raw keys / serde / preserving clone` | 全部 | 没有第二后端、附表、品牌、裸键恢复、序列化或保键克隆协议。 | absent | not-exported | n/a | SRC | n/a | n/a |
+| slotmap.absent | `Dense / Secondary / ScopedMap / raw keys / preserving clone` | 全部 | 没有第二后端、附表、品牌、裸键恢复、保键序列化或保键克隆协议。 | absent | not-exported | n/a | SRC | n/a | n/a |
 
 `entry_at_slot(index)` 是只读物理位置查询，最坏常数步，不是旧键的校验。
 空、退休或超出历史长度的位置返回 None；活位置返回此时实际世代与值。同一位置复用后，
@@ -39,6 +40,7 @@
 | SRC | `crates/allocx-slotmap/src/lib.rs`；`crates/allocx-slotmap/Cargo.toml` | source-only | 源码 | n/a | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | unknown |
 | SPAN | `crates/allocx-slotmap/tests/slotmap.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap` | 950079b | pass |
 | CURSLOT | `crates/allocx-slotmap/src/lib.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --lib last_generation_remains_usable_once_then_retires_forever` | c9236bdde3d6f4fffcc460b62482761b211e1256 | pass |
+| SERDE | `crates/allocx-slotmap/tests/snapshot.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --features serde --test snapshot` | 08681ecaeb7c | pass |
 | RUN | `crates/allocx-slotmap/src/lib.rs`；`crates/allocx-slotmap/tests/slotmap.rs`；`crates/allocx-slotmap/tests/grants.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --lib --tests` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | pass |
 | TAG | `crates/allocx-slotmap/src/lib.rs` | compile-fail | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --doc` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | pass |
 | MIRI | `crates/allocx-slotmap/tests/slotmap.rs`；`crates/allocx-slotmap/tests/grants.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-slotmap --lib --tests` | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | pass |

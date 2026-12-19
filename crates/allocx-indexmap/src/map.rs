@@ -1,3 +1,6 @@
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
+
 use core::{
     borrow::Borrow,
     fmt::{self, Debug, Formatter},
@@ -569,4 +572,11 @@ impl<K: Hash + Eq, V, A: Release + Default, S: BuildHasher + Default> FromIterat
 #[cold]
 fn missing_append_slot() -> ! {
     panic!("IndexMap append reservation omitted its slot")
+}
+
+#[cfg(feature = "serde")]
+impl<K: Serialize, V: Serialize, A: Release, S> Serialize for IndexMap<K, V, A, S> {
+    fn serialize<Out: Serializer>(&self, s: Out) -> Result<Out::Ok, Out::Error> {
+        s.collect_seq(self.iter())
+    }
 }

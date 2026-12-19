@@ -1,3 +1,6 @@
+#[cfg(feature = "serde")]
+use crate::GraphSnapshot;
+
 use core::{iter::FusedIterator, marker::PhantomData};
 
 use allocx_core::{PushError, Release, ReserveError, typed::ReservePolicy};
@@ -129,6 +132,18 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
             edges: SlotMap::with_tag_in(edges),
             direction: PhantomData,
         }
+    }
+
+    #[cfg(feature = "serde")]
+    /// Prepares ordinal translation using O(live nodes) scratch entries, independent of
+    /// historical slot span. Preparation scans the issued node slots and sorts live IDs.
+    /// Encoding visits the stored nodes and scans issued edge slots; translating an endpoint
+    /// takes O(log(live nodes)) time. The ordinal order is local to this snapshot.
+    pub fn try_snapshot_in<S: Release>(
+        &self,
+        scratch: S,
+    ) -> Result<GraphSnapshot<'_, Self, S, Tag>, ReserveError> {
+        GraphSnapshot::prepare(self, scratch)
     }
 
     /// The endpoint that owns the node table's request.

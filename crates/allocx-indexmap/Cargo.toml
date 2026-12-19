@@ -12,10 +12,13 @@ exclude = ["/benches/**", "/tests/**"]
 workspace = true
 
 [dependencies]
+serde = { workspace = true, optional = true }
 allocx-core.workspace = true
 allocx-hash.workspace = true
 
 [dev-dependencies]
+serde_json = "1"
+serde_test.workspace = true
 allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-buddy = { path = "../allocx-buddy", default-features = false }
 allocx-buffer = { path = "../allocx-buffer", default-features = false }
@@ -25,6 +28,7 @@ allocx-testkit = { path = "../allocx-testkit", default-features = false }
 indexmap = { version = "=2.15.0", default-features = false }
 
 [features]
+serde = ["dep:serde"]
 default = []
 panic-api = []
 simd = ["allocx-hash/simd"]

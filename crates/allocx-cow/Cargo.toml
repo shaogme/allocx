@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 allocx-core.workspace = true
+serde = { workspace = true, optional = true }
 allocx-string.workspace = true
 allocx-vec.workspace = true
 
@@ -22,6 +23,7 @@ allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
 allocx-testkit.workspace = true
 
 [features]
+serde = ["dep:serde"]
 default = []
 panic-api = []
 

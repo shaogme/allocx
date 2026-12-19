@@ -47,6 +47,12 @@ use loom::{
 #[cfg(test)]
 use std::{assert, assert_eq};
 
+#[cfg(feature = "serde")]
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{DeserializeSeed, Error as SerdeError},
+};
+
 /// A weak self-reference could not be constructed.
 pub enum CyclicError<F, A, E> {
     /// Allocation failed before invoking the initializer. Both inputs are recoverable.
@@ -942,4 +948,40 @@ fn downgrade_can_reach_but_not_exceed_the_full_counter() {
             assert_eq!(weak.load(Ordering::Relaxed), limit);
         }
     });
+}
+
+#[cfg(feature = "serde")]
+impl<T: Serialize, A: Release> Arc<T, A> {
+    /// Encodes the payload only; repeated references encode repeated values.
+    /// Use an application identity table to represent sharing or cycles.
+    pub fn as_serde_value(&self) -> &impl Serialize {
+        self.get()
+    }
+}
+
+#[cfg(feature = "serde")]
+/// Constructs a **new**, unshared strong owner in the supplied domain for each payload.
+pub struct ArcValueSeed<T, A> {
+    allocator: A,
+    value: PhantomData<fn() -> T>,
+}
+
+#[cfg(feature = "serde")]
+impl<T, A> ArcValueSeed<T, A> {
+    /// Selects the destination without serializing its allocator.
+    pub const fn new(allocator: A) -> Self {
+        Self {
+            allocator,
+            value: PhantomData,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, T: Deserialize<'de>, A: Release> DeserializeSeed<'de> for ArcValueSeed<T, A> {
+    type Value = Arc<T, A>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        Arc::try_new_in(T::deserialize(d)?, self.allocator).map_err(|e| D::Error::custom(e.error()))
+    }
 }

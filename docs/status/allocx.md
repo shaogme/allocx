@@ -19,7 +19,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| macro-codec | `try_vec!, try_format!, vec!, format!；serde` | 相应叶包；panic 宏另需 panic-api | 门面重导出宏；Serde 仅弱转发到已开启的六个容器包。 | present | exported | unspecified | ADAPTER | WS-FACADE | SAFE-FACADE |
+| macro-codec | `try_vec!, try_format!, vec!, format!；serde` | 相应叶包；panic 宏另需 panic-api | 门面重导出宏；Serde 仅弱转发到已开启的十七个叶包，包括显式身份快照。 | present | exported | unspecified | ADAPTER | WS-FACADE | SAFE-FACADE |
 | GRANT01 | `allocx::core::{AllocGoal,LiveBlock,OwnedBlock} / allocx::vec::{Vec,ReservePolicy,ExactOnly}` | Core 默认；容器需 vec | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：重导出唯一向量与按次授权策略，保留完整现役票与原端点；其他容器分别选择默认授权。 | present | exported | experimental | PREFIX,PREFIX-MIRI | WS-FACADE | SAFE-FACADE |
 | base | `allocx::core` | 默认 `default=[]` | 唯一必需的正常依赖是 allocx-core；没有为调用者选堆或来源 | present | exported | unspecified | manifest,lib,build,link | WS-PRODUCTION | SAFE-FACADE |
 | dev | `allocx-bench、allocx-testkit` | dev-dependencies | 仅测试或基准，不能从门面取得；路径构建不代表归档可用 | present | not-exported | n/a | manifest,deps | WS-PACKAGE | SAFE-FACADE |
@@ -109,8 +109,8 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | events | `diagnostic-events` | 弱：buddy、slab、arena、hash | 同名转发再启用 core/diagnostic-events。单开门面此键不足以导入 core::EventCount；加 buddy 可导入 | present | exported | experimental | manifest,edges,H,Hn | WS-FEATURES | SAFE-FACADE |
 | vm.diag | `vm-diagnostics` | 弱：vm/diagnostics | 单开不选 vm。与 vm 共选且满足 V 才有 PageIndexStats、VmActivity | present | exported | unspecified | manifest,edges,vm,Hn | WS-FEATURES | SAFE-FACADE |
 | engine.diag | `engine-diagnostics` | 弱：buddy/diagnostics、slab/diagnostics | 不选引擎，不含 arena | present | exported | unspecified | manifest,edges | WS-FEATURES | SAFE-FACADE |
+| serde | `serde` | 弱：vec、string、deque、binary-heap、btree、hash、box、thinvec、bitvec、indexmap、rangemap、cow、rc、arc、slotmap、indextree、graph | 同名转发到已选叶包。借用序列化，反序列化走显式 seed，不选默认分配器 | present | exported | unspecified | ADAPTER | WS-FEATURES | SAFE-FACADE |
 | panic | `panic-api` | 弱：vec、string、deque、binary-heap、btree、hash、indexmap、rc、arc、box、cow、thinvec、bitvec、slotmap、indextree、graph、rangemap | 仅增强已选择的叶包；Arc 另需 ptr 原子。另启用门面 PanicClone；不增加新分配域。 | present | exported | unspecified | manifest,PANGATE,tests | WS-FEATURES | SAFE-FACADE |
-| serde | `serde` | 弱：vec、string、deque、binary-heap、btree、hash | 同名转发到已选叶包。借用序列化，反序列化走显式 seed，不选默认分配器 | present | exported | unspecified | ADAPTER | WS-FEATURES | SAFE-FACADE |
 
 实际隔离消费图：`string,panic-api,serde` 只给 String 增强，内部 Vec 不带这两个开关。
 `sharded-pools,engine-diagnostics` 下仅 Slab 得到 diagnostics；改用

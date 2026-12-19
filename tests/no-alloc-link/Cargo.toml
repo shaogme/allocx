@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
-serde = ["allocx/serde", "dep:serde"]
+serde = ["allocx/serde", "allocx/slotmap", "allocx/bitvec", "allocx/thinvec", "allocx/rangemap", "dep:serde"]
 inspect-ext = ["allocx/inspect-ext", "allocx/diagnostic-events", "allocx/vm-diagnostics"]
 panic-api = ["allocx/panic-api"]
 default = ["allocx/hash-tpht", "allocx/hash-simd", "allocx/sharded-pools", "allocx/shard-owner-table"]

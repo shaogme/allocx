@@ -1,3 +1,6 @@
+#[cfg(feature = "serde")]
+use crate::ForestSnapshot;
+
 use core::{
     fmt::{self, Debug, Formatter},
     hash::{Hash, Hasher},
@@ -509,6 +512,13 @@ impl<T, A: Release> Forest<T, A> {
 }
 
 impl<T, A: Release, Tag> Forest<T, A, Tag> {
+    #[cfg(feature = "serde")]
+    /// Exports `(1u8, [(depth:u32, value), ...])` in structural preorder.
+    /// No old node IDs, allocator state or issued slots cross the wire.
+    pub fn snapshot_v1(&self) -> ForestSnapshot<'_, T, A, Tag> {
+        ForestSnapshot::new(self)
+    }
+
     /// Creates an empty tagged forest without issuing a block.
     pub fn with_tag_in(allocator: A) -> Self {
         Self {

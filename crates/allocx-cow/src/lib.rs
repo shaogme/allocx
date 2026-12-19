@@ -2,6 +2,11 @@
 //! A borrowed value becomes owned only when mutable access is requested.
 #![no_std]
 
+#[cfg(feature = "serde")]
+mod serde_impl;
+#[cfg(feature = "serde")]
+pub use serde_impl::{CowSliceOwnedSeed, CowStrOwnedSeed};
+
 pub use allocx_core::BuildInError as CowBuildError;
 
 use core::{borrow::Borrow, convert::AsRef, ops::Deref};
@@ -9,6 +14,9 @@ use core::{borrow::Borrow, convert::AsRef, ops::Deref};
 use allocx_core::{Release, TryFromBorrowedIn};
 use allocx_string::String;
 use allocx_vec::Vec;
+
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
 
 /// Selects the owned representation of a borrowed view for an allocator handle.
 pub trait ToOwnedIn<A: Release> {
@@ -116,5 +124,16 @@ where
             Self::Borrowed { value, .. } => value,
             Self::Owned(value) => Borrow::borrow(value),
         }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'a, B, A> Serialize for Cow<'a, B, A>
+where
+    B: Serialize + ToOwnedIn<&'a A> + ?Sized,
+    A: Release + ?Sized,
+{
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.as_ref().serialize(s)
     }
 }

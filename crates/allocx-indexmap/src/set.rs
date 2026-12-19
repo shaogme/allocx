@@ -1,3 +1,6 @@
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
+
 use core::{
     borrow::Borrow,
     fmt::{self, Debug, Formatter},
@@ -433,5 +436,12 @@ impl<K: Hash + Eq, A: Release + Default, S: BuildHasher + Default> FromIterator<
     fn from_iter<I: IntoIterator<Item = K>>(input: I) -> Self {
         Self::try_from_iter_in(input, A::default())
             .unwrap_or_else(|_| panic!("allocx: IndexSet construction failed"))
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<K: Serialize, A: Release, S> Serialize for IndexSet<K, A, S> {
+    fn serialize<Out: Serializer>(&self, s: Out) -> Result<Out::Ok, Out::Error> {
+        s.collect_seq(self.iter())
     }
 }

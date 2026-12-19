@@ -48,6 +48,7 @@ name = "allocx-arc"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "serde",
 ]
 
 [[package]]
@@ -74,6 +75,7 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-vec",
+ "serde",
 ]
 
 [[package]]
@@ -81,6 +83,7 @@ name = "allocx-box"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "serde",
 ]
 
 [[package]]
@@ -134,6 +137,7 @@ dependencies = [
  "allocx-core",
  "allocx-string",
  "allocx-vec",
+ "serde",
 ]
 
 [[package]]
@@ -152,6 +156,7 @@ dependencies = [
  "allocx-core",
  "allocx-slotmap",
  "allocx-vec",
+ "serde",
 ]
 
 [[package]]
@@ -182,6 +187,7 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-hash",
+ "serde",
 ]
 
 [[package]]
@@ -190,6 +196,7 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-slotmap",
+ "serde",
 ]
 
 [[package]]
@@ -240,6 +247,7 @@ version = "0.3.0"
 dependencies = [
  "allocx-btree",
  "allocx-core",
+ "serde",
 ]
 
 [[package]]
@@ -247,6 +255,7 @@ name = "allocx-rc"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "serde",
 ]
 
 [[package]]
@@ -286,6 +295,7 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-vec",
+ "serde",
 ]
 
 [[package]]
@@ -326,6 +336,7 @@ name = "allocx-thinvec"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "serde",
 ]
 
 [[package]]

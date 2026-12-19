@@ -1,3 +1,8 @@
+#[cfg(feature = "serde")]
+use core::fmt::{self, Display, Formatter};
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer, ser::SerializeTuple};
+
 use core::{
     cmp::{Ordering, max, min},
     iter::FusedIterator,
@@ -505,3 +510,70 @@ impl<'a, K: Ord, V> Iterator for Gaps<'a, K, V> {
 }
 
 impl<K: Ord, V> FusedIterator for Gaps<'_, K, V> {}
+
+#[cfg(feature = "serde")]
+pub(super) enum CanonicalError {
+    Empty,
+    Overlap,
+    Unmerged,
+    Reserve(ReserveError),
+}
+
+// Only for a new decoded tree. Never silently normalize a damaged snapshot.
+#[cfg(feature = "serde")]
+impl<K: Ord, V: Eq, A: Release> RangeMap<K, V, A> {
+    pub(super) fn try_append_canonical(
+        &mut self,
+        start: K,
+        end: K,
+        value: V,
+    ) -> Result<(), CanonicalError> {
+        if start >= end {
+            return Err(CanonicalError::Empty);
+        }
+        if let Some((_, last)) = self.tree.last_key_value() {
+            match last.end.cmp(&start) {
+                Ordering::Greater => return Err(CanonicalError::Overlap),
+                Ordering::Equal if last.value == value => return Err(CanonicalError::Unmerged),
+                _ => {}
+            }
+        }
+        self.tree
+            .try_insert(start, Segment { end, value })
+            .map(|_| ())
+            .map_err(|e| CanonicalError::Reserve(e.error()))
+    }
+}
+
+#[cfg(feature = "serde")]
+impl Display for CanonicalError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("empty or reversed interval"),
+            Self::Overlap => f.write_str("overlapping or out-of-order intervals"),
+            Self::Unmerged => f.write_str("noncanonical adjacent intervals"),
+            Self::Reserve(e) => e.fmt(f),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+struct WireSegment<'a, K, V>(SegmentRef<'a, K, V>);
+
+#[cfg(feature = "serde")]
+impl<K: Serialize, V: Serialize> Serialize for WireSegment<'_, K, V> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut row = s.serialize_tuple(3)?;
+        row.serialize_element(self.0.start)?;
+        row.serialize_element(self.0.end_exclusive)?;
+        row.serialize_element(self.0.value)?;
+        row.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<K: Serialize, V: Serialize, A: Release> Serialize for RangeMap<K, V, A> {
+    fn serialize<Out: Serializer>(&self, s: Out) -> Result<Out::Ok, Out::Error> {
+        s.collect_seq(self.segments().map(WireSegment))
+    }
+}
