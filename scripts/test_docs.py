@@ -213,6 +213,14 @@ class Documents(unittest.TestCase):
 
     def test_include(self):
         include = CHECK["validate_includes"]
+        binary = {"crates/allocx-tail/src/known.bin"}
+        include(SRC, 'include_bytes!("known.bin")', {}, binary)
+        with self.assertRaisesRegex(ValueError, "missing include"):
+            include(SRC, 'include_str!("known.bin")', {}, binary)
+        with self.assertRaisesRegex(ValueError, "missing include"):
+            include(SRC, 'include_bytes!("absent.bin")', {}, binary)
+        with self.assertRaisesRegex(ValueError, "leaves the package"):
+            include(SRC, 'include_bytes!("../../../outside.bin")', {}, {"outside.bin"})
         include(SRC, 'include_str!("inside.md")', {"crates/allocx-tail/src/inside.md": "ok"})
         with self.assertRaisesRegex(ValueError, "missing include"):
             include(SRC, 'include_str!("lost.md")', {})

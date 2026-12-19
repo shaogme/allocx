@@ -15,14 +15,16 @@ use std::{
     process::Command,
 };
 
-use allocx_simd::{BuildOnlyReason, Engine, HostProbe, InitError, InitOutcome, InitStatus};
+use allocx_simd::{
+    BuildOnlyReason, Capabilities, Engine, HostProbe, InitError, InitOutcome, InitStatus,
+};
 
 #[cfg(all(
     target_env = "gnu",
     not(target_feature = "crt-static"),
     allocx_glibc_2_33
 ))]
-use allocx_simd::{Backend, InitSource};
+use allocx_simd::{Backend, InitSource, KernelClass};
 
 const CHILD: &str = "ALLOCX_SIMD_PLATFORM_CHILD";
 
@@ -116,10 +118,13 @@ fn filter_get_cpuid(action: u32) -> Result<()> {
 fn safe_linux_cache_never_queries_cpuid_permission_and_is_final() {
     if env::var_os(CHILD).is_some() {
         assert_eq!(Engine::initialization_status(), InitStatus::Cold);
+        assert_eq!(Capabilities::current(), Capabilities::for_build());
+        assert_eq!(Engine::initialization_status(), InitStatus::Cold);
         let InitOutcome::BuildOnly { engine, reason } = Engine::initialize_auto() else {
             panic!("a generic Linux target cannot issue a process-wide grant");
         };
         assert_eq!(reason, BuildOnlyReason::NoProcessGuarantee);
+        assert_eq!(Capabilities::initialize_auto(), Capabilities::for_build());
         assert_eq!(engine.find_byte(&[7, 1], 1), Some(1));
         assert!(matches!(
             // SAFETY: No probe can start after the observed terminal state.
@@ -190,12 +195,16 @@ fn glibc_active_snapshot_is_respected_in_a_fresh_process() {
         let avx2 = engine.bind_find(Backend::Avx2).is_ok();
         let foundation = engine.bind_find_u32(Backend::Avx512F).is_ok();
         let bw = engine.bind_find(Backend::Avx512Bw).is_ok();
+        let caps = Capabilities::current();
+        let floor = Capabilities::for_build();
+        let granted_above_floor = |isa| caps.supports(isa) && !floor.supports(isa);
         assert!(!bw || foundation);
         assert!(!foundation || avx2);
         match mode.as_str() {
             "AVX2" => assert!(!avx2 && !foundation && !bw),
             "AVX512F" => assert!(!foundation && !bw),
-            "AVX512BW" => assert!(!bw),
+            "AVX512BW" => assert!(!bw && !granted_above_floor(KernelClass::Avx512FAndBw)),
+            "AVX512DQ" => assert!(!granted_above_floor(KernelClass::Avx512FAndDq)),
             "none" => {
                 if let Ok(kernel) = engine.bind_find(Backend::Avx512Bw) {
                     let mut bytes = [0; 129];
@@ -207,7 +216,7 @@ fn glibc_active_snapshot_is_respected_in_a_fresh_process() {
         }
         return;
     }
-    for mode in ["none", "AVX2", "AVX512F", "AVX512BW"] {
+    for mode in ["none", "AVX2", "AVX512F", "AVX512BW", "AVX512DQ"] {
         let mut cmd = Command::new(env::current_exe().expect("test executable"));
         cmd.env(TUNABLE, mode).args([
             "--exact",

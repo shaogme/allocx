@@ -20,6 +20,7 @@ dependencies = [
  "allocx-deque",
  "allocx-graph",
  "allocx-hash",
+ "allocx-hasher",
  "allocx-indexmap",
  "allocx-indextree",
  "allocx-interop",
@@ -156,6 +157,15 @@ dependencies = [
  "allocx-core",
  "allocx-simd",
  "serde",
+]
+
+[[package]]
+name = "allocx-hasher"
+version = "0.3.0"
+dependencies = [
+ "foldhash",
+ "rustc-hash",
+ "siphasher",
 ]
 
 [[package]]
@@ -323,6 +333,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -339,6 +355,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "rustc-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "serde"
@@ -368,6 +390,12 @@ dependencies = [
  "quote",
  "syn",
 ]
+
+[[package]]
+name = "siphasher"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "syn"

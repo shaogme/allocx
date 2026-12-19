@@ -6,7 +6,7 @@
     not(miri),
     target_arch = "x86_64",
     target_pointer_width = "64",
-    target_has_atomic = "8",
+    target_has_atomic = "32",
     any(
         all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
         all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
@@ -15,13 +15,13 @@
 mod platform;
 
 #[cfg(any(
-    all(test, target_has_atomic = "8"),
+    all(test, target_has_atomic = "32"),
     all(
         feature = "runtime-dispatch",
         not(miri),
         target_arch = "x86_64",
         target_pointer_width = "64",
-        target_has_atomic = "8",
+        target_has_atomic = "32",
         any(
             all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
             all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
@@ -30,20 +30,23 @@ mod platform;
 ))]
 mod publication;
 
-use crate::engine::{Engine, Profile};
+use crate::{
+    Capabilities,
+    engine::{Engine, Profile},
+};
 
 #[cfg(all(
     feature = "runtime-dispatch",
     not(miri),
     target_arch = "x86_64",
     target_pointer_width = "64",
-    target_has_atomic = "8",
+    target_has_atomic = "32",
     any(
         all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
         all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
     )
 ))]
-use publication::{Cache, Grant, Sealed, State};
+use publication::{Cache, Sealed, State};
 
 /// A source of long-lived execution qualification, not a speed ranking.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -159,7 +162,7 @@ cfg_select! {
         not(miri),
         target_arch = "x86_64",
         target_pointer_width = "64",
-        target_has_atomic = "8",
+        target_has_atomic = "32",
         any(
             all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
             all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
@@ -168,6 +171,13 @@ cfg_select! {
         static PROCESS: Cache = Cache::new();
 
         impl Probe {
+            pub(crate) fn capabilities() -> Capabilities {
+                match PROCESS.state() {
+                    State::Sealed(Sealed::Ready(grant)) => grant.capabilities(),
+                    _ => Capabilities::for_build(),
+                }
+            }
+
             pub(crate) fn observation() -> (InitStatus, Option<Profile>) {
                 Self::observe(PROCESS.state())
             }
@@ -177,7 +187,7 @@ cfg_select! {
                     State::Cold => (InitStatus::Cold, None),
                     State::Busy => (InitStatus::Busy, None),
                     State::Sealed(Sealed::Ready(grant)) => {
-                        (InitStatus::Ready(grant.source), Some(grant.profile))
+                        (InitStatus::Ready(grant.source()), Some(grant.profile()))
                     }
                     State::Sealed(Sealed::BuildOnly(reason)) => (InitStatus::BuildOnly(reason), None),
                     State::Sealed(Sealed::Failed) => (InitStatus::Failed, None),
@@ -231,7 +241,7 @@ cfg_select! {
                     // and its resulting instruction/state scope to be valid.
                     unsafe { platform::Provider::qualified(source) }
                 }) {
-                    Ok(Sealed::Ready(Grant { profile, .. })) => Ok(profile),
+                    Ok(Sealed::Ready(grant)) => Ok(grant.profile()),
                     Ok(Sealed::BuildOnly(reason)) => Err(InitError::BuildOnly(reason)),
                     Ok(Sealed::Failed) => Err(InitError::Failed),
                     Err(seen) => Err(Self::busy_or_sealed(seen)),
@@ -241,6 +251,10 @@ cfg_select! {
     }
     _ => {
         impl Probe {
+            pub(crate) const fn capabilities() -> Capabilities {
+                Capabilities::for_build()
+            }
+
             pub(crate) const fn observation() -> (InitStatus, Option<Profile>) {
                 (InitStatus::BuildOnly(BuildOnlyReason::NotCompiled), None)
             }

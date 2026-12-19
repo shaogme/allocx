@@ -5,6 +5,7 @@
 #[cfg(test)]
 extern crate std;
 
+mod capabilities;
 mod detect;
 mod engine;
 mod lanes;
@@ -22,7 +23,7 @@ mod neon;
         not(miri),
         target_arch = "x86_64",
         target_pointer_width = "64",
-        target_has_atomic = "8",
+        target_has_atomic = "32",
         target_os = "windows",
         any(target_env = "msvc", target_env = "gnu")
     )
@@ -31,6 +32,7 @@ mod win_kernels;
 #[cfg(all(not(miri), any(target_arch = "x86_64", target_arch = "x86")))]
 mod x86;
 
+pub use capabilities::{Capabilities, KernelClass};
 pub use detect::{BuildOnlyReason, HostProbe, InitError, InitOutcome, InitSource, InitStatus};
 pub use engine::{
     Backend, CountByte, Engine, EqualBytes, FindByte, FindU32, LengthMismatch, Mode, Operation,

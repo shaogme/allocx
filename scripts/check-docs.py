@@ -45,15 +45,24 @@ def run(*args):
 
 
 def read_tree():
-    result = {}
+    result, binaries = {}, set()
     for path in run("git", "ls-files", "-z").decode().split("\0"):
         if path:
             file = ROOT / path
             check(file.is_file() and file.resolve() == file, f"missing, untracked deletion or symlink: {path}")
             data = file.read_bytes()
-            if b"\0" not in data:
+            if b"\0" in data:
+                binaries.add(path)
+                continue
+            try:
                 result[path] = data.decode("utf-8")
-    return result
+            except UnicodeDecodeError:
+                # Tracked opaque fixtures need not contain a NUL. Do not exempt
+                # malformed source/doc files from the existing textual policy.
+                if file.suffix in {".rs", ".md", ".toml", ".py", ".sh"}:
+                    raise
+                binaries.add(path)
+    return result, binaries
 
 
 def cargo():
@@ -208,16 +217,17 @@ def validate_reference(name, body, old_files):
               f"{name}: depends on machine-local input")
 
 
-def validate_includes(name, body, files):
-    for match in re.finditer(r'\binclude(?:_str|_bytes)?!\s*\(\s*(?:r(#*))?"([^"]+)"', body):
-        target = posixpath.normpath(posixpath.join(posixpath.dirname(name), match[2]))
-        check(target in files, f"{name}: missing include {match[2]}")
+def validate_includes(name, body, files, binaries=()):
+    for match in re.finditer(r'\b(?P<mac>include(?:_str|_bytes)?)!\s*\(\s*(?:r(#*))?"([^"]+)"', body):
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(name), match[3]))
+        check(target in files or (match["mac"] == "include_bytes" and target in binaries),
+              f"{name}: missing include {match[3]}")
         if name.startswith("crates/"):
             check(target.startswith("/".join(name.split("/")[:2]) + "/"),
-                  f"{name}: include leaves the package: {match[2]}")
+                  f"{name}: include leaves the package: {match[3]}")
 
 
-def validate_tree(pages, blobs, candidate):
+def validate_tree(pages, blobs, candidate, binaries=()):
     old_hashes = set(blobs.values())
     for name, body in pages.files.items():
         if name == LEGACY:
@@ -232,7 +242,7 @@ def validate_tree(pages, blobs, candidate):
         if not (candidate and OLD_INBOUND.get(name) == digest):
             validate_reference(name, body, blobs)
             if name.endswith(".rs"):
-                validate_includes(name, body, pages.files)
+                validate_includes(name, body, pages.files, binaries)
         if name.endswith(".md"):
             for target in pages.links(name):
                 check(target not in blobs or target == "docs/safety/README.md",
@@ -260,7 +270,7 @@ def validate_packages(files, packages, index, proofs):
 
 
 def verify(args):
-    files = read_tree()
+    files, binaries = read_tree()
     pages = Pages(files)
     registry = tomllib.loads(require_file(files, LEDGER))
     units = replay(registry)
@@ -280,7 +290,7 @@ def verify(args):
     if args.base:
         check_older(args.base, registry, digests)
     blobs, sections, pending = legacy_map(tomllib.loads(require_file(files, LEGACY)), pages, args.check_history)
-    validate_tree(pages, blobs, args.candidate)
+    validate_tree(pages, blobs, args.candidate, binaries)
     totals, used = validate_packages(files, cargo(), index, proofs)
     unassigned = index.keys() - used - registry.get("architecture", {}).keys()
     if unassigned:

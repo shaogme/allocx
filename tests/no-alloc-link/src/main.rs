@@ -13,7 +13,7 @@ use allocx_simd::Engine;
 use core::{
     alloc::Layout,
     ffi::{c_int, c_void},
-    hash::{BuildHasherDefault, Hasher},
+    hash::{BuildHasher, BuildHasherDefault, Hasher},
     mem::MaybeUninit,
     panic::PanicInfo,
     ptr::{NonNull, addr_of_mut, read_volatile, write_volatile},
@@ -42,6 +42,7 @@ use allocx::{
     cow::Cow,
     deque::{LinkedList, VecDeque},
     hash::{Backend, HashMap, HashSet, Swiss, TphtChained},
+    hasher::{FoldBuild, Sip13Build, Xxh3Bytes},
     indexmap::{IndexMap, IndexSet},
     interop::{FromAllocator, LocalStdBridge, StdOps},
     numa::{Enforcement, NumaPolicy, NumaSetup, NumaVmSource, PlacementPolicy, PlacementResult},
@@ -537,6 +538,12 @@ pub extern "C" fn main() -> i32 {
     if !linked_accounting() {
         return 74;
     }
+    // These operations must link with no std, no OS entropy and no global allocator.
+    let key = core::hint::black_box(42u64);
+    let digest = FoldBuild::with_seed(7).hash_one(key)
+        ^ Sip13Build::with_key([3; 16]).hash_one(key)
+        ^ Xxh3Bytes::new(11).hash_bytes(&key.to_le_bytes());
+    core::hint::black_box(digest);
     if !indextree_paths::exercise() {
         return -110;
     }

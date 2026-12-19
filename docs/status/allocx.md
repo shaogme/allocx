@@ -65,6 +65,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | mod.binary_heap | `binary_heap` | `binary-heap` | BinaryHeap；内部依赖 Vec 不导出根 vec | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.boxed | `boxed` | `box` | Box；无根 Box 或 r#box 模块 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.btree | `btree` | `btree` | BTreeMap、BTreeSet；BPlus 默认，Classic 显式选择 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
+| mod.hasher | `hasher / hasher-simd / hasher-os-seed / hasher-ahash` | 显式 hasher | 单独导出 builder 与字节/批量入口；不打开或修改 HashMap | present | exported | experimental | manifest,lib | WS-FEATURES | SAFE-FACADE |
 | mod.hash | `hash` | `hash` | HashMap、HashSet；默认 Swiss，不代选种子 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.indexmap | `indexmap / indexmap-simd` | `indexmap` | 有序哈希 Map、Set；rank 与键分开，SIMD 不隐式打开门面的 hash 模块。 | present | exported | experimental | manifest,lib | WS-FEATURES | SAFE-FACADE |
 | mod.cow | `cow` | `cow` | 不因内部依赖而导出根 vec 或 string | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |

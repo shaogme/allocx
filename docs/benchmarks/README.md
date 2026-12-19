@@ -231,3 +231,14 @@ python3 scripts/bench.py run -p allocx-bitvec --bench bitvec_ops --variant packe
 python3 scripts/bench.py verify --input "$OUT/timing"
 python3 scripts/bench.py verify --input "$OUT/audit"
 ```
+
+### Hasher：分开测各键、一次性字节及真实表访问
+
+`allocx-hasher/hasher_ops` 的 portable 和 qualified 是两次不同构建；后者为开发依赖 Swiss 打开 SIMD，前者不开。kernels 比较同种子同语义的输出：foldhash 独立整数与串行依赖链、8/16/24 B UTF-8 键、复合键；FX2 批次以独立 u64 键为单位，含结果写回；XXH3 以 byte 为单位，仅测热缓冲区。tables 在构造外只计查找，分别固定 builder 比 std 与 Swiss、固定 Swiss 比 Sip13 与 foldhash；其校验摘要来自实际查找结果，而不是要求不同散列算法产生同值。
+
+```sh
+python3 scripts/bench.py run -p allocx-hasher --bench hasher_ops --variant portable --part tables --size small --out /tmp/h-table
+python3 scripts/bench.py run -p allocx-hasher --bench hasher_ops --variant qualified --part kernels --size small --out /tmp/h-kernels
+```
+
+qualified 默认使用安全初始化。在已独立证明 CPUID 可调用、所有可安排该进程的 CPU/OS 状态稳定且无能力撤销的**专用宿主**，操作者可显式传 `--param probe=qualified-cpuid`，相当于确认 [SIMD 宿主前置条件](../safety/simd.md#SAFE-SIMD)；普通托管进程不要传。选 `--param bytes=avx2` 或 `--param batch=avx512dq` 时资格不足直接报错，不把标量冒充宽内核。各 route 限定同一 seed、相同 CPU、无重叠窗口，保留 AA/XX/AX、小批次与所有回退。默认策略不使用仅凭单机交叉点推定的宽路径。不将数值哈希、内核吞吐和完整表查询混称，不把热数据结果当冷缓存结果。

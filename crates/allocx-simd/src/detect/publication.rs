@@ -1,9 +1,12 @@
 use core::{
     mem::forget,
-    sync::atomic::{AtomicU8, Ordering},
+    sync::atomic::{AtomicU32, Ordering},
 };
 
-use crate::{BuildOnlyReason, InitSource, engine::Profile};
+use crate::{BuildOnlyReason, Capabilities, InitSource, KernelClass, engine::Profile};
+
+#[cfg(test)]
+use crate::Policy;
 
 #[cfg(test)]
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -18,25 +21,101 @@ pub(crate) const SAVE_AVX: u32 = (1 << 26) | (1 << 27) | (1 << 28);
 pub(crate) const AVX512_BASE: u32 = (1 << 12) | (1 << 29);
 pub(crate) const AVX2: u32 = 1 << 5;
 pub(crate) const F: u32 = 1 << 16;
+pub(crate) const DQ: u32 = 1 << 17;
+pub(crate) const AES: u32 = 1 << 25;
 pub(crate) const BW: u32 = 1 << 30;
 
-const COLD: u8 = 0;
-const BUSY: u8 = 1;
-const FAILED: u8 = 2;
-const NO_PROBE: u8 = 3;
-const NO_SCOPE: u8 = 4;
-const NO_EVIDENCE: u8 = 5;
-const HOST_REJECTED: u8 = 6;
-const LOCAL: u8 = 8;
-const GLIBC: u8 = 12;
-const MUSL: u8 = 16;
-const WINDOWS_AVX2: u8 = 20;
-const WINDOWS_F: u8 = 21;
+// Keep the established finite source/profile identities separate from independent
+// AES and DQ qualifications. Unknown/reserved combinations always fail closed.
+const ID_MASK: u32 = 0xff;
+const AES_PROOF: u32 = 1 << 8;
+const DQ_PROOF: u32 = 1 << 9;
+
+const COLD: u32 = 0;
+const BUSY: u32 = 1;
+const FAILED: u32 = 2;
+const NO_PROBE: u32 = 3;
+const NO_SCOPE: u32 = 4;
+const NO_EVIDENCE: u32 = 5;
+const HOST_REJECTED: u32 = 6;
+const LOCAL: u32 = 8;
+const GLIBC: u32 = 12;
+const MUSL: u32 = 16;
+const WINDOWS_AVX2: u32 = 20;
+const WINDOWS_F: u32 = 21;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Grant {
-    pub(crate) profile: Profile,
-    pub(crate) source: InitSource,
+    profile: Profile,
+    source: InitSource,
+    aes: bool,
+    dq: bool,
+}
+
+impl Grant {
+    pub(crate) const fn base(source: InitSource, profile: Profile) -> Self {
+        Self {
+            source,
+            profile,
+            aes: false,
+            dq: false,
+        }
+    }
+
+    pub(crate) const fn profile(self) -> Profile {
+        self.profile
+    }
+
+    pub(crate) const fn source(self) -> InitSource {
+        self.source
+    }
+
+    // The caller has already proved profile (including any OS register state)
+    // and obtained the two feature words from one authorized observation.
+    pub(crate) fn extended(source: InitSource, profile: Profile, ecx: u32, ebx: u32) -> Self {
+        Self {
+            aes: ecx & AES != 0,
+            dq: matches!(profile, Profile::Avx512F | Profile::Avx512Bw) && ebx & DQ != 0,
+            ..Self::base(source, profile)
+        }
+    }
+
+    pub(crate) fn capabilities(self) -> Capabilities {
+        // The deployment floor is unconditional; add only *complete* classes.
+        // In particular a restricted PF-backed Win32 leaf adds no Rust class.
+        self.add_to(Capabilities::for_build())
+    }
+
+    fn add_to(self, mut caps: Capabilities) -> Capabilities {
+        if self.source() == InitSource::Windows {
+            return caps;
+        }
+        if matches!(
+            self.profile,
+            Profile::Sse2 | Profile::Avx2 | Profile::Avx512F | Profile::Avx512Bw
+        ) {
+            caps = caps.including(KernelClass::Sse2);
+        }
+        if matches!(
+            self.profile,
+            Profile::Avx2 | Profile::Avx512F | Profile::Avx512Bw
+        ) {
+            caps = caps.including(KernelClass::Avx2);
+        }
+        if matches!(self.profile, Profile::Avx512F | Profile::Avx512Bw) {
+            caps = caps.including(KernelClass::Avx512F);
+        }
+        if self.profile() == Profile::Avx512Bw {
+            caps = caps.including(KernelClass::Avx512FAndBw);
+        }
+        if self.dq {
+            caps = caps.including(KernelClass::Avx512FAndDq);
+        }
+        if self.aes {
+            caps = caps.including(KernelClass::AesXmm);
+        }
+        caps
+    }
 }
 
 // Only finite table identities cross the publication boundary. A cache
@@ -55,9 +134,9 @@ pub(crate) enum State {
     Sealed(Sealed),
 }
 
-pub(crate) struct Cache(AtomicU8);
+pub(crate) struct Cache(AtomicU32);
 
-struct Pending<'a>(&'a AtomicU8);
+struct Pending<'a>(&'a AtomicU32);
 
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
@@ -67,7 +146,7 @@ impl Drop for Pending<'_> {
 
 impl Cache {
     pub(crate) const fn new() -> Self {
-        Self(AtomicU8::new(COLD))
+        Self(AtomicU32::new(COLD))
     }
 
     #[inline]
@@ -81,10 +160,18 @@ impl Cache {
 
     #[cfg(test)]
     pub(crate) fn snapshot(&self) -> Self {
-        Self(AtomicU8::new(self.0.load(Ordering::Acquire)))
+        Self(AtomicU32::new(self.0.load(Ordering::Acquire)))
     }
 
-    fn decode(id: u8) -> State {
+    fn decode(id: u32) -> State {
+        let extra = id & !ID_MASK;
+        let id = id & ID_MASK;
+        if extra & !(AES_PROOF | DQ_PROOF) != 0
+            || (extra != 0 && !(LOCAL..=19).contains(&id))
+            || (extra & DQ_PROOF != 0 && (id & 3) < 2)
+        {
+            return State::Sealed(Sealed::Failed);
+        }
         let sealed = match id {
             COLD => return State::Cold,
             BUSY => return State::Busy,
@@ -104,9 +191,16 @@ impl Cache {
                     2 => Profile::Avx512F,
                     _ => Profile::Avx512Bw,
                 };
-                Sealed::Ready(Grant { profile, source })
+                Sealed::Ready(Grant {
+                    profile,
+                    source,
+                    aes: extra & AES_PROOF != 0,
+                    dq: extra & DQ_PROOF != 0,
+                })
             }
             WINDOWS_AVX2 | WINDOWS_F => Sealed::Ready(Grant {
+                aes: false,
+                dq: false,
                 profile: if id == WINDOWS_F {
                     Profile::WindowsF
                 } else {
@@ -119,7 +213,7 @@ impl Cache {
         State::Sealed(sealed)
     }
 
-    fn encode(sealed: Sealed) -> u8 {
+    fn encode(sealed: Sealed) -> u32 {
         match sealed {
             Sealed::Failed => FAILED,
             Sealed::BuildOnly(reason) => match reason {
@@ -129,6 +223,11 @@ impl Cache {
                 BuildOnlyReason::HostProbeRejected => HOST_REJECTED,
             },
             Sealed::Ready(grant) => {
+                if (grant.dq && !matches!(grant.profile, Profile::Avx512F | Profile::Avx512Bw))
+                    || (grant.source == InitSource::Windows && (grant.aes || grant.dq))
+                {
+                    return FAILED;
+                }
                 if grant.source == InitSource::Windows {
                     return match grant.profile {
                         Profile::WindowsAvx2 => WINDOWS_AVX2,
@@ -149,7 +248,9 @@ impl Cache {
                     Profile::Avx512Bw => 3,
                     _ => return FAILED,
                 };
-                source + level
+                (source + level)
+                    | if grant.aes { AES_PROOF } else { 0 }
+                    | if grant.dq { DQ_PROOF } else { 0 }
             }
         }
     }
@@ -176,11 +277,12 @@ impl Cache {
 
     // Each callback is evaluated only after authorization to read it.
     pub(crate) fn classify(
+        source: InitSource,
         max_leaf: u32,
         signature: impl FnOnce() -> (u32, u32),
         extended: impl FnOnce() -> u32,
         xcr: impl FnOnce() -> u64,
-    ) -> Option<Profile> {
+    ) -> Option<Grant> {
         if max_leaf < 1 {
             return None;
         }
@@ -188,49 +290,56 @@ impl Cache {
         if edx & SSE2 != SSE2 {
             return None;
         }
+        let narrow = Grant::extended(source, Profile::Sse2, ecx, 0);
         if max_leaf < 7 || ecx & (PRE_AVX | SAVE_AVX) != PRE_AVX | SAVE_AVX {
-            return Some(Profile::Sse2);
+            return Some(narrow);
         }
         let ebx = extended();
         if ebx & AVX2 == 0 {
-            return Some(Profile::Sse2);
+            return Some(narrow);
         }
         let state = xcr();
         if state & 0x06 != 0x06 {
-            return Some(Profile::Sse2);
+            return Some(narrow);
         }
-        if state & 0xe6 != 0xe6 || ebx & F == 0 || ecx & AVX512_BASE != AVX512_BASE {
-            return Some(Profile::Avx2);
-        }
-        if ebx & BW == 0 {
-            Some(Profile::Avx512F)
+        let profile = if state & 0xe6 != 0xe6 || ebx & F == 0 || ecx & AVX512_BASE != AVX512_BASE {
+            Profile::Avx2
+        } else if ebx & BW == 0 {
+            Profile::Avx512F
         } else {
-            Some(Profile::Avx512Bw)
-        }
+            Profile::Avx512Bw
+        };
+        Some(Grant::extended(source, profile, ecx, ebx))
     }
 }
 
 #[test]
 fn raw_evidence_does_not_evaluate_unauthorized_callbacks() {
     let all = u32::MAX;
-    let check = |one, seven, state| Cache::classify(7, || (one, all), || seven, || state);
+    fn levels(
+        max_leaf: u32,
+        signature: impl FnOnce() -> (u32, u32),
+        extended: impl FnOnce() -> u32,
+        xcr: impl FnOnce() -> u64,
+    ) -> Option<Profile> {
+        Cache::classify(InitSource::LocalCpuid, max_leaf, signature, extended, xcr)
+            .map(|g| g.profile)
+    }
+    let check = |one, seven, state| levels(7, || (one, all), || seven, || state);
+    assert_eq!(levels(0, || panic!(), || panic!(), || panic!()), None);
     assert_eq!(
-        Cache::classify(0, || panic!(), || panic!(), || panic!()),
-        None
-    );
-    assert_eq!(
-        Cache::classify(6, || (all, all), || panic!(), || panic!()),
+        levels(6, || (all, all), || panic!(), || panic!()),
         Some(Profile::Sse2)
     );
     for bit in [24, 25, 26] {
         assert_eq!(
-            Cache::classify(7, || (all, all ^ (1 << bit)), || panic!(), || panic!()),
+            levels(7, || (all, all ^ (1 << bit)), || panic!(), || panic!()),
             None
         );
     }
     for bit in [0, 9, 19, 20, 23, 26, 27, 28] {
         assert_eq!(
-            Cache::classify(7, || (all ^ (1 << bit), all), || panic!(), || panic!()),
+            levels(7, || (all ^ (1 << bit), all), || panic!(), || panic!()),
             Some(Profile::Sse2)
         );
     }
@@ -244,7 +353,7 @@ fn raw_evidence_does_not_evaluate_unauthorized_callbacks() {
         assert_eq!(check(all ^ (1 << bit), all, 0xe6), Some(Profile::Avx2));
     }
     assert_eq!(
-        Cache::classify(7, || (all, all), || all & !AVX2, || panic!()),
+        levels(7, || (all, all), || all & !AVX2, || panic!()),
         Some(Profile::Sse2)
     );
     assert_eq!(check(all, all & !F, 0xe6), Some(Profile::Avx2));
@@ -290,12 +399,9 @@ fn reentry_failure_and_inherited_states_are_nonblocking() {
 #[cfg(not(miri))]
 fn exactly_one_initializer_owns_a_shared_cache() {
     let cache = Cache::new();
-    let count = AtomicU8::new(0);
+    let count = AtomicU32::new(0);
     let start = Barrier::new(16);
-    let grant = Sealed::Ready(Grant {
-        profile: Profile::WindowsF,
-        source: InitSource::Windows,
-    });
+    let grant = Sealed::Ready(Grant::base(InitSource::Windows, Profile::WindowsF));
     thread::scope(|threads| {
         for _ in 0..16 {
             threads.spawn(|| {
@@ -336,7 +442,7 @@ fn only_closed_source_and_plan_pairs_can_be_published() {
     ];
     for (i, source) in sources.into_iter().enumerate() {
         for (j, profile) in plans.into_iter().enumerate() {
-            let value = Sealed::Ready(Grant { profile, source });
+            let value = Sealed::Ready(Grant::base(source, profile));
             let expected = if (i < 3 && j < 4) || (i == 3 && (4..=5).contains(&j)) {
                 value
             } else {
@@ -351,7 +457,7 @@ fn only_closed_source_and_plan_pairs_can_be_published() {
 
 #[test]
 #[cfg(all(target_os = "linux", not(miri)))]
-fn actual_fork_preserves_only_the_single_published_byte() {
+fn actual_fork_preserves_only_the_single_published_word() {
     unsafe extern "C" {
         fn fork() -> i32;
         fn _exit(status: i32) -> !;
@@ -359,7 +465,7 @@ fn actual_fork_preserves_only_the_single_published_byte() {
     }
     fn child(check: impl FnOnce() -> bool) {
         // SAFETY: On the child path only lock-free operations on inherited
-        // atomic bytes and _exit are used. No Rust unwinding or allocation.
+        // atomic words and _exit are used. No Rust unwinding or allocation.
         let pid = unsafe { fork() };
         if pid == 0 {
             unsafe { _exit(if check() { 0 } else { 1 }) };
@@ -373,10 +479,7 @@ fn actual_fork_preserves_only_the_single_published_byte() {
     let cold = Cache::new();
     child(|| cold.cold() && cold.publish(|| Sealed::Failed) == Ok(Sealed::Failed));
     assert!(cold.cold());
-    let ready = Sealed::Ready(Grant {
-        profile: Profile::Sse2,
-        source: InitSource::LocalCpuid,
-    });
+    let ready = Sealed::Ready(Grant::base(InitSource::LocalCpuid, Profile::Sse2));
     assert_eq!(
         cold.publish(|| {
             child(|| {
@@ -390,4 +493,85 @@ fn actual_fork_preserves_only_the_single_published_byte() {
     let other = Cache::new();
     assert_eq!(other.publish(|| Sealed::Failed), Ok(Sealed::Failed));
     child(|| other.state() == State::Sealed(Sealed::Failed));
+}
+
+#[test]
+fn extended_proofs_are_independent_and_published_atomically() {
+    for aes in [false, true] {
+        for dq in [false, true] {
+            for bw in [false, true] {
+                let one = PRE_AVX | SAVE_AVX | AVX512_BASE | if aes { AES } else { 0 };
+                let seven = AVX2 | F | if dq { DQ } else { 0 } | if bw { BW } else { 0 };
+                let prove = |src, ecx, ebx, state| {
+                    let grant = Cache::classify(src, 7, || (ecx, SSE2), || ebx, || state)
+                        .expect("valid x86-64 SSE2 evidence");
+                    let cache = Cache::new();
+                    let sealed = Sealed::Ready(grant);
+                    assert_eq!(cache.publish(|| sealed), Ok(sealed));
+                    assert_eq!(cache.snapshot().state(), State::Sealed(sealed));
+                    assert_eq!(
+                        grant.capabilities(),
+                        grant.add_to(Capabilities::for_build())
+                    );
+                    // Use an empty synthetic floor so a native build's features do
+                    // not obscure missing evidence. No simulated ISA is executed.
+                    grant.add_to(Capabilities::scalar())
+                };
+                for src in [InitSource::LocalCpuid, InitSource::MuslCpuid] {
+                    let c = prove(src, one, seven, 0xe6);
+                    assert!(c.supports(KernelClass::Sse2));
+                    assert!(c.supports(KernelClass::Avx2));
+                    assert!(c.supports(KernelClass::Avx512F));
+                    assert_eq!(c.supports(KernelClass::Avx512FAndDq), dq);
+                    assert_eq!(c.supports(KernelClass::Avx512FAndBw), bw);
+                    assert_eq!(c.supports(KernelClass::AesXmm), aes);
+                    let restricted = c.restrict(Policy::NoAvx512);
+                    assert!(restricted.supports(KernelClass::Avx2));
+                    assert_eq!(restricted.supports(KernelClass::AesXmm), aes);
+                    assert!(!restricted.supports(KernelClass::Avx512FAndDq));
+                    assert!(!restricted.supports(KernelClass::Avx512FAndBw));
+                    assert!(!restricted.supports(KernelClass::Avx512F));
+                    assert_eq!(
+                        restricted.restrict(Policy::ScalarOnly),
+                        Capabilities::scalar()
+                    );
+                    // DQ is usable only with the entire F closure, *not* merely leaf 7.DQ.
+                    for narrow in [
+                        prove(src, one, seven & !F, 0xe6),
+                        prove(src, one, seven, 0x06),
+                        prove(src, one & !(1 << 29), seven, 0xe6),
+                    ] {
+                        assert!(!narrow.supports(KernelClass::Avx512FAndDq));
+                        assert!(!narrow.supports(KernelClass::Avx512FAndBw));
+                        assert_eq!(narrow.supports(KernelClass::AesXmm), aes);
+                    }
+                    // No YMM state is needed for AES-XMM on this XMM-qualified host.
+                    let xmm = prove(src, one & !SAVE_AVX, seven, 0);
+                    assert_eq!(xmm.supports(KernelClass::AesXmm), aes);
+                    assert!(!xmm.supports(KernelClass::Avx2));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn unsupported_publication_words_and_restricted_leaves_never_grant_a_rust_isa() {
+    for id in [
+        COLD | AES_PROOF,
+        HOST_REJECTED | DQ_PROOF,
+        LOCAL | DQ_PROOF,
+        (GLIBC + 1) | DQ_PROOF,
+        WINDOWS_F | DQ_PROOF,
+        WINDOWS_AVX2 | AES_PROOF,
+        (MUSL + 3) | (1 << 31),
+        255,
+    ] {
+        assert_eq!(Cache::decode(id), State::Sealed(Sealed::Failed));
+    }
+    for profile in [Profile::WindowsF, Profile::WindowsAvx2] {
+        let grant = Grant::base(InitSource::Windows, profile);
+        assert_eq!(grant.capabilities(), Capabilities::for_build());
+        assert_eq!(grant.add_to(Capabilities::scalar()), Capabilities::scalar());
+    }
 }

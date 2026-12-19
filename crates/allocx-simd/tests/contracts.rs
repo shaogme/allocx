@@ -1,9 +1,18 @@
 use std::{array, sync::OnceLock};
 
 use allocx_simd::{
-    Backend, Block16, Engine, HostProbe, InitError, LengthMismatch, Mask4, Mask16, Mode, Needles3,
-    Operation, Policy, Reason, U8x16, U32x4, Unit,
+    Backend, Block16, Capabilities, Engine, HostProbe, InitError, KernelClass, LengthMismatch,
+    Mask4, Mask16, Mode, Needles3, Operation, Policy, Reason, U8x16, U32x4, Unit,
 };
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_env = "gnu", target_env = "musl"),
+    target_arch = "x86_64",
+    feature = "runtime-dispatch",
+    not(miri)
+))]
+use allocx_simd::InitStatus;
 
 const ALL: [Backend; 6] = [
     Backend::Scalar,
@@ -18,6 +27,9 @@ fn qualify() -> Engine {
     static PROFILE: OnceLock<Engine> = OnceLock::new();
     *PROFILE.get_or_init(|| {
         let before = Engine::current();
+        let floor = Capabilities::for_build();
+        let before_caps = Capabilities::current();
+        assert_eq!(before_caps, floor);
         let initial = before.with_candidates().explain(Operation::FindByte, 128);
         // SAFETY: Test hosts must expose a stable, homogeneous user CPU
         // feature set, with CPUID and OS-enabled XGETBV available on x86.
@@ -26,6 +38,43 @@ fn qualify() -> Engine {
             Err(InitError::Unavailable | InitError::BuildOnly(_)) => before,
             Err(e) => panic!("unexpected qualification failure: {e:?}"),
         };
+        assert_eq!(before_caps, Capabilities::for_build());
+        let caps = Capabilities::current();
+        assert_eq!(caps.restrict(Policy::ScalarOnly), Capabilities::scalar());
+        assert!(!caps.supports(KernelClass::Avx512FAndDq) || caps.supports(KernelClass::Avx512F));
+        assert!(!caps.supports(KernelClass::Avx512FAndBw) || caps.supports(KernelClass::Avx512F));
+        assert!(!caps.supports(KernelClass::ArmAes) || caps.supports(KernelClass::Neon));
+        #[cfg(all(
+            target_os = "linux",
+            any(target_env = "gnu", target_env = "musl"),
+            target_arch = "x86_64",
+            feature = "runtime-dispatch",
+            not(miri)
+        ))]
+        if matches!(Engine::initialization_status(), InitStatus::Ready(_)) {
+            use std::is_x86_feature_detected as has;
+            let avx2 = has!("avx2")
+                && has!("avx")
+                && has!("popcnt")
+                && has!("sse4.2")
+                && has!("sse4.1")
+                && has!("ssse3")
+                && has!("sse3");
+            let f = avx2 && has!("avx512f") && has!("fma") && has!("f16c");
+            for (class, native) in [
+                (KernelClass::Avx2, avx2),
+                (KernelClass::Avx512F, f),
+                (KernelClass::Avx512FAndDq, f && has!("avx512dq")),
+                (KernelClass::Avx512FAndBw, f && has!("avx512bw")),
+                (KernelClass::AesXmm, has!("aes") && has!("sse2")),
+            ] {
+                assert_eq!(
+                    caps.supports(class),
+                    floor.supports(class) || native,
+                    "{class:?}"
+                );
+            }
+        }
         assert_eq!(
             before.with_candidates().explain(Operation::FindByte, 128),
             initial

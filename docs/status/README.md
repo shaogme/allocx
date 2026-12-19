@@ -19,6 +19,7 @@
 - [allocx-deque](allocx-deque.md)
 - [allocx-graph](allocx-graph.md)
 - [allocx-hash](allocx-hash.md)
+- [allocx-hasher](allocx-hasher.md)
 - [allocx-index](allocx-index.md)
 - [allocx-indexmap](allocx-indexmap.md)
 - [allocx-interop](allocx-interop.md)

@@ -1,0 +1,77 @@
+[package]
+name = "allocx-hasher"
+description = "Explicitly seeded hash-table builders and independently bound bulk hashing kernels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autobenches = false
+exclude = ["/benches/**", "/tests/collections_consumer.rs", "/tests/collections_contract.rs"]
+[lints]
+workspace = true
+[features]
+default = []
+simd = ["dep:allocx-simd", "allocx-simd/runtime-dispatch"]
+os-seed = ["dep:getrandom"]
+ahash = []
+# For in-tree benchmarks only: this dependency is dev-only.
+bench-swiss-simd = ["allocx-hash/simd"]
+[dependencies]
+allocx-simd = { workspace = true, optional = true }
+foldhash = { version = "=0.2.0", default-features = false }
+siphasher = { version = "=1.0.4", default-features = false }
+[target.'cfg(target_pointer_width = "64")'.dependencies]
+rustc-hash = { version = "=2.1.5", default-features = false }
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "windows", target_vendor = "apple", target_os = "wasi", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos", target_os = "solaris"))'.dependencies]
+getrandom = { version = "=0.3.4", default-features = false, optional = true }
+[dev-dependencies]
+allocx-testkit = { path = "../allocx-testkit" }
+ahash = { version = "=0.8.12", default-features = false }
+allocx-hash = { path = "../allocx-hash", default-features = false }
+allocx-indexmap = { path = "../allocx-indexmap", default-features = false }
+allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+
+[[bench]]
+name = "hasher_ops"
+path = "benches/hasher_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "hasher_ops"
+variant = "portable"
+features = []
+parts = ["kernels", "tables"]
+lanes = ["timing"]
+placement = "single"
+policy = "same-digest-or-same-lookups"
+identity_capability = "portable"
+cases = ["fold.integer-independent", "fold.integer-chain", "fold.str8", "fold.str16", "fold.str24", "fold.compound", "xxh.bytes-256", "xxh.bytes-4096", "xxh.bytes-65536", "table.fold-std-hit", "table.fold-std-miss", "table.fold-sip-hit", "table.fold-sip-miss"]
+[package.metadata.allocx-bench.runs.part_cases]
+kernels = ["fold.integer-independent", "fold.integer-chain", "fold.str8", "fold.str16", "fold.str24", "fold.compound", "xxh.bytes-256", "xxh.bytes-4096", "xxh.bytes-65536"]
+tables = ["table.fold-std-hit", "table.fold-std-miss", "table.fold-sip-hit", "table.fold-sip-miss"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "hasher_ops"
+variant = "qualified"
+features = ["simd", "bench-swiss-simd"]
+parts = ["kernels", "tables"]
+lanes = ["timing"]
+placement = "single"
+policy = "same-digest-or-same-lookups"
+identity_capability = "qualified"
+cases = ["fold.integer-independent", "fold.integer-chain", "fold.str8", "fold.str16", "fold.str24", "fold.compound", "fx.batch1", "fx.batch4", "fx.batch8", "fx.batch16", "fx.batch32", "fx.batch256", "xxh.bytes-256", "xxh.bytes-4096", "xxh.bytes-65536", "table.fold-std-hit", "table.fold-std-miss", "table.fold-sip-hit", "table.fold-sip-miss"]
+[package.metadata.allocx-bench.runs.part_cases]
+kernels = ["fold.integer-independent", "fold.integer-chain", "fold.str8", "fold.str16", "fold.str24", "fold.compound", "fx.batch1", "fx.batch4", "fx.batch8", "fx.batch16", "fx.batch32", "fx.batch256", "xxh.bytes-256", "xxh.bytes-4096", "xxh.bytes-65536"]
+tables = ["table.fold-std-hit", "table.fold-std-miss", "table.fold-sip-hit", "table.fold-sip-miss"]
+[package.metadata.allocx-bench.runs.params.probe]
+kind = "choice"
+values = ["auto", "qualified-cpuid"]
+[package.metadata.allocx-bench.runs.params.bytes]
+kind = "choice"
+values = ["default", "portable", "sse2", "avx2", "avx512f"]
+[package.metadata.allocx-bench.runs.params.batch]
+kind = "choice"
+values = ["widest", "scalar", "avx2", "avx512dq"]
