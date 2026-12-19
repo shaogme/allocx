@@ -153,22 +153,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "allocx-indextree"
-version = "0.3.0"
-dependencies = [
- "allocx-core",
- "allocx-slotmap",
-]
-
-[[package]]
-name = "allocx-rangemap"
-version = "0.3.0"
-dependencies = [
- "allocx-btree",
- "allocx-core",
-]
-
-[[package]]
 name = "allocx-rc"
 version = "0.3.0"
 dependencies = [
