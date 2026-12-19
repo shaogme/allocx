@@ -12,7 +12,9 @@ use std::{
 };
 
 use allocx_core::{AllocError, AllocatorAware, NewIn, TryReserve, TryWithCapacityIn};
-use allocx_slotmap::{GrantPolicy, Growth, ReserveError, ReservePolicy, SlotKey, SlotMap};
+use allocx_slotmap::{
+    GrantPolicy, Growth, MissingKey, ReserveError, ReservePolicy, SlotKey, SlotMap, SlotPairMut,
+};
 use allocx_testkit::{
     FaultInjectingAllocator, GrantFault, GrantRecorder, ModelAllocator, ModelConfig,
 };
@@ -513,4 +515,49 @@ fn random_trace_matches_an_independent_monotone_id_ledger() {
         }
     }
     audit_model(&table, &live, &retired);
+}
+
+#[test]
+fn paired_borrows_preserve_input_order_and_reject_a_stale_generation_at_either_position() {
+    let a = model();
+    let mut table = SlotMap::<u32, _>::new_in(&a);
+    let first = table.try_insert(10).expect("valid test fixture");
+    let old = table.try_insert(20).expect("valid test fixture");
+    assert_eq!(table.remove(old), Some(20));
+    let second = table.try_insert(30).expect("valid test fixture");
+    for ([x, y], error) in [
+        ([old, old], MissingKey::First),
+        ([second, old], MissingKey::Second),
+        ([old, second], MissingKey::First),
+        ([first, old], MissingKey::Second),
+    ] {
+        assert_eq!(table.get_pair_mut(x, y).err(), Some(error));
+    }
+    match table
+        .get_pair_mut(second, second)
+        .expect("valid test fixture")
+    {
+        SlotPairMut::One(one) => *one += 1,
+        SlotPairMut::Two(..) => panic!("one physical value"),
+    }
+    for (x, y) in [(second, first), (first, second)] {
+        match table.get_pair_mut(x, y).expect("valid test fixture") {
+            SlotPairMut::Two(left, right) => {
+                *left *= 2;
+                *right += 1;
+            }
+            SlotPairMut::One(_) => panic!("distinct physical values"),
+        }
+    }
+    assert_eq!(table.get(first), Some(&22));
+    assert_eq!(table.get(second), Some(&63));
+    let mut other = SlotMap::<u32, _>::new_in(&a);
+    let [_, _, outside] = [0, 1, 2].map(|v| other.try_insert(v).expect("foreign key"));
+    for ([x, y], error) in [
+        ([first, outside], MissingKey::Second),
+        ([outside, first], MissingKey::First),
+        ([old, outside], MissingKey::First),
+    ] {
+        assert_eq!(table.get_pair_mut(x, y).err(), Some(error));
+    }
 }

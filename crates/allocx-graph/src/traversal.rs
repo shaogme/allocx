@@ -137,15 +137,11 @@ where
         let scratch = &mut self.scratch.scratch;
         let node = *scratch.frontier.get(self.read)?;
         self.read += 1;
-        let mut cursor = self
-            .graph
-            .neighbor_cursor(node)
-            .expect("discovered node is live");
-        while let Some(other) = self.graph.next_neighbor(&mut cursor) {
+        self.graph.for_each_neighbor(node, |other| {
             if scratch.discover(other) {
                 scratch.push(other);
             }
-        }
+        });
         Some(node)
     }
 }

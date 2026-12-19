@@ -12,7 +12,7 @@
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | slotmap.new | `SlotMap / DefaultTag / new_in / with_tag_in / try_with_capacity_in / try_with_capacity_and_tag_in / NewIn / TryWithCapacityIn / AllocatorAware` | 基础 | 空构造不申请；预留至少指定次数，允许 excess；失败可消费 A。 | present | exported | experimental | SRC,RUN,TARGET | COLL-HANDLE,CORE-CAPABILITY | SAFE-SLOTMAP |
-| slotmap.keys | `SlotKey / get / get_mut / contains_key` | 基础 | 范围、占用、世代都匹配才借入；不同标签拒编，同标签异表可能命中。Copy/Eq/Hash 不要求 Tag 实现对应 trait。 | present | exported | experimental | SRC,RUN,TAG | COLL-HANDLE | SAFE-SLOTMAP |
+| slotmap.keys | `SlotKey / get / get_mut / get_pair_mut / SlotPairMut / MissingKey / contains_key` | 基础 | 范围、占用、世代都匹配才借入；双键按实参顺序判失效，同键只给一份可变引用；不同标签拒编，同标签异表可能命中。Copy/Eq/Hash 不要求 Tag 实现对应 trait。 | present | exported | experimental | SRC,RUN,TAG | COLL-HANDLE | SAFE-SLOTMAP |
 | slotmap.position | `SlotKey::slot_index / SlotMap::issued_slot_span` | 基础 | 只读临时数组下标和历史跨度，不鉴别存活或世代，不计未发放尾部。 | present | exported | experimental | SPAN | COLL-HANDLE | SAFE-SLOTMAP |
 | slotmap.reserve | `try_reserve / try_reserve_with / TryReserve / ReservePolicy / Growth / GrantPolicy / ExactOnly` | 基础 | 按下一批插入数量预留，先算可复用洞，再算尾部。既有授权足够不重发。拒绝保留旧容量及状态；精确请求始终是归还票。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,SEQ-STORAGE,C5 | SAFE-SLOTMAP |
 | slotmap.observe | `len / is_empty / insertion_headroom / usable_slot_capacity / requested_bytes / granted_bytes` | 基础 | 记录的活项数、新增空间、总容量、请求和授权分别查询。最后的部分槽不计；退休槽不计可插入数。 | present | exported | experimental | SRC,RUN | SEQ-STORAGE | SAFE-SLOTMAP |

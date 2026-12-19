@@ -1,7 +1,7 @@
 use core::{iter::FusedIterator, marker::PhantomData};
 
 use allocx_core::{PushError, Release, ReserveError, typed::ReservePolicy};
-use allocx_slotmap::{DefaultTag, SlotMap};
+use allocx_slotmap::{DefaultTag, MissingKey, SlotMap, SlotPairMut};
 use allocx_vec::Vec;
 
 use super::{
@@ -201,6 +201,7 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
     }
 
     /// Adds a distinct edge, including if the endpoints coincide or a parallel edge exists.
+    #[inline]
     pub fn try_link(
         &mut self,
         source: NodeId<Tag>,
@@ -211,6 +212,7 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
     }
 
     /// Validates endpoints before issuing storage; on refusal, topology and both grants are unchanged.
+    #[inline]
     pub fn try_link_with_policy(
         &mut self,
         source: NodeId<Tag>,
@@ -218,13 +220,22 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         weight: E,
         policy: ReservePolicy,
     ) -> Result<EdgeId<Tag>, LinkError<E>> {
-        let Some(a) = self.nodes.get(source.key()) else {
-            return Err(LinkError::new(LinkErrorKind::InvalidSource, weight));
+        // The two node-head fields are disjoint even for a self-loop, and an
+        // issue in the edge table cannot invalidate a borrow of the node table.
+        let (out, incoming) = match self.nodes.get_pair_mut(source.key(), target.key()) {
+            Ok(SlotPairMut::One(node)) => {
+                let [out, incoming] = &mut node.head;
+                (out, incoming)
+            }
+            Ok(SlotPairMut::Two(a, b)) => (&mut a.head[0], &mut b.head[1]),
+            Err(MissingKey::First) => {
+                return Err(LinkError::new(LinkErrorKind::InvalidSource, weight));
+            }
+            Err(MissingKey::Second) => {
+                return Err(LinkError::new(LinkErrorKind::InvalidTarget, weight));
+            }
         };
-        let Some(b) = self.nodes.get(target.key()) else {
-            return Err(LinkError::new(LinkErrorKind::InvalidTarget, weight));
-        };
-        let heads = [a.head[0], b.head[1]];
+        let heads = [*out, *incoming];
         let nodes = [source, target];
         for (role, head) in heads.into_iter().enumerate() {
             debug_assert!(head.is_none_or(|id| {
@@ -248,29 +259,20 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
                 )
             })?;
         let id = EdgeId::from_key(key);
-        self.attach(id, nodes, heads);
-        Ok(id)
-    }
-
-    fn attach(
-        &mut self,
-        id: EdgeId<Tag>,
-        nodes: [NodeId<Tag>; 2],
-        heads: [Option<EdgeId<Tag>>; 2],
-    ) {
-        for role in 0..2 {
-            if let Some(head) = heads[role] {
+        // Only the touching field of each prior edge is updated: a previous
+        // loop can be both heads. No allocation or user callback follows issue.
+        for (role, head) in heads.into_iter().enumerate() {
+            if let Some(head) = head {
                 self.edges
                     .get_mut(head.key())
                     .expect("node head is live")
                     .links[role]
                     .prev = Some(id);
             }
-            self.nodes
-                .get_mut(nodes[role].key())
-                .expect("validated endpoint")
-                .head[role] = Some(id);
         }
+        *out = Some(id);
+        *incoming = Some(id);
+        Ok(id)
     }
 
     /// Finds a live node's weight.
@@ -464,6 +466,34 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
 
     pub(super) fn slot_span(&self) -> usize {
         self.nodes.issued_slot_span()
+    }
+
+    // An eager traversal knows the role of every link. Preserve the order of the
+    // resumable cursor without reconstructing the opposite endpoint on every step.
+    #[inline]
+    pub(super) fn for_each_neighbor(&self, node: NodeId<Tag>, mut visit: impl FnMut(NodeId<Tag>)) {
+        let heads = self
+            .nodes
+            .get(node.key())
+            .expect("discovered node is live")
+            .head;
+        let mut out = heads[0];
+        while let Some(id) = out {
+            let edge = self.edges.get(id.key()).expect("outgoing edge is live");
+            out = edge.links[0].next;
+            visit(edge.nodes[1]);
+        }
+        if !D::DIRECTED {
+            let mut incoming = heads[1];
+            while let Some(id) = incoming {
+                let edge = self.edges.get(id.key()).expect("incoming edge is live");
+                incoming = edge.links[1].next;
+                // A physical loop belongs to both lists and was already visited above.
+                if edge.nodes[0] != node {
+                    visit(edge.nodes[0]);
+                }
+            }
+        }
     }
 
     pub(super) fn neighbor_cursor(&self, node: NodeId<Tag>) -> Option<Cursor<Tag>> {

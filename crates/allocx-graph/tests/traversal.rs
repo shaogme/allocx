@@ -187,3 +187,46 @@ fn failed_second_scratch_issuance_changes_no_graph_state_and_allows_retry() {
         [(0, 0); 2]
     );
 }
+
+#[test]
+fn eager_undirected_bfs_matches_public_neighbor_order_with_both_roles_and_parallel_loops() {
+    let mut graph = UnGraph::with_allocators(HostSystem, HostSystem);
+    let [a, b, c, d, isolated] =
+        [0, 1, 2, 3, 4].map(|n| graph.try_add_node(n).expect("valid traversal fixture"));
+    for (src, dst) in [
+        (c, a),
+        (a, b),
+        (a, a),
+        (b, a),
+        (a, d),
+        (a, a),
+        (c, b),
+        (b, c),
+    ] {
+        graph
+            .try_link(src, dst, ())
+            .expect("valid traversal fixture");
+    }
+    for start in [a, b, c, d, isolated] {
+        let mut order = vec![start];
+        let mut seen = HashSet::from([start]);
+        let mut i = 0;
+        while i < order.len() {
+            let node = order[i];
+            for neighbor in graph.neighbors(node).expect("live") {
+                if seen.insert(neighbor) {
+                    order.push(neighbor);
+                }
+            }
+            i += 1;
+        }
+        let mut scratch = BfsScratch::with_allocators(HostSystem, HostSystem);
+        assert_eq!(
+            graph
+                .try_bfs(start, &mut scratch)
+                .expect("valid traversal fixture")
+                .collect::<Vec<_>>(),
+            order
+        );
+    }
+}
