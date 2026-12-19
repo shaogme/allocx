@@ -59,6 +59,23 @@ pub struct SlotKey<Tag = DefaultTag> {
     tag: PhantomData<fn(Tag) -> Tag>,
 }
 
+/// Mutable values for two validated keys. Identical keys yield only one reference.
+pub enum SlotPairMut<'a, T> {
+    /// Both keys designate one live entry.
+    One(&'a mut T),
+    /// Two different live entries, in the order of the arguments.
+    Two(&'a mut T, &'a mut T),
+}
+
+/// Which input failed its liveness check, testing the first key first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MissingKey {
+    /// The first key is not live.
+    First,
+    /// Only the second key is not live.
+    Second,
+}
+
 enum Slot<T> {
     Occupied { generation: NonZeroU32, value: T },
     Vacant { generation: NonZeroU32, next: u32 },
@@ -136,6 +153,14 @@ impl<Tag> Debug for SlotKey<Tag> {
 }
 
 impl<T> Slot<T> {
+    #[inline]
+    fn value_mut(&mut self, requested: NonZeroU32) -> Option<&mut T> {
+        match self {
+            Self::Occupied { generation, value } if *generation == requested => Some(value),
+            _ => None,
+        }
+    }
+
     fn take(&mut self, index: u32, free: &mut FreeList) -> Option<T> {
         let Self::Occupied { generation, .. } = self else {
             return None;
@@ -311,6 +336,7 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     /// Inserts a value using the selected policy if new storage is needed.
     ///
     /// Failure publishes no key and preserves the old table and grant.
+    #[inline]
     pub fn try_insert_with_policy(
         &mut self,
         value: T,
@@ -365,10 +391,52 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     /// Mutably borrows a matching value without changing its key.
     #[inline]
     pub fn get_mut(&mut self, key: SlotKey<Tag>) -> Option<&mut T> {
-        match self.slots.get_mut(key.index as usize)? {
-            Slot::Occupied { generation, value } if *generation == key.generation => Some(value),
-            _ => None,
+        self.slots
+            .get_mut(key.slot_index())?
+            .value_mut(key.generation)
+    }
+
+    /// Borrows two live keys at once without allocating. The first invalid
+    /// input is reported; the slot position alone never establishes liveness.
+    #[inline]
+    pub fn get_pair_mut(
+        &mut self,
+        first: SlotKey<Tag>,
+        second: SlotKey<Tag>,
+    ) -> Result<SlotPairMut<'_, T>, MissingKey> {
+        let (a, b) = (first.slot_index(), second.slot_index());
+        if a == b {
+            let value = self.get_mut(first).ok_or(MissingKey::First)?;
+            return if first == second {
+                Ok(SlotPairMut::One(value))
+            } else {
+                Err(MissingKey::Second)
+            };
         }
+        if a >= self.slots.len() {
+            return Err(MissingKey::First);
+        }
+        if b >= self.slots.len() {
+            return Err(if self.contains_key(first) {
+                MissingKey::Second
+            } else {
+                MissingKey::First
+            });
+        }
+        let slots = self.slots.as_mut_slice();
+        let (left, right) = if a < b {
+            let (lo, hi) = slots.split_at_mut(b);
+            (&mut lo[a], &mut hi[0])
+        } else {
+            let (lo, hi) = slots.split_at_mut(a);
+            (&mut hi[0], &mut lo[b])
+        };
+        Ok(SlotPairMut::Two(
+            left.value_mut(first.generation).ok_or(MissingKey::First)?,
+            right
+                .value_mut(second.generation)
+                .ok_or(MissingKey::Second)?,
+        ))
     }
 
     /// Tests whether a key currently matches a live slot.
@@ -550,6 +618,11 @@ fn last_generation_remains_usable_once_then_retires_forever() {
     assert_eq!(map.get(previous), None);
     assert_eq!(map.entry_at_slot(initial.slot_index()), Some((last, &11)));
     assert_eq!(map.remove(last), Some(11));
+    assert_eq!(map.get_pair_mut(last, other).err(), Some(MissingKey::First));
+    assert_eq!(
+        map.get_pair_mut(other, last).err(),
+        Some(MissingKey::Second)
+    );
     assert_eq!(map.remove(last), None);
     assert_eq!(map.insertion_headroom(), 0);
     assert!(matches!(map.slots[initial.index as usize], Slot::Retired));
