@@ -392,6 +392,12 @@ fn erase_and_clear_commit_each_unwinding_destructor_before_calling_it() {
     assert!(catch_unwind(AssertUnwindSafe(|| forest.clear())).is_err());
     assert_eq!(*dropped.borrow(), [2, 3, 4, 0]);
     assert_eq!(forest.roots().collect::<Vec<_>>(), [next_root, left]);
+    assert!(
+        forest
+            .root_entries()
+            .map(|(key, _)| key)
+            .eq([next_root, left])
+    );
     assert_eq!(forest.len(), 2);
     assert_eq!(
         forest.get(next_root).expect("valid fixture operation").id,
@@ -450,4 +456,105 @@ fn a_deep_chain_does_not_consume_stack_per_node() {
         .expect("valid fixture operation")
         .join()
         .expect("valid fixture operation");
+}
+
+#[test]
+fn entries_follow_links_not_physical_hints_and_keep_the_remaining_bound() {
+    let mut tree = Forest::new_in(HostSystem);
+    let ids: Vec<_> = (0..8)
+        .map(|v| {
+            tree.try_insert_at(LastRoot, v)
+                .expect("valid fixture operation")
+        })
+        .collect();
+    tree.move_subtree(ids[3], Before(ids[1]))
+        .expect("valid fixture operation");
+    tree.move_subtree(ids[4], LastChild(ids[6]))
+        .expect("valid fixture operation");
+    tree.erase_subtree(ids[2]).expect("valid fixture operation");
+    let reused = tree
+        .try_insert_at(After(ids[1]), 20)
+        .expect("valid fixture operation");
+    assert_ne!(ids[2], reused);
+    assert_eq!(
+        tree.root_entries().map(|(_, v)| *v).collect::<Vec<_>>(),
+        [0, 3, 1, 20, 5, 6, 7]
+    );
+    let mut entries = tree.root_entries();
+    assert_eq!(entries.next_back(), Some((ids[7], &7)));
+    assert_eq!(entries.next(), Some((ids[0], &0)));
+    assert_eq!(
+        entries.fold(Vec::new(), |mut v, kv| {
+            v.push(kv);
+            v
+        }),
+        [
+            (ids[3], &3),
+            (ids[1], &1),
+            (reused, &20),
+            (ids[5], &5),
+            (ids[6], &6)
+        ]
+    );
+    tree.clear();
+    let mut empty = tree.root_entries();
+    assert_eq!(empty.next_back(), None);
+    assert_eq!(empty.next(), None);
+    let one = tree
+        .try_insert_at(LastRoot, 99)
+        .expect("valid fixture operation");
+    assert_eq!(tree.root_entries().next(), Some((one, &99)));
+}
+
+#[test]
+fn fused_root_values_keep_alignment_and_never_infer_a_root_from_its_slot() {
+    #[derive(Debug)]
+    #[repr(align(64))]
+    struct Payload([u64; 32]);
+
+    let mut tree = Forest::new_in(HostSystem);
+    let mut roots = Vec::new();
+    for i in 0..40 {
+        let p = if i % 4 == 3 {
+            LastChild(roots[0])
+        } else {
+            LastRoot
+        };
+        let id = tree
+            .try_insert_at(p, Payload([i; 32]))
+            .expect("fixture capacity");
+        if i % 4 != 3 {
+            roots.push(id);
+        }
+    }
+    let a = roots[4];
+    let b = roots[23];
+    tree.move_subtree(b, Before(a)).expect("fixture roots");
+    roots.retain(|&id| id != b);
+    roots.insert(4, b);
+    let expected: Vec<_> = roots
+        .iter()
+        .map(|&id| (id, tree.get(id).expect("fixture root").0[31]))
+        .collect();
+    assert!(
+        tree.root_entries()
+            .map(|(id, p)| (id, p.0[31]))
+            .eq(expected.iter().copied())
+    );
+    let actual = tree.root_entries().fold(Vec::new(), |mut out, (id, p)| {
+        out.push((id, p.0[31]));
+        out
+    });
+    assert_eq!(actual, expected);
+    let mut zst = Forest::new_in(HostSystem);
+    let ids: Vec<_> = (0..7)
+        .map(|_| zst.try_insert_at(LastRoot, ()).expect("fixture capacity"))
+        .collect();
+    assert_eq!(
+        zst.root_entries().fold(Vec::new(), |mut out, (id, ())| {
+            out.push(id);
+            out
+        }),
+        ids
+    );
 }

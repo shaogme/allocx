@@ -2,6 +2,7 @@
 
 mod audit;
 mod backend;
+mod roots;
 mod timing;
 
 use std::{
@@ -13,6 +14,7 @@ use std::{
 use allocx_bench::{BenchConfig, Output, Stage, pin_current_worker};
 
 use audit::Audit;
+use roots::Roots;
 use timing::Timing;
 
 struct CopySystem;
@@ -52,6 +54,7 @@ fn main() -> Result<()> {
     pin_current_worker(input.cpus[0])?;
     let mut output = Output::open(&config)?;
     match input.part.as_str() {
+        "roots" | "root-protection" => Roots::run(&config, &mut output),
         "timing" => Timing::run(&config, &mut output),
         "audit" => Audit::run(&config, &mut output),
         _ => Err(Error::other("unknown indextree benchmark part")),

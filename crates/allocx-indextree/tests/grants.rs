@@ -183,6 +183,7 @@ fn buddy_grants_and_renews_complete_slots_with_live_links_above_request() {
         .make_root_last(tail)
         .expect("valid fixture operation");
     assert_eq!(forest.roots().collect::<Vec<_>>(), [root, tail]);
+    assert!(forest.root_entries().map(|(key, _)| key).eq([root, tail]));
     assert_eq!(forest.erase_subtree(root), Ok(usable - 1));
     assert_eq!(forest.get(tail), Some(&((usable - 1) as u64)));
     assert_eq!(endpoint.resizes(), 1);

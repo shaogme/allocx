@@ -388,6 +388,20 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
         Some(value)
     }
 
+    /// Looks at one physical historical slot without accepting a handle as
+    /// proof of identity. Returns its *current* key and value, or `None` for
+    /// a vacant, retired or out-of-range slot. A caller following a structural
+    /// link must still compare the returned key (including its generation).
+    #[inline]
+    pub fn entry_at_slot(&self, index: usize) -> Option<(SlotKey<Tag>, &T)> {
+        match self.slots.get(index)? {
+            Slot::Occupied { generation, value } => {
+                Some((SlotKey::new(index as u32, *generation), value))
+            }
+            _ => None,
+        }
+    }
+
     /// Iterates over live entries in unspecified order, scanning historical slots.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (SlotKey<Tag>, &T)> + FusedIterator + '_ {
         self.slots
@@ -511,6 +525,8 @@ fn check_partition(map: &SlotMap<u64, &ModelAllocator>) {
 fn last_generation_remains_usable_once_then_retires_forever() {
     let alloc = fake_endpoint();
     let mut map = SlotMap::try_with_capacity_in(2, &alloc).expect("valid fixture operation");
+    assert!(map.entry_at_slot(0).is_none()); // authorized, not yet initialized
+    assert!(map.entry_at_slot(usize::MAX).is_none());
     let initial = map.try_insert(1).expect("valid fixture operation");
     let other = map.try_insert(2).expect("valid fixture operation");
     let penultimate = NonZeroU32::new(u32::MAX - 1).expect("valid fixture operation");
@@ -519,7 +535,12 @@ fn last_generation_remains_usable_once_then_retires_forever() {
         value: 1,
     };
     let previous = SlotKey::new(initial.index, penultimate);
+    assert_eq!(
+        map.entry_at_slot(initial.slot_index()),
+        Some((previous, &1))
+    );
     assert_eq!(map.remove(previous), Some(1));
+    assert!(map.entry_at_slot(initial.slot_index()).is_none());
     check_partition(&map);
 
     let last = map.try_insert(11).expect("valid fixture operation");
@@ -527,10 +548,12 @@ fn last_generation_remains_usable_once_then_retires_forever() {
     assert_eq!(last.generation, NonZeroU32::MAX);
     assert_eq!(map.get(initial), None);
     assert_eq!(map.get(previous), None);
+    assert_eq!(map.entry_at_slot(initial.slot_index()), Some((last, &11)));
     assert_eq!(map.remove(last), Some(11));
     assert_eq!(map.remove(last), None);
     assert_eq!(map.insertion_headroom(), 0);
     assert!(matches!(map.slots[initial.index as usize], Slot::Retired));
+    assert!(map.entry_at_slot(initial.slot_index()).is_none());
     check_partition(&map);
 
     map.clear();
