@@ -12,6 +12,8 @@
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | box.new | `Box::try_new_in, TryNewIn` | 基础 | 成功取得一个值；失败 BoxAllocError 同时保留 T 与 A。 | present | exported | unspecified | NEW,RUN | OWNER-BOX | SAFE-BOX |
+| box.panic-new | `Box::new_in` | panic-api | 以显式 A 独占一个 Sized 值；拒绝清理 T 与 A 后 panic，不要求它们实现 Debug、Clone 或 Default。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,OWNER-BOX | SAFE-BOX |
+| box.panic-additions-off | `Box::new_in` | 未启用 panic-api | try_new_in 仍返含值与分配器的 BoxAllocError；不增加 DST 或深拷贝 Clone。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-BOX |
 | box.recover | `BoxAllocError, BoxAllocParts` | 基础 | Core BuildError/BuildParts 的再导出。error 只读原因，into_parts 移出 error、value、allocator。 | present | exported | unspecified | ERR | OWNER-BOX | SAFE-BOX |
 | box.access | `Box::allocator, AllocatorAware, get, Deref` | 基础 | 只提供句柄与值的共享借用。 | present | exported | unspecified | VIEW | OWNER-BOX | SAFE-BOX |
 | box.edit | `Box::get_mut, DerefMut` | 基础 | 借用整个 Box 才能独占载荷。 | present | exported | unspecified | VIEW | OWNER-BOX | SAFE-BOX |
@@ -32,6 +34,9 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 box + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 box，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-box/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-box --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | NEW | crates/allocx-box/src/lib.rs:15,43,51 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | ERR | crates/allocx-box/src/lib.rs:6; crates/allocx-core/src/recovery.rs:98,109,131 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |
 | VIEW | crates/allocx-box/src/lib.rs:19,61,66,111,119 | source-only | 按接口行 | n/a | 8e6781ef98aa9e1caf4b131a17338e723dc3c975 | unknown |

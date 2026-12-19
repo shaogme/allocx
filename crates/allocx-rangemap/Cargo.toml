@@ -23,6 +23,7 @@ rangemap = { version = "=1.9.0", default-features = false }
 
 [features]
 default = []
+panic-api = []
 
 [[bench]]
 name = "rangemap_ops"

@@ -36,6 +36,10 @@
 | string.collect | `FromIterator<char>` | panic-api | A: Default；错误 panic。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-STRING |
 | string.standard | `Extend<char>` | panic-api | 无默认句柄要求，panic 前可能已有成功字符。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-STRING |
 | string.off | `FromIterator<char>, Extend<char>` | 未启用 panic-api | 保留 fallible 入口。 | present | not-exported | unspecified | PAN | COLL-ADAPTER | SAFE-STRING |
+| string.panic-capacity | `String::with_capacity_in / from_str_in / reserve` | panic-api | 用显式 A 和 UTF-8 字节容量，沿用各对应入口的请求策略。申请拒绝转 panic，不重试。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,SEQ-UTF8 | SAFE-STRING |
+| string.panic-append | `String::push / push_str` | panic-api | 一次加入一个 Unicode 标量或完整借入片段；拒绝转 panic，不留下半个字符或片段。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,SEQ-UTF8 | SAFE-STRING |
+| string.panic-insert | `String::insert_str` | panic-api | 先验证字节位置，越界或不是字符边界时不申请；索引错误和预留拒绝各自转 panic。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,SEQ-UTF8 | SAFE-STRING |
+| string.panic-additions-off | `String::with_capacity_in / from_str_in / reserve / push / push_str / insert_str` | 未启用 panic-api | 保留 try 版以及带进度的 try_write_fmt；remove / truncate 仍返回 Result。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-STRING |
 | string.serialize | `Serialize` | serde | 序列化为文本而非字节数组。 | present | exported | unspecified | SER | SEQ-UTF8 | SAFE-STRING |
 | string.seed | `StringDeserializeSeed::new, DeserializeSeed` | serde | 消费句柄，复制借入文本；错误映射到反序列化器。 | present | exported | unspecified | SER | COLL-HANDLE | SAFE-STRING |
 | string.off-serde | `Serialize, StringDeserializeSeed` | 未启用 serde | 不导出适配器。 | present | not-exported | unspecified | SER | COLL-HANDLE | SAFE-STRING |
@@ -52,6 +56,9 @@ String 按字节观察请求与授权。普通构造、增长和克隆仍为精�
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 string + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 string，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-string/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-string --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | ADAPTER | `crates/allocx-string/tests/format_literal.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-string --all-features --test format_literal` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | NEW | `crates/allocx-string/src/lib.rs:87,110,219,228` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | VIEW | `crates/allocx-string/src/lib.rs:254,434,440,466,528` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

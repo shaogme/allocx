@@ -45,6 +45,9 @@
 | deque.from | `D/L: FromIterator<T>` | panic-api | A: Default，失败 panic。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-DEQUE |
 | deque.standard | `D/L: Extend<T>` | panic-api | 不要求 A 默认值，失败 panic，前缀可保留。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-DEQUE |
 | deque.off | `D::push_front, push_back, D/L: FromIterator, Extend` | 未启用 panic-api | 只提供相应 try 入口。 | present | not-exported | unspecified | PAN | COLL-ADAPTER | SAFE-DEQUE |
+| deque.panic-ring | `VecDeque::with_capacity_in / reserve / insert` | panic-api | 沿用原环的增长与绕回处理。先判插入下标，越界或预留失败转 panic，不返输入；拒绝不改变环序。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,SEQ-RING | SAFE-DEQUE |
+| deque.panic-list | `LinkedList::push_front / push_back；CursorMut::insert` | panic-api | 一次申请节点；成功遵循原首尾及游标间隙语义。资源拒绝转 panic，游标位置和顺序不变。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,LIST-NODE,LIST-CURSOR | SAFE-DEQUE |
+| deque.panic-additions-off | `VecDeque::with_capacity_in / reserve / insert；LinkedList::push_front / push_back；CursorMut::insert` | 未启用 panic-api | try 版、同域转接和缺项返回 None 的接口不变。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-DEQUE |
 | deque.no-ring | `D::drain, splice, as_slices, split_off` | 所有特性组合 | 公开连续化不等于直接借出两段，也不提供区间转交。 | absent | not-exported | n/a | BASE,RING | n/a | n/a |
 | deque.no-list | `L::push_front, push_back, 裸节点、异根非空转接` | 所有特性组合 | 链表无这两个 panic 快捷入口；普通 Release 不授权接管节点。 | absent | not-exported | n/a | BASE,XFER | LIST-TRANSFER | n/a |
 | deque.ring-policy | `D::try_push_back_with, try_push_front_with, try_insert_with, try_extend_with` | 基础 | 策略只作用于本次签发；位置先验，单项拒绝返值，流式保留前缀。 | present | exported | experimental | APPEND | SEQ-RING,COLL-STREAM | SAFE-DEQUE |
@@ -62,6 +65,9 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 deque + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 deque，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-deque/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-deque --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | ADAPTER | `crates/allocx/tests/serde_collections.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test serde_collections` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | BASE | `crates/allocx-deque/src/lib.rs:23,25,30`；`crates/allocx-deque/src/vec_deque.rs:165`；`crates/allocx-deque/src/linked_list.rs:525` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | RING | `crates/allocx-deque/src/vec_deque.rs:174,204,316,338,397,449` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

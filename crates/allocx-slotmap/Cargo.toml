@@ -26,6 +26,7 @@ slotmap = "=1.1.1"
 
 [features]
 default = []
+panic-api = []
 
 [[bench]]
 name = "slotmap_ops"

@@ -35,6 +35,12 @@
 [哈希选择](hash.md#HASH-IDENTITY)。开启 `panic-api` 才提供的便捷操作把相应的
 可恢复错误转成 panic，不替换 fallible 入口，也不向调用者保证取回错误载荷。
 
+**如何选入口（示例）**：`map.entry(k)` 与 `map.try_entry(k)` 走同一次准备；前者把失败转为
+panic，后者保留恢复结果。图的 `link_or_panic` 还会对无效端点 panic；正常的过期键查询
+仍可返回 `None`。需控制预算、取回拒绝项或继续输入时应选原 `try_*`，而非捕获 panic。
+这些入口不另选分配器、种子或预留策略。不开便利开关也不阻止用户的比较或析构代码
+自行 panic；终止模式不承诺展开清理。完整入口与开关见[门面状态](../status/allocx.md)。
+
 <a id="COLL-UNWIND"></a>
 ## 错误、展开和遗忘分别处理
 

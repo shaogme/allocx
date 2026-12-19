@@ -123,6 +123,23 @@ impl<K, V, A: Release, S, B: Backend<K>> HashMap<K, V, A, S, B> {
             BuildError::new(parts.error, parts.value, parts.allocator.0)
         })
     }
+
+    /// Constructs an empty collection with the specified capacity, builder and allocator.
+    ///
+    /// # Panics
+    /// Panics if the requested capacity cannot be reserved.
+    /// For a recoverable error use [`Self::try_with_capacity_and_hasher_in`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn with_capacity_and_hasher_in(n: usize, builder: S, allocator: A) -> Self
+    where
+        S: BuildHasher,
+    {
+        if let Ok(value) = Self::try_with_capacity_and_hasher_in(n, builder, allocator) {
+            return value;
+        }
+        panic!("HashMap construction failed")
+    }
 }
 
 impl<K, V, A: Release, S: BuildHasher, B: Backend<K>> HashMap<K, V, A, S, B> {
@@ -442,6 +459,22 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>>
         })
     }
 
+    /// Ensures space for at least this many additional entries.
+    ///
+    /// # Panics
+    /// Panics if the requested capacity cannot be reserved.
+    /// For a recoverable error use [`Self::try_reserve`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize)
+    where
+        K: Hash,
+    {
+        if self.try_reserve(additional).is_err() {
+            panic!("HashMap reservation failed");
+        }
+    }
+
     /// Rebuilds at the smallest supported geometry, releasing empty storage.
     pub fn try_shrink_to_fit(&mut self) -> Result<(), ReserveError>
     where
@@ -449,6 +482,22 @@ impl<K, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>>
     {
         self.table
             .shrink(&self.builder, |e| ReserveError::Alloc(e.alloc_error()))
+    }
+
+    /// Rebuilds at the smallest supported geometry for the current entries.
+    ///
+    /// # Panics
+    /// Panics if the rebuild cannot be completed.
+    /// For a recoverable error use [`Self::try_shrink_to_fit`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn shrink_to_fit(&mut self)
+    where
+        K: Hash,
+    {
+        if self.try_shrink_to_fit().is_err() {
+            panic!("HashMap shrink failed");
+        }
     }
 
     /// Like [`Self::try_reserve`], preserving a rebuild-port refusal verbatim.
@@ -554,6 +603,20 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<R
     /// Gets the stored or vacant handle. Allocation is deferred to insertion.
     pub fn try_entry(&mut self, key: K) -> EntryResult<'_, K, V, A, S, B, P> {
         Entry::lookup(&mut self.table, &self.builder, key)
+    }
+
+    /// Borrows the occupied or vacant position for a key.
+    ///
+    /// # Panics
+    /// Panics if a vacancy cannot be represented.
+    /// For a recoverable error use [`Self::try_entry`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn entry(&mut self, key: K) -> Entry<'_, K, V, A, S, B, P> {
+        if let Ok(value) = self.try_entry(key) {
+            return value;
+        }
+        panic!("HashMap entry failed")
     }
 
     /// Commits a prefix, returning the rejected pair and leaving input at its tail.

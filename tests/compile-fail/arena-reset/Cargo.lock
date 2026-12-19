@@ -6,11 +6,34 @@ version = 4
 name = "allocx"
 version = "0.3.0"
 dependencies = [
+ "allocx-arc",
  "allocx-arena",
+ "allocx-binary-heap",
+ "allocx-bitvec",
+ "allocx-box",
+ "allocx-btree",
  "allocx-buffer",
  "allocx-core",
+ "allocx-cow",
+ "allocx-deque",
+ "allocx-graph",
+ "allocx-hash",
+ "allocx-indexmap",
+ "allocx-indextree",
+ "allocx-rangemap",
+ "allocx-rc",
+ "allocx-slotmap",
  "allocx-source",
+ "allocx-string",
+ "allocx-thinvec",
  "allocx-vec",
+]
+
+[[package]]
+name = "allocx-arc"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
 ]
 
 [[package]]
@@ -35,6 +58,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-binary-heap"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-vec",
+]
+
+[[package]]
+name = "allocx-bitvec"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-vec",
+]
+
+[[package]]
+name = "allocx-box"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+]
+
+[[package]]
+name = "allocx-btree"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+]
+
+[[package]]
 name = "allocx-buffer"
 version = "0.3.0"
 dependencies = [
@@ -47,11 +100,98 @@ name = "allocx-core"
 version = "0.3.0"
 
 [[package]]
+name = "allocx-cow"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-string",
+ "allocx-vec",
+]
+
+[[package]]
+name = "allocx-deque"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+]
+
+[[package]]
+name = "allocx-graph"
+version = "0.3.0"
+dependencies = [
+ "allocx-bitvec",
+ "allocx-core",
+ "allocx-slotmap",
+ "allocx-vec",
+]
+
+[[package]]
+name = "allocx-hash"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+]
+
+[[package]]
 name = "allocx-index"
 version = "0.3.0"
 
 [[package]]
+name = "allocx-indexmap"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-hash",
+]
+
+[[package]]
+name = "allocx-indextree"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-slotmap",
+]
+
+[[package]]
+name = "allocx-rangemap"
+version = "0.3.0"
+dependencies = [
+ "allocx-btree",
+ "allocx-core",
+]
+
+[[package]]
+name = "allocx-rc"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+]
+
+[[package]]
+name = "allocx-slotmap"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-vec",
+]
+
+[[package]]
 name = "allocx-source"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+]
+
+[[package]]
+name = "allocx-string"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-vec",
+]
+
+[[package]]
+name = "allocx-thinvec"
 version = "0.3.0"
 dependencies = [
  "allocx-core",

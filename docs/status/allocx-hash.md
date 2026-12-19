@@ -74,6 +74,10 @@
 | hash.standard | `M/T: Extend` | panic-api, 写 | 可带端口，不要求默认句柄，失败 panic。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-HASH |
 | hash.collect | `M/T: FromIterator` | panic-api, 写, U, A/S: Default | 默认句柄和 builder，失败不返恢复包。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-HASH |
 | hash.off | `insert、Entry 便捷操作、Index、标准收集与追加` | 未启用 panic-api | 仍保留显式 try 操作。 | present | not-exported | unspecified | PAN | COLL-ADAPTER | SAFE-HASH |
+| hash.panic-capacity | `M/T::with_capacity_and_hasher_in` | panic-api, 构, U | 以给定 S、A 构造空表，不另选种子。预留拒绝转 panic，不交回 builder 或句柄；显式预算构造仍用 try API。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,HASH-CAPACITY | SAFE-HASH |
+| hash.panic-rebuild | `M/T::reserve / shrink_to_fit` | panic-api, 构, K: Hash | 沿用现有后端、预算端口和迁移承诺。预留或缩表重建拒绝转 panic，不补一次迁移或用户 Hash。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,HASH-CAPACITY,HASH-REBUILD | SAFE-HASH |
+| hash.panic-entry-handles | `M::entry；VacantEntry::insert` | panic-api, M::entry 用写；空位插入用构, K: Hash | 准备同一个 Entry；空位插入复用已有位置、成功返 &mut V。准备或预留失败转 panic；OccupiedEntry::insert 仍是原地替换。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,HASH-OP | SAFE-HASH |
+| hash.panic-additions-off | `M/T::with_capacity_and_hasher_in / reserve / shrink_to_fit；M::entry；VacantEntry::insert` | 未启用 panic-api | 原 try 入口和带重建原因的详细预留入口不变。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-HASH |
 | hash.structure | `M/T::diagnostics, Diagnostics` | diagnostics | 结构快照；Chained 可能全扫，累计溢出放置不等于当前溢出。 | present | exported | unspecified | DIAG | HASH-OBSERVE | SAFE-HASH |
 | hash.probe | `M/T::probe, Probe` | diagnostics, 借 | 执行一次带计数的查询，不是对历史操作的采样。 | present | exported | unspecified | DIAG | HASH-OBSERVE | SAFE-HASH |
 | hash.inspect | `M/T: Inspect, diag` | inspect-ext | 表根的扩展指标，不要求 A: Inspect 或 K: Hash；有扫描预算限制。 | present | exported | unspecified | INSPECT | HASH-OBSERVE | SAFE-HASH |
@@ -102,6 +106,9 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 hash + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 hash，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-hash/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-hash --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | ADAPTER | `crates/allocx/tests/serde_collections.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test serde_collections` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | LIB | `crates/allocx-hash/src/lib.rs:1,91`；`crates/allocx-hash/src/backend.rs:11,23,61` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | EXP | `crates/allocx-hash/src/lib.rs:91,103,112` | source-only | 按接口行 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |

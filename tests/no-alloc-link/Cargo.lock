@@ -9,6 +9,7 @@ dependencies = [
  "allocx-arc",
  "allocx-arena",
  "allocx-binary-heap",
+ "allocx-bitvec",
  "allocx-box",
  "allocx-btree",
  "allocx-buddy",
@@ -26,14 +27,17 @@ dependencies = [
  "allocx-interop",
  "allocx-numa",
  "allocx-quota",
+ "allocx-rangemap",
  "allocx-rc",
  "allocx-route",
  "allocx-shard",
  "allocx-slab",
+ "allocx-slotmap",
  "allocx-source",
  "allocx-stats",
  "allocx-string",
  "allocx-sync",
+ "allocx-thinvec",
  "allocx-tls",
  "allocx-vec",
  "allocx-vm",
@@ -231,6 +235,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-rangemap"
+version = "0.3.0"
+dependencies = [
+ "allocx-btree",
+ "allocx-core",
+]
+
+[[package]]
 name = "allocx-rc"
 version = "0.3.0"
 dependencies = [
@@ -307,6 +319,13 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-lock",
+]
+
+[[package]]
+name = "allocx-thinvec"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
 ]
 
 [[package]]

@@ -100,7 +100,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 
 ### 弱转发
 
-共六个含弱边的开关、29 条 `?/` 边。表中列的是**门面直接选入的包**可以收到的增强。
+下表列出采用 `?/` 弱转发的开关，以及**门面直接选入的包**可以收到的增强。
 前三列说的是开关，不是新的模块。没有对应依赖时，弱边本身不做事。
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
@@ -109,7 +109,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | events | `diagnostic-events` | 弱：buddy、slab、arena、hash | 同名转发再启用 core/diagnostic-events。单开门面此键不足以导入 core::EventCount；加 buddy 可导入 | present | exported | experimental | manifest,edges,H,Hn | WS-FEATURES | SAFE-FACADE |
 | vm.diag | `vm-diagnostics` | 弱：vm/diagnostics | 单开不选 vm。与 vm 共选且满足 V 才有 PageIndexStats、VmActivity | present | exported | unspecified | manifest,edges,vm,Hn | WS-FEATURES | SAFE-FACADE |
 | engine.diag | `engine-diagnostics` | 弱：buddy/diagnostics、slab/diagnostics | 不选引擎，不含 arena | present | exported | unspecified | manifest,edges | WS-FEATURES | SAFE-FACADE |
-| panic | `panic-api` | 弱：vec、string、deque、binary-heap、btree、hash、rc、arc | 同名转发；arc 另需 ptr 原子。还启用门面自己的 PanicClone 适配 | present | exported | unspecified | manifest,edges,tests | WS-FEATURES | SAFE-FACADE |
+| panic | `panic-api` | 弱：vec、string、deque、binary-heap、btree、hash、indexmap、rc、arc、box、cow、thinvec、bitvec、slotmap、indextree、graph、rangemap | 仅增强已选择的叶包；Arc 另需 ptr 原子。另启用门面 PanicClone；不增加新分配域。 | present | exported | unspecified | manifest,PANGATE,tests | WS-FEATURES | SAFE-FACADE |
 | serde | `serde` | 弱：vec、string、deque、binary-heap、btree、hash | 同名转发到已选叶包。借用序列化，反序列化走显式 seed，不选默认分配器 | present | exported | unspecified | ADAPTER | WS-FEATURES | SAFE-FACADE |
 
 实际隔离消费图：`string,panic-api,serde` 只给 String 增强，内部 Vec 不带这两个开关。
@@ -189,6 +189,7 @@ inspect-ext。换到应用自身的依赖图后应重新查 `cargo tree`。
 | scratch.size | `ScratchVec::{len,is_empty,capacity}` | arena + vec | 只读初始化长度与容量；容量不是初始化证明 | present | exported | unspecified | lib,tests | WS-FACADE | SAFE-FACADE |
 | scratch.reserve | `ScratchVec::try_reserve` | arena + vec | 按额外项预留，ReserveError 保留原内容 | present | exported | unspecified | lib,tests | WS-FACADE | SAFE-FACADE |
 | scratch.push | `ScratchVec::try_push` | arena + vec | 成功转移元素；失败以 PushError<T> 返还原值 | present | exported | unspecified | lib,tests | WS-FACADE | SAFE-FACADE |
+| scratch.panic | `ScratchVec::{reserve,push}` | arena + vec + panic-api | 单次委托；失败不交还输入，作用域、借用边界及正常展开时的回收规则不变。 | present | exported | unspecified | PANGATE,PANSCOPE | WS-FACADE,COLL-ADAPTER | SAFE-FACADE |
 | scratch.pop | `ScratchVec::pop` | arena + vec | 空返回 None，否则所有权交给调用方 | present | exported | unspecified | lib,tests | WS-FACADE | SAFE-FACADE |
 | scratch.read | `ScratchVec::as_slice` | arena + vec | 只读已初始化前缀，借用不逃逸 | present | exported | unspecified | lib,tests | WS-FACADE | SAFE-FACADE |
 | scratch.write | `ScratchVec::as_mut_slice` | arena + vec | 独占借用元素，不能替换 owner | present | exported | unspecified | lib,tests | WS-FACADE | SAFE-FACADE |
@@ -268,5 +269,7 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 | U | `crates/allocx/src/lib.rs:6-144` | compile | thumbv6m-none-eabi | `cargo check --offline --lib --target thumbv6m-none-eabi [--features <所选键>]` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | Un | `crates/allocx/src/lib.rs:6-144` | compile-fail | thumbv6m-none-eabi | `cargo check --offline --lib --target thumbv6m-none-eabi [--features <所选键>]` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | smoke | `crates/allocx/benches/integration_paths.rs:27-54` | native | H | `python3 scripts/bench.py run -p allocx --bench integration_paths --variant layered --part resize --size smoke --lanes verify --out <new>` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| PANGATE | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PANSCOPE | `crates/allocx/tests/arena_tail.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --features bootstrap,panic-api --test arena_tail scratch_panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 
 本页安全列如列出 `SAFE-FACADE`，指[组件论证与缺口](../safety/core.md#SAFE-FACADE)，不是单项安全签收。

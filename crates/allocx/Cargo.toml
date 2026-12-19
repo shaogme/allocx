@@ -118,7 +118,7 @@ cow = ["dep:allocx-cow"]
 rc = ["dep:allocx-rc"]
 arc = ["dep:allocx-arc"]
 bootstrap = ["buffer", "arena", "vec"]
-panic-api = ["allocx-vec?/panic-api", "allocx-string?/panic-api", "allocx-deque?/panic-api", "allocx-binary-heap?/panic-api", "allocx-btree?/panic-api", "allocx-hash?/panic-api", "allocx-indexmap?/panic-api", "allocx-rc?/panic-api", "allocx-arc?/panic-api"]
+panic-api = ["allocx-vec?/panic-api", "allocx-string?/panic-api", "allocx-deque?/panic-api", "allocx-binary-heap?/panic-api", "allocx-btree?/panic-api", "allocx-hash?/panic-api", "allocx-indexmap?/panic-api", "allocx-rc?/panic-api", "allocx-arc?/panic-api", "allocx-box?/panic-api", "allocx-cow?/panic-api", "allocx-thinvec?/panic-api", "allocx-bitvec?/panic-api", "allocx-slotmap?/panic-api", "allocx-indextree?/panic-api", "allocx-graph?/panic-api", "allocx-rangemap?/panic-api"]
 serde = ["allocx-vec?/serde", "allocx-string?/serde", "allocx-deque?/serde", "allocx-binary-heap?/serde", "allocx-btree?/serde", "allocx-hash?/serde"]
 
 [[bench]]

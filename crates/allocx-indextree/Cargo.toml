@@ -26,6 +26,7 @@ indextree = { version = "=4.9.2", default-features = false }
 
 [features]
 default = []
+panic-api = []
 
 [[bench]]
 name = "indextree_ops"

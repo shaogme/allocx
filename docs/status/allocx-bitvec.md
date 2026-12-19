@@ -8,12 +8,20 @@
 |---|---|---|---|---|---|---|---|---|---|
 | bitvec.storage | `BitVec / new_in / try_with_capacity_bits_in / try_from_elem_in / try_reserve_bits_with / try_shrink_request / try_shrink_to_exact_words` | 基础 | 按总位需求预留完整字；可使用授权内整字，部分字不算逻辑容量；精确请求仍用于归还。 | present | exported | experimental | SRC,TEST,MIRI,CROSS | SEQ-STORAGE,CORE-RECOVERY | SAFE-BITVEC |
 | bitvec.bits | `get / replace_bit / try_push / try_push_reserved / pop / try_resize_bits / truncate_bits / clear / fill / try_extend_bits_from` | 基础 | 索引错误不等于 false；已知借入批失败不改变前缀，流式输入则返回失败位和剩余迭代器。 | present | exported | experimental | SRC,TEST,MIRI | CORE-RECOVERY | SAFE-BITVEC |
+| bitvec.panic-storage | `BitVec::with_capacity_bits_in / reserve_bits / push / resize_bits` | panic-api | 参数以位为单位，resize_bits 保留显式 ReservePolicy。拒绝转 panic；不足一字的余量不成新槽，未用尾位不计逻辑长度。 | present | exported | experimental | PAPI-ON,PAPI-RUN | COLL-ADAPTER,SEQ-STORAGE,CORE-RECOVERY | SAFE-BITVEC |
+| bitvec.panic-stream | `Extend<bool> / FromIterator<bool> for BitVec<A>` | panic-api, FromIterator 另需 A: Default | 逐逻辑位追加，不把填充位当元素；在既有域追加不要求默认分配器。失败转 panic，不交回恢复包。 | present | exported | experimental | PAPI-RUN,PAPI-TRAIT-ON | COLL-ADAPTER,COLL-STREAM | SAFE-BITVEC |
+| bitvec.panic-additions-off | `BitVec::with_capacity_bits_in / reserve_bits / push / resize_bits；Extend<bool> / FromIterator<bool>` | 未启用 panic-api | try 入口、错误回收和整字授权仍可用。 | present | not-exported | experimental | PAPI-OFF,PAPI-TRAIT-OFF | COLL-ADAPTER | SAFE-BITVEC |
 | bitvec.ops | `Iter / Ones / count_ones / any / all / invert / and_assign / or_assign / xor_assign` | 基础 | 不等长不动任一侧；逻辑尾位始终规范化，非原子操作。 | present | exported | experimental | SRC,TEST,MIRI,M32,MBE | SEQ-STORAGE | SAFE-BITVEC |
 | bitvec.wire | `try_from_lsb0_bytes_in / write_lsb0_bytes` | 基础 | 精确缓冲长度、低位先、末字节填充为零；自描述记录另需保存位数。 | present | exported | experimental | SRC,TEST,MIRI,M32,MBE | SEQ-STORAGE | SAFE-BITVEC |
 | bitvec.absent | `atomic / rank-select / serde / proxy indexing` | 全部 | 本包不提供这些能力；无按地址查询余量的入口。 | absent | not-exported | n/a | SRC | n/a | n/a |
 
 | evidence_id | source | kind | target | command | revision | result |
 |---|---|---|---|---|---|---|
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 bitvec + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 bitvec，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-bitvec/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-bitvec --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-TRAIT-ON | `tests/traits-contract/examples/iterator_standard.rs`；`scripts/check-fallible-traits.sh` | compile | x86_64-unknown-linux-gnu | `sh scripts/check-fallible-traits.sh`（bitvec + panic-api） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-TRAIT-OFF | `tests/traits-contract/examples/iterator_standard.rs`；`scripts/check-fallible-traits.sh` | compile-fail | x86_64-unknown-linux-gnu | `sh scripts/check-fallible-traits.sh`（禁用时两个 trait 均拒编；启用时无 A: Default 仍拒绝默认收集） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | SRC | `crates/allocx-bitvec/src/lib.rs`；`crates/allocx-bitvec/src/traversal.rs` | source-only | 源码 | n/a | 81bff84a169fefe8d7a384ff9c8fdde50eb9bd15 | unknown |
 | TEST | `crates/allocx-bitvec/tests/bits.rs`；`crates/allocx-bitvec/tests/grants.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-bitvec --lib --tests` | 81bff84a169fefe8d7a384ff9c8fdde50eb9bd15 | pass |
 | MIRI | `crates/allocx-bitvec/tests/grants.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-bitvec --lib --tests` | 81bff84a169fefe8d7a384ff9c8fdde50eb9bd15 | pass |

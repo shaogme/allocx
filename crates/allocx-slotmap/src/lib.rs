@@ -194,6 +194,20 @@ impl<T, A: Release> SlotMap<T, A> {
     pub fn try_with_capacity_in(count: usize, allocator: A) -> Result<Self, ReserveError> {
         Self::try_with_capacity_and_tag_in(count, allocator)
     }
+
+    /// Constructs an empty table reserving space for at least this many values.
+    ///
+    /// # Panics
+    /// Panics if the requested slots cannot be reserved.
+    /// For a recoverable error use [`Self::try_with_capacity_in`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn with_capacity_in(count: usize, allocator: A) -> Self {
+        if let Ok(value) = Self::try_with_capacity_in(count, allocator) {
+            return value;
+        }
+        panic!("SlotMap construction failed")
+    }
 }
 
 impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
@@ -216,6 +230,20 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
         let mut map = Self::with_tag_in(allocator);
         map.try_reserve_with(count, ReservePolicy::KNOWN)?;
         Ok(map)
+    }
+
+    /// Constructs an empty table reserving space for at least this many values.
+    ///
+    /// # Panics
+    /// Panics if the requested slots cannot be reserved.
+    /// For a recoverable error use [`Self::try_with_capacity_and_tag_in`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn with_capacity_and_tag_in(count: usize, allocator: A) -> Self {
+        if let Ok(value) = Self::try_with_capacity_and_tag_in(count, allocator) {
+            return value;
+        }
+        panic!("SlotMap construction failed")
     }
 
     /// Returns the number of live values, not the number of slots ever assigned.
@@ -282,6 +310,19 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
         self.try_reserve_with(additional, ReservePolicy::GROW)
     }
 
+    /// Reserves room for additional insertions without publishing a key.
+    ///
+    /// # Panics
+    /// Panics if the requested slots cannot be reserved.
+    /// For a recoverable error use [`Self::try_reserve`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize) {
+        if self.try_reserve(additional).is_err() {
+            panic!("SlotMap reservation failed");
+        }
+    }
+
     /// Reserves for this call, independently choosing request growth and grant.
     ///
     /// If existing capacity suffices, does not issue, resize, or reduce the
@@ -331,6 +372,20 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     #[inline]
     pub fn try_insert(&mut self, value: T) -> Result<SlotKey<Tag>, PushError<T>> {
         self.try_insert_with_policy(value, ReservePolicy::GROW)
+    }
+
+    /// Publishes one value and returns its new generational key.
+    ///
+    /// # Panics
+    /// Panics if the value cannot be inserted.
+    /// For a recoverable error use [`Self::try_insert`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn insert(&mut self, value: T) -> SlotKey<Tag> {
+        if let Ok(value) = self.try_insert(value) {
+            return value;
+        }
+        panic!("SlotMap insertion failed")
     }
 
     /// Inserts a value using the selected policy if new storage is needed.

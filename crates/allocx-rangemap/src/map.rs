@@ -98,6 +98,19 @@ impl<I> EditError<I> {
         self.input
     }
 
+    #[cfg(feature = "panic-api")]
+    #[cold]
+    #[track_caller]
+    pub(super) fn panic_on_edit(self) -> ! {
+        let cause = self.cause;
+        drop(self);
+        match cause {
+            EditCause::InvalidBounds => panic!("range edit bounds invalid"),
+            EditCause::InconsistentOrder => panic!("range edit order inconsistent"),
+            EditCause::Reserve(_) => panic!("range edit reservation failed"),
+        }
+    }
+
     pub(crate) fn map_input<J>(self, f: impl FnOnce(I) -> J) -> EditError<J> {
         EditError::new(self.cause, f(self.input))
     }
@@ -214,6 +227,20 @@ impl<K: Ord + Clone, V: Clone, A: Release> RangeMap<K, V, A> {
             .try_replace(edges, &mut slots[..n])
             .map_err(|e| EditError::new(e.into(), range))
     }
+
+    /// Erases covered values in a nonempty half-open interval.
+    ///
+    /// # Panics
+    /// Panics on invalid bounds, inconsistent ordering or reservation failure.
+    /// For a recoverable error use [`Self::try_erase`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn erase_or_panic(&mut self, range: Range<K>) {
+        match self.try_erase(range) {
+            Ok(()) => (),
+            Err(error) => error.panic_on_edit(),
+        }
+    }
 }
 
 impl<K: Ord + Clone, V: Eq + Clone, A: Release> RangeMap<K, V, A> {
@@ -310,6 +337,20 @@ impl<K: Ord + Clone, V: Eq + Clone, A: Release> RangeMap<K, V, A> {
                     (lo.unwrap_or(start)..hi.unwrap_or(seg.end), seg.value),
                 ))
             }
+        }
+    }
+
+    /// Assigns a value to a nonempty half-open interval.
+    ///
+    /// # Panics
+    /// Panics on invalid bounds, inconsistent ordering or reservation failure.
+    /// For a recoverable error use [`Self::try_assign`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn assign_or_panic(&mut self, range: Range<K>, value: V) {
+        match self.try_assign(range, value) {
+            Ok(()) => (),
+            Err(error) => error.panic_on_edit(),
         }
     }
 }

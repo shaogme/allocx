@@ -30,6 +30,15 @@ pub fn collect_in<A: Release + Default, S: BuildHasher + Default>() {
         both::<_, ax::hash::HashMap<u32, u32, A, S>>((1, 2));
         both::<_, ax::hash::HashSet<u32, A, S>>(1);
     }
+    #[cfg(feature = "thinvec")]
+    both::<_, ax::thinvec::ThinVec<u32, A>>(1);
+    #[cfg(feature = "bitvec")]
+    both::<_, ax::bitvec::BitVec<A>>(true);
+    #[cfg(feature = "indexmap")]
+    {
+        both::<_, ax::indexmap::IndexMap<u32, u32, A, S>>((1, 2));
+        both::<_, ax::indexmap::IndexSet<u32, A, S>>(1);
+    }
 }
 
 fn main() {}

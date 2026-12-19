@@ -265,3 +265,25 @@ fn exact_adapter_and_bounded_issuance_do_not_claim_backends_physical_slack() {
     assert_eq!((endpoint.live(), endpoint.mismatches()), (0, 0));
     assert_eq!(buddy.live_blocks(), 0);
 }
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn panic_conveniences_use_the_same_buddy_grant_and_exact_release() {
+    let mut storage = Storage::new();
+    let buddy = storage.buddy();
+    let port = GrantRecorder::<_, 1>::new(&buddy);
+    let mut t = SlotMap::<[u64; 3], _>::with_capacity_in(3, &port);
+    let requested = t.requested_bytes();
+    assert!(t.granted_bytes() > requested);
+    let capacity = t.usable_slot_capacity();
+    t.reserve(capacity);
+    for i in 0..capacity {
+        let k = t.insert([i as u64; 3]);
+        assert_eq!(t.get(k), Some(&[i as u64; 3]));
+    }
+    assert_eq!((port.generation(), port.resizes()), (1, 0));
+    assert_eq!(t.requested_bytes(), requested);
+    drop(t);
+    assert_eq!((port.live(), port.mismatches()), (0, 0));
+    assert_eq!(buddy.live_blocks(), 0);
+}
