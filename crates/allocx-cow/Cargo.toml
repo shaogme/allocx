@@ -25,6 +25,7 @@ allocx-testkit.workspace = true
 [features]
 serde = ["dep:serde"]
 default = []
+panic-api = []
 
 [[bench]]
 name = "cow_ops"

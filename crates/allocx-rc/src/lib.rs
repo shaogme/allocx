@@ -235,6 +235,17 @@ impl<T, A: Release> TryUpgrade for Weak<T, A> {
 }
 
 impl<T, A: Release> Rc<T, A> {
+    #[cfg(feature = "panic-api")]
+    /// Like [`Self::try_new_in`], but panics if storage cannot be acquired.
+    /// To recover the value and allocator on refusal, use the fallible constructor.
+    #[track_caller]
+    pub fn new_in(value: T, allocator: A) -> Self {
+        match Self::try_new_in(value, allocator).map_err(drop) {
+            Ok(value) => value,
+            Err(()) => panic!("allocx: new_in failed"),
+        }
+    }
+
     /// Allocates one control block and moves `value` into it.
     pub fn try_new_in(value: T, allocator: A) -> Result<Self, SharedAllocError<T, A>> {
         match Pending::reserve(allocator) {

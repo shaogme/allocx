@@ -32,6 +32,7 @@ petgraph = { version = "=0.8.3", default-features = false, features = ["stable_g
 [features]
 serde = ["dep:serde"]
 default = []
+panic-api = []
 
 [[bench]]
 name = "graph_ops"

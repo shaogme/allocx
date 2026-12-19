@@ -7,6 +7,7 @@ name = "allocx"
 version = "0.3.0"
 dependencies = [
  "allocx-arc",
+ "allocx-arena",
  "allocx-binary-heap",
  "allocx-bitvec",
  "allocx-box",
@@ -21,6 +22,7 @@ dependencies = [
  "allocx-rangemap",
  "allocx-rc",
  "allocx-slotmap",
+ "allocx-source",
  "allocx-string",
  "allocx-thinvec",
  "allocx-vec",
@@ -32,6 +34,15 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "serde",
+]
+
+[[package]]
+name = "allocx-arena"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-index",
+ "allocx-source",
 ]
 
 [[package]]
@@ -111,6 +122,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-index"
+version = "0.3.0"
+
+[[package]]
 name = "allocx-indexmap"
 version = "0.3.0"
 dependencies = [
@@ -138,6 +153,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-indextree"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-slotmap",
+]
+
+[[package]]
+name = "allocx-rangemap"
+version = "0.3.0"
+dependencies = [
+ "allocx-btree",
+ "allocx-core",
+]
+
+[[package]]
 name = "allocx-rc"
 version = "0.3.0"
 dependencies = [
@@ -156,6 +187,13 @@ dependencies = [
  "allocx-core",
  "allocx-vec",
  "serde",
+]
+
+[[package]]
+name = "allocx-source"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
 ]
 
 [[package]]

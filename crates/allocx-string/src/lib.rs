@@ -194,17 +194,21 @@ impl<A: Release> TryExtend<char> for String<A> {
 
 #[cfg(feature = "panic-api")]
 impl<A: Release + Default> FromIterator<char> for String<A> {
+    #[track_caller]
     fn from_iter<I: IntoIterator<Item = char>>(input: I) -> Self {
-        <Self as TryFromIterIn>::try_from_iter(input)
-            .unwrap_or_else(|_| panic!("allocx: String::from_iter failed"))
+        match <Self as TryFromIterIn>::try_from_iter(input).map_err(drop) {
+            Ok(collection) => collection,
+            Err(()) => panic!("allocx: String::from_iter failed"),
+        }
     }
 }
 
 #[cfg(feature = "panic-api")]
 impl<A: Release> Extend<char> for String<A> {
+    #[track_caller]
     fn extend<I: IntoIterator<Item = char>>(&mut self, input: I) {
-        TryExtend::try_extend(self, &mut input.into_iter())
-            .unwrap_or_else(|_| panic!("allocx: String::extend failed"));
+        let completed = TryExtend::try_extend(self, &mut input.into_iter()).is_ok();
+        assert!(completed, "allocx: String::extend failed");
     }
 }
 
@@ -216,6 +220,59 @@ impl<'a, A: Release + ?Sized> TryFromBorrowedIn<str, &'a A> for String<&'a A> {
             .try_push_str(value)
             .map_err(|error| BuildInError::new(error, allocator))?;
         Ok(owned)
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<A: Release> String<A> {
+    /// Like [`Self::try_with_capacity_in`], but panics if the requested capacity cannot be reserved.
+    #[track_caller]
+    pub fn with_capacity_in(capacity: usize, allocator: A) -> Self {
+        match Self::try_with_capacity_in(capacity, allocator) {
+            Ok(value) => value,
+            Err(_) => panic!("allocx: with_capacity_in failed"),
+        }
+    }
+
+    /// Like [`Self::try_from_str_in`], but panics if the UTF-8 bytes cannot be copied.
+    #[track_caller]
+    pub fn from_str_in(text: &str, allocator: A) -> Self {
+        match Self::try_from_str_in(text, allocator) {
+            Ok(value) => value,
+            Err(_) => panic!("allocx: from_str_in failed"),
+        }
+    }
+
+    /// Like [`Self::try_reserve`], but panics if growth fails.
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize) {
+        assert!(
+            self.try_reserve(additional).is_ok(),
+            "allocx: reserve failed"
+        );
+    }
+
+    /// Like [`Self::try_push`], but panics if growth fails.
+    #[track_caller]
+    pub fn push(&mut self, ch: char) {
+        assert!(self.try_push(ch).is_ok(), "allocx: push failed");
+    }
+
+    /// Like [`Self::try_push_str`], but panics if growth fails.
+    #[track_caller]
+    pub fn push_str(&mut self, text: &str) {
+        assert!(self.try_push_str(text).is_ok(), "allocx: push_str failed");
+    }
+
+    /// Like [`Self::try_insert_str`], but panics if the byte index is not a character
+    /// boundary within this string or if growth fails.
+    #[track_caller]
+    pub fn insert_str(&mut self, byte_index: usize, text: &str) {
+        match self.try_insert_str(byte_index, text) {
+            Ok(()) => {}
+            Err(StringEditError::Index(_)) => panic!("allocx: insert_str invalid byte index"),
+            Err(StringEditError::Reserve(_)) => panic!("allocx: insert_str reserve failed"),
+        }
     }
 }
 

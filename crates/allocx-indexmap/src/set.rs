@@ -72,6 +72,20 @@ impl<K, A: Release, S> IndexSet<K, A, S> {
             .map(|map| Self { map })
     }
 
+    /// Constructs an empty collection with the specified capacity, builder and allocator.
+    ///
+    /// # Panics
+    /// Panics if the requested capacity cannot be reserved.
+    /// For a recoverable error use [`Self::try_with_capacity_and_hasher_in`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn with_capacity_and_hasher_in(capacity: usize, builder: S, allocator: A) -> Self {
+        if let Ok(value) = Self::try_with_capacity_and_hasher_in(capacity, builder, allocator) {
+            return value;
+        }
+        panic!("IndexSet construction failed")
+    }
+
     /// Returns the complete issuing endpoint.
     pub const fn allocator(&self) -> &A {
         self.map.allocator()
@@ -110,6 +124,19 @@ impl<K, A: Release, S> IndexSet<K, A, S> {
     /// Reserves space for additional distinct insertions, atomically on refusal.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
         self.map.try_reserve(additional)
+    }
+
+    /// Ensures space for at least this many additional entries.
+    ///
+    /// # Panics
+    /// Panics if the requested capacity cannot be reserved.
+    /// For a recoverable error use [`Self::try_reserve`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize) {
+        if self.try_reserve(additional).is_err() {
+            panic!("IndexSet reservation failed");
+        }
     }
 
     /// Chooses entry growth and authorization on the next issuance.

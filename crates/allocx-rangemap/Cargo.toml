@@ -27,6 +27,7 @@ rangemap = { version = "=1.9.0", default-features = false }
 [features]
 serde = ["dep:serde"]
 default = []
+panic-api = []
 
 [[bench]]
 name = "rangemap_ops"

@@ -54,6 +54,17 @@ impl<T, A: Release> TryNewIn<T, A> for Box<T, A> {
 }
 
 impl<T, A: Release> Box<T, A> {
+    #[cfg(feature = "panic-api")]
+    /// Like [`Self::try_new_in`], but panics if storage cannot be acquired.
+    /// To recover the value and allocator on refusal, use the fallible constructor.
+    #[track_caller]
+    pub fn new_in(value: T, allocator: A) -> Self {
+        match Self::try_new_in(value, allocator).map_err(drop) {
+            Ok(value) => value,
+            Err(()) => panic!("allocx: new_in failed"),
+        }
+    }
+
     /// Allocates one slot and moves `value` into it, preserving both inputs on failure.
     #[inline(always)]
     pub fn try_new_in(value: T, allocator: A) -> Result<Self, BoxAllocError<T, A>> {

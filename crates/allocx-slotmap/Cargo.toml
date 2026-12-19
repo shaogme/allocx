@@ -30,6 +30,7 @@ slotmap = "=1.1.1"
 [features]
 serde = ["dep:serde"]
 default = []
+panic-api = []
 
 [[bench]]
 name = "slotmap_ops"

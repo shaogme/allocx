@@ -23,6 +23,12 @@ fn main() {
     let mut outside = None;
 
     let _ = try_with_vec(&mut arena, |v| {
+        #[cfg(feature = "panic-api")]
+        {
+            v.reserve(1);
+            v.push(1_u32);
+        }
+        #[cfg(not(feature = "panic-api"))]
         v.try_push(1_u32).expect("element");
         #[cfg(feature = "save-slice")]
         {

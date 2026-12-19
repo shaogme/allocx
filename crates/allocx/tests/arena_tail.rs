@@ -625,3 +625,24 @@ fn string_growth_preserves_utf8_but_wrapped_deque_needs_a_disjoint_replacement()
     drop(deque);
     assert_eq!(arena.used(), 16);
 }
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn scratch_panic_api_releases_the_live_prefix_before_rewind() {
+    let mut storage = memory();
+    let mut arena = single(&mut storage, 4 * size_of::<Item<'_>>(), TailReclaim);
+    let drops = Cell::new(0);
+    let failure = catch_unwind(AssertUnwindSafe(|| {
+        let _ = try_with_vec(&mut arena, |v| {
+            v.reserve(4);
+            for tag in 0..5 {
+                v.push(Item { tag, drops: &drops });
+            }
+        });
+    }));
+    assert!(failure.is_err());
+    assert_eq!(drops.get(), 5);
+    assert_eq!(arena.used(), 0);
+    assert_eq!(arena.live_blocks(), 0);
+    assert_eq!(arena.blocked_scopes(), 0);
+}

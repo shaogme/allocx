@@ -30,6 +30,7 @@ bit-vec = { version = "=0.10.1", default-features = false }
 [features]
 serde = ["dep:serde"]
 default = []
+panic-api = []
 
 [[bench]]
 name = "bitvec_ops"

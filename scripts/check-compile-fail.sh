@@ -77,7 +77,8 @@ fi
 
 arena_fixture=tests/compile-fail/arena-reset/Cargo.toml
 cargo check --quiet --locked --manifest-path "$arena_fixture" --bin scratch
-for case in view element save-slice expose-allocator extract replace swap reset trim; do
+cargo check --quiet --locked --manifest-path "$arena_fixture" --bin scratch --features panic-api
+for case in view element save-slice save-slice,panic-api expose-allocator extract replace swap reset trim; do
     # GitHub Actions forces color globally; keep captured diagnostics plain for literal checks.
     if cargo check --quiet --color never --locked --manifest-path "$arena_fixture" --bin scratch --features "$case" 2>"$diagnostic_file"; then
         echo "scratch unexpectedly accepted $case" >&2
@@ -85,7 +86,7 @@ for case in view element save-slice expose-allocator extract replace swap reset 
     fi
     case "$case" in
         view|element) diagnostic='lifetime may not live long enough' ;;
-        save-slice|swap) diagnostic='borrowed data escapes outside of closure' ;;
+        save-slice|save-slice,panic-api|swap) diagnostic='borrowed data escapes outside of closure' ;;
         expose-allocator) diagnostic='no method named `allocator`' ;;
         extract) diagnostic='field `owner` of struct `ScratchVec` is private' ;;
         replace) diagnostic='found mutable reference `&mut ScratchVec' ;;

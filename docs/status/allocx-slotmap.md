@@ -19,6 +19,9 @@
 | slotmap.reserve | `try_reserve / try_reserve_with / TryReserve / ReservePolicy / Growth / GrantPolicy / ExactOnly` | 基础 | 按下一批插入数量预留，先算可复用洞，再算尾部。既有授权足够不重发。拒绝保留旧容量及状态；精确请求始终是归还票。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,SEQ-STORAGE,C5 | SAFE-SLOTMAP |
 | slotmap.observe | `len / is_empty / insertion_headroom / usable_slot_capacity / requested_bytes / granted_bytes` | 基础 | 记录的活项数、新增空间、总容量、请求和授权分别查询。最后的部分槽不计；退休槽不计可插入数。 | present | exported | experimental | SRC,RUN | SEQ-STORAGE | SAFE-SLOTMAP |
 | slotmap.edit | `try_insert / try_insert_with_policy / PushError / ReserveError / remove / clear` | 基础 | 插入失败返原值；删除按世代匹配。非零世代到达上限后永久退休；清空前缀先提交再析构，不重置历史。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-SLOTMAP |
+| slotmap.panic-capacity | `SlotMap::with_capacity_in / with_capacity_and_tag_in / reserve` | panic-api | 预留可插入数，使用指定 A 与支持的整槽余量；tag 仍为所选类型。拒绝转 panic，不发新键，旧块按原请求归还。 | present | exported | experimental | PAPI-ON,PAPI-RUN,PAPI-GRANT | COLL-ADAPTER,SEQ-STORAGE,CORE-RECOVERY | SAFE-SLOTMAP |
+| slotmap.panic-insert | `SlotMap::insert` | panic-api | 成功返回当前 SlotKey<Tag>；拒绝清理未发布值后 panic，不预耗世代。过期键查询/删除仍返回 Option。 | present | exported | experimental | PAPI-ON,PAPI-RUN | COLL-ADAPTER,CORE-RECOVERY,COLL-UNWIND | SAFE-SLOTMAP |
+| slotmap.panic-additions-off | `SlotMap::with_capacity_in / with_capacity_and_tag_in / reserve / insert` | 未启用 panic-api | 保留可恢复且返原值的 try_insert；不新增丢弃键的标准 Extend。 | present | not-exported | experimental | PAPI-OFF | COLL-ADAPTER | SAFE-SLOTMAP |
 | slotmap.iter | `iter / iter_mut` | 基础 | 扫描历史高水位并跳过空、退休记录。双端、融合，不承诺插入顺序或精确迭代器长度；可变项不相互重叠。 | present | exported | experimental | SRC,RUN,MIRI | COLL-UNWIND | SAFE-SLOTMAP |
 | slotmap.absent | `Dense / Secondary / ScopedMap / raw keys / preserving clone` | 全部 | 没有第二后端、附表、品牌、裸键恢复、保键序列化或保键克隆协议。 | absent | not-exported | n/a | SRC | n/a | n/a |
 
@@ -30,6 +33,10 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 slotmap + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 slotmap，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-slotmap/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-slotmap --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-GRANT | `crates/allocx-slotmap/tests/grants.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -p allocx-slotmap --features panic-api --test grants panic_conveniences_use_the_same_buddy_grant_and_exact_release` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | SRC | `crates/allocx-slotmap/src/lib.rs`；`crates/allocx-slotmap/Cargo.toml` | source-only | 源码 | n/a | 0ddb7dc2f1cb5c255c94614911cec9ead3ad232e | unknown |
 | SPAN | `crates/allocx-slotmap/tests/slotmap.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap` | 950079b | pass |
 | CURSLOT | `crates/allocx-slotmap/src/lib.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --lib last_generation_remains_usable_once_then_retires_forever` | c9236bdde3d6f4fffcc460b62482761b211e1256 | pass |

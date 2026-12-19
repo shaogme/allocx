@@ -227,4 +227,22 @@ impl<'a, K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>>
         .map_err(MapInsertError::from_pair)?;
         Ok(self.table.pair_mut(i).1)
     }
+
+    /// Inserts at the cached vacancy and borrows the inserted value.
+    ///
+    /// # Panics
+    /// Panics if insertion cannot reserve storage.
+    /// For a recoverable error use [`Self::try_insert`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn insert(self, value: V) -> &'a mut V
+    where
+        K: Hash,
+        S: BuildHasher,
+    {
+        if let Ok(value) = self.try_insert(value) {
+            return value;
+        }
+        panic!("HashMap vacant insertion failed")
+    }
 }

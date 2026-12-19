@@ -231,3 +231,9 @@ scope = "collection.slotmap"
 introduces = true
 add = ["SLOTMAP-KEY", "SLOTMAP-GRANT", "SLOTMAP-COMMIT"]
 requires = ["core.invariants/C5", "core/CORE-RECOVERY", "collection.common/COLL-UNWIND", "collection.sequence/SEQ-STORAGE"]
+
+[[editorial]]
+key = "COLL-ADAPTER"
+before = "54e4410283e40a87187e04ecd41240d41ff3143176fe06cd039b7bb0d389d3f1"
+after = "ff6c620ff335cb5e3e17ef55dee0009dff2053fbc3652927f92ebcb1da3b180d"
+review = "Add examples contrasting a recoverable call and its feature-gated panic adapter; no change to existing allocator, failure, identity or unwind obligations. Independent consumers check both feature states."

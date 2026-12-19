@@ -42,6 +42,10 @@
 | vec.collect | `FromIterator<T>` | panic-api | A: Default；失败不返回恢复包。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-VEC |
 | vec.standard | `Extend<T>` | panic-api | 沿用 A，失败 panic，先前追加可能已生效。 | present | exported | unspecified | PAN | COLL-ADAPTER | SAFE-VEC |
 | vec.off | `push, insert, drain, FromIterator, Extend` | 未启用 panic-api | 仍有对应可恢复入口。 | present | not-exported | unspecified | PAN | COLL-ADAPTER | SAFE-VEC |
+| vec.panic-capacity | `Vec::with_capacity_in / reserve` | panic-api | 用显式 A；单位为元素，沿用已知容量和增长的默认发放策略。预留拒绝转 panic，不续签第二次。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,SEQ-STORAGE | SAFE-VEC |
+| vec.panic-slice | `Vec::extend_from_slice` | panic-api, T: Copy | 只委托一次切片追加；资源拒绝转 panic，不留下部分切片。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,SEQ-STORAGE | SAFE-VEC |
+| vec.panic-shrink | `Vec::shrink_request / shrink_exact` | panic-api | 前者仍允许额外授权；后者成功使请求和授权精确对应活元素。换票拒绝转 panic，旧块仍可依原请求归还。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,SEQ-STORAGE | SAFE-VEC |
+| vec.panic-additions-off | `Vec::with_capacity_in / reserve / extend_from_slice / shrink_request / shrink_exact` | 未启用 panic-api | try 版与显式 ReservePolicy 不受影响；不新增模糊的 shrink_to_fit。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-VEC |
 | vec.serialize | `Serialize` | serde | T: Serialize；按序输出，错误来自序列化器。 | present | exported | unspecified | SER | SEQ-STORAGE | SAFE-VEC |
 | vec.seed | `VecDeserializeSeed::new, DeserializeSeed` | serde | T: Deserialize；消费 A，错误转 serde 错误，不返失败项。 | present | exported | unspecified | SER | COLL-HANDLE | SAFE-VEC |
 | vec.off-serde | `Serialize, VecDeserializeSeed` | 未启用 serde | panic-api 不开启 serde。 | present | not-exported | unspecified | SER | COLL-HANDLE | SAFE-VEC |
@@ -67,6 +71,9 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 vec + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 vec，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-vec/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-vec --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | ADAPTER | `crates/allocx-vec/tests/literal.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-vec --all-features --test literal` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | PREFIX-MIRI | `crates/allocx-vec/tests/ranges.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-vec --all-features --test vec --test ranges` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | PREFIX | `crates/allocx/tests/live_block_grant.rs`；`crates/allocx-core/tests/live_slot.rs`；`crates/allocx-vec/tests/ranges.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-core -p allocx-vec -p allocx --all-features --test typed --test live_slot --test live_block_grant --test ranges --test vec` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |

@@ -11,6 +11,9 @@
 | thinvec.new | `ThinVec / new_in / try_with_capacity_in / try_with_capacity_with_policy_in / allocator` | 基础 | 在完整分配域内申请；空态与 ZST 不申请。 | present | exported | experimental | SRC,RUN,TARGET | COLL-HANDLE,CORE-CAPABILITY | SAFE-THINVEC |
 | thinvec.observe | `len / is_empty / requested_capacity / usable_capacity / spare_capacity / granted_bytes / requested_bytes / allocation_request / as_slice / as_mut_slice` | 基础 | 票字节含头及对齐；实际元素容量仅算完整槽，不是物理 slack。 | present | exported | experimental | SRC,RUN,MIRI | SEQ-STORAGE,C5 | SAFE-THINVEC |
 | thinvec.write | `try_reserve / try_reserve_with / try_push / try_push_with / try_push_reserved / try_extend / try_extend_with` | 基础 | 已知数量用 KNOWN，流式增长用 GROW。显式策略控制新票，无须时不续签；拒绝交回单项并保留前缀。 | present | exported | experimental | RUN,MIRI | CORE-RECOVERY,COLL-STREAM | SAFE-THINVEC |
+| thinvec.panic-capacity | `ThinVec::with_capacity_in / reserve / push` | panic-api | 构造与增长使用原块头及授权策略。申请拒绝转 panic，成功仍按原布局归还；push 拒绝不返原值。 | present | exported | experimental | PAPI-ON,PAPI-RUN | COLL-ADAPTER,SEQ-STORAGE,CORE-RECOVERY | SAFE-THINVEC |
+| thinvec.panic-stream | `Extend<T> / FromIterator<T> for ThinVec<T,A>` | panic-api, FromIterator 另需 A: Default | 在已有域追加并可保留前缀；默认收集仅采用调用方选择的 A。失败不交回恢复包；ZST 仍按逻辑长度，不经普通 Vec 中转。 | present | exported | experimental | PAPI-RUN,PAPI-TRAIT-ON | COLL-ADAPTER,COLL-STREAM | SAFE-THINVEC |
+| thinvec.panic-additions-off | `ThinVec::with_capacity_in / reserve / push；Extend<T> / FromIterator<T>` | 未启用 panic-api | 仍提供独立的 try 构造和 TryExtend / TryFromIterIn。 | present | not-exported | experimental | PAPI-OFF,PAPI-TRAIT-OFF | COLL-ADAPTER | SAFE-THINVEC |
 | thinvec.edit | `pop / clear / truncate / try_clone_in / try_shrink_request / try_shrink_exact` | 基础 | clear 保留存储；显式缩空归还。收窄授权可以提高精确请求，拒绝时原票有效。 | present | exported | experimental | SRC,RUN,MIRI | SEQ-STORAGE,COLL-UNWIND | SAFE-THINVEC |
 | thinvec.iter | `IntoIterator / IntoIter / Deref / DerefMut` | 基础 | 借用迭代走已初始化切片；独占迭代持原分配域和唯一未读区间，可双端消费。 | present | exported | experimental | RUN,MIRI,TAG | SEQ-STORAGE,COLL-UNWIND | SAFE-THINVEC |
 | thinvec.traits | `AllocatorAware / NewIn / TryWithCapacityIn / TryReserve / TryPush / TryExtend / TryFromIterIn / TryCloneIn` | 基础 | 不隐式选择分配器。流式构造可恢复部分容器、失败项和余下迭代器。 | present | exported | experimental | RUN,PACKAGE | CORE-CAPABILITY,COLL-STREAM | SAFE-THINVEC |
@@ -20,6 +23,11 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 thinvec + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 thinvec，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-RUN | `crates/allocx-thinvec/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-thinvec --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-TRAIT-ON | `tests/traits-contract/examples/iterator_standard.rs`；`scripts/check-fallible-traits.sh` | compile | x86_64-unknown-linux-gnu | `sh scripts/check-fallible-traits.sh`（thinvec + panic-api） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
+| PAPI-TRAIT-OFF | `tests/traits-contract/examples/iterator_standard.rs`；`scripts/check-fallible-traits.sh` | compile-fail | x86_64-unknown-linux-gnu | `sh scripts/check-fallible-traits.sh`（禁用时两个 trait 均拒编；启用时无 A: Default 仍拒绝默认收集） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | SRC | `crates/allocx-thinvec/src/lib.rs`；`crates/allocx-thinvec/src/storage.rs` | source-only | 源码 | n/a | 9e32896c2bcbe52c78c868f261bcb38b79a8f174 | unknown |
 | RUN | `crates/allocx-thinvec/tests/sequence.rs`；`crates/allocx-thinvec/tests/grants.rs`；`crates/allocx-thinvec/src/storage.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-thinvec --lib --tests` | 9e32896c2bcbe52c78c868f261bcb38b79a8f174 | pass |
 | TAG | `crates/allocx-thinvec/src/lib.rs` | compile-fail | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-thinvec --doc` | 9e32896c2bcbe52c78c868f261bcb38b79a8f174 | pass |

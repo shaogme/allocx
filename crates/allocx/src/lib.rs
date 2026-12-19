@@ -203,6 +203,29 @@ impl<T, S: ExtentSource, P: TailPolicy, const N: usize> ScratchVec<'_, '_, T, S,
         self.owner.try_push(value)
     }
 
+    /// Reserves scratch space using the current scope and growth policy.
+    ///
+    /// # Panics
+    /// Panics if the requested capacity cannot be reserved.
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize) {
+        assert!(
+            self.try_reserve(additional).is_ok(),
+            "ScratchVec::reserve failed"
+        );
+    }
+
+    /// Appends one value using this scratch vector's allocator.
+    ///
+    /// # Panics
+    /// Panics if the vector cannot grow. Use [`Self::try_push`] to recover the value.
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn push(&mut self, value: T) {
+        assert!(self.try_push(value).is_ok(), "ScratchVec::push failed");
+    }
+
     /// Transfers the last element to the caller.
     pub fn pop(&mut self) -> Option<T> {
         self.owner.pop()

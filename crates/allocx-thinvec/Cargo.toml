@@ -14,6 +14,7 @@ workspace = true
 [features]
 serde = ["dep:serde"]
 default = []
+panic-api = []
 
 [dependencies]
 serde = { workspace = true, optional = true }

@@ -77,6 +77,17 @@ where
         matches!(self, Self::Owned(_))
     }
 
+    #[cfg(feature = "panic-api")]
+    /// Like [`Self::try_to_mut`], but panics if forming the owned representation fails.
+    /// An already owned value is returned without copying it.
+    #[track_caller]
+    pub fn to_mut(&mut self) -> &mut <B as ToOwnedIn<&'a A>>::Owned {
+        match self.try_to_mut() {
+            Ok(value) => value,
+            Err(_) => panic!("allocx: to_mut failed"),
+        }
+    }
+
     /// Returns mutable access, owning the value first if it is currently borrowed.
     pub fn try_to_mut(
         &mut self,

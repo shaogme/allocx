@@ -95,6 +95,27 @@ impl<T: Ord, A: Release> TryPush<T> for BinaryHeap<T, A> {
     }
 }
 
+#[cfg(feature = "panic-api")]
+impl<T, A: Release> BinaryHeap<T, A> {
+    /// Like [`Self::try_with_capacity_in`], but panics if the requested capacity cannot be reserved.
+    #[track_caller]
+    pub fn with_capacity_in(capacity: usize, allocator: A) -> Self {
+        match Self::try_with_capacity_in(capacity, allocator) {
+            Ok(value) => value,
+            Err(_) => panic!("allocx: with_capacity_in failed"),
+        }
+    }
+
+    /// Like [`Self::try_reserve`], but panics if growth fails.
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize) {
+        assert!(
+            self.try_reserve(additional).is_ok(),
+            "allocx: reserve failed"
+        );
+    }
+}
+
 impl<T, A: Release> BinaryHeap<T, A> {
     /// Creates an empty heap without requesting storage.
     pub fn new_in(allocator: A) -> Self {
@@ -246,17 +267,21 @@ impl<T: Ord, A: Release> TryFromIterIn for BinaryHeap<T, A> {
 
 #[cfg(feature = "panic-api")]
 impl<T: Ord, A: Release + Default> FromIterator<T> for BinaryHeap<T, A> {
+    #[track_caller]
     fn from_iter<I: IntoIterator<Item = T>>(input: I) -> Self {
-        <Self as TryFromIterIn>::try_from_iter(input)
-            .unwrap_or_else(|_| panic!("allocx: BinaryHeap::from_iter failed"))
+        match <Self as TryFromIterIn>::try_from_iter(input).map_err(drop) {
+            Ok(collection) => collection,
+            Err(()) => panic!("allocx: BinaryHeap::from_iter failed"),
+        }
     }
 }
 
 #[cfg(feature = "panic-api")]
 impl<T: Ord, A: Release> Extend<T> for BinaryHeap<T, A> {
+    #[track_caller]
     fn extend<I: IntoIterator<Item = T>>(&mut self, input: I) {
-        TryExtend::try_extend(self, &mut input.into_iter())
-            .unwrap_or_else(|_| panic!("allocx: BinaryHeap::extend failed"));
+        let completed = TryExtend::try_extend(self, &mut input.into_iter()).is_ok();
+        assert!(completed, "allocx: BinaryHeap::extend failed");
     }
 }
 
@@ -515,10 +540,10 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
 
     #[cfg(feature = "panic-api")]
     /// Inserts a value and panics if storage cannot grow.
+    #[track_caller]
     pub fn push(&mut self, value: T) {
-        if self.try_push(value).is_err() {
-            panic!("allocx: BinaryHeap::push failed");
-        }
+        let completed = self.try_push(value).is_ok();
+        assert!(completed, "allocx: BinaryHeap::push failed");
     }
 }
 

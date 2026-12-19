@@ -126,6 +126,23 @@ impl<K, A: Release, S, B: Backend<K>> HashSet<K, A, S, B> {
     {
         HashMap::try_with_capacity_and_hasher_in(n, builder, allocator).map(|map| Self { map })
     }
+
+    /// Constructs an empty collection with the specified capacity, builder and allocator.
+    ///
+    /// # Panics
+    /// Panics if the requested capacity cannot be reserved.
+    /// For a recoverable error use [`Self::try_with_capacity_and_hasher_in`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn with_capacity_and_hasher_in(n: usize, builder: S, allocator: A) -> Self
+    where
+        S: BuildHasher,
+    {
+        if let Ok(value) = Self::try_with_capacity_and_hasher_in(n, builder, allocator) {
+            return value;
+        }
+        panic!("HashSet construction failed")
+    }
 }
 
 impl<K, A: Release, S: BuildHasher, B: Backend<K>> HashSet<K, A, S, B> {
@@ -307,12 +324,44 @@ impl<K, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>> HashS
         self.map.try_reserve(additional)
     }
 
+    /// Ensures space for at least this many additional entries.
+    ///
+    /// # Panics
+    /// Panics if the requested capacity cannot be reserved.
+    /// For a recoverable error use [`Self::try_reserve`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize)
+    where
+        K: Hash,
+    {
+        if self.try_reserve(additional).is_err() {
+            panic!("HashSet reservation failed");
+        }
+    }
+
     /// Rebuilds in the smallest supported geometry, releasing empty storage.
     pub fn try_shrink_to_fit(&mut self) -> Result<(), ReserveError>
     where
         K: Hash,
     {
         self.map.try_shrink_to_fit()
+    }
+
+    /// Rebuilds at the smallest supported geometry for the current entries.
+    ///
+    /// # Panics
+    /// Panics if the rebuild cannot be completed.
+    /// For a recoverable error use [`Self::try_shrink_to_fit`].
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    pub fn shrink_to_fit(&mut self)
+    where
+        K: Hash,
+    {
+        if self.try_shrink_to_fit().is_err() {
+            panic!("HashSet shrink failed");
+        }
     }
 
     /// Like [`Self::try_reserve`], preserving a rebuild-port refusal verbatim.
