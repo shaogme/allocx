@@ -230,17 +230,26 @@ impl<T> Slot<T> {
         if expected.is_some_and(|needed| needed != *generation) {
             return None;
         }
-        let after = if let Some(generation) = generation.checked_add(1) {
-            let next = free.head;
-            free.head = index;
-            free.len += 1;
-            Self::Vacant { generation, next }
-        } else {
-            Self::Retired
+        let Some(generation) = generation.checked_add(1) else {
+            return self.retire_last_generation();
         };
-        match replace(self, after) {
+        let after = Self::Vacant {
+            generation,
+            next: free.head,
+        };
+        let Self::Occupied { value, .. } = replace(self, after) else {
+            return None;
+        };
+        free.head = index;
+        free.len += 1;
+        Some(value)
+    }
+
+    #[cold]
+    fn retire_last_generation(&mut self) -> Option<T> {
+        match replace(self, Self::Retired) {
             Self::Occupied { value, .. } => Some(value),
-            _ => None, // Only an Occupied slot above reaches the replacement.
+            _ => None,
         }
     }
 }
