@@ -13,8 +13,11 @@
 #[cfg(test)]
 extern crate std;
 
+mod iter;
 #[cfg(feature = "serde")]
 mod snapshot;
+
+pub use iter::{Iter, IterMut};
 #[cfg(feature = "serde")]
 pub use snapshot::{SlotMapValuesSeed, SlotMapValuesSnapshot};
 
@@ -26,7 +29,6 @@ pub use allocx_core::{
 use core::{
     fmt::{self, Debug, Formatter},
     hash::{Hash, Hasher},
-    iter::FusedIterator,
     marker::PhantomData,
     mem::{replace, size_of},
     num::NonZeroU32,
@@ -542,32 +544,16 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
         }
     }
 
-    /// Iterates over live entries in unspecified order, scanning historical slots.
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (SlotKey<Tag>, &T)> + FusedIterator + '_ {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slot)| match slot {
-                Slot::Occupied { generation, value } => {
-                    Some((SlotKey::new(index as u32, *generation), value))
-                }
-                _ => None,
-            })
+    /// Iterates over live entries in unspecified order. The remaining length is exact;
+    /// finding an entry can still scan holes between live slots.
+    pub fn iter(&self) -> Iter<'_, T, Tag> {
+        Iter::new(self.slots.as_slice(), self.len())
     }
 
-    /// Iterates over distinct live entries mutably in unspecified order.
-    pub fn iter_mut(
-        &mut self,
-    ) -> impl DoubleEndedIterator<Item = (SlotKey<Tag>, &mut T)> + FusedIterator + '_ {
-        self.slots
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(index, slot)| match slot {
-                Slot::Occupied { generation, value } => {
-                    Some((SlotKey::new(index as u32, *generation), value))
-                }
-                _ => None,
-            })
+    /// Mutably iterates over disjoint live entries, stopping after the last live value.
+    pub fn iter_mut(&mut self) -> IterMut<'_, T, Tag> {
+        let live = self.len();
+        IterMut::new(self.slots.as_mut_slice(), live)
     }
 
     /// Removes all values without reallocating or discarding key history.
