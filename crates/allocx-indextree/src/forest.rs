@@ -209,7 +209,7 @@ struct Record<T, I> {
 /// Roots have a well-defined order, including when a root is moved or removed.
 /// Only the values, not node records or their links, are mutably exposed.
 pub struct Forest<T, A: Release, Tag = DefaultTag> {
-    slots: SlotMap<Record<T, NodeId<Tag>>, A, Tag>,
+    slots: SlotMap<Record<T, NodeId<Tag>>, A, SlotKey<Tag>>,
     roots: Ends<NodeId<Tag>>,
 }
 
@@ -522,7 +522,7 @@ impl<T, A: Release, Tag> Forest<T, A, Tag> {
     /// Creates an empty tagged forest without issuing a block.
     pub fn with_tag_in(allocator: A) -> Self {
         Self {
-            slots: SlotMap::with_tag_in(allocator),
+            slots: SlotMap::with_key_in(allocator),
             roots: Ends::EMPTY,
         }
     }

@@ -4,7 +4,7 @@
 //! shared across tables. No global allocator is selected by this crate.
 //!
 //! With the optional `serde` feature, `values_snapshot_v1()` exports only live
-//! values; `SlotMapValuesSeed::with_tag_in(a)` issues fresh keys in the destination.
+//! values; `SlotMapValuesSeed::with_key_in(a)` issues fresh keys in the destination.
 //! Identical numeric keys in two tables do not establish identity. Include an
 //! application-level ID explicitly when cross-document references are needed.
 #![no_std]
@@ -29,6 +29,7 @@ pub use allocx_core::{
 use core::{
     fmt::{self, Debug, Formatter},
     hash::{Hash, Hasher},
+    iter::FusedIterator,
     marker::PhantomData,
     mem::{replace, size_of},
     num::NonZeroU32,
@@ -61,7 +62,7 @@ pub struct DefaultTag;
 /// enum Vertex {}
 /// enum Edge {}
 ///
-/// fn wrong<A: Release>(vertices: &SlotMap<u32, A, Vertex>, edge: SlotKey<Edge>) {
+/// fn wrong<A: Release>(vertices: &SlotMap<u32, A, SlotKey<Vertex>>, edge: SlotKey<Edge>) {
 ///     let _ = vertices.get(edge);
 /// }
 /// ```
@@ -69,6 +70,21 @@ pub struct SlotKey<Tag = DefaultTag> {
     index: u32,
     generation: NonZeroU32,
     tag: PhantomData<fn(Tag) -> Tag>,
+}
+
+/// A role-specific wrapper for an opaque, complete slot key.
+///
+/// Conversions should be side-effect free and inverse. The table validates
+/// the actual returned slot and generation, not this trait's semantics.
+pub trait MapKey: Copy {
+    /// Static identity namespace of the opaque key.
+    type Tag;
+
+    /// Encodes a key issued by a map.
+    fn from_slot(raw: SlotKey<Self::Tag>) -> Self;
+
+    /// Returns the complete identity; a slot index alone is insufficient.
+    fn into_slot(self) -> SlotKey<Self::Tag>;
 }
 
 /// Mutable values for two validated keys. Identical keys yield only one reference.
@@ -101,15 +117,15 @@ struct FreeList {
 
 /// Direct-indexed storage that assigns a stable key to each insertion.
 ///
-/// No key issued by this table is issued a second time. Removing a value
+/// No raw key issued by this table is issued a second time. Removing a value
 /// invalidates its key; a slot is permanently retired instead of wrapping
 /// its generation. The table retains its slot history even when empty.
 /// Storage can move on growth. Iteration order is not part of the contract.
-pub struct SlotMap<T, A: Release, Tag = DefaultTag> {
+pub struct SlotMap<T, A: Release, K: MapKey = SlotKey> {
     slots: Vec<Slot<T>, A>,
     free: FreeList,
     len: u32,
-    tag: PhantomData<fn(Tag) -> Tag>,
+    tag: PhantomData<fn(K) -> K>,
 }
 
 impl<Tag> SlotKey<Tag> {
@@ -128,6 +144,20 @@ impl<Tag> SlotKey<Tag> {
             generation,
             tag: PhantomData,
         }
+    }
+}
+
+impl<Tag> MapKey for SlotKey<Tag> {
+    type Tag = Tag;
+
+    #[inline]
+    fn from_slot(raw: Self) -> Self {
+        raw
+    }
+
+    #[inline]
+    fn into_slot(self) -> Self {
+        self
     }
 }
 
@@ -198,13 +228,13 @@ impl<T> Slot<T> {
 impl<T, A: Release> SlotMap<T, A> {
     /// Creates an empty table without issuing a block.
     pub fn new_in(allocator: A) -> Self {
-        Self::with_tag_in(allocator)
+        Self::with_key_in(allocator)
     }
 
     /// Prepares at least `count` insertions with minimum growth, allowing excess.
     /// The allocator is consumed even if this initial reservation fails.
     pub fn try_with_capacity_in(count: usize, allocator: A) -> Result<Self, ReserveError> {
-        Self::try_with_capacity_and_tag_in(count, allocator)
+        Self::try_with_capacity_and_key_in(count, allocator)
     }
 
     /// Constructs an empty table reserving space for at least this many values.
@@ -222,16 +252,16 @@ impl<T, A: Release> SlotMap<T, A> {
     }
 }
 
-impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
+impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
     #[cfg(feature = "serde")]
     /// Encodes `(1u8, [live values])`. Slots, generations, holes and tags are not serialized.
     /// Payload references to old keys are not remapped. Requires no scratch allocation.
-    pub fn values_snapshot_v1(&self) -> SlotMapValuesSnapshot<'_, T, A, Tag> {
+    pub fn values_snapshot_v1(&self) -> SlotMapValuesSnapshot<'_, T, A, K> {
         SlotMapValuesSnapshot::new(self)
     }
 
-    /// Creates an empty table with the selected key tag, without issuing a block.
-    pub fn with_tag_in(allocator: A) -> Self {
+    /// Creates an empty table with the selected key type, without issuing a block.
+    pub fn with_key_in(allocator: A) -> Self {
         Self {
             slots: Vec::new_in(allocator),
             free: FreeList {
@@ -243,10 +273,10 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
         }
     }
 
-    /// Reserves for a table with the selected key tag.
+    /// Reserves for a table with the selected key type.
     /// Uses minimum growth and allows excess; failure consumes the allocator.
-    pub fn try_with_capacity_and_tag_in(count: usize, allocator: A) -> Result<Self, ReserveError> {
-        let mut map = Self::with_tag_in(allocator);
+    pub fn try_with_capacity_and_key_in(count: usize, allocator: A) -> Result<Self, ReserveError> {
+        let mut map = Self::with_key_in(allocator);
         map.try_reserve_with(count, ReservePolicy::KNOWN)?;
         Ok(map)
     }
@@ -255,11 +285,11 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     ///
     /// # Panics
     /// Panics if the requested slots cannot be reserved.
-    /// For a recoverable error use [`Self::try_with_capacity_and_tag_in`].
+    /// For a recoverable error use [`Self::try_with_capacity_and_key_in`].
     #[cfg(feature = "panic-api")]
     #[track_caller]
-    pub fn with_capacity_and_tag_in(count: usize, allocator: A) -> Self {
-        if let Ok(value) = Self::try_with_capacity_and_tag_in(count, allocator) {
+    pub fn with_capacity_and_key_in(count: usize, allocator: A) -> Self {
+        if let Ok(value) = Self::try_with_capacity_and_key_in(count, allocator) {
             return value;
         }
         panic!("SlotMap construction failed")
@@ -389,7 +419,7 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
 
     /// Inserts a value or returns it with the exact reservation error.
     #[inline]
-    pub fn try_insert(&mut self, value: T) -> Result<SlotKey<Tag>, PushError<T>> {
+    pub fn try_insert(&mut self, value: T) -> Result<K, PushError<T>> {
         self.try_insert_with_policy(value, ReservePolicy::GROW)
     }
 
@@ -400,7 +430,7 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     /// For a recoverable error use [`Self::try_insert`].
     #[cfg(feature = "panic-api")]
     #[track_caller]
-    pub fn insert(&mut self, value: T) -> SlotKey<Tag> {
+    pub fn insert(&mut self, value: T) -> K {
         if let Ok(value) = self.try_insert(value) {
             return value;
         }
@@ -409,13 +439,29 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
 
     /// Inserts a value using the selected policy if new storage is needed.
     ///
-    /// Failure publishes no key and preserves the old table and grant.
+    /// Reservation failure publishes no key and preserves the old table and grant.
+    /// If user key encoding panics, the new value has already been inserted.
     #[inline]
     pub fn try_insert_with_policy(
         &mut self,
         value: T,
         policy: ReservePolicy,
-    ) -> Result<SlotKey<Tag>, PushError<T>> {
+    ) -> Result<K, PushError<T>> {
+        self.try_insert_using(value, |table, required| table.grow_to(required, policy))
+    }
+
+    /// Inserts without allocating, returning the unchanged value when there is
+    /// neither a reusable slot nor a complete authorized slot in the unused tail.
+    pub fn try_insert_reserved(&mut self, value: T) -> Result<K, T> {
+        self.try_insert_using(value, |_, _| Err(AllocError::exhausted().into()))
+            .map_err(PushError::into_value)
+    }
+
+    #[inline]
+    fn try_insert_using<F>(&mut self, value: T, on_full: F) -> Result<K, PushError<T>>
+    where
+        F: FnOnce(&mut Self, usize) -> Result<(), ReserveError>,
+    {
         let index = self.free.head;
         if index != NO_SLOT {
             let Some(slot) = self.slots.get_mut(index as usize) else {
@@ -428,12 +474,12 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
             self.free.head = next;
             self.free.len -= 1;
             self.len += 1;
-            return Ok(SlotKey::new(index, generation));
+            return Ok(K::from_slot(SlotKey::new(index, generation)));
         }
 
         let index = self.slots.len();
         if index == self.usable_slot_capacity()
-            && let Err(error) = self.grow_to(index + 1, policy)
+            && let Err(error) = on_full(self, index + 1)
         {
             return Err(PushError::new(error, value));
         }
@@ -443,7 +489,7 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
         };
         self.append_reserved_slot(slot);
         self.len += 1;
-        Ok(SlotKey::new(index as u32, FIRST))
+        Ok(K::from_slot(SlotKey::new(index as u32, FIRST)))
     }
 
     fn append_reserved_slot(&mut self, slot: Slot<T>) {
@@ -455,7 +501,8 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
 
     /// Borrows a matching value. A stale or out-of-range key returns `None`.
     #[inline]
-    pub fn get(&self, key: SlotKey<Tag>) -> Option<&T> {
+    pub fn get(&self, key: K) -> Option<&T> {
+        let key = key.into_slot();
         match self.slots.get(key.index as usize)? {
             Slot::Occupied { generation, value } if *generation == key.generation => Some(value),
             _ => None,
@@ -464,7 +511,8 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
 
     /// Mutably borrows a matching value without changing its key.
     #[inline]
-    pub fn get_mut(&mut self, key: SlotKey<Tag>) -> Option<&mut T> {
+    pub fn get_mut(&mut self, key: K) -> Option<&mut T> {
+        let key = key.into_slot();
         self.slots
             .get_mut(key.slot_index())?
             .value_mut(key.generation)
@@ -473,14 +521,15 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     /// Borrows two live keys at once without allocating. The first invalid
     /// input is reported; the slot position alone never establishes liveness.
     #[inline]
-    pub fn get_pair_mut(
-        &mut self,
-        first: SlotKey<Tag>,
-        second: SlotKey<Tag>,
-    ) -> Result<SlotPairMut<'_, T>, MissingKey> {
+    pub fn get_pair_mut(&mut self, first: K, second: K) -> Result<SlotPairMut<'_, T>, MissingKey> {
+        let (first, second) = (first.into_slot(), second.into_slot());
         let (a, b) = (first.slot_index(), second.slot_index());
         if a == b {
-            let value = self.get_mut(first).ok_or(MissingKey::First)?;
+            let value = self
+                .slots
+                .get_mut(a)
+                .and_then(|slot| slot.value_mut(first.generation))
+                .ok_or(MissingKey::First)?;
             return if first == second {
                 Ok(SlotPairMut::One(value))
             } else {
@@ -491,7 +540,7 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
             return Err(MissingKey::First);
         }
         if b >= self.slots.len() {
-            return Err(if self.contains_key(first) {
+            return Err(if self.slots[a].value_mut(first.generation).is_some() {
                 MissingKey::Second
             } else {
                 MissingKey::First
@@ -515,12 +564,13 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
 
     /// Tests whether a key currently matches a live slot.
     #[inline]
-    pub fn contains_key(&self, key: SlotKey<Tag>) -> bool {
+    pub fn contains_key(&self, key: K) -> bool {
         self.get(key).is_some()
     }
 
     /// Removes a matching entry, invalidating its key before giving back the value.
-    pub fn remove(&mut self, key: SlotKey<Tag>) -> Option<T> {
+    pub fn remove(&mut self, key: K) -> Option<T> {
+        let key = key.into_slot();
         let slot = self.slots.get_mut(key.index as usize)?;
         let value = slot.take(key.index, Some(key.generation), &mut self.free)?;
         self.len -= 1;
@@ -532,10 +582,10 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     /// a vacant, retired or out-of-range slot. A caller following a structural
     /// link must still compare the returned key (including its generation).
     #[inline]
-    pub fn entry_at_slot(&self, index: usize) -> Option<(SlotKey<Tag>, &T)> {
+    pub fn entry_at_slot(&self, index: usize) -> Option<(K, &T)> {
         match self.slots.get(index)? {
             Slot::Occupied { generation, value } => {
-                Some((SlotKey::new(index as u32, *generation), value))
+                Some((K::from_slot(SlotKey::new(index as u32, *generation)), value))
             }
             _ => None,
         }
@@ -543,14 +593,58 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
 
     /// Iterates over live entries in unspecified order. The remaining length is exact;
     /// finding an entry can still scan holes between live slots.
-    pub fn iter(&self) -> Iter<'_, T, Tag> {
+    pub fn iter(&self) -> Iter<'_, T, K> {
         Iter::new(self.slots.as_slice(), self.len())
     }
 
     /// Mutably iterates over disjoint live entries, stopping after the last live value.
-    pub fn iter_mut(&mut self) -> IterMut<'_, T, Tag> {
+    pub fn iter_mut(&mut self) -> IterMut<'_, T, K> {
         let live = self.len();
         IterMut::new(self.slots.as_mut_slice(), live)
+    }
+
+    /// Iterates over the complete keys of live values.
+    pub fn keys(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = K> + ExactSizeIterator + FusedIterator + '_ {
+        self.iter().map(|(key, _)| key)
+    }
+
+    /// Iterates without calling the external key conversion.
+    pub fn values(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &T> + ExactSizeIterator + FusedIterator + '_ {
+        Iter::<T, SlotKey>::new(self.slots.as_slice(), self.len()).map(|(_, value)| value)
+    }
+
+    /// Iterates over disjoint live values without encoding keys.
+    pub fn values_mut(
+        &mut self,
+    ) -> impl DoubleEndedIterator<Item = &mut T> + ExactSizeIterator + FusedIterator + '_ {
+        let live = self.len();
+        IterMut::<T, SlotKey>::new(self.slots.as_mut_slice(), live).map(|(_, value)| value)
+    }
+
+    /// Removes values rejected by the predicate. A predicate that unwinds
+    /// leaves the current value live; earlier removals are already committed.
+    pub fn retain<F: FnMut(K, &mut T) -> bool>(&mut self, mut keep: F) {
+        let mut unseen = self.len;
+        if unseen == 0 {
+            return;
+        }
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if let Slot::Occupied { generation, value } = slot {
+                unseen -= 1;
+                if !keep(K::from_slot(SlotKey::new(index as u32, *generation)), value) {
+                    let removed = slot.take(index as u32, None, &mut self.free);
+                    self.len -= 1;
+                    drop(removed);
+                }
+                if unseen == 0 {
+                    break;
+                }
+            }
+        }
     }
 
     /// Removes all values without reallocating or discarding key history.
@@ -573,7 +667,7 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     }
 }
 
-impl<T, A: Release, Tag> AllocatorAware for SlotMap<T, A, Tag> {
+impl<T, A: Release, K: MapKey> AllocatorAware for SlotMap<T, A, K> {
     type Allocator = A;
 
     fn allocator(&self) -> &A {
@@ -581,21 +675,39 @@ impl<T, A: Release, Tag> AllocatorAware for SlotMap<T, A, Tag> {
     }
 }
 
-impl<T, A: Release, Tag> NewIn for SlotMap<T, A, Tag> {
+impl<T, A: Release, K: MapKey> NewIn for SlotMap<T, A, K> {
     fn new_in(allocator: A) -> Self {
-        Self::with_tag_in(allocator)
+        Self::with_key_in(allocator)
     }
 }
 
-impl<T, A: Release, Tag> TryWithCapacityIn for SlotMap<T, A, Tag> {
+impl<T, A: Release, K: MapKey> TryWithCapacityIn for SlotMap<T, A, K> {
     fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        Self::try_with_capacity_and_tag_in(capacity, allocator)
+        Self::try_with_capacity_and_key_in(capacity, allocator)
     }
 }
 
-impl<T, A: Release, Tag> TryReserve for SlotMap<T, A, Tag> {
+impl<T, A: Release, K: MapKey> TryReserve for SlotMap<T, A, K> {
     fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
         self.try_reserve(additional)
+    }
+}
+
+impl<'a, T, A: Release, K: MapKey> IntoIterator for &'a SlotMap<T, A, K> {
+    type Item = (K, &'a T);
+    type IntoIter = Iter<'a, T, K>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a, T, A: Release, K: MapKey> IntoIterator for &'a mut SlotMap<T, A, K> {
+    type Item = (K, &'a mut T);
+    type IntoIter = IterMut<'a, T, K>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
     }
 }
 
@@ -686,6 +798,7 @@ fn last_generation_remains_usable_once_then_retires_forever() {
     );
     assert_eq!(map.remove(last), None);
     assert_eq!(map.insertion_headroom(), 0);
+    assert_eq!(map.try_insert_reserved(99), Err(99));
     assert!(matches!(map.slots[initial.index as usize], Slot::Retired));
     assert!(map.entry_at_slot(initial.slot_index()).is_none());
     check_partition(&map);

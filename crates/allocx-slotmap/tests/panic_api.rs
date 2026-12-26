@@ -1,7 +1,7 @@
 #![cfg(feature = "panic-api")]
 
 use allocx_bench::HostSystem;
-use allocx_slotmap::SlotMap;
+use allocx_slotmap::{SlotKey, SlotMap};
 use allocx_testkit::FaultInjectingAllocator;
 use core::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,7 +10,7 @@ struct CustomTag;
 
 #[test]
 fn only_published_values_receive_keys() {
-    let mut t = SlotMap::<_, _, CustomTag>::with_capacity_and_tag_in(1, HostSystem);
+    let mut t = SlotMap::<_, _, SlotKey<CustomTag>>::with_capacity_and_key_in(1, HostSystem);
     t.reserve(2);
     let first = t.insert(8);
     assert_eq!(t.remove(first), Some(8));

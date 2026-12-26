@@ -106,7 +106,7 @@ fn schema_snapshot_uses_local_ordinals_and_drops_partial_truncated_graphs() {
     let a = model();
     let e = model();
     let scratch = model();
-    let values = Reader::decode(SlotMapValuesSeed::<u8, _>::with_tag_in(&a), &[1, 2, 4, 5])
+    let values = Reader::decode(SlotMapValuesSeed::<u8, _>::with_key_in(&a), &[1, 2, 4, 5])
         .expect("valid test fixture");
     assert_eq!(values.len(), 2);
     drop(values);

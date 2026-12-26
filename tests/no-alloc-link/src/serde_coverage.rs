@@ -76,7 +76,7 @@ pub(super) fn exercise<A: Release>(a: &A) -> bool {
         && Reader::decode(CowStrOwnedSeed::new(a), &[1, b'x']).is_ok_and(|x| x.is_owned())
         && Reader::decode(CowSliceOwnedSeed::<u8, _>::new(a), &[1, 2]).is_ok_and(|x| x.is_owned())
         && Reader::decode(RcValueSeed::<u8, _>::new(a), &[8]).is_ok_and(|x| *x == 8)
-        && Reader::decode(SlotMapValuesSeed::<u8, _>::with_tag_in(a), &[1, 1, 2])
+        && Reader::decode(SlotMapValuesSeed::<u8, _>::with_key_in(a), &[1, 1, 2])
             .is_ok_and(|x| x.len() == 1)
         && Reader::decode(ForestSeed::<u8, _>::with_tag_in(a), &[1, 1, 0, 0, 0, 0, 3])
             .is_ok_and(|x| x.roots().count() == 1)

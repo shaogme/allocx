@@ -4,17 +4,17 @@ use core::{
     slice,
 };
 
-use crate::{DefaultTag, Slot, SlotKey};
+use crate::{MapKey, Slot, SlotKey};
 
 /// Double-ended iterator over shared live entries.
 /// Length counts entries, not remaining physical slots.
-pub struct Iter<'a, T, Tag = DefaultTag> {
+pub struct Iter<'a, T, K: MapKey = SlotKey> {
     slots: Enumerate<slice::Iter<'a, Slot<T>>>,
     remaining: usize,
-    tag: PhantomData<fn(Tag) -> Tag>,
+    tag: PhantomData<fn(K) -> K>,
 }
 
-impl<'a, T, Tag> Iter<'a, T, Tag> {
+impl<'a, T, K: MapKey> Iter<'a, T, K> {
     pub(crate) fn new(slots: &'a [Slot<T>], remaining: usize) -> Self {
         Self {
             slots: slots.iter().enumerate(),
@@ -23,7 +23,7 @@ impl<'a, T, Tag> Iter<'a, T, Tag> {
         }
     }
 
-    fn entry((index, slot): (usize, &'a Slot<T>)) -> Option<(SlotKey<Tag>, &'a T)> {
+    fn entry((index, slot): (usize, &'a Slot<T>)) -> Option<(SlotKey<K::Tag>, &'a T)> {
         match slot {
             Slot::Occupied { generation, value } => {
                 Some((SlotKey::new(index as u32, *generation), value))
@@ -33,8 +33,8 @@ impl<'a, T, Tag> Iter<'a, T, Tag> {
     }
 }
 
-impl<'a, T, Tag> Iterator for Iter<'a, T, Tag> {
-    type Item = (SlotKey<Tag>, &'a T);
+impl<'a, T, K: MapKey> Iterator for Iter<'a, T, K> {
+    type Item = (K, &'a T);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -43,7 +43,7 @@ impl<'a, T, Tag> Iterator for Iter<'a, T, Tag> {
         }
         let entry = self.slots.find_map(Self::entry)?;
         self.remaining -= 1;
-        Some(entry)
+        Some((K::from_slot(entry.0), entry.1))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -56,16 +56,21 @@ impl<'a, T, Tag> Iterator for Iter<'a, T, Tag> {
 
     fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B {
         if self.remaining == self.slots.len() {
-            return self.slots.filter_map(Self::entry).fold(init, f);
+            return self
+                .slots
+                .filter_map(Self::entry)
+                .map(|(k, v)| (K::from_slot(k), v))
+                .fold(init, f);
         }
         self.slots
             .filter_map(Self::entry)
             .take(self.remaining)
+            .map(|(k, v)| (K::from_slot(k), v))
             .fold(init, f)
     }
 }
 
-impl<'a, T, Tag> DoubleEndedIterator for Iter<'a, T, Tag> {
+impl<'a, T, K: MapKey> DoubleEndedIterator for Iter<'a, T, K> {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         if self.remaining == 0 {
@@ -73,34 +78,39 @@ impl<'a, T, Tag> DoubleEndedIterator for Iter<'a, T, Tag> {
         }
         let entry = self.slots.by_ref().rev().find_map(Self::entry)?;
         self.remaining -= 1;
-        Some(entry)
+        Some((K::from_slot(entry.0), entry.1))
     }
 
     fn rfold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B {
         if self.remaining == self.slots.len() {
-            return self.slots.filter_map(Self::entry).rfold(init, f);
+            return self
+                .slots
+                .filter_map(Self::entry)
+                .map(|(k, v)| (K::from_slot(k), v))
+                .rfold(init, f);
         }
         self.slots
             .rev()
             .filter_map(Self::entry)
             .take(self.remaining)
+            .map(|(k, v)| (K::from_slot(k), v))
             .fold(init, f)
     }
 }
 
-impl<T, Tag> ExactSizeIterator for Iter<'_, T, Tag> {}
+impl<T, K: MapKey> ExactSizeIterator for Iter<'_, T, K> {}
 
-impl<T, Tag> FusedIterator for Iter<'_, T, Tag> {}
+impl<T, K: MapKey> FusedIterator for Iter<'_, T, K> {}
 
 /// Double-ended iterator over disjoint mutable live entries.
 /// Length counts entries, not remaining physical slots.
-pub struct IterMut<'a, T, Tag = DefaultTag> {
+pub struct IterMut<'a, T, K: MapKey = SlotKey> {
     slots: Enumerate<slice::IterMut<'a, Slot<T>>>,
     remaining: usize,
-    tag: PhantomData<fn(Tag) -> Tag>,
+    tag: PhantomData<fn(K) -> K>,
 }
 
-impl<'a, T, Tag> IterMut<'a, T, Tag> {
+impl<'a, T, K: MapKey> IterMut<'a, T, K> {
     pub(crate) fn new(slots: &'a mut [Slot<T>], remaining: usize) -> Self {
         Self {
             slots: slots.iter_mut().enumerate(),
@@ -109,7 +119,7 @@ impl<'a, T, Tag> IterMut<'a, T, Tag> {
         }
     }
 
-    fn entry((index, slot): (usize, &'a mut Slot<T>)) -> Option<(SlotKey<Tag>, &'a mut T)> {
+    fn entry((index, slot): (usize, &'a mut Slot<T>)) -> Option<(SlotKey<K::Tag>, &'a mut T)> {
         match slot {
             Slot::Occupied { generation, value } => {
                 Some((SlotKey::new(index as u32, *generation), value))
@@ -119,8 +129,8 @@ impl<'a, T, Tag> IterMut<'a, T, Tag> {
     }
 }
 
-impl<'a, T, Tag> Iterator for IterMut<'a, T, Tag> {
-    type Item = (SlotKey<Tag>, &'a mut T);
+impl<'a, T, K: MapKey> Iterator for IterMut<'a, T, K> {
+    type Item = (K, &'a mut T);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -129,7 +139,7 @@ impl<'a, T, Tag> Iterator for IterMut<'a, T, Tag> {
         }
         let entry = self.slots.find_map(Self::entry)?;
         self.remaining -= 1;
-        Some(entry)
+        Some((K::from_slot(entry.0), entry.1))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -142,16 +152,21 @@ impl<'a, T, Tag> Iterator for IterMut<'a, T, Tag> {
 
     fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B {
         if self.remaining == self.slots.len() {
-            return self.slots.filter_map(Self::entry).fold(init, f);
+            return self
+                .slots
+                .filter_map(Self::entry)
+                .map(|(k, v)| (K::from_slot(k), v))
+                .fold(init, f);
         }
         self.slots
             .filter_map(Self::entry)
             .take(self.remaining)
+            .map(|(k, v)| (K::from_slot(k), v))
             .fold(init, f)
     }
 }
 
-impl<'a, T, Tag> DoubleEndedIterator for IterMut<'a, T, Tag> {
+impl<'a, T, K: MapKey> DoubleEndedIterator for IterMut<'a, T, K> {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         if self.remaining == 0 {
@@ -159,21 +174,51 @@ impl<'a, T, Tag> DoubleEndedIterator for IterMut<'a, T, Tag> {
         }
         let entry = self.slots.by_ref().rev().find_map(Self::entry)?;
         self.remaining -= 1;
-        Some(entry)
+        Some((K::from_slot(entry.0), entry.1))
     }
 
     fn rfold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B {
         if self.remaining == self.slots.len() {
-            return self.slots.filter_map(Self::entry).rfold(init, f);
+            return self
+                .slots
+                .filter_map(Self::entry)
+                .map(|(k, v)| (K::from_slot(k), v))
+                .rfold(init, f);
         }
         self.slots
             .rev()
             .filter_map(Self::entry)
             .take(self.remaining)
+            .map(|(k, v)| (K::from_slot(k), v))
             .fold(init, f)
     }
 }
 
-impl<T, Tag> ExactSizeIterator for IterMut<'_, T, Tag> {}
+impl<T, K: MapKey> ExactSizeIterator for IterMut<'_, T, K> {}
 
-impl<T, Tag> FusedIterator for IterMut<'_, T, Tag> {}
+impl<T, K: MapKey> FusedIterator for IterMut<'_, T, K> {}
+
+#[test]
+fn exhausted_cursors_leave_unvisited_holes_unsampled() {
+    use crate::{SlotMap, fake_endpoint};
+
+    let a = fake_endpoint();
+    let mut map = SlotMap::new_in(&a);
+    let first = map.try_insert(()).expect("first");
+    for _ in 0..4 {
+        map.try_insert(()).expect("more");
+    }
+    map.retain(|k, _| k == first);
+    let mut iter = map.iter();
+    assert!(iter.next().is_some());
+    let unvisited = iter.slots.len();
+    assert_eq!(unvisited, 4);
+    assert!(iter.next_back().is_none());
+    assert!(iter.next().is_none());
+    assert_eq!(iter.slots.len(), unvisited);
+    map.clear();
+    let mut iter = map.iter_mut();
+    assert!(iter.next().is_none());
+    assert!(iter.next_back().is_none());
+    assert_eq!(iter.slots.len(), 5);
+}
