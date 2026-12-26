@@ -62,10 +62,12 @@ cases = [
     "slotmap.scan-percent",
     "slotmap.scan-cluster",
     "slotmap.count-cursor",
+    "slotmap.cursor-len",
     "slotmap.clear-empty",
     "slotmap.clear-history",
     "slotmap.pair",
     "slotmap.scan-low",
+    "slotmap.scan-high",
     "slotmap.scan-middle",
     "slotmap.scan-ends",
     "slotmap.exact",
@@ -92,10 +94,12 @@ part_cases.timing = [
     "slotmap.scan-percent",
     "slotmap.scan-cluster",
     "slotmap.count-cursor",
+    "slotmap.cursor-len",
     "slotmap.clear-empty",
     "slotmap.clear-history",
     "slotmap.pair",
     "slotmap.scan-low",
+    "slotmap.scan-high",
     "slotmap.scan-middle",
     "slotmap.scan-ends",
 ]
@@ -142,3 +146,5 @@ part_cases.audit = [
 "slotmap.remove-live" = ["timing"]
 "slotmap.remove-stale" = ["timing"]
 "slotmap.clear-drop" = ["timing"]
+"slotmap.scan-high" = ["timing"]
+"slotmap.cursor-len" = ["timing"]
