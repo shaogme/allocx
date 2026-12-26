@@ -6,6 +6,52 @@ use core::{
 
 use crate::{MapKey, Slot, SlotKey};
 
+// Scanning all physical slots is cheaper than checking a live counter after each
+// item. A live sentinel at the far end proves that this scan cannot pass the
+// last live item. Probe only a bounded number of slots, without encoding a key
+// or invoking the user's closure out of order. Single-item cursors never peek.
+fn fold_live<I, B, K: MapKey, V>(
+    mut slots: I,
+    remaining: usize,
+    init: B,
+    mut f: impl FnMut(B, (K, V)) -> B,
+    entry: impl Fn(I::Item) -> Option<(SlotKey<K::Tag>, V)> + Copy,
+) -> B
+where
+    I: ExactSizeIterator + DoubleEndedIterator,
+{
+    if remaining == 0 {
+        return init;
+    }
+    let decode = |(key, value)| (K::from_slot(key), value);
+    if remaining == slots.len() {
+        return slots.filter_map(entry).map(decode).fold(init, f);
+    }
+    if remaining > 1 {
+        // Lower density makes a short empty suffix more likely. Never spend
+        // the larger look-ahead on cursors with just a handful of live items.
+        let lookahead = if remaining >= 16 && remaining < slots.len() / 32 {
+            128
+        } else {
+            8
+        };
+        for _ in 0..lookahead {
+            let Some(position) = slots.next_back() else {
+                break;
+            };
+            if let Some(last) = entry(position) {
+                let acc = slots.filter_map(entry).map(decode).fold(init, &mut f);
+                return f(acc, decode(last));
+            }
+        }
+    }
+    slots
+        .filter_map(entry)
+        .take(remaining)
+        .map(decode)
+        .fold(init, f)
+}
+
 /// Double-ended iterator over shared live entries.
 /// Length counts entries, not remaining physical slots.
 pub struct Iter<'a, T, K: MapKey = SlotKey> {
@@ -55,18 +101,7 @@ impl<'a, T, K: MapKey> Iterator for Iter<'a, T, K> {
     }
 
     fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B {
-        if self.remaining == self.slots.len() {
-            return self
-                .slots
-                .filter_map(Self::entry)
-                .map(|(k, v)| (K::from_slot(k), v))
-                .fold(init, f);
-        }
-        self.slots
-            .filter_map(Self::entry)
-            .take(self.remaining)
-            .map(|(k, v)| (K::from_slot(k), v))
-            .fold(init, f)
+        fold_live(self.slots, self.remaining, init, f, Self::entry)
     }
 }
 
@@ -82,19 +117,7 @@ impl<'a, T, K: MapKey> DoubleEndedIterator for Iter<'a, T, K> {
     }
 
     fn rfold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B {
-        if self.remaining == self.slots.len() {
-            return self
-                .slots
-                .filter_map(Self::entry)
-                .map(|(k, v)| (K::from_slot(k), v))
-                .rfold(init, f);
-        }
-        self.slots
-            .rev()
-            .filter_map(Self::entry)
-            .take(self.remaining)
-            .map(|(k, v)| (K::from_slot(k), v))
-            .fold(init, f)
+        fold_live(self.slots.rev(), self.remaining, init, f, Self::entry)
     }
 }
 
@@ -151,18 +174,7 @@ impl<'a, T, K: MapKey> Iterator for IterMut<'a, T, K> {
     }
 
     fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B {
-        if self.remaining == self.slots.len() {
-            return self
-                .slots
-                .filter_map(Self::entry)
-                .map(|(k, v)| (K::from_slot(k), v))
-                .fold(init, f);
-        }
-        self.slots
-            .filter_map(Self::entry)
-            .take(self.remaining)
-            .map(|(k, v)| (K::from_slot(k), v))
-            .fold(init, f)
+        fold_live(self.slots, self.remaining, init, f, Self::entry)
     }
 }
 
@@ -178,19 +190,7 @@ impl<'a, T, K: MapKey> DoubleEndedIterator for IterMut<'a, T, K> {
     }
 
     fn rfold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B {
-        if self.remaining == self.slots.len() {
-            return self
-                .slots
-                .filter_map(Self::entry)
-                .map(|(k, v)| (K::from_slot(k), v))
-                .rfold(init, f);
-        }
-        self.slots
-            .rev()
-            .filter_map(Self::entry)
-            .take(self.remaining)
-            .map(|(k, v)| (K::from_slot(k), v))
-            .fold(init, f)
+        fold_live(self.slots.rev(), self.remaining, init, f, Self::entry)
     }
 }
 
