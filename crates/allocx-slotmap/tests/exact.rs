@@ -226,3 +226,27 @@ fn retain_removes_before_a_rejected_values_destructor_can_unwind() {
     drop(map);
     assert_eq!(drops.map(Cell::into_inner), [1; 4]);
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn snapshots_never_need_the_custom_key_codec() {
+    use allocx_slotmap::SlotMapValuesSeed;
+    use serde::de::DeserializeSeed;
+    use serde_json::{Deserializer, to_string};
+
+    let mut source = SlotMap::<u32, _, Id>::with_key_in(HostSystem);
+    let original = source.try_insert(31).ok().expect("room");
+    REJECT.set(true);
+    let wire = to_string(&source.values_snapshot_v1()).expect("values need no key encoder");
+    REJECT.set(false);
+    assert_eq!(wire, "[1,[31]]");
+    let rebuilt = SlotMapValuesSeed::<u32, _, Id>::with_key_in(HostSystem)
+        .with_max_values(1)
+        .deserialize(&mut Deserializer::from_str(&wire))
+        .expect("new table");
+    let fresh = rebuilt.keys().next().expect("issued a new role key");
+    assert_eq!(
+        (rebuilt.get(fresh), source.get(original)),
+        (Some(&31), Some(&31))
+    );
+}
