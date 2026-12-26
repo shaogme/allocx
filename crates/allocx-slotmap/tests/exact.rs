@@ -167,9 +167,11 @@ fn two_distinct_application_keys_can_normalize_to_one_raw_slot() {
     struct Alias(SlotKey, bool);
     impl MapKey for Alias {
         type Tag = DefaultTag;
+
         fn from_slot(raw: SlotKey) -> Self {
             Self(raw, false)
         }
+
         fn into_slot(self) -> SlotKey {
             self.0
         }

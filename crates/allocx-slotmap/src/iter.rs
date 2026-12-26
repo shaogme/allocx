@@ -200,24 +200,27 @@ impl<T, K: MapKey> FusedIterator for IterMut<'_, T, K> {}
 
 #[test]
 fn exhausted_cursors_leave_unvisited_holes_unsampled() {
-    use crate::{SlotMap, fake_endpoint};
+    use core::num::NonZeroU32;
 
-    let a = fake_endpoint();
-    let mut map = SlotMap::new_in(&a);
-    let first = map.try_insert(()).expect("first");
-    for _ in 0..4 {
-        map.try_insert(()).expect("more");
-    }
-    map.retain(|k, _| k == first);
-    let mut iter = map.iter();
+    let mut slots = [
+        Slot::Occupied {
+            generation: NonZeroU32::MIN,
+            value: (),
+        },
+        Slot::Retired,
+        Slot::Retired,
+        Slot::Retired,
+        Slot::Retired,
+    ];
+    let mut iter = Iter::<_, SlotKey>::new(&slots, 1);
     assert!(iter.next().is_some());
     let unvisited = iter.slots.len();
     assert_eq!(unvisited, 4);
     assert!(iter.next_back().is_none());
     assert!(iter.next().is_none());
     assert_eq!(iter.slots.len(), unvisited);
-    map.clear();
-    let mut iter = map.iter_mut();
+    slots[0] = Slot::Retired;
+    let mut iter = IterMut::<_, SlotKey>::new(&mut slots, 0);
     assert!(iter.next().is_none());
     assert!(iter.next_back().is_none());
     assert_eq!(iter.slots.len(), 5);

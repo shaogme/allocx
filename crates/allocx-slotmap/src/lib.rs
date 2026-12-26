@@ -104,7 +104,6 @@ pub enum MissingKey {
     Second,
 }
 
-// Shared internal representation for the map and its borrowed cursors.
 pub(crate) enum Slot<T> {
     Occupied { generation: NonZeroU32, value: T },
     Vacant { generation: NonZeroU32, next: u32 },
@@ -713,7 +712,7 @@ impl<'a, T, A: Release, K: MapKey> IntoIterator for &'a mut SlotMap<T, A, K> {
 }
 
 #[cfg(test)]
-pub(crate) fn fake_endpoint() -> ModelAllocator {
+fn fake_endpoint() -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
         region_bytes: 4096,
         max_alignment: 32,
