@@ -173,25 +173,25 @@ impl<T> Slot<T> {
         }
     }
 
-    fn take(&mut self, index: u32, free: &mut FreeList) -> Option<T> {
+    fn take(&mut self, index: u32, expected: Option<NonZeroU32>, free: &mut FreeList) -> Option<T> {
         let Self::Occupied { generation, .. } = self else {
             return None;
         };
-        let after = match generation.checked_add(1) {
-            Some(generation) => Self::Vacant {
-                generation,
-                next: free.head,
-            },
-            None => Self::Retired,
-        };
-        let Self::Occupied { value, .. } = replace(self, after) else {
+        if expected.is_some_and(|needed| needed != *generation) {
             return None;
-        };
-        if matches!(self, Self::Vacant { .. }) {
+        }
+        let after = if let Some(generation) = generation.checked_add(1) {
+            let next = free.head;
             free.head = index;
             free.len += 1;
+            Self::Vacant { generation, next }
+        } else {
+            Self::Retired
+        };
+        match replace(self, after) {
+            Self::Occupied { value, .. } => Some(value),
+            _ => unreachable!("validated occupied slot under exclusive borrow"),
         }
-        Some(value)
     }
 }
 
@@ -522,10 +522,7 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     /// Removes a matching entry, invalidating its key before giving back the value.
     pub fn remove(&mut self, key: SlotKey<Tag>) -> Option<T> {
         let slot = self.slots.get_mut(key.index as usize)?;
-        if !matches!(slot, Slot::Occupied { generation, .. } if *generation == key.generation) {
-            return None;
-        }
-        let value = slot.take(key.index, &mut self.free)?;
+        let value = slot.take(key.index, Some(key.generation), &mut self.free)?;
         self.len -= 1;
         Some(value)
     }
@@ -561,10 +558,16 @@ impl<T, A: Release, Tag> SlotMap<T, A, Tag> {
     /// Each removal is committed before running its destructor. If a
     /// destructor unwinds, unvisited entries are still valid.
     pub fn clear(&mut self) {
+        if self.len == 0 {
+            return;
+        }
         for (index, slot) in self.slots.iter_mut().enumerate() {
-            if let Some(value) = slot.take(index as u32, &mut self.free) {
+            if let Some(value) = slot.take(index as u32, None, &mut self.free) {
                 self.len -= 1;
                 drop(value);
+                if self.len == 0 {
+                    break;
+                }
             }
         }
     }
