@@ -17,7 +17,6 @@ mod iter;
 #[cfg(feature = "serde")]
 mod snapshot;
 
-pub use iter::{Iter, IterMut};
 #[cfg(feature = "serde")]
 pub use snapshot::{SlotMapValuesSeed, SlotMapValuesSnapshot};
 
@@ -25,6 +24,7 @@ pub use allocx_core::{
     ExactOnly, PushError, ReserveError,
     typed::{GrantPolicy, Growth, ReservePolicy},
 };
+pub use iter::{Iter, IterMut};
 
 use core::{
     fmt::{self, Debug, Formatter},
@@ -104,7 +104,8 @@ pub enum MissingKey {
     Second,
 }
 
-enum Slot<T> {
+// Shared internal representation for the map and its borrowed cursors.
+pub(crate) enum Slot<T> {
     Occupied { generation: NonZeroU32, value: T },
     Vacant { generation: NonZeroU32, next: u32 },
     Retired,
@@ -712,7 +713,7 @@ impl<'a, T, A: Release, K: MapKey> IntoIterator for &'a mut SlotMap<T, A, K> {
 }
 
 #[cfg(test)]
-fn fake_endpoint() -> ModelAllocator {
+pub(crate) fn fake_endpoint() -> ModelAllocator {
     ModelAllocator::new(ModelConfig {
         region_bytes: 4096,
         max_alignment: 32,
