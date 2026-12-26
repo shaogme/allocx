@@ -21,7 +21,7 @@ allocx-vec.workspace = true
 [dev-dependencies]
 serde_json = "1"
 serde_test.workspace = true
-allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-bench = { workspace = true, features = ["host-allocator"] }
 allocx-buddy.workspace = true
 allocx-buffer.workspace = true
 allocx-quota.workspace = true

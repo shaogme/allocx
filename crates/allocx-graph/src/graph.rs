@@ -134,11 +134,11 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         }
     }
 
-    #[cfg(feature = "serde")]
     /// Prepares ordinal translation using O(live nodes) scratch entries, independent of
     /// historical slot span. Preparation scans the issued node slots and sorts live IDs.
     /// Encoding visits the stored nodes and scans issued edge slots; translating an endpoint
     /// takes O(log(live nodes)) time. The ordinal order is local to this snapshot.
+    #[cfg(feature = "serde")]
     pub fn try_snapshot_in<S: Release>(
         &self,
         scratch: S,

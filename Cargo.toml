@@ -95,6 +95,7 @@ rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+allocx-bench = { path = "crates/allocx-bench" }
 allocx-core = { path = "crates/allocx-core", version = "0.3.0", default-features = false }
 allocx-interop = { path = "crates/allocx-interop", version = "0.3.0", default-features = false }
 allocx-index = { path = "crates/allocx-index", version = "0.3.0", default-features = false }
