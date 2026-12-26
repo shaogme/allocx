@@ -160,3 +160,67 @@ fn retain_unwind_commits_only_earlier_removals() {
     assert!(table.is_empty());
     assert_eq!(table.keys().len(), 0);
 }
+
+#[test]
+fn two_distinct_application_keys_can_normalize_to_one_raw_slot() {
+    #[derive(Clone, Copy)]
+    struct Alias(SlotKey, bool);
+    impl MapKey for Alias {
+        type Tag = DefaultTag;
+        fn from_slot(raw: SlotKey) -> Self {
+            Self(raw, false)
+        }
+        fn into_slot(self) -> SlotKey {
+            self.0
+        }
+    }
+    let mut map = SlotMap::<_, _, Alias>::with_key_in(HostSystem);
+    let issued = map.try_insert(7u8).expect("insert");
+    let disguised = Alias(issued.0, true);
+    assert_ne!(issued.1, disguised.1);
+    match map
+        .get_pair_mut(issued, disguised)
+        .expect("same opaque key")
+    {
+        SlotPairMut::One(value) => *value += 1,
+        SlotPairMut::Two(_, _) => panic!("duplicate mutable access"),
+    }
+    assert_eq!(map.get(disguised), Some(&8));
+}
+
+#[test]
+fn retain_removes_before_a_rejected_values_destructor_can_unwind() {
+    struct Payload<'a> {
+        number: usize,
+        drops: &'a [Cell<u8>; 4],
+        armed: &'a Cell<bool>,
+    }
+    impl Drop for Payload<'_> {
+        fn drop(&mut self) {
+            self.drops[self.number].set(self.drops[self.number].get() + 1);
+            if self.number == 1 && self.armed.replace(false) {
+                panic!("drop once");
+            }
+        }
+    }
+    let drops = [const { Cell::new(0) }; 4];
+    let armed = Cell::new(true);
+    let mut map = SlotMap::new_in(HostSystem);
+    let mut keys = Vec::new();
+    for number in 0..4 {
+        let value = Payload {
+            number,
+            drops: &drops,
+            armed: &armed,
+        };
+        keys.push(map.try_insert(value).ok().expect("room"));
+    }
+    assert!(catch_unwind(AssertUnwindSafe(|| map.retain(|_, _| false))).is_err());
+    assert_eq!(map.len(), 2);
+    for (n, &key) in keys.iter().enumerate() {
+        assert_eq!(map.contains_key(key), n >= 2);
+    }
+    map.clear();
+    drop(map);
+    assert_eq!(drops.map(Cell::into_inner), [1; 4]);
+}
