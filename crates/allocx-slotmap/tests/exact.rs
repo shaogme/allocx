@@ -235,7 +235,7 @@ fn snapshots_never_need_the_custom_key_codec() {
     use serde_json::{Deserializer, to_string};
 
     let mut source = SlotMap::<u32, _, Id>::with_key_in(HostSystem);
-    let original = source.try_insert(31).ok().expect("room");
+    let original = source.try_insert(31).expect("room");
     REJECT.set(true);
     let wire = to_string(&source.values_snapshot_v1()).expect("values need no key encoder");
     REJECT.set(false);
