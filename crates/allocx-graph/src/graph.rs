@@ -4,7 +4,7 @@ use crate::GraphSnapshot;
 use core::{iter::FusedIterator, marker::PhantomData};
 
 use allocx_core::{PushError, Release, ReserveError, typed::ReservePolicy};
-use allocx_slotmap::{DefaultTag, MissingKey, SlotMap, SlotPairMut};
+use allocx_slotmap::{DefaultTag, MissingKey, SlotKey, SlotMap, SlotPairMut};
 use allocx_vec::Vec;
 
 use super::{
@@ -63,8 +63,8 @@ pub(super) struct Cursor<Tag> {
 
 /// Allocator-selected multigraph. Each edge has one weight and belongs to two endpoint lists.
 pub struct Graph<N, E, AN: Release, AE: Release, D: Direction = Directed, Tag = DefaultTag> {
-    nodes: SlotMap<NodeRecord<N, Tag>, AN, NodeTag<Tag>>,
-    edges: SlotMap<EdgeRecord<E, Tag>, AE, EdgeTag<Tag>>,
+    nodes: SlotMap<NodeRecord<N, Tag>, AN, SlotKey<NodeTag<Tag>>>,
+    edges: SlotMap<EdgeRecord<E, Tag>, AE, SlotKey<EdgeTag<Tag>>>,
     direction: PhantomData<D>,
 }
 
@@ -101,7 +101,7 @@ pub type RemovedEdges<E, A, Tag = DefaultTag> = Vec<(EdgeId<Tag>, E), A>;
 
 /// An allocation-free iterator over edges incident to a node.
 pub struct Edges<'a, E, AE: Release, Tag = DefaultTag> {
-    edges: &'a SlotMap<EdgeRecord<E, Tag>, AE, EdgeTag<Tag>>,
+    edges: &'a SlotMap<EdgeRecord<E, Tag>, AE, SlotKey<EdgeTag<Tag>>>,
     cursor: Cursor<Tag>,
 }
 
@@ -128,17 +128,17 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
     /// Constructs an empty graph with a caller-selected static key tag.
     pub fn with_tag_and_allocators(nodes: AN, edges: AE) -> Self {
         Self {
-            nodes: SlotMap::with_tag_in(nodes),
-            edges: SlotMap::with_tag_in(edges),
+            nodes: SlotMap::with_key_in(nodes),
+            edges: SlotMap::with_key_in(edges),
             direction: PhantomData,
         }
     }
 
-    #[cfg(feature = "serde")]
     /// Prepares ordinal translation using O(live nodes) scratch entries, independent of
     /// historical slot span. Preparation scans the issued node slots and sorts live IDs.
     /// Encoding visits the stored nodes and scans issued edge slots; translating an endpoint
     /// takes O(log(live nodes)) time. The ordinal order is local to this snapshot.
+    #[cfg(feature = "serde")]
     pub fn try_snapshot_in<S: Release>(
         &self,
         scratch: S,
@@ -357,14 +357,20 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
     }
 
     /// Walks live nodes in unspecified order, skipping empty historical slots.
-    pub fn nodes(&self) -> impl FusedIterator<Item = (NodeId<Tag>, &N)> + '_ {
+    pub fn nodes(
+        &self,
+    ) -> impl FusedIterator<Item = (NodeId<Tag>, &N)> + DoubleEndedIterator + ExactSizeIterator + '_
+    {
         self.nodes
             .iter()
             .map(|(key, record)| (NodeId::from_key(key), &record.weight))
     }
 
     /// Walks live edges in unspecified order, skipping empty historical slots.
-    pub fn edges(&self) -> impl FusedIterator<Item = EdgeRef<'_, E, Tag>> + '_ {
+    pub fn edges(
+        &self,
+    ) -> impl FusedIterator<Item = EdgeRef<'_, E, Tag>> + DoubleEndedIterator + ExactSizeIterator + '_
+    {
         self.edges
             .iter()
             .map(|(key, record)| record.view(EdgeId::from_key(key)))
@@ -643,7 +649,7 @@ impl<N, E, AN: Release, AE: Release, Tag> Graph<N, E, AN, AE, Undirected, Tag> {
     }
 }
 
-fn storage_stats<T, A: Release, Tag>(slots: &SlotMap<T, A, Tag>) -> StorageStats {
+fn storage_stats<T, A: Release, Tag>(slots: &SlotMap<T, A, SlotKey<Tag>>) -> StorageStats {
     StorageStats {
         live: slots.len(),
         issued_slots: slots.issued_slot_span(),
@@ -728,7 +734,7 @@ impl<Tag> Cursor<Tag> {
 
     fn advance<'a, E, AE: Release>(
         &mut self,
-        edges: &'a SlotMap<EdgeRecord<E, Tag>, AE, EdgeTag<Tag>>,
+        edges: &'a SlotMap<EdgeRecord<E, Tag>, AE, SlotKey<EdgeTag<Tag>>>,
     ) -> Option<(EdgeId<Tag>, &'a EdgeRecord<E, Tag>)> {
         for (role, next) in self.next.iter_mut().enumerate() {
             while let Some(id) = *next {

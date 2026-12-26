@@ -107,7 +107,7 @@ fn bitvec<A: kernel::Release>() {
 #[cfg(feature = "slotmap")]
 fn slotmap<A: kernel::Release>() {
     let _ = <ax::slotmap::SlotMap<Token, A>>::with_capacity_in;
-    let _ = <ax::slotmap::SlotMap<Token, A>>::with_capacity_and_tag_in;
+    let _ = <ax::slotmap::SlotMap<Token, A>>::with_capacity_and_key_in;
     let _ = <ax::slotmap::SlotMap<Token, A>>::insert;
     let _ = <ax::slotmap::SlotMap<Token, A>>::reserve;
 }

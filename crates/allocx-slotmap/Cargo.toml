@@ -19,7 +19,7 @@ allocx-vec.workspace = true
 [dev-dependencies]
 serde_json = "1"
 serde_test.workspace = true
-allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-bench = { workspace = true, features = ["host-allocator"] }
 allocx-buddy.workspace = true
 allocx-buffer.workspace = true
 allocx-quota.workspace = true
@@ -44,7 +44,7 @@ schema = 1
 target = "slotmap_ops"
 variant = "direct"
 features = []
-parts = ["timing", "audit"]
+parts = ["timing", "audit", "delete"]
 lanes = ["timing", "space", "failure"]
 placement = "single"
 policy = "slotmap-v1"
@@ -61,10 +61,24 @@ cases = [
     "slotmap.scan-tenth",
     "slotmap.scan-percent",
     "slotmap.scan-cluster",
+    "slotmap.count-cursor",
+    "slotmap.cursor-len",
+    "slotmap.clear-empty",
+    "slotmap.clear-history",
+    "slotmap.pair",
+    "slotmap.scan-low",
+    "slotmap.scan-high",
+    "slotmap.scan-middle",
+    "slotmap.scan-ends",
     "slotmap.exact",
     "slotmap.granted",
     "slotmap.bounded",
     "slotmap.refuse-growth",
+    "slotmap.clear-before-free-suffix",
+    "slotmap.clear-after-free-prefix",
+    "slotmap.remove-live",
+    "slotmap.remove-stale",
+    "slotmap.clear-drop",
 ]
 part_cases.timing = [
     "slotmap.reserve-insert",
@@ -79,6 +93,22 @@ part_cases.timing = [
     "slotmap.scan-tenth",
     "slotmap.scan-percent",
     "slotmap.scan-cluster",
+    "slotmap.count-cursor",
+    "slotmap.cursor-len",
+    "slotmap.clear-empty",
+    "slotmap.clear-history",
+    "slotmap.pair",
+    "slotmap.scan-low",
+    "slotmap.scan-high",
+    "slotmap.scan-middle",
+    "slotmap.scan-ends",
+]
+part_cases.delete = [
+    "slotmap.clear-before-free-suffix",
+    "slotmap.clear-after-free-prefix",
+    "slotmap.remove-live",
+    "slotmap.remove-stale",
+    "slotmap.clear-drop",
 ]
 part_cases.audit = [
     "slotmap.exact",
@@ -104,3 +134,17 @@ part_cases.audit = [
 "slotmap.granted" = ["space"]
 "slotmap.bounded" = ["space"]
 "slotmap.refuse-growth" = ["failure"]
+"slotmap.count-cursor" = ["timing"]
+"slotmap.clear-empty" = ["timing"]
+"slotmap.clear-history" = ["timing"]
+"slotmap.pair" = ["timing"]
+"slotmap.scan-low" = ["timing"]
+"slotmap.scan-middle" = ["timing"]
+"slotmap.scan-ends" = ["timing"]
+"slotmap.clear-before-free-suffix" = ["timing"]
+"slotmap.clear-after-free-prefix" = ["timing"]
+"slotmap.remove-live" = ["timing"]
+"slotmap.remove-stale" = ["timing"]
+"slotmap.clear-drop" = ["timing"]
+"slotmap.scan-high" = ["timing"]
+"slotmap.cursor-len" = ["timing"]

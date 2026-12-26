@@ -119,7 +119,7 @@ jobs:
           done
       - name: Check direct SlotMap benchmark plans
         run: |
-          for part in timing audit; do
+          for part in timing audit delete; do
             python3 scripts/bench.py run -p allocx-slotmap --bench slotmap_ops --variant direct --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/slotmap-$part"
             python3 scripts/bench.py verify --input "$RUNNER_TEMP/slotmap-$part"
           done

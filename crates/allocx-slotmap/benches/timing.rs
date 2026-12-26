@@ -5,7 +5,7 @@ use std::{
 };
 
 use allocx_bench::{BenchConfig, Comparison, Datum, HostSystem, Output, Stage, Workload};
-use allocx_slotmap::{SlotKey, SlotMap};
+use allocx_slotmap::{SlotKey, SlotMap, SlotPairMut};
 use slotmap::{DefaultKey, SlotMap as Upstream};
 
 type Check = Result<(Datum, Duration)>;
@@ -24,6 +24,12 @@ trait Table: Sized {
     fn clear(&mut self);
 
     fn sum(&self) -> u64;
+
+    fn count_cursor(&self) -> usize;
+
+    fn len_cursor(&self) -> usize;
+
+    fn pair(&mut self, first: Self::Key, second: Self::Key) -> Option<u64>;
 }
 
 struct Direct(SlotMap<u64, HostSystem>);
@@ -37,6 +43,10 @@ enum Scan {
     Tenth,
     Percent,
     Cluster,
+    Low,
+    High,
+    Middle,
+    Ends,
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +58,10 @@ enum Case {
     ChurnHot,
     ChurnUniform,
     ClearRefill,
+    Count,
+    CursorLen,
+    ClearEmpty(bool),
+    Pair,
     Scan(Scan),
 }
 
@@ -59,7 +73,7 @@ struct Trace {
 
 pub struct Timing;
 
-const CASES: [Case; 12] = [
+const CASES: [Case; 21] = [
     Case::ReserveInsert,
     Case::GrowthInsert,
     Case::Hit,
@@ -72,6 +86,15 @@ const CASES: [Case; 12] = [
     Case::Scan(Scan::Tenth),
     Case::Scan(Scan::Percent),
     Case::Scan(Scan::Cluster),
+    Case::Scan(Scan::Low),
+    Case::Scan(Scan::High),
+    Case::Scan(Scan::Middle),
+    Case::Scan(Scan::Ends),
+    Case::Count,
+    Case::CursorLen,
+    Case::ClearEmpty(false),
+    Case::ClearEmpty(true),
+    Case::Pair,
 ];
 
 fn fold(sum: u64, item: u64) -> u64 {
@@ -108,6 +131,21 @@ impl Table for Direct {
         self.0.clear();
     }
 
+    fn count_cursor(&self) -> usize {
+        self.0.iter().count()
+    }
+
+    fn len_cursor(&self) -> usize {
+        self.0.iter().len()
+    }
+
+    fn pair(&mut self, first: Self::Key, second: Self::Key) -> Option<u64> {
+        match self.0.get_pair_mut(first, second).ok()? {
+            SlotPairMut::One(a) => Some(*a),
+            SlotPairMut::Two(a, b) => Some((*a).wrapping_add(*b)),
+        }
+    }
+
     fn sum(&self) -> u64 {
         self.0.iter().fold(0, |sum, (_, &item)| fold(sum, item))
     }
@@ -139,6 +177,22 @@ impl Table for Basic {
         self.0.clear();
     }
 
+    fn count_cursor(&self) -> usize {
+        self.0.iter().count()
+    }
+
+    fn len_cursor(&self) -> usize {
+        self.0.iter().len()
+    }
+
+    fn pair(&mut self, first: Self::Key, second: Self::Key) -> Option<u64> {
+        if first == second {
+            return self.get(first);
+        }
+        let [a, b] = self.0.get_disjoint_mut([first, second])?;
+        Some((*a).wrapping_add(*b))
+    }
+
     fn sum(&self) -> u64 {
         self.0.iter().fold(0, |sum, (_, &item)| fold(sum, item))
     }
@@ -147,6 +201,15 @@ impl Table for Basic {
 impl Case {
     fn id(self) -> &'static str {
         match self {
+            Self::Count => "slotmap.count-cursor",
+            Self::CursorLen => "slotmap.cursor-len",
+            Self::ClearEmpty(false) => "slotmap.clear-empty",
+            Self::ClearEmpty(true) => "slotmap.clear-history",
+            Self::Pair => "slotmap.pair",
+            Self::Scan(Scan::Low) => "slotmap.scan-low",
+            Self::Scan(Scan::High) => "slotmap.scan-high",
+            Self::Scan(Scan::Middle) => "slotmap.scan-middle",
+            Self::Scan(Scan::Ends) => "slotmap.scan-ends",
             Self::ReserveInsert => "slotmap.reserve-insert",
             Self::GrowthInsert => "slotmap.growth-insert",
             Self::Hit => "slotmap.hit",
@@ -164,6 +227,16 @@ impl Case {
 
     fn setup(self) -> &'static str {
         match self {
+            Self::CursorLen => "read exact remaining length without advancing or consuming",
+            Self::Count => "full history, count the iterator only; no value reads",
+            Self::ClearEmpty(false) => "repeated clear of never-issued empty map",
+            Self::ClearEmpty(true) => "repeated clear of empty map with retained slot history",
+            Self::Pair => {
+                "pre-filled table; read two live mutable slots with distinct keys when n > 1"
+            }
+            Self::Scan(Scan::Low | Scan::High | Scan::Middle | Scan::Ends) => {
+                "live entries limited to the selected physical positions"
+            }
             Self::ReserveInsert => "new empty pre-reserved table; exclude teardown",
             Self::GrowthInsert => {
                 "include empty construction and allocation/copy growth; exclude teardown"
@@ -184,6 +257,10 @@ impl Case {
     fn unit(self) -> &'static str {
         match self {
             Self::ReserveInsert | Self::GrowthInsert => "insert",
+            Self::Count => "count-call",
+            Self::CursorLen => "len-call",
+            Self::ClearEmpty(_) => "clear-call",
+            Self::Pair => "pair-call",
             Self::Hit | Self::Stale => "lookup",
             Self::ChurnHot | Self::ChurnUniform => "remove+insert",
             Self::ClearRefill => "entry-cleared-and-refilled",
@@ -195,6 +272,10 @@ impl Case {
 impl Scan {
     fn keep(self, i: usize, total: usize) -> bool {
         match self {
+            Self::Low => i == 0,
+            Self::High => i + 1 == total,
+            Self::Middle => i == total / 2,
+            Self::Ends => i == 0 || i + 1 == total,
             Self::Full => true,
             Self::Half => i.is_multiple_of(2),
             Self::Tenth => i.is_multiple_of(10),
@@ -228,6 +309,22 @@ impl Trace {
         let items = self.values.len();
         let sum = self.values.iter().copied().fold(0, fold);
         match self.case {
+            Case::Count | Case::CursorLen => Datum {
+                units_per_iter: 1,
+                digest: items as u64,
+            },
+            Case::ClearEmpty(_) => Datum {
+                units_per_iter: 1,
+                digest: 0,
+            },
+            Case::Pair => Datum {
+                units_per_iter: items as u64,
+                digest: self.order.iter().enumerate().fold(0, |sum, (j, &idx)| {
+                    let a = self.values[idx];
+                    let b = self.values[self.order[(j + 1) % items]];
+                    fold(sum, if items == 1 { a } else { a.wrapping_add(b) })
+                }),
+            },
             Case::Stale => Datum {
                 units_per_iter: items as u64,
                 digest: 0,
@@ -335,6 +432,58 @@ impl Trace {
         ))
     }
 
+    fn special<T: Table>(&self, iterations: usize) -> Check {
+        let items = self.values.len();
+        let mut table = T::with_capacity(items)?;
+        let mut keys = Vec::with_capacity(items);
+        if !matches!(self.case, Case::ClearEmpty(false)) {
+            self.fill(&mut table, &mut keys)?;
+        }
+        if matches!(self.case, Case::ClearEmpty(true)) {
+            table.clear();
+        }
+        let mut digest = 0;
+        let now = Instant::now();
+        for _ in 0..iterations {
+            let t = black_box(&mut table);
+            digest = black_box(match self.case {
+                Case::Count => t.count_cursor() as u64,
+                Case::CursorLen => t.len_cursor() as u64,
+                Case::ClearEmpty(_) => {
+                    t.clear();
+                    0
+                }
+                Case::Pair => self
+                    .order
+                    .iter()
+                    .enumerate()
+                    .try_fold(0, |sum, (j, &idx)| {
+                        let a = black_box(keys[idx]);
+                        let b = black_box(keys[self.order[if j + 1 == items { 0 } else { j + 1 }]]);
+                        t.pair(a, b)
+                            .map(|v| fold(sum, v))
+                            .ok_or_else(|| Error::other("live pair absent"))
+                    })?,
+                _ => return Err(Error::other("unexpected special case")),
+            });
+        }
+        let elapsed = now.elapsed();
+        if matches!(self.case, Case::ClearEmpty(_)) && table.count_cursor() != 0 {
+            return Err(Error::other("clear left live entries"));
+        }
+        Ok((
+            Datum {
+                digest,
+                units_per_iter: if matches!(self.case, Case::Pair) {
+                    items as u64
+                } else {
+                    1
+                },
+            },
+            elapsed,
+        ))
+    }
+
     fn write_for<T: Table>(&self, iterations: usize) -> Check {
         let items = self.values.len();
         let mut elapsed = Duration::ZERO;
@@ -420,6 +569,9 @@ impl Trace {
 
     fn measure<T: Table>(&self, iterations: usize) -> Check {
         match self.case {
+            Case::Count | Case::CursorLen | Case::ClearEmpty(_) | Case::Pair => {
+                self.special::<T>(iterations)
+            }
             Case::Hit | Case::Stale | Case::Scan(_) => self.read_for::<T>(iterations),
             _ => self.write_for::<T>(iterations),
         }

@@ -124,9 +124,9 @@ fn typed_keys_do_not_claim_instance_identity_or_own_tag() {
     fn check_key_type<K: Copy + Send + Sync + Eq + Hash>() {}
     check_key_type::<SlotKey<Rc<()>>>();
     let endpoint = model();
-    let mut left = SlotMap::<u32, _, Rc<()>>::with_tag_in(&endpoint);
+    let mut left = SlotMap::<u32, _, SlotKey<Rc<()>>>::with_key_in(&endpoint);
     let mut right =
-        <SlotMap<u32, _, Rc<()>> as TryWithCapacityIn>::try_with_capacity_in(1, &endpoint)
+        <SlotMap<u32, _, SlotKey<Rc<()>>> as TryWithCapacityIn>::try_with_capacity_in(1, &endpoint)
             .expect("valid fixture operation");
     let a = left.try_insert(7).expect("valid fixture operation");
     let b = right.try_insert(8).expect("valid fixture operation");
@@ -136,7 +136,7 @@ fn typed_keys_do_not_claim_instance_identity_or_own_tag() {
     let farther = left.try_insert(9).expect("valid fixture operation");
     assert!(right.get(farther).is_none());
 
-    let mut through_trait = <SlotMap<u32, _, Rc<()>> as NewIn>::new_in(&endpoint);
+    let mut through_trait = <SlotMap<u32, _, SlotKey<Rc<()>>> as NewIn>::new_in(&endpoint);
     TryReserve::try_reserve(&mut through_trait, 4).expect("valid fixture operation");
     assert!(through_trait.insertion_headroom() >= 4);
     assert!(eq(*AllocatorAware::allocator(&through_trait), &endpoint));

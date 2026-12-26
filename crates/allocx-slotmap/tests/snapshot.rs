@@ -1,6 +1,6 @@
 #![cfg(feature = "serde")]
 use allocx_bench::HostSystem;
-use allocx_slotmap::{DefaultTag, SlotMap, SlotMapValuesSeed};
+use allocx_slotmap::{SlotKey, SlotMap, SlotMapValuesSeed};
 use allocx_testkit::{FaultInjectingAllocator, GrantRecorder};
 use core::num::NonZeroUsize;
 use serde::{Deserialize, Deserializer as WireReader, de::DeserializeSeed};
@@ -36,7 +36,7 @@ fn sparse_table_exports_only_live_values_and_rebuilds_fresh_keys() {
     );
     let wire = to_string(&map.values_snapshot_v1()).expect("valid fixture");
     struct NewTag;
-    let out = SlotMapValuesSeed::<u32, _, NewTag>::with_tag_in(HostSystem)
+    let out = SlotMapValuesSeed::<u32, _, SlotKey<NewTag>>::with_key_in(HostSystem)
         .with_max_values(2)
         .deserialize(&mut Deserializer::from_str(&wire))
         .expect("valid fixture");
@@ -56,7 +56,7 @@ fn malformed_stream_or_allocation_failure_drops_staged_values() {
     ] {
         let a = GrantRecorder::<_, 2>::new(HostSystem);
         assert!(
-            SlotMapValuesSeed::<u32, _, DefaultTag>::with_tag_in(&a)
+            SlotMapValuesSeed::<u32, _>::with_key_in(&a)
                 .with_max_values(2)
                 .deserialize(&mut Deserializer::from_str(wire))
                 .is_err(),
@@ -69,14 +69,14 @@ fn malformed_stream_or_allocation_failure_drops_staged_values() {
     let a = GrantRecorder::<_, 2>::new(HostSystem);
     let success = FaultInjectingAllocator::new(&a, None);
     drop(
-        SlotMapValuesSeed::<u32, _, DefaultTag>::with_tag_in(&success)
+        SlotMapValuesSeed::<u32, _>::with_key_in(&success)
             .deserialize(&mut Deserializer::from_str(&wire))
             .expect("valid fixture"),
     );
     for n in 1..=success.requests_seen() {
         let gate = FaultInjectingAllocator::new(&a, NonZeroUsize::new(n));
         assert!(
-            SlotMapValuesSeed::<u32, _, DefaultTag>::with_tag_in(&gate)
+            SlotMapValuesSeed::<u32, _>::with_key_in(&gate)
                 .deserialize(&mut Deserializer::from_str(&wire))
                 .is_err()
         );
@@ -111,7 +111,7 @@ impl Drop for Payload {
 fn payload_unwind_drops_the_prefix_and_invalid_structure_never_calls_the_payload() {
     let a = GrantRecorder::<_, 2>::new(HostSystem);
     let run = |limit, wire| {
-        SlotMapValuesSeed::<Payload, _, DefaultTag>::with_tag_in(&a)
+        SlotMapValuesSeed::<Payload, _>::with_key_in(&a)
             .with_max_values(limit)
             .deserialize(&mut Deserializer::from_str(wire))
     };
