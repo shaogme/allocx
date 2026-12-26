@@ -250,3 +250,44 @@ fn snapshots_never_need_the_custom_key_codec() {
         (Some(&31), Some(&31))
     );
 }
+
+#[test]
+fn forward_and_reverse_folds_preserve_callback_order_on_partial_sparse_cursors() {
+    let span = if cfg!(miri) { 129 } else { 4097 };
+    let mut table = SlotMap::new_in(HostSystem);
+    for i in 0..span {
+        table.try_insert(i).expect("room");
+    }
+    let wanted: Vec<_> = (0..span)
+        .filter(|i| i % 83 == 0 || *i == span - 4)
+        .collect();
+    table.retain(|_, i| i.is_multiple_of(83) || *i == span - 4);
+    let mut cursor = table.iter();
+    assert_eq!(cursor.next().map(|item| *item.1), wanted.first().copied());
+    let forward = cursor.fold(Vec::new(), |mut seen, (key, value)| {
+        assert_eq!(key.slot_index(), *value);
+        seen.push(*value);
+        seen
+    });
+    assert_eq!(forward, wanted[1..]);
+    let mut cursor = table.iter_mut();
+    assert_eq!(
+        cursor.next_back().map(|item| *item.1),
+        wanted.last().copied()
+    );
+    let reverse = cursor.rfold(Vec::new(), |mut seen, (key, value)| {
+        assert_eq!(key.slot_index(), *value);
+        seen.push(*value);
+        *value += 1;
+        seen
+    });
+    assert_eq!(
+        reverse,
+        wanted[..wanted.len() - 1]
+            .iter()
+            .rev()
+            .copied()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(table.values().copied().last(), wanted.last().copied());
+}
