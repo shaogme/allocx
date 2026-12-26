@@ -76,6 +76,26 @@ pub struct SlotKey<Tag = DefaultTag> {
 ///
 /// Conversions should be side-effect free and inverse. The table validates
 /// the actual returned slot and generation, not this trait's semantics.
+/// A `SlotKey<Role>` is the identity implementation. To give APIs their own
+/// nominal key type without exposing an integer constructor:
+///
+/// ```
+/// use allocx_bench::HostSystem;
+/// use allocx_slotmap::{MapKey, SlotKey, SlotMap};
+///
+/// struct PlayerRole;
+/// #[derive(Copy, Clone)]
+/// #[repr(transparent)]
+/// struct PlayerId(SlotKey<PlayerRole>);
+/// impl MapKey for PlayerId {
+///     type Tag = PlayerRole;
+///     fn from_slot(k: SlotKey<PlayerRole>) -> Self { Self(k) }
+///     fn into_slot(self) -> SlotKey<PlayerRole> { self.0 }
+/// }
+/// let mut players = SlotMap::<_, _, PlayerId>::with_key_in(HostSystem);
+/// let id: PlayerId = players.try_insert(23u32).expect("room");
+/// assert_eq!(players.remove(id), Some(23));
+/// ```
 pub trait MapKey: Copy {
     /// Static identity namespace of the opaque key.
     type Tag;
