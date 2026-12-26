@@ -1,6 +1,7 @@
 //! Compare the direct, table-relative map against upstream Basic SlotMap.
 
 mod audit;
+mod deletion;
 mod timing;
 
 use std::{
@@ -12,6 +13,7 @@ use std::{
 use allocx_bench::{BenchConfig, Output, Stage, pin_current_worker};
 
 use audit::Audit;
+use deletion::Deletion;
 use timing::Timing;
 
 struct CopySystem;
@@ -52,6 +54,7 @@ fn main() -> Result<()> {
     let mut output = Output::open(&config)?;
     match input.part.as_str() {
         "timing" => Timing::run(&config, &mut output),
+        "delete" => Deletion::run(&config, &mut output),
         "audit" => Audit::run(&config, &mut output),
         _ => Err(Error::other("unknown slotmap benchmark part")),
     }

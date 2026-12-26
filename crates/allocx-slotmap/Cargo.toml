@@ -44,7 +44,7 @@ schema = 1
 target = "slotmap_ops"
 variant = "direct"
 features = []
-parts = ["timing", "audit"]
+parts = ["timing", "audit", "delete"]
 lanes = ["timing", "space", "failure"]
 placement = "single"
 policy = "slotmap-v1"
@@ -72,6 +72,11 @@ cases = [
     "slotmap.granted",
     "slotmap.bounded",
     "slotmap.refuse-growth",
+    "slotmap.clear-before-free-suffix",
+    "slotmap.clear-after-free-prefix",
+    "slotmap.remove-live",
+    "slotmap.remove-stale",
+    "slotmap.clear-drop",
 ]
 part_cases.timing = [
     "slotmap.reserve-insert",
@@ -93,6 +98,13 @@ part_cases.timing = [
     "slotmap.scan-low",
     "slotmap.scan-middle",
     "slotmap.scan-ends",
+]
+part_cases.delete = [
+    "slotmap.clear-before-free-suffix",
+    "slotmap.clear-after-free-prefix",
+    "slotmap.remove-live",
+    "slotmap.remove-stale",
+    "slotmap.clear-drop",
 ]
 part_cases.audit = [
     "slotmap.exact",
@@ -125,3 +137,8 @@ part_cases.audit = [
 "slotmap.scan-low" = ["timing"]
 "slotmap.scan-middle" = ["timing"]
 "slotmap.scan-ends" = ["timing"]
+"slotmap.clear-before-free-suffix" = ["timing"]
+"slotmap.clear-after-free-prefix" = ["timing"]
+"slotmap.remove-live" = ["timing"]
+"slotmap.remove-stale" = ["timing"]
+"slotmap.clear-drop" = ["timing"]
