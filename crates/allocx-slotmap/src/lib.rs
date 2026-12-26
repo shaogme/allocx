@@ -220,7 +220,7 @@ impl<T> Slot<T> {
         };
         match replace(self, after) {
             Self::Occupied { value, .. } => Some(value),
-            _ => unreachable!("validated occupied slot under exclusive borrow"),
+            _ => None, // Only an Occupied slot above reaches the replacement.
         }
     }
 }

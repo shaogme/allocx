@@ -61,6 +61,13 @@ cases = [
     "slotmap.scan-tenth",
     "slotmap.scan-percent",
     "slotmap.scan-cluster",
+    "slotmap.count-cursor",
+    "slotmap.clear-empty",
+    "slotmap.clear-history",
+    "slotmap.pair",
+    "slotmap.scan-low",
+    "slotmap.scan-middle",
+    "slotmap.scan-ends",
     "slotmap.exact",
     "slotmap.granted",
     "slotmap.bounded",
@@ -79,6 +86,13 @@ part_cases.timing = [
     "slotmap.scan-tenth",
     "slotmap.scan-percent",
     "slotmap.scan-cluster",
+    "slotmap.count-cursor",
+    "slotmap.clear-empty",
+    "slotmap.clear-history",
+    "slotmap.pair",
+    "slotmap.scan-low",
+    "slotmap.scan-middle",
+    "slotmap.scan-ends",
 ]
 part_cases.audit = [
     "slotmap.exact",
@@ -104,3 +118,10 @@ part_cases.audit = [
 "slotmap.granted" = ["space"]
 "slotmap.bounded" = ["space"]
 "slotmap.refuse-growth" = ["failure"]
+"slotmap.count-cursor" = ["timing"]
+"slotmap.clear-empty" = ["timing"]
+"slotmap.clear-history" = ["timing"]
+"slotmap.pair" = ["timing"]
+"slotmap.scan-low" = ["timing"]
+"slotmap.scan-middle" = ["timing"]
+"slotmap.scan-ends" = ["timing"]
