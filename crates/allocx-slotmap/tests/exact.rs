@@ -28,7 +28,7 @@ impl MapKey for Id {
 
 #[test]
 fn exact_mixed_ends_and_nth_over_all_sparse_patterns() {
-    let span = if cfg!(miri) { 4 } else { 8 };
+    let span: usize = if cfg!(miri) { 4 } else { 8 };
     for mask in 0..1usize << span {
         let mut table = SlotMap::new_in(HostSystem);
         let keys: Vec<_> = (0..span)
@@ -253,7 +253,7 @@ fn snapshots_never_need_the_custom_key_codec() {
 
 #[test]
 fn forward_and_reverse_folds_preserve_callback_order_on_partial_sparse_cursors() {
-    let span = if cfg!(miri) { 129 } else { 4097 };
+    let span: usize = if cfg!(miri) { 129 } else { 4097 };
     let mut table = SlotMap::new_in(HostSystem);
     for i in 0..span {
         table.try_insert(i).expect("room");
@@ -289,5 +289,5 @@ fn forward_and_reverse_folds_preserve_callback_order_on_partial_sparse_cursors()
             .copied()
             .collect::<Vec<_>>()
     );
-    assert_eq!(table.values().copied().last(), wanted.last().copied());
+    assert_eq!(table.values().next_back().copied(), wanted.last().copied());
 }
