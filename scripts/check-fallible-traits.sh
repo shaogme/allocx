@@ -53,6 +53,24 @@ reject wrapper_without_panic E0277
 reject deep_clone E0277 --features vec,panic-api
 reject arc_without_atomics E0432 --target "$target" --features arc
 
+# These capabilities do not require panic-api or implicit default handles.
+for feature in thinvec slotmap indextree indexmap; do
+    check --no-default-features --features "$feature"
+    check --no-default-features --features "$feature,panic-api"
+done
+reject map_escape 'lifetime may not live long enough' --features vec
+reject default_conflict E0119
+rg -qF 'conflicting implementation in crate `allocx_core`' "$diagnostic_file"
+reject default_missing_allocator E0277 --features vec
+rg -qF 'A: Default' "$diagnostic_file"
+reject default_missing_builder E0277 --features hash
+rg -qF 'S: Default' "$diagnostic_file"
+test "$(rg -c '^error\[E0277\]' "$diagnostic_file")" -eq 2
+for feature in indextree graph; do
+    reject identity_stream_absent E0277 --features "$feature"
+    rg -qF 'TryFromIterIn' "$diagnostic_file"
+done
+
 # A workspace --all-features run cannot detect accidentally unified feature flags.
 for feature in vec string deque binary-heap btree hash indexmap thinvec bitvec; do
     check --example iterator_standard --features "$feature,panic-api"

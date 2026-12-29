@@ -1,7 +1,7 @@
 use core::{
     alloc::Layout,
     iter::from_fn,
-    mem::{MaybeUninit, forget},
+    mem::{MaybeUninit, forget, size_of},
 };
 use std::{
     cell::Cell,
@@ -13,9 +13,9 @@ use std::{
 
 use allocx_arena::{Arena, ArenaResetError, Bump};
 use allocx_buffer::BufferSource;
-use allocx_core::{AllocError, AllocRequest, Allocate, Release, ReserveError};
-use allocx_testkit::{InspectStatsExt, ModelAllocator, ModelConfig};
-use allocx_vec::{CloneBuildError, InsertErrorKind, ReservePolicy, Vec};
+use allocx_core::{AllocError, AllocRequest, Allocate, Release, ReserveError, TryMapIn};
+use allocx_testkit::{GrantFault, GrantRecorder, InspectStatsExt, ModelAllocator, ModelConfig};
+use allocx_vec::{InsertErrorKind, MapBuildError, ReservePolicy, Vec};
 
 #[cfg(feature = "serde")]
 use allocx_vec::VecDeserializeSeed;
@@ -564,19 +564,19 @@ fn extending_a_borrowed_vector_commits_the_fitting_prefix_before_panicking() {
     assert_eq!(input.next(), Some(5));
 }
 
-struct CloneStep<'a> {
+struct MapStep<'a> {
     index: usize,
     drops: &'a Cell<usize>,
 }
 
-impl Drop for CloneStep<'_> {
+impl Drop for MapStep<'_> {
     fn drop(&mut self) {
         self.drops.set(10 * self.drops.get() + self.index + 1);
     }
 }
 
 #[test]
-fn every_clone_failure_retires_only_the_written_prefix_in_reverse() {
+fn every_map_failure_retires_only_the_written_prefix_in_reverse() {
     let mut storage = [const { MaybeUninit::uninit() }; 1024];
     let a = arena(&mut storage);
     let target = ModelAllocator::new(ModelConfig {
@@ -591,7 +591,7 @@ fn every_clone_failure_retires_only_the_written_prefix_in_reverse() {
     for index in 0..4 {
         assert!(
             source
-                .try_push(CloneStep {
+                .try_push(MapStep {
                     index,
                     drops: &originals
                 })
@@ -603,13 +603,13 @@ fn every_clone_failure_retires_only_the_written_prefix_in_reverse() {
             let calls = Cell::new(0);
             copies.set(0);
             let result = catch_unwind(AssertUnwindSafe(|| {
-                source.try_clone_by_in(&target, ReservePolicy::known(), |item| {
+                source.try_map_with_policy_in(&target, ReservePolicy::known(), |item| {
                     calls.set(calls.get() + 1);
                     if item.index == fail {
                         assert!(!unwind);
                         return Err(fail);
                     }
-                    Ok(CloneStep {
+                    Ok(MapStep {
                         index: item.index,
                         drops: &copies,
                     })
@@ -619,7 +619,7 @@ fn every_clone_failure_retires_only_the_written_prefix_in_reverse() {
                 assert!(result.is_err());
             } else {
                 assert!(
-                    matches!(result,Ok(Err(CloneBuildError::Element{index,cause})) if index==fail && cause==fail)
+                    matches!(result,Ok(Err(MapBuildError::Element{index,cause})) if index==fail && cause==fail)
                 );
             }
             assert_eq!(calls.get(), fail + 1);
@@ -631,6 +631,115 @@ fn every_clone_failure_retires_only_the_written_prefix_in_reverse() {
     }
     drop(source);
     assert_eq!(originals.get(), 4321);
+}
+
+#[test]
+fn mapping_uses_target_layout_and_pre_reservation_before_any_callback() {
+    #[repr(align(64))]
+    struct Aligned(u8);
+    struct Source(u8);
+
+    let config = ModelConfig {
+        region_bytes: 1024,
+        max_alignment: 64,
+        max_metadata_records: 8,
+    };
+    let source_domain =
+        GrantRecorder::<_, 2>::new(ModelAllocator::new(config).expect("valid model"));
+    let target = GrantRecorder::<_, 2>::new(ModelAllocator::new(config).expect("valid model"));
+    let mut source = Vec::try_with_capacity_in(32, &source_domain).expect("source capacity fits");
+    for n in [1, 2, 3] {
+        assert!(source.try_push(Source(n)).is_ok());
+    }
+    let request = source.allocation_request();
+    let calls = Cell::new(0);
+    target.inject(GrantFault::Refuse(AllocError::exhausted()));
+    let rejected = source.try_map_in(&target, |value| {
+        calls.set(calls.get() + 1);
+        Ok::<_, ()>(Aligned(value.0))
+    });
+    assert!(matches!(
+        rejected,
+        Err(MapBuildError::Reserve(ReserveError::Alloc(error))) if error == AllocError::exhausted()
+    ));
+    assert_eq!(calls.get(), 0);
+    assert_eq!(target.generation(), 0);
+    assert_eq!(target.live(), 0);
+
+    let mapped =
+        TryMapIn::try_map_with_policy_in(&source, &target, ReservePolicy::exact(), |value| {
+            calls.set(calls.get() + 1);
+            Ok::<_, ()>(Aligned(value.0))
+        })
+        .expect("mapping succeeds");
+    assert_eq!(calls.get(), 3);
+    assert_eq!(target.generation(), 1);
+    assert_eq!(target.resizes(), 0);
+    assert_eq!(target.live(), 1);
+    assert_eq!(
+        *mapped
+            .allocation_request()
+            .expect("nonempty destination ticket")
+            .layout(),
+        Layout::array::<Aligned>(3).expect("three aligned values")
+    );
+    assert_eq!(mapped.requested_bytes(), 3 * size_of::<Aligned>());
+    assert_eq!(mapped.granted_bytes(), mapped.requested_bytes());
+    assert_eq!(mapped.iter().map(|v| v.0).sum::<u8>(), 6);
+    assert_eq!(source.allocation_request(), request);
+    drop(mapped);
+    assert_eq!(target.live(), 0);
+    assert_eq!(target.mismatches(), 0);
+    drop(source);
+    assert_eq!(source_domain.live(), 0);
+    assert_eq!(source_domain.mismatches(), 0);
+}
+
+#[test]
+fn zero_length_and_zero_sized_mapping_are_logical_operations() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    struct Token;
+
+    impl Drop for Token {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let domain = GrantRecorder::<_, 2>::new(
+        ModelAllocator::new(ModelConfig {
+            region_bytes: 256,
+            max_alignment: 64,
+            max_metadata_records: 4,
+        })
+        .expect("mapping succeeds"),
+    );
+    let mut source = Vec::<(), _>::new_in(&domain);
+    let empty: Vec<u64, _> = source
+        .try_map_in(&domain, |_| -> Result<_, ()> {
+            panic!("empty source must not invoke callback")
+        })
+        .expect("mapping succeeds");
+    assert!(empty.is_empty());
+    for _ in 0..7 {
+        source.try_push_reserved(()).expect("ZST capacity");
+    }
+    let count = Cell::new(0);
+    let mapped = source
+        .try_map_in(&domain, |_| {
+            count.set(count.get() + 1);
+            Ok::<_, ()>(Token)
+        })
+        .expect("mapping succeeds");
+    assert_eq!(count.get(), 7);
+    assert_eq!(mapped.len(), 7);
+    assert_eq!(mapped.requested_bytes(), 0);
+    assert_eq!(mapped.granted_bytes(), 0);
+    assert_eq!(DROPS.load(Ordering::Relaxed), 0);
+    drop(mapped);
+    assert_eq!(DROPS.load(Ordering::Relaxed), 7);
+    assert_eq!(domain.generation(), 0);
+    assert_eq!(domain.live(), 0);
 }
 
 #[test]

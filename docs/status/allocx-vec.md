@@ -34,7 +34,8 @@
 | vec.extend | `try_extend / TryExtend` | 基础 | 借迭代器，保留成功前缀，首错以 PushError 还值。 | present | exported | unspecified | STREAM | COLL-STREAM | SAFE-VEC |
 | vec.clone-in | `try_clone_in / TryCloneIn` | 基础 | T: Clone；以 Minimum + AllowExcess 签发独立目标，不复制源授权。 | present | exported | unspecified | PREFIX,PREFIX-MIRI | COLL-HANDLE | SAFE-VEC |
 | vec.clone | `try_clone / TryClone` | 基础 | 再需 A: Clone；不能推出目标域相同。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-VEC |
-| vec.clone-with | `try_clone_with_policy_in / try_clone_by_in / CloneBuildError` | 基础 | 按源 len 从零规划；回调可失败，不要求 T: Clone；先拒绝预留不调用回调。 | present | exported | unspecified | PREFIX,PREFIX-MIRI | COLL-UNWIND | SAFE-VEC |
+| vec.clone-with | `try_clone_with_policy_in` | T: Clone | 按源 len 从零规划，维持普通克隆语义；策略独立于源原票。 | present | exported | unspecified | PREFIX,CAPMAP | COLL-UNWIND | SAFE-VEC |
+| vec.map | `try_map_in / try_map_with_policy_in / TryMapIn / MapBuildError` | 基础 | 按目标 U 的布局一次预留，源逻辑序同数逐项调用；拒绝先于回调，元素失败带逻辑下标，清理目标前缀。 | present | exported | unspecified | CAPMAP,CAPMIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-VEC |
 | vec.borrowed | `TryFromBorrowedIn<[T], &A> for Vec<T, &A>` | 基础 | T: Clone；A 可 ?Sized，错误含借用句柄。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-VEC |
 | vec.iter | `iter, IntoIterator for &Vec / &mut Vec` | 基础 | 走切片；iter_mut 由可变解引用取得。 | present | exported | unspecified | ITER | SEQ-STORAGE | SAFE-VEC |
 | vec.owned | `IntoIterator for Vec, IntoIter` | 基础 | 双端、精确、融合，接管缓冲区和剩余值。 | present | exported | unspecified | ITER,CLEAN | COLL-UNWIND | SAFE-VEC |
@@ -71,6 +72,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| CAPMAP | `crates/allocx-vec/tests/vec.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-vec --all-features --test vec` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPMIRI | `crates/allocx-vec/tests/vec.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-vec --all-features --test vec --test ranges` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
 | PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 vec + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 vec，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-RUN | `crates/allocx-vec/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-vec --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |

@@ -1,6 +1,6 @@
 # 集合的恢复边界
 
-> 当前候选的 Vec 在克隆时按源长度为目标重新签发，不复制旧授权；`try_clone_by_in` 保留失败元素位置或原预留错误。见 [AX-1005 的迁移边界](../decisions/AX-1005-live-grants.md)。这不改变下列其他容器的克隆与迭代约定。
+> Vec、ThinVec 与 VecDeque 的逐项映射不再归类为 clone；它允许异类型、变换值与独立目标分配域。各自的普通 clone 继续使用原有的预留策略。
 
 [哈希构造与续写示例](../status/allocx-hash.md)展示显式 builder 如何复用追加协议。
 
@@ -39,6 +39,20 @@ O(V log V + E log V)，另外全槽扫描受历史点/边跨度影响。解码�
 块的归还遵守 [C5](../../crates/allocx-core/src/invariants.md#C5)。容器的逻辑长度、
 可复用容量和实际占用是三个量；`len() == 0` 不意味着分配器已经收到块。
 
+### 逐项映射的边界
+
+`TryMapIn` 由 Vec、ThinVec、VecDeque 实现，目标族同源但元素、句柄可变。
+`try_map_in` 使用 `ReservePolicy::known()`；`try_map_with_policy_in` 使用显式策略，
+对实际目标布局与源逻辑长度重新签发。ThinVec 的字节上限包含块头。成功输出与源
+等长，按逻辑顺序写入；绕回队列的下标是逻辑下标。映射 ZST 时仍须对每个活项调用回调，
+空序列不调用回调。预留失败以 `MapBuildError::Reserve` 返回，从未调用回调。
+预留成功后无外层再次签发，每个回调成功即提交一个活项；`Element { index, cause }`
+表示用户回调失败（包括其内部的分配失败），已提交的目标活项由 owner 清理。
+正常展开走既有 owner Drop；终止、清理再次 panic 不保证清理完毕。源的结构及归还票不改变，
+但用户内可变状态、外部副作用以及回调自行选择的内域不在此保证内。
+键变换还涉及相等、去重、顺序与身份；树、哈希、堆、图、森林、槽表均不借此 trait
+承诺无重排／无丢项的序列映射。标准 clone 语义仍见 [Core 恢复表](core.md#CORE-RECOVERY)。
+
 <a id="COLL-STREAM"></a>
 ## 从错误处继续，而不是重放整个输入
 
@@ -47,6 +61,11 @@ O(V log V + E log V)，另外全槽扫描受历史点/边跨度影响。解码�
 等于输入前缀。`Vec` 和 `String` 若按下界预留失败，`failed = None` 表示没有取首项；
 若元素本身是可选值，`Some(None)` 则表示确实拒绝了一个空值，不能跳过。
 
+SlotMap 从值流流式构造，不依据 size_hint 预留。拒绝项是实际的 T，不额外包 Option；
+若 T 本身是 Option，返回 None 就是拒绝了一个空值。构造会签发新表内的键，不公开整批键清单，
+不迁移旧身份，也不重写值内的旧键；需要键则逐项 `try_insert`。Forest 和 Graph 不从平坦值流
+推断层级或边端点。
+
 续写时，`TryExtend` 用已有实例和借入的迭代器。若先前发生可返回的错误，补足资源后
 应先重试失败项（如有），再处理余项。不能把已提交的前缀重新喂给容器。
 例如先成功替换键 `k`、随后插入 `j` 失败，恢复起点是 `j`，不是 `k`。
@@ -54,6 +73,14 @@ O(V log V + E log V)，另外全槽扫描受历史点/边跨度影响。解码�
 
 <a id="COLL-ADAPTER"></a>
 ## 便利适配不改变分配策略
+
+默认内容构造由 `TryDefaultIn` 表达：所有 NewIn 类型由 Core blanket 得到空构造，
+Box/Rc/Arc 则先取得一次 T::default() 并走单值构造协议。无额外 feature；
+`TryDefault` 只从该类型所选且具备 Default 的句柄构造，不为调用方选全局分配器。
+HashMap/HashSet 的 NewIn 仅适用于未计量（Unmetered）且 S: BuildHasher + Default，
+默认 builder 的种子策略仍由 S 决定；显式 builder/预算调用方式不变。
+Rc/Arc 不因 TryDefaultIn 暴露控制块里的分配器，Weak 不提供默认构造。
+Infallible 不表示用户定义的 A::default()、S::default() 或 T::default() 无分配或不会展开。
 
 默认句柄入口要求调用方所选的句柄类型提供 `Default`。标准 `FromIterator` 不能接收
 显式分配器；往已有实例 `Extend` 不要求分配器默认值。哈希构造的 builder 另见

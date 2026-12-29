@@ -389,6 +389,14 @@ jobs:
           for flags in '-Zmiri-strict-provenance' '-Zmiri-strict-provenance -Zmiri-tree-borrows'; do
             MIRIFLAGS="$flags" cargo miri test --locked -p allocx-thinvec --lib --tests
           done
+      - name: Sequence mapping and recoverable default construction
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: |
+          cargo miri test --locked -p allocx-deque --test map_in
+          cargo miri test --locked -p allocx-hash --test default
+          cargo miri test --locked -p allocx --features box,rc,arc,vec,indextree,indexmap --test default_owners
+          cargo miri test --locked -p allocx --features vec,string,box,binary-heap,deque,btree --test duplicate nested_copy_preserves_outer_and_element_errors_and_drops_the_prefix -- --exact
       - name: IndexMap dual tickets, partial failure and owning iteration
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

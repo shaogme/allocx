@@ -22,6 +22,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | macro-codec | `try_vec!, try_format!, vec!, format!；serde` | 相应叶包；panic 宏另需 panic-api | 门面重导出宏；Serde 仅弱转发到已开启的十七个叶包，包括显式身份快照。 | present | exported | unspecified | ADAPTER | WS-FACADE | SAFE-FACADE |
 | GRANT01 | `allocx::core::{AllocGoal,LiveBlock,OwnedBlock} / allocx::vec::{Vec,ReservePolicy,ExactOnly}` | Core 默认；容器需 vec | [AX-1005](../decisions/AX-1005-live-grants.md) 候选：重导出唯一向量与按次授权策略，保留完整现役票与原端点；其他容器分别选择默认授权。 | present | exported | experimental | PREFIX,PREFIX-MIRI | WS-FACADE | SAFE-FACADE |
 | base | `allocx::core` | 默认 `default=[]` | 唯一必需的正常依赖是 allocx-core；没有为调用者选堆或来源 | present | exported | unspecified | manifest,lib,build,link | WS-PRODUCTION | SAFE-FACADE |
+| collection-capabilities | `allocx::core::{TryMapIn,MapBuildError,TryDefaultIn,TryDefault}` | Core 默认 | 无新增 feature 或根导出；映射、默认值及 SlotMap 恢复由所选叶包的同一个 Core identity 承载。 | present | exported | unspecified | CAPABI,CAPLINK | WS-FACADE,CORE-RECOVERY | SAFE-FACADE |
 | dev | `allocx-bench、allocx-testkit` | dev-dependencies | 仅测试或基准，不能从门面取得；路径构建不代表归档可用 | present | not-exported | n/a | manifest,deps | WS-PACKAGE | SAFE-FACADE |
 | raw | `allocx::core::{RawBuffer,BlockGuard}` | 默认 | Core 整包别名，原始存储工具可达；不是门面定义的新 owner | present | exported | unspecified | lib,H | WS-FACADE | SAFE-FACADE |
 | typed | `allocx::core::typed::{Prefix,Tail,Remainder}` | 默认 | 仅经 Core 到达；不再提供独立的 InitGuard | present | exported | experimental | lib,typed-src | WS-FACADE,CORE-OWNERSHIP | SAFE-FACADE |
@@ -237,6 +238,8 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| CAPABI | `scripts/check-fallible-traits.sh` | compile | x86_64-unknown-linux-gnu | `sh scripts/check-compile-fail.sh` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPLINK | `tests/no-alloc-link/src/main.rs` | compile | x86_64-unknown-linux-gnu | `sh scripts/check-no-alloc-link.sh` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
 | ADAPTER | `crates/allocx/src/lib.rs` | compile | x86_64-unknown-linux-gnu | `bash scripts/check-no-alloc-link.sh` | ebc8f0f6ad5842285b74cad7c56de95494f59c19 | pass |
 | PREFIX-MIRI | `crates/allocx/tests/live_block_grant.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --all-features --test live_block_grant` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | PREFIX | `crates/allocx/tests/live_block_grant.rs`；`crates/allocx-core/tests/live_slot.rs`；`crates/allocx-vec/tests/ranges.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-core -p allocx-vec -p allocx --all-features --test typed --test live_slot --test live_block_grant --test ranges --test vec` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |

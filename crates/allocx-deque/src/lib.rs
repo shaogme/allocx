@@ -26,7 +26,7 @@ mod vec_deque;
 #[cfg(feature = "serde")]
 pub use serde_impl::{LinkedListDeserializeSeed, VecDequeDeserializeSeed};
 
-pub use allocx_core::{InsertError, InsertErrorKind, PushError};
+pub use allocx_core::{InsertError, InsertErrorKind, MapBuildError, PushError};
 pub use linked_list::{
     CursorMut, LinkedList, LinkedListIntoIter, LinkedListIter, LinkedListIterMut,
     LinkedListTryFromIterError, TransferError,

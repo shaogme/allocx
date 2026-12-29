@@ -13,6 +13,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | slotmap.serde | `SlotMap::values_snapshot_v1 / SlotMapValuesSeed` | feature = "serde" | 显式版本化快照只传活值；目标重新签发键。槽号、世代、空洞及旧外部引用不传。 | present | exported | unspecified | SERDE,EXACT | COLL-ADAPTER | n/a |
 | slotmap.new | `SlotMap / DefaultTag / new_in / with_key_in / try_with_capacity_in / try_with_capacity_and_key_in / NewIn / TryWithCapacityIn / AllocatorAware` | 基础 | 空构造不申请；预留至少指定次数，允许 excess；失败可消费 A。 | present | exported | experimental | SRC,RUN,TARGET | COLL-HANDLE,CORE-CAPABILITY | SAFE-SLOTMAP |
+| slotmap.collect | `TryFromIterIn::try_from_iter_in / try_from_iter` | 基础；默认入口另需 A: Default | 值流逐项签发新键，不信 hint、不重放前缀，失败交回原表、实际 T（含 None 值）和尾流；不要求 K: Default。 | present | exported | experimental | CAPCOLLECT,CAPMIRI | COLL-STREAM,CORE-RECOVERY | SAFE-SLOTMAP |
 | slotmap.keys | `MapKey / SlotKey / get / get_mut / get_pair_mut / SlotPairMut / MissingKey / contains_key` | 基础 | 范围、占用、世代都匹配才借入；双键按实参顺序判失效，同键只给一份可变引用；不同标签拒编，同标签异表可能命中。Copy/Eq/Hash 不要求 Tag 实现对应 trait。 | present | exported | experimental | SRC,RUN,TAG,EXACT,EXACT-MIRI | COLL-HANDLE | SAFE-SLOTMAP |
 | slotmap.position | `SlotKey::slot_index / SlotMap::issued_slot_span` | 基础 | 只读临时数组下标和历史跨度，不鉴别存活或世代，不计未发放尾部。 | present | exported | experimental | SPAN | COLL-HANDLE | SAFE-SLOTMAP |
 | slotmap.physical-entry | `entry_at_slot` | 基础 | 按物理槽查询当前的完整世代键和借用；空洞、退休、未发放槽返回 None；不能以槽号鉴别旧键。 | present | exported | experimental | CURSLOT | COLL-HANDLE | SAFE-SLOTMAP |
@@ -35,6 +36,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| CAPCOLLECT | `crates/allocx-slotmap/tests/collect.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --test collect` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPMIRI | `crates/allocx-slotmap/tests/collect.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-slotmap -p allocx-hash --test collect --test default` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
 | EXACT | `crates/allocx-slotmap/tests/exact.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-slotmap --all-features` | f3e3a4c5dec2027df7c5ffd4c3b58f63a8d2e753 | pass |
 | EXACT-MIRI | `crates/allocx-slotmap/tests/exact.rs`；`crates/allocx-slotmap/src/iter.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-slotmap --all-features --lib --tests` | f3e3a4c5dec2027df7c5ffd4c3b58f63a8d2e753 | pass |
 | EXACT32 | `crates/allocx-slotmap/tests/exact.rs` | miri | i686-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-slotmap --all-features --target i686-unknown-linux-gnu --test exact` | f3e3a4c5dec2027df7c5ffd4c3b58f63a8d2e753 | pass |

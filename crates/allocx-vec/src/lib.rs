@@ -8,7 +8,7 @@
 mod range;
 
 pub use allocx_core::{
-    CloneBuildError, ExactOnly, InsertError, InsertErrorKind, PushError,
+    ExactOnly, InsertError, InsertErrorKind, MapBuildError, PushError,
     typed::{GrantPolicy, Growth, ReservePolicy},
 };
 pub use range::{Drain, ExchangeError, ExchangeSide, IntoIter, RangeError};
@@ -25,7 +25,7 @@ use core::{
 use allocx_core::{
     AllocRequest, AllocatorAware, BuildInError, CollectError, CollectParts, NewIn, Release,
     ReserveError, TryClone, TryCloneIn, TryExtend, TryFromBorrowedIn, TryFromIterIn, TryInsertAt,
-    TryPush, TryReserve, TryWithCapacityIn, typed::Prefix,
+    TryMapIn, TryPush, TryReserve, TryWithCapacityIn, typed::Prefix,
 };
 
 #[cfg(feature = "serde")]
@@ -71,6 +71,24 @@ impl<T, A: Release> AllocatorAware for Vec<T, A> {
 
     fn allocator(&self) -> &A {
         self.allocator()
+    }
+}
+
+impl<T, A: Release> TryMapIn for Vec<T, A> {
+    type Item = T;
+    type Mapped<U, B: Release> = Vec<U, B>;
+
+    fn try_map_with_policy_in<U, B, E, F>(
+        &self,
+        allocator: B,
+        policy: ReservePolicy,
+        map: F,
+    ) -> Result<Self::Mapped<U, B>, MapBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&Self::Item) -> Result<U, E>,
+    {
+        Vec::map_slice_with(self.as_slice(), allocator, policy, map)
     }
 }
 
@@ -662,21 +680,32 @@ impl<T, A: Release> Vec<T, A> {
         Vec::clone_slice_in(self.as_slice(), allocator, policy)
     }
 
-    /// Copies each element with a fallible callback, reserving the outer storage once.
-    ///
-    /// An outer reserve failure invokes no callbacks. On element failure or unwind only
-    /// the initialized destination prefix is dropped; the source is still owned by the caller.
-    pub fn try_clone_by_in<B, F, E>(
+    /// Maps each element freshly into the destination domain, using the known-length policy.
+    pub fn try_map_in<U, B, E, F>(
+        &self,
+        allocator: B,
+        map: F,
+    ) -> Result<Vec<U, B>, MapBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&T) -> Result<U, E>,
+    {
+        <Self as TryMapIn>::try_map_in(self, allocator, map)
+    }
+
+    /// Maps in logical order with an explicit reservation policy. The full destination
+    /// reservation precedes any callbacks; see [`TryMapIn`] for recovery semantics.
+    pub fn try_map_with_policy_in<U, B, E, F>(
         &self,
         allocator: B,
         policy: ReservePolicy,
-        copy: F,
-    ) -> Result<Vec<T, B>, CloneBuildError<E>>
+        map: F,
+    ) -> Result<Vec<U, B>, MapBuildError<E>>
     where
         B: Release,
-        F: FnMut(&T) -> Result<T, E>,
+        F: FnMut(&T) -> Result<U, E>,
     {
-        Vec::clone_slice_with(self.as_slice(), allocator, policy, copy)
+        <Self as TryMapIn>::try_map_with_policy_in(self, allocator, policy, map)
     }
 
     fn clone_slice_in(
@@ -687,34 +716,38 @@ impl<T, A: Release> Vec<T, A> {
     where
         T: Clone,
     {
-        Self::clone_slice_with(source, allocator, policy, |value| {
+        Self::map_slice_with(source, allocator, policy, |value| {
             Ok::<T, Infallible>(value.clone())
         })
         .map_err(|error| match error {
-            CloneBuildError::Reserve(error) => error,
-            CloneBuildError::Element { cause, .. } => match cause {},
+            MapBuildError::Reserve(error) => error,
+            MapBuildError::Element { cause, .. } => match cause {},
         })
     }
 
-    fn clone_slice_with<F, E>(
-        source: &[T],
+    fn map_slice_with<S, E, F>(
+        source: &[S],
         allocator: A,
         policy: ReservePolicy,
-        mut copy: F,
-    ) -> Result<Self, CloneBuildError<E>>
+        mut map: F,
+    ) -> Result<Self, MapBuildError<E>>
     where
-        F: FnMut(&T) -> Result<T, E>,
+        F: FnMut(&S) -> Result<T, E>,
     {
-        let mut clone = Self::try_with_capacity_with_policy_in(source.len(), allocator, policy)
-            .map_err(CloneBuildError::Reserve)?;
+        let mut mapped = Self::try_with_capacity_with_policy_in(source.len(), allocator, policy)
+            .map_err(MapBuildError::Reserve)?;
         for (index, value) in source.iter().enumerate() {
-            let value = copy(value).map_err(|cause| CloneBuildError::Element { index, cause })?;
-            if let Err(value) = clone.owner.try_push_reserved(value) {
-                drop(value);
-                return Err(CloneBuildError::Reserve(ReserveError::CapacityOverflow));
-            }
+            let value = map(value).map_err(|cause| MapBuildError::Element { index, cause })?;
+            mapped.commit_mapped(value);
         }
-        Ok(clone)
+        Ok(mapped)
+    }
+
+    fn commit_mapped(&mut self, value: T) {
+        assert!(
+            self.owner.try_push_reserved(value).is_ok(),
+            "allocx: reserved mapping capacity exhausted"
+        );
     }
 
     /// Returns an iterator over shared references to initialized elements.

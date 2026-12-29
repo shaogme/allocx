@@ -17,12 +17,15 @@
 | thinvec.edit | `pop / clear / truncate / try_clone_in / try_shrink_request / try_shrink_exact` | 基础 | clear 保留存储；显式缩空归还。收窄授权可以提高精确请求，拒绝时原票有效。 | present | exported | experimental | SRC,RUN,MIRI | SEQ-STORAGE,COLL-UNWIND | SAFE-THINVEC |
 | thinvec.iter | `IntoIterator / IntoIter / Deref / DerefMut` | 基础 | 借用迭代走已初始化切片；独占迭代持原分配域和唯一未读区间，可双端消费。 | present | exported | experimental | RUN,MIRI,TAG | SEQ-STORAGE,COLL-UNWIND | SAFE-THINVEC |
 | thinvec.traits | `AllocatorAware / NewIn / TryWithCapacityIn / TryReserve / TryPush / TryExtend / TryFromIterIn / TryCloneIn` | 基础 | 不隐式选择分配器。流式构造可恢复部分容器、失败项和余下迭代器。 | present | exported | experimental | RUN,PACKAGE | CORE-CAPABILITY,COLL-STREAM | SAFE-THINVEC |
+| thinvec.map | `try_map_in / try_map_with_policy_in / TryMapIn / MapBuildError` | 基础 | 目标块头与 U 的组合布局一次预留；授权上限包括头部；无 Vec 中转，活项逐次提交。 | present | exported | experimental | CAPMAP,CAPMIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-THINVEC |
 | thinvec.absent | `Gecko ABI / raw-parts interop / global allocator fallback` | 全部 | 不暴露头，不根据指针或容量重建活票。 | absent | not-exported | n/a | SRC | n/a | n/a |
 
 ## 验证
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| CAPMAP | `crates/allocx-thinvec/tests/map_in.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --workspace --all-features` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPMIRI | `crates/allocx-thinvec/tests/map_in.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-thinvec -p allocx-deque --test map_in` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
 | PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 thinvec + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 thinvec，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-RUN | `crates/allocx-thinvec/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-thinvec --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |

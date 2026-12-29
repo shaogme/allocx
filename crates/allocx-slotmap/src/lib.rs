@@ -35,7 +35,10 @@ use core::{
     num::NonZeroU32,
 };
 
-use allocx_core::{AllocError, AllocatorAware, NewIn, Release, TryReserve, TryWithCapacityIn};
+use allocx_core::{
+    AllocError, AllocatorAware, CollectError, NewIn, Release, TryFromIterIn, TryReserve,
+    TryWithCapacityIn,
+};
 use allocx_vec::Vec;
 
 #[cfg(test)]
@@ -707,6 +710,33 @@ impl<T, A: Release, K: MapKey> AllocatorAware for SlotMap<T, A, K> {
 impl<T, A: Release, K: MapKey> NewIn for SlotMap<T, A, K> {
     fn new_in(allocator: A) -> Self {
         Self::with_key_in(allocator)
+    }
+}
+
+/// Collects values, issuing fresh table-relative keys. To observe each key as
+/// it is issued, call [`SlotMap::try_insert`] instead. Failure preserves the
+/// committed table, the actual rejected value and the iterator after it.
+impl<T, A: Release, K: MapKey> TryFromIterIn for SlotMap<T, A, K> {
+    type Item = T;
+    type Error<I: Iterator<Item = T>> = CollectError<Self, T, I>;
+
+    fn try_from_iter_in<I: IntoIterator<Item = T>>(
+        input: I,
+        allocator: A,
+    ) -> Result<Self, Self::Error<I::IntoIter>> {
+        let mut table = Self::with_key_in(allocator);
+        let mut tail = input.into_iter();
+        for value in tail.by_ref() {
+            if let Err(error) = table.try_insert(value) {
+                return Err(CollectError::new(
+                    error.error(),
+                    table,
+                    error.into_value(),
+                    tail,
+                ));
+            }
+        }
+        Ok(table)
     }
 }
 

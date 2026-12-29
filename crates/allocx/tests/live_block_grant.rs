@@ -27,8 +27,8 @@ use allocx::{
     quota::{Book, BudgetLimits, Overlap, Quota, QuotaLimits, QuotaStats},
     slab::{Inline, Slab, SlabOptions},
     vec::{
-        CloneBuildError, ExactOnly, ExchangeError, ExchangeSide, GrantPolicy, Growth,
-        ReservePolicy, Vec,
+        ExactOnly, ExchangeError, ExchangeSide, GrantPolicy, Growth, MapBuildError, ReservePolicy,
+        Vec,
     },
 };
 use allocx_testkit::{GrantFault, GrantRecorder};
@@ -1294,7 +1294,7 @@ fn mixed_policy_exchange_failure_keeps_both_records_and_callback_clone_reserves_
     );
     assert_eq!((a.resizes(), b.resizes()), (0, 0));
     let calls = Cell::new(0);
-    let clone = left.try_clone_by_in(
+    let clone = left.try_map_with_policy_in(
         &b,
         ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes: 4 }),
         |value| {
@@ -1304,14 +1304,23 @@ fn mixed_policy_exchange_failure_keeps_both_records_and_callback_clone_reserves_
     );
     assert!(matches!(
         clone,
-        Err(CloneBuildError::Reserve(
-            ReserveError::GrantCeilingTooSmall {
-                requested_bytes: 5,
-                max_bytes: 4
-            }
-        ))
+        Err(MapBuildError::Reserve(ReserveError::GrantCeilingTooSmall {
+            requested_bytes: 5,
+            max_bytes: 4
+        }))
     ));
     assert_eq!(calls.get(), 0);
+    let before = b.generation();
+    let mapped = right
+        .try_map_in(&b, |v| Ok::<_, ()>(u32::from(*v)))
+        .expect("fresh typed grant");
+    assert_eq!(mapped.len(), right.len());
+    assert_eq!(mapped.requested_bytes(), right.len() * size_of::<u32>());
+    assert!(mapped.granted_bytes() >= mapped.requested_bytes());
+    assert_eq!(b.generation(), before + 1);
+    assert_eq!(b.resizes(), 0);
+    assert_eq!(mapped[0], u32::from(b'1'));
+    drop(mapped);
     left.try_exchange_range(1..2, &mut right)
         .expect("one issuer may grow");
     assert_eq!(

@@ -6,7 +6,8 @@ use core::{
 };
 
 use crate::{
-    BuildError, BuildInError, InsertError, Inspect, PushError, RecoverBuild, Release, ReserveError,
+    BuildError, BuildInError, InsertError, Inspect, MapBuildError, PushError, RecoverBuild,
+    Release, ReserveError, reserve::ReservePolicy,
 };
 
 /// A single dynamic interface for an allocator that also supports inspection.
@@ -81,16 +82,104 @@ pub trait TryCloneIn: AllocatorAware {
     fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError>;
 }
 
+/// Builds a fresh sequence by applying a fallible operation to each source element.
+///
+/// Unlike [`TryCloneIn`], this need not preserve equality or even the element type.
+/// Successful output contains exactly one element per source element in logical order.
+/// It does not copy the source's allocation record, spare capacity or grant.
+///
+/// Reservation for the entire output happens before the first callback. On failure
+/// or unwind the already initialized destination is dropped (as usual, a panicking
+/// destructor may interrupt cleanup). Callbacks' external effects are not rolled
+/// back. The destination handle may be consumed on error. These are semantic
+/// requirements, not premises for unsafe code.
+pub trait TryMapIn: AllocatorAware {
+    /// The source element type.
+    type Item;
+    /// The sequence family rebound to a new element type and allocator.
+    type Mapped<U, B: Release>: AllocatorAware<Allocator = B>;
+
+    /// Maps into a new sequence with an explicit reservation policy.
+    ///
+    /// An outer reservation error invokes no callbacks. Callback errors include the
+    /// zero-based logical position and original cause. Once reservation succeeds,
+    /// the outer sequence needs no further allocation, even when mapping ZSTs.
+    fn try_map_with_policy_in<U, B, E, F>(
+        &self,
+        allocator: B,
+        policy: ReservePolicy,
+        map: F,
+    ) -> Result<Self::Mapped<U, B>, MapBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&Self::Item) -> Result<U, E>;
+
+    /// Maps using the policy for a known output length.
+    fn try_map_in<U, B, E, F>(
+        &self,
+        allocator: B,
+        map: F,
+    ) -> Result<Self::Mapped<U, B>, MapBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&Self::Item) -> Result<U, E>,
+    {
+        self.try_map_with_policy_in(allocator, ReservePolicy::known(), map)
+    }
+}
+
 /// Constructs an owner of a borrowed view; failure returns the original handle.
 pub trait TryFromBorrowedIn<B: ?Sized, A: Release>: Sized + Borrow<B> + BorrowMut<B> {
     /// Builds the owned representation without modifying the borrowed source.
     fn try_from_borrowed_in(value: &B, allocator: A) -> Result<Self, BuildInError<A>>;
 }
 
-/// Creates an empty owner without allocating storage.
+/// Creates an empty owner without allocating its storage. User-provided defaults
+/// (such as a hash builder) may still allocate or panic.
 pub trait NewIn: AllocatorAware + Sized {
     /// Takes ownership of the supplied handle.
     fn new_in(allocator: Self::Allocator) -> Self;
+}
+
+/// Constructs the type's default content in an explicit allocator domain.
+///
+/// Empty [`NewIn`] owners have an infallible construction path. Other owners may
+/// return their uncommitted inputs in the error. This does not require public
+/// access to the stored allocator, nor promise that user defaults cannot panic.
+pub trait TryDefaultIn: Sized {
+    /// The allocator handle selected by the owner type.
+    type DefaultAllocator: Release;
+    /// The failure specific to the owner type.
+    type Error;
+
+    /// Constructs default content using the supplied allocator.
+    fn try_default_in(allocator: Self::DefaultAllocator) -> Result<Self, Self::Error>;
+}
+
+impl<C: NewIn> TryDefaultIn for C {
+    type DefaultAllocator = C::Allocator;
+    type Error = Infallible;
+
+    fn try_default_in(allocator: Self::DefaultAllocator) -> Result<Self, Self::Error> {
+        Ok(C::new_in(allocator))
+    }
+}
+
+/// Uses the selected owner type's default allocator handle, never a library
+/// selected global allocator. Its [`Default`] implementation may still panic.
+pub trait TryDefault: TryDefaultIn<DefaultAllocator: Default> {
+    /// Constructs default content in the selected default domain.
+    fn try_default() -> Result<Self, Self::Error>;
+}
+
+impl<C> TryDefault for C
+where
+    C: TryDefaultIn,
+    C::DefaultAllocator: Default,
+{
+    fn try_default() -> Result<Self, Self::Error> {
+        C::try_default_in(C::DefaultAllocator::default())
+    }
 }
 
 /// Creates an empty owner with reserved capacity.

@@ -13,6 +13,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | arc.serde | `Arc::as_serde_value / ArcValueSeed` | feature = "serde"、目标有指针原子 | 只编码显式值视图；在支持指针原子的目标上每次读取产生新的强所有者，不恢复别名或 Weak。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
 | arc.new | `Arc::try_new_in, TryNewIn` | ptr 原子 · 基础 | 失败以 SharedAllocError 完整返还 T、A；成功取得强票。 | present | exported | unspecified | NEW,RUN | OWNER-SHARED | SAFE-ARC |
+| arc.default | `TryDefaultIn / TryDefault for Arc` | ptr 原子，T: Default；默认句柄另需 A: Default | 只构造一次默认载荷，普通构造失败保留该值与原句柄、原错误；无 Clone bound。 | present | exported | unspecified | CAPDEFAULT,CAPMIRI | CORE-RECOVERY,OWNER-SHARED | SAFE-ARC |
 | arc.parts | `SharedAllocError, SharedAllocParts` | ptr 原子 · 基础 | 再导出 Core BuildError/BuildParts，into_parts 取出 error、value、allocator。 | present | exported | unspecified | ERR | OWNER-SHARED | SAFE-ARC |
 | arc.cyclic | `Arc::try_new_cyclic_in, CyclicError` | ptr 原子 · 基础 | Allocate 带未调用回调和 A，Init 仅带回调错误。回调中 Weak 未发布，失败后逃逸票仍可持块。 | present | exported | unspecified | NEW,ERR,RUN | OWNER-CYCLIC | SAFE-ARC |
 | arc.borrow | `Arc::get, Deref` | ptr 原子 · 基础 | 强票维持共享的 &T，不产生新票。 | present | exported | unspecified | VIEW | OWNER-SHARED | SAFE-ARC |
@@ -45,6 +46,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| CAPDEFAULT | `crates/allocx/tests/default_owners.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --features box,rc,arc,vec,indextree,indexmap --test default_owners` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPMIRI | `crates/allocx/tests/default_owners.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --features box,rc,arc,vec,indextree,indexmap --test default_owners` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
 | PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 arc + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 arc，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-RUN | `crates/allocx-arc/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-arc --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |

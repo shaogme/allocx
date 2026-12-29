@@ -40,7 +40,7 @@ use allocx::{
     core::{
         AllocError, AllocGoal, AllocRequest, Allocate, Domain, DomainMember, Endpoint,
         InspectCounter, InspectNode, InspectOutput, LiveBlock, Rebuild, Release, Trim, TryClone,
-        TryFromIterIn, TryPush, Vm,
+        TryDefaultIn, TryFromIterIn, TryMapIn, TryPush, Vm,
     },
     cow::Cow,
     deque::{LinkedList, VecDeque},
@@ -55,10 +55,12 @@ use allocx::{
     scratch::try_with_vec,
     shard::{Bucket, FixedHome, FixedPools, ProbePolicy, ShardedAllocator},
     slab::{Borrowed as SlabBorrowed, Slab, SlabOptions, WindowSlab},
+    slotmap::SlotMap,
     source::ExtentSource,
     stats::{AtomicStats, PeakMode, Stats},
     string::String,
     sync::{AllocMutex, FairAllocMutex, Mutex, SpinLock},
+    thinvec::ThinVec,
     tls::LocalKey,
     vec::Vec,
     vm::{PageState, PurgeLimits, VmMode, VmOptions, VmPlan, VmSource},
@@ -150,6 +152,52 @@ fn indexmap_roundtrip<A: Release>(alloc: &A) -> bool {
         && set.try_insert(17).is_ok()
         && set.swap_remove_at(0) == Some(25)
         && set.into_iter().next() == Some(17)
+}
+
+#[inline(never)]
+fn capability_roundtrip<A: Release>(alloc: &A) -> bool {
+    let Ok(mut source) = Vec::<u8, _>::try_default_in(alloc);
+    if source.try_extend_from_slice(&[1, 2, 3]).is_err() {
+        return false;
+    }
+    let Ok(mapped) = TryMapIn::try_map_in(&source, alloc, |n| Ok::<_, ()>(u32::from(*n))) else {
+        return false;
+    };
+    let Ok(mut thin) = ThinVec::try_default_in(alloc);
+    if thin.try_push(5_u8).is_err() {
+        return false;
+    }
+    let Ok(thin) = thin.try_map_in(alloc, |n| Ok::<_, ()>(u16::from(*n) + 1)) else {
+        return false;
+    };
+    let Ok(mut ring) = VecDeque::try_default_in(alloc);
+    if ring.try_push_back(9_u8).is_err() {
+        return false;
+    }
+    let Ok(ring) = ring.try_map_in(alloc, |n| Ok::<_, ()>(u32::from(*n))) else {
+        return false;
+    };
+    let Ok(slots) = SlotMap::<u8, _>::try_from_iter_in([3, 4], alloc) else {
+        return false;
+    };
+    let Ok(b) = Box::<u32, _>::try_default_in(alloc) else {
+        return false;
+    };
+    let Ok(rc) = Rc::<u32, _>::try_default_in(alloc) else {
+        return false;
+    };
+    let Ok(arc) = Arc::<u32, _>::try_default_in(alloc) else {
+        return false;
+    };
+    let Ok(table) = HashMap::<u8, u8, _, Builder>::try_default_in(alloc);
+    mapped.as_slice() == [1, 2, 3]
+        && thin.as_slice() == [6]
+        && ring.get(0) == Some(&9)
+        && slots.len() == 2
+        && *b == 0
+        && *rc == 0
+        && *arc == 0
+        && table.is_empty()
 }
 
 struct TlsAllocator {
@@ -809,6 +857,13 @@ pub extern "C" fn main() -> i32 {
     ) || arena.used() != 0
     {
         return -121;
+    }
+    if !matches!(
+        arena.try_scope(|frame| capability_roundtrip(frame)),
+        Ok(ScopeOutcome::Rewound(true))
+    ) || arena.used() != 0
+    {
+        return -124;
     }
     let mut values = Vec::new_in(&arena);
     for value in [7_u32, 8, 9, 10, 11] {

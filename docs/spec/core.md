@@ -87,6 +87,8 @@
 | 操作 | 普通失败时调用者仍能取回的内容 |
 | --- | --- |
 | `TryClone` / `TryCloneIn` | 源仍可用，不留下额外 owner；显式目标句柄可被消耗。成功的复制可共享存储，仍须保持适用的相等、顺序与哈希语义 |
+| `TryMapIn` | 目标外层一次规划并预留，先失败不调用回调；之后按源逻辑序每项调用一次，任意目标元素类型；`MapBuildError::Element { index, cause }` 保留失败位置和原因并清理已建目标，目标句柄可消费。不是克隆、不承诺回滚回调副作用。 |
+| `TryDefaultIn` / `TryDefault` | 已有 NewIn 的空构造以 Infallible 表示无可返回错误；Box/Rc/Arc 默认载荷构造失败交回已构造的 T、原 A 与 ReserveError。未要求 AllocatorAware；仅在所选 A: Default 时提供默认句柄入口。 |
 | `TryNewIn` / `TryFromBorrowedIn` | 单值构造返原值和句柄；借入构造不改借入源并返句柄 |
 | `TryWithCapacityIn` / `TryReserve` | 前者可消耗新句柄；后者保留已有内容和容量。容量按元素计，字符串按字节计 |
 | 单项 push / 按位置 insert | 拒绝项仍归调用者；区分位置非法与预留失败 |

@@ -9,9 +9,9 @@ pub enum RefCountError {
     WeakCountOverflow,
 }
 
-/// Failure while copying a sequence with a fallible element operation.
+/// Failure while mapping a sequence with a fallible element operation.
 #[derive(Debug, Eq, PartialEq)]
-pub enum CloneBuildError<E> {
+pub enum MapBuildError<E> {
     /// The outer collection could not acquire storage.
     Reserve(ReserveError),
     /// The callback failed; the destination prefix has been cleaned up.
