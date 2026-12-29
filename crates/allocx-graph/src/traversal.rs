@@ -209,8 +209,13 @@ pub struct Bfs<'a, G, S, Q: Release, Tag> {
     read: usize,
 }
 
-enum Sources<'a, Tag> {
-    Single(Option<NodeId<Tag>>),
+struct PrimedRoot<Tag, F> {
+    node: NodeId<Tag>,
+    frame: F,
+}
+
+enum Sources<'a, Tag, F> {
+    Single(Option<PrimedRoot<Tag, F>>),
     Many(slice::Iter<'a, NodeId<Tag>>),
 }
 
@@ -219,7 +224,7 @@ enum Sources<'a, Tag> {
 pub struct Dfs<'a, G, S, Q: Release, Tag, D: Direction> {
     graph: &'a G,
     scratch: &'a mut DfsWorkspace<S, Q, Tag, D>,
-    sources: Sources<'a, Tag>,
+    sources: Sources<'a, Tag, D::Frame<Tag>>,
 }
 
 impl<W> WalkSession<W> {
@@ -230,14 +235,7 @@ impl<W> WalkSession<W> {
     }
 }
 
-impl<Tag> Sources<'_, Tag> {
-    fn pop(&mut self) -> Option<NodeId<Tag>> {
-        match self {
-            Self::Single(root) => root.take(),
-            Self::Many(roots) => roots.next().copied(),
-        }
-    }
-
+impl<Tag, F> Sources<'_, Tag, F> {
     fn is_empty(&self) -> bool {
         match self {
             Self::Single(root) => root.is_none(),
@@ -340,7 +338,12 @@ impl<'a, N, E, AN: Release, AE: Release, D: Direction, Tag, S: VisitSet<Tag>, Q:
         start: NodeId<Tag>,
         scratch: &'a mut DfsWorkspace<S, Q, Tag, D>,
     ) -> Result<Self, TraversalError> {
-        Self::start(graph, Sources::Single(Some(start)), scratch)
+        let frame = graph.dfs_frame(start).ok_or(TraversalError::InvalidStart)?;
+        Self::start(
+            graph,
+            Sources::Single(Some(PrimedRoot { node: start, frame })),
+            scratch,
+        )
     }
 
     pub(super) fn start_many(
@@ -353,7 +356,7 @@ impl<'a, N, E, AN: Release, AE: Release, D: Direction, Tag, S: VisitSet<Tag>, Q:
 
     fn start(
         graph: &'a Graph<N, E, AN, AE, D, Tag>,
-        sources: Sources<'a, Tag>,
+        sources: Sources<'a, Tag, D::Frame<Tag>>,
         scratch: &'a mut DfsWorkspace<S, Q, Tag, D>,
     ) -> Result<Self, TraversalError> {
         scratch.scratch.prepare(graph)?;
@@ -393,10 +396,22 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag, S: VisitSet<Tag>, Q: Rel
                     continue;
                 }
             } else {
-                self.sources.pop()?
+                match &mut self.sources {
+                    Sources::Single(root) => {
+                        let root = root.take()?;
+                        scratch.visits.mark(root.node);
+                        scratch.push(root.frame);
+                        return Some(root.node);
+                    }
+                    Sources::Many(roots) => *roots.next()?,
+                }
             };
             if scratch.visits.mark(other) {
-                scratch.push(self.graph.dfs_frame(other));
+                scratch.push(
+                    self.graph
+                        .dfs_frame(other)
+                        .expect("discovered node is live"),
+                );
                 return Some(other);
             }
         }

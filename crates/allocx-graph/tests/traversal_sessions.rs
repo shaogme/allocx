@@ -243,3 +243,52 @@ fn idle_shrink_is_fallible_per_domain_and_retained_storage_can_be_retried() {
         1
     );
 }
+
+#[test]
+fn single_dfs_unconsumed_root_stays_undiscovered_but_session_stays_active() {
+    let visited = GrantRecorder::<_, 1>::new(HostSystem);
+    let stack = GrantRecorder::<_, 1>::new(HostSystem);
+    let mut scratch = DfsScratch::with_allocators(&visited, &stack);
+    let mut g = UnGraph::with_allocators(HostSystem, HostSystem);
+    let root = g.try_add_node(1).expect("root");
+    let neighbor = g.try_add_node(2).expect("neighbor");
+    let other = g.try_add_node(3).expect("other component");
+    let dead = g.try_add_node(4).expect("stale");
+    g.take_isolated_node(dead).expect("isolated");
+    g.try_link(neighbor, root, ()).expect("incoming neighbor");
+    g.try_link(root, root, ()).expect("self loop");
+    let sources = [other];
+    let mut pending = g.try_dfs(root, &mut scratch).expect("prepared");
+    assert_eq!(pending.is_visited(root), Some(false));
+    let mut held = pending.into_session();
+    assert_eq!(
+        held.try_continue(&sources),
+        Err(TraversalError::SegmentActive)
+    );
+    assert_eq!(held.is_visited(root), Some(false));
+    pending = held.resume();
+    assert_eq!(pending.next(), Some(root));
+    assert_eq!(pending.is_visited(root), Some(true));
+    assert_eq!(pending.is_visited(neighbor), Some(false));
+    assert_eq!(pending.next(), Some(neighbor));
+    assert_eq!(pending.next(), None);
+    assert_eq!(pending.next(), None);
+    let mut held = pending.into_session();
+    held.try_continue(&sources).expect("continuation");
+    assert_eq!(held.resume().collect::<Vec<_>>(), [other]);
+    let before = scratch.storage();
+    assert!(matches!(
+        g.try_dfs(dead, &mut scratch),
+        Err(TraversalError::InvalidStart)
+    ));
+    assert_eq!(scratch.storage(), before);
+    // Leaving a prepared but unconsumed root does not affect the next graph walk.
+    let _ = g.try_dfs(root, &mut scratch).expect("prepared");
+    assert_eq!(
+        g.try_dfs(neighbor, &mut scratch)
+            .expect("fresh")
+            .collect::<Vec<_>>(),
+        [neighbor, root]
+    );
+    assert_eq!((visited.generation(), stack.generation()), (1, 1));
+}

@@ -655,7 +655,6 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         start: NodeId<Tag>,
         scratch: &'a mut DfsWorkspace<S, Q, Tag, D>,
     ) -> Result<Dfs<'a, Self, S, Q, Tag, D>, TraversalError> {
-        self.validate_sources(slice::from_ref(&start))?;
         Dfs::start_one(self, start, scratch)
     }
 
@@ -709,14 +708,9 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         }
     }
 
-    pub(super) fn dfs_frame(&self, node: NodeId<Tag>) -> D::Frame<Tag> {
-        D::frame(
-            node,
-            self.nodes
-                .get(node.key())
-                .expect("discovered node is live")
-                .head,
-        )
+    #[inline]
+    pub(super) fn dfs_frame(&self, node: NodeId<Tag>) -> Option<D::Frame<Tag>> {
+        Some(D::frame(node, self.nodes.get(node.key())?.head))
     }
 
     #[inline]
