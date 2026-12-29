@@ -16,4 +16,6 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
-| SRC | crates/allocx-regex/src/program.rs；crates/allocx-regex/src/scratch.rs | source-only | 源码 | n/a | 1c4b41433abacb9c2a65342db662590d3d1c04a912f2992e7396c1be422c6161 | unknown |
+| SRC | crates/allocx-regex/src/program.rs；crates/allocx-regex/src/scratch.rs | source-only | 源码 | n/a | de7a22fb7c4e3a46c828274872473bdb21649308 | unknown |
+
+具体计时（含稠密未命中的四臂归因）、空间与预算拒绝，见[首版验收与复测](../../crates/allocx-regex/benches/README.md)。

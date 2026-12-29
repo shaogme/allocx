@@ -272,6 +272,6 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 | smoke | `crates/allocx/benches/integration_paths.rs:27-54` | native | H | `python3 scripts/bench.py run -p allocx --bench integration_paths --variant layered --part resize --size smoke --lanes verify --out <new>` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | PANGATE | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PANSCOPE | `crates/allocx/tests/arena_tail.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --features bootstrap,panic-api --test arena_tail scratch_panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
-| REGEX | crates/allocx/src/lib.rs；crates/allocx/Cargo.toml | source-only | 源码 | n/a | 6b67ba45727119ca1004bbccf62f9097668f409099aa87f3f1af82572815e69f | unknown |
+| REGEX | crates/allocx/src/lib.rs；crates/allocx/Cargo.toml | source-only | 源码 | n/a | de7a22fb7c4e3a46c828274872473bdb21649308 | unknown |
 
 本页安全列如列出 `SAFE-FACADE`，指[组件论证与缺口](../safety/core.md#SAFE-FACADE)，不是单项安全签收。
