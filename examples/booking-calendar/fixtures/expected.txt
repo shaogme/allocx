@@ -1,0 +1,6 @@
+booking 0..20 A
+booking 20..25 B
+booking 35..50 B
+booking 50..60 A
+gap 25..35 (window=0..60)
+at 60 free

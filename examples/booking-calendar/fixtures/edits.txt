@@ -1,0 +1,4 @@
+assign 0 60 A
+assign 20 40 B
+assign 40 50 B
+erase 25 35

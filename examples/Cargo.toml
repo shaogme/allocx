@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["bounded-ingest", "booking-calendar", "network-checkpoint"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+allocx-testkit = { path = "../crates/allocx-testkit" }
+serde = { version = "1", default-features = false }
+serde_json = "1"
+allocx = { path = "../crates/allocx", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+panic_in_result_fn = "deny"

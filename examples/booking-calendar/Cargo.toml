@@ -1,0 +1,16 @@
+[package]
+name = "allocx-example-booking-calendar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx = { workspace = true, features = ["buffer","arena","rangemap"] }
+
+[dev-dependencies]
+allocx-testkit.workspace = true
