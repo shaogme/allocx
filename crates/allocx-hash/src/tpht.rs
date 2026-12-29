@@ -1,4 +1,4 @@
-use crate::backend::{BUCKET, Cursor, Geometry, Hit, Query, Search};
+use crate::backend::{Cursor, Geometry, Hit, Query, Search};
 
 const END: u8 = 254;
 const SPILL: u8 = 255;
@@ -70,8 +70,8 @@ impl Chains {
         } else {
             0xd1b5_4a32_d192_ed03
         };
-        let bucket = Self::mix(edge as u64 ^ salt) as usize % (g.slots() / BUCKET);
-        bucket * BUCKET
+        let bucket = Self::mix(edge as u64 ^ salt) as usize % (g.slots() / Geometry::bucket());
+        bucket * Geometry::bucket()
     }
 
     fn decode(meta: &[u8], g: Geometry, edge: usize) -> Option<usize> {
@@ -80,7 +80,8 @@ impl Chains {
             return None;
         }
         assert_ne!(code, SPILL);
-        let slot = Self::start(g, edge, code as usize / BUCKET) + code as usize % BUCKET;
+        let slot = Self::start(g, edge, code as usize / Geometry::bucket())
+            + code as usize % Geometry::bucket();
         assert!(slot < g.slots() && Self::live(meta, g, slot));
         Some(slot)
     }
@@ -124,7 +125,7 @@ impl Chains {
 
     fn candidate(meta: &[u8], g: Geometry, edge: usize, choice: usize) -> Candidate {
         let start = Self::start(g, edge, choice);
-        let mut remaining = BUCKET;
+        let mut remaining = Geometry::bucket();
         let mut current = start;
         let mut first = None;
         let mut available = 0;
@@ -146,7 +147,7 @@ impl Chains {
         Candidate {
             first,
             available,
-            code: (choice * BUCKET + first - start) as u8,
+            code: (choice * Geometry::bucket() + first - start) as u8,
         }
     }
 

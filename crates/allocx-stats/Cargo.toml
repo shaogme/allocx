@@ -16,7 +16,7 @@ allocx-observe = { workspace = true, optional = true }
 allocx-quota = { workspace = true, optional = true, features = ["sharded"] }
 
 [dev-dependencies]
-allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-bench = { workspace = true, features = ["host-allocator"] }
 loom = "0.7.3"
 allocx-testkit.workspace = true
 

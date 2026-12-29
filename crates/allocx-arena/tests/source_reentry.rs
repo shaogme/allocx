@@ -70,7 +70,7 @@ unsafe impl ExtentSource for Reentrant<'_> {
         self.hooks.fire();
         if self.fail {
             return Err(SourceError::Backend {
-                domain: BackendDomain::POSIX_ERRNO,
+                domain: BackendDomain::posix_errno(),
                 code: 5,
             });
         }
@@ -215,7 +215,7 @@ fn a_source_callback_can_free_its_tail_but_not_resize_or_open_a_frame() {
             let mut fresh = if fail {
                 assert_eq!(
                     result.err(),
-                    Some(AllocError::backend(BackendDomain::POSIX_ERRNO, 5))
+                    Some(AllocError::backend(BackendDomain::posix_errno(), 5))
                 );
                 assert_eq!(returns.get(), 0);
                 frame

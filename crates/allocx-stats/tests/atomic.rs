@@ -102,11 +102,14 @@ fn raw_flags_are_counted_once_per_category_and_partial_trim_is_preserved() {
     let sample = a.snapshot_mut();
     assert_eq!(sample.stats().failed_requests(), Some(3));
     assert_eq!(sample.stats().peak_live_bytes(), Some(0));
-    assert_eq!(sample.failed_category(ErrorFlags::EXHAUSTED), Some(3));
-    assert_eq!(sample.failed_category(ErrorFlags::QUOTA_EXCEEDED), Some(3));
-    assert_eq!(sample.failed_category(ErrorFlags::BACKEND), Some(0));
+    assert_eq!(sample.failed_category(ErrorFlags::exhausted()), Some(3));
     assert_eq!(
-        sample.failed_category(ErrorFlags::EXHAUSTED.union(ErrorFlags::BACKEND)),
+        sample.failed_category(ErrorFlags::quota_exceeded()),
+        Some(3)
+    );
+    assert_eq!(sample.failed_category(ErrorFlags::backend()), Some(0));
+    assert_eq!(
+        sample.failed_category(ErrorFlags::exhausted().union(ErrorFlags::backend())),
         None
     );
     assert_eq!(sample.trim_failures(), 1);

@@ -1,7 +1,7 @@
 // Shared test transcript, executed against the official and local builders.
 use core::hash::{BuildHasher, Hasher};
 
-pub(super) const SEEDS: [[u64; 4]; 3] = [
+const SEEDS: [[u64; 4]; 3] = [
     [0; 4],
     [91, 27, 3, u64::MAX],
     [
@@ -15,7 +15,7 @@ const LENGTHS: [usize; 39] = [
     0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 79, 80, 81, 127, 128,
     129, 255, 256, 257, 511, 512, 513, 1023, 1024, 1025, 1537, 4095, 4096, 4097,
 ];
-pub(super) const ANSWERS_PER_SEED: usize = 13 + 4 * LENGTHS.len();
+const ANSWERS_PER_SEED: usize = 13 + 4 * LENGTHS.len();
 
 fn typed_answers(mut h: impl Hasher, out: &mut Vec<u64>) {
     out.push(h.finish());
@@ -64,6 +64,14 @@ fn byte_answers<B: BuildHasher>(builder: &B, primary: &[u8], suffix: &[u8]) -> [
 pub(super) struct Transcript;
 
 impl Transcript {
+    pub(super) const fn seeds() -> [[u64; 4]; 3] {
+        SEEDS
+    }
+
+    pub(super) const fn answers_per_seed() -> usize {
+        ANSWERS_PER_SEED
+    }
+
     pub(super) fn answers<B: BuildHasher>(builder: &B) -> Vec<u64> {
         let mut out = Vec::with_capacity(ANSWERS_PER_SEED);
         typed_answers(builder.build_hasher(), &mut out);

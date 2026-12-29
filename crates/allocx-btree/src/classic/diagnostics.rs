@@ -2,7 +2,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{
     backend::{InternalPayload, TreeStructure},
-    classic::node::{MAX_CHILDREN, MAX_KEYS, NodePtr},
+    classic::node::{Geometry, NodePtr},
 };
 
 static SPLITS: AtomicUsize = AtomicUsize::new(0);
@@ -94,7 +94,7 @@ impl BTreeDiagnostics {
             };
             counts.max_leaf_entries = counts.max_leaf_entries.max(len);
             counts.leaf_count += 1;
-            counts.leaf_capacity += MAX_KEYS;
+            counts.leaf_capacity += Geometry::max_keys();
             counts.leaf_entries += len;
         } else {
             let children = len + 1;
@@ -106,10 +106,10 @@ impl BTreeDiagnostics {
             counts.max_internal_children = counts.max_internal_children.max(children);
             counts.internal_count += 1;
             counts.internal_child_count += children;
-            counts.internal_child_capacity += MAX_CHILDREN;
+            counts.internal_child_capacity += Geometry::max_children();
             if let Some(payload) = &mut counts.internal_payload {
                 payload.entries += len;
-                payload.capacity += MAX_KEYS;
+                payload.capacity += Geometry::max_keys();
             }
             for index in 0..children {
                 if let Some(child) = node.child(index) {

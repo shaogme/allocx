@@ -174,9 +174,9 @@ impl NativeBackend {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 // SAFETY: Native anonymous/private reservations never publish storage before
 // activation. Unqualified failures isolate the full batch or forget ownership.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 unsafe impl VmBackend for NativeBackend {
     fn page_size(&self) -> Option<usize> {
         let size = unsafe { getpagesize() };

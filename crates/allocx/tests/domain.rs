@@ -180,8 +180,9 @@ fn fallback_headers_remain_owned_by_the_outer_route() {
 #[test]
 fn separate_accounting_lanes_require_a_shared_outer_anchor() {
     let heap = Heap::new();
-    let quota = ShardedQuota::<_, 2>::try_new(&heap, QuotaLimits::new(1024, 8), Watermarks::GLOBAL)
-        .expect("quota");
+    let quota =
+        ShardedQuota::<_, 2>::try_new(&heap, QuotaLimits::new(1024, 8), Watermarks::global())
+            .expect("quota");
     let stats = AtomicStats::<_, 2>::try_new(quota, PeakMode::Exact).expect("stats");
     let first = Domain::new(stats.quota_lane(0).expect("first"));
     let second = Domain::new(stats.quota_lane(1).expect("second"));

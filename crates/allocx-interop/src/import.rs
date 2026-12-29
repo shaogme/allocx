@@ -6,14 +6,14 @@ use core::{
 
 use allocx_core::{AllocError, AllocGoal, Allocate, BackendDomain, LiveBlock, Release};
 
-/// Error namespace for an opaque refusal from a Rust allocator. Code 1 is
-/// the decline; it is not an errno and does not imply resource exhaustion.
-pub const RUST_BACKEND_DOMAIN: BackendDomain = match BackendDomain::custom(129) {
-    Some(domain) => domain,
-    None => BackendDomain::UNKNOWN,
-};
-
 const DECLINED: i32 = 1;
+
+const fn backend_domain() -> BackendDomain {
+    match BackendDomain::custom(129) {
+        Some(domain) => domain,
+        None => BackendDomain::unknown(),
+    }
+}
 
 /// Capability state for an import without a verified retirement path.
 pub struct AllocateOnly;
@@ -41,6 +41,12 @@ pub struct FromGlobalAlloc<G: ?Sized + 'static, M = AllocateOnly> {
 }
 
 impl<'a, A: Allocator + ?Sized> FromAllocator<'a, A> {
+    /// Error namespace for an opaque refusal from a Rust allocator.
+    /// Code 1 is a decline, not an errno or an exhaustion claim.
+    pub const fn backend_domain() -> BackendDomain {
+        backend_domain()
+    }
+
     /// Enables issuance only. Retain the issuing adapter with live records;
     /// a second configuration does not grant a right to retire them.
     ///
@@ -80,7 +86,7 @@ unsafe impl<A: Allocator + ?Sized, M> Allocate for FromAllocator<'_, A, M> {
         let memory = self
             .allocator
             .allocate(*goal.request().layout())
-            .map_err(|_| AllocError::backend(RUST_BACKEND_DOMAIN, DECLINED))?;
+            .map_err(|_| AllocError::backend(backend_domain(), DECLINED))?;
         let granted = memory.len().min(goal.ceiling());
         // SAFETY: The external success owns a distinct block, whose length
         // meets this request. The underlying return path and layout stay fixed.
@@ -102,6 +108,12 @@ unsafe impl<A: Allocator + ?Sized> Release for FromAllocator<'_, A, WithRelease>
 }
 
 impl<G: GlobalAlloc + ?Sized> FromGlobalAlloc<G> {
+    /// Error namespace for an opaque refusal from a Rust allocator.
+    /// Code 1 is a decline, not an errno or an exhaustion claim.
+    pub const fn backend_domain() -> BackendDomain {
+        backend_domain()
+    }
+
     /// Enables issuance from a specific, address-stable instance only.
     ///
     /// ```compile_fail,E0277
@@ -140,7 +152,7 @@ unsafe impl<G: GlobalAlloc + ?Sized, M> Allocate for FromGlobalAlloc<G, M> {
         let layout = *goal.request().layout();
         // SAFETY: AllocRequest validates that the layout is nonzero.
         let pointer = NonNull::new(unsafe { self.allocator.alloc(layout) })
-            .ok_or_else(|| AllocError::backend(RUST_BACKEND_DOMAIN, DECLINED))?;
+            .ok_or_else(|| AllocError::backend(backend_domain(), DECLINED))?;
         // SAFETY: Only the original nonzero extent belongs to this record.
         Ok(unsafe { LiveBlock::issue(pointer, goal, layout.size()) })
     }

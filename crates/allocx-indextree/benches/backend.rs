@@ -42,6 +42,10 @@ pub(super) struct Reference<const W: usize>(Arena<[u64; W]>);
 pub(super) struct Digest;
 
 impl Digest {
+    pub(super) const fn exit() -> u64 {
+        0xed28_1982_d75c_640b
+    }
+
     pub(super) fn add(digest: u64, value: u64) -> u64 {
         digest.rotate_left(7).wrapping_add(value)
     }
@@ -59,8 +63,6 @@ impl Digest {
         )
     }
 }
-
-pub(super) const EXIT: u64 = 0xed28_1982_d75c_640b;
 
 impl<const W: usize> Tree<W> for Direct<W> {
     type Key = NodeId;
@@ -118,7 +120,7 @@ impl<const W: usize> Tree<W> for Direct<W> {
         Digest::collect(node.events().map(|event| {
             let (id, mask) = match event {
                 Event::Enter(id) => (id, 0),
-                Event::Exit(id) => (id, EXIT),
+                Event::Exit(id) => (id, Digest::exit()),
             };
             self.get(id).expect("live node") ^ mask
         }))
@@ -197,7 +199,7 @@ impl<const W: usize> Tree<W> for Reference<W> {
         Digest::collect(root.traverse(&self.0).map(|event| {
             let (id, mask) = match event {
                 NodeEdge::Start(id) => (id, 0),
-                NodeEdge::End(id) => (id, EXIT),
+                NodeEdge::End(id) => (id, Digest::exit()),
             };
             self.get(id).expect("live node") ^ mask
         }))

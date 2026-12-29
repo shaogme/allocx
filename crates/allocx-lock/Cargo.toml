@@ -21,7 +21,7 @@ path = "benches/raw_mutex.rs"
 harness = false
 
 [dev-dependencies]
-allocx-bench = { path = "../allocx-bench" }
+allocx-bench = { workspace = true }
 loom = "0.7.3"
 
 [package.metadata.allocx-bench]

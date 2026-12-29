@@ -149,7 +149,7 @@ fn trial<'a, T: Payload, A: Release, const AUDIT: bool>(
             report.before = v.allocation_request().expect("live").layout().size();
         }
         if matches!(policy, Policy::Each | Policy::Capped)
-            && let Err(error) = v.try_reserve_with(1, ReservePolicy::EXACT)
+            && let Err(error) = v.try_reserve_with(1, ReservePolicy::exact())
         {
             report.refusal = Some(error);
             break;

@@ -1,7 +1,7 @@
 use core::cmp::Ordering;
 
 use crate::plus::{
-    node::{LeafPtr, MAX_PATH, NodePtr},
+    node::{Geometry, LeafPtr, NodePtr},
     search::{SearchFrame, SearchPath, TreeSearch},
 };
 
@@ -9,7 +9,7 @@ use crate::plus::{
 /// is the physical order of the nodes, independent of user comparison.
 #[derive(Clone, Copy)]
 pub(super) struct Path {
-    children: [u8; MAX_PATH],
+    children: [u8; Geometry::max_path()],
     len: usize,
 }
 
@@ -42,7 +42,7 @@ impl<K, V> Clone for Gap<K, V> {
 impl Path {
     const fn new() -> Self {
         Self {
-            children: [0; MAX_PATH],
+            children: [0; Geometry::max_path()],
             len: 0,
         }
     }
@@ -96,7 +96,7 @@ impl<K, V> At<K, V> {
     }
 
     pub(super) fn neighbor(self, root: NodePtr<K, V>, next: bool) -> Option<Self> {
-        let mut ancestors = [None; MAX_PATH];
+        let mut ancestors = [None; Geometry::max_path()];
         let mut node = root;
         for (level, &i) in self.path.children[..self.path.len].iter().enumerate() {
             let parent = node.internal()?;

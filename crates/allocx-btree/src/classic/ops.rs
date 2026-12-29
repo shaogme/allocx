@@ -5,10 +5,7 @@ use allocx_core::{Release, ReserveError};
 use crate::{
     classic::{
         filter::Resume,
-        node::{
-            MAX_HEIGHT, MAX_KEYS, MAX_RESERVATIONS, MIN_KEYS, NodeEdge, NodeKind, NodePtr,
-            ReservedNode,
-        },
+        node::{Geometry, NodeEdge, NodeKind, NodePtr, ReservedNode},
         search::{SearchFrame, SearchPath, SearchResult, TreeSearch},
         storage::TreeStorage,
     },
@@ -42,7 +39,7 @@ pub(crate) enum Location<K, V> {
 // then internal siblings, then a possible root. Only [next, end) is live.
 // A shallow split must not initialize or visit MAX_RESERVATIONS empty slots.
 struct ReservationPool<'a, K, V, A: Release> {
-    nodes: [MaybeUninit<ReservedNode<'a, K, V, A>>; MAX_RESERVATIONS],
+    nodes: [MaybeUninit<ReservedNode<'a, K, V, A>>; Geometry::max_reservations()],
     next: usize,
     end: usize,
 }
@@ -50,7 +47,7 @@ struct ReservationPool<'a, K, V, A: Release> {
 impl<'a, K, V, A: Release> ReservationPool<'a, K, V, A> {
     fn new() -> Self {
         Self {
-            nodes: [const { MaybeUninit::uninit() }; MAX_RESERVATIONS],
+            nodes: [const { MaybeUninit::uninit() }; Geometry::max_reservations()],
             next: 0,
             end: 0,
         }
@@ -152,11 +149,11 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             .ok_or(ReserveError::CapacityOverflow)?;
         let mut reservations = 0;
         if let Some(mut cursor) = node {
-            while cursor.len() == MAX_KEYS {
+            while cursor.len() == Geometry::max_keys() {
                 let parent = path.frame_from_end(reservations);
                 reservations += 1;
                 let Some(frame) = parent else {
-                    if *self.height >= MAX_HEIGHT {
+                    if *self.height >= Geometry::max_height() {
                         return Err(ReserveError::CapacityOverflow);
                     }
                     reservations += 1;
@@ -294,7 +291,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             ));
         };
         let slot = loop {
-            if node.len() < MAX_KEYS {
+            if node.len() < Geometry::max_keys() {
                 Self::insert_at(node, index, pending);
                 break destination.unwrap_or_else(|| node.value_pointer(index));
             }
@@ -307,10 +304,10 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             };
             let sibling = reserved.node();
             if destination.is_none() {
-                if index < MIN_KEYS {
+                if index < Geometry::min_keys() {
                     destination = Some(node.value_pointer(index));
-                } else if index > MIN_KEYS {
-                    destination = Some(sibling.value_pointer(index - MIN_KEYS - 1));
+                } else if index > Geometry::min_keys() {
+                    destination = Some(sibling.value_pointer(index - Geometry::min_keys() - 1));
                 }
             }
             let promoted = Self::split_insert(node, index, pending, reserved.into_node());
@@ -473,34 +470,72 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     ) -> PendingEntry<K, V> {
         let edge = sibling;
         let sibling = edge.view();
-        let promoted = if index < MIN_KEYS {
-            sibling.move_keys_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
-            sibling.move_values_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
-            let key = node.take_key(MIN_KEYS - 1);
-            let value = node.take_value(MIN_KEYS - 1);
-            node.copy_keys(index, index + 1, MIN_KEYS - 1 - index);
-            node.copy_values(index, index + 1, MIN_KEYS - 1 - index);
+        let promoted = if index < Geometry::min_keys() {
+            sibling.move_keys_from(
+                node,
+                Geometry::min_keys(),
+                0,
+                Geometry::max_keys() - Geometry::min_keys(),
+            );
+            sibling.move_values_from(
+                node,
+                Geometry::min_keys(),
+                0,
+                Geometry::max_keys() - Geometry::min_keys(),
+            );
+            let key = node.take_key(Geometry::min_keys() - 1);
+            let value = node.take_value(Geometry::min_keys() - 1);
+            node.copy_keys(index, index + 1, Geometry::min_keys() - 1 - index);
+            node.copy_values(index, index + 1, Geometry::min_keys() - 1 - index);
             node.write_key(index, pending.key);
             node.write_value(index, pending.value);
             (key, value)
-        } else if index == MIN_KEYS {
-            sibling.move_keys_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
-            sibling.move_values_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
+        } else if index == Geometry::min_keys() {
+            sibling.move_keys_from(
+                node,
+                Geometry::min_keys(),
+                0,
+                Geometry::max_keys() - Geometry::min_keys(),
+            );
+            sibling.move_values_from(
+                node,
+                Geometry::min_keys(),
+                0,
+                Geometry::max_keys() - Geometry::min_keys(),
+            );
             (pending.key, pending.value)
         } else {
-            sibling.move_keys_from(node, MIN_KEYS + 1, 0, MAX_KEYS - MIN_KEYS - 1);
-            sibling.move_values_from(node, MIN_KEYS + 1, 0, MAX_KEYS - MIN_KEYS - 1);
-            let key = node.take_key(MIN_KEYS);
-            let value = node.take_value(MIN_KEYS);
-            let sibling_index = index - MIN_KEYS - 1;
-            sibling.copy_keys(sibling_index, sibling_index + 1, MIN_KEYS - sibling_index);
-            sibling.copy_values(sibling_index, sibling_index + 1, MIN_KEYS - sibling_index);
+            sibling.move_keys_from(
+                node,
+                Geometry::min_keys() + 1,
+                0,
+                Geometry::max_keys() - Geometry::min_keys() - 1,
+            );
+            sibling.move_values_from(
+                node,
+                Geometry::min_keys() + 1,
+                0,
+                Geometry::max_keys() - Geometry::min_keys() - 1,
+            );
+            let key = node.take_key(Geometry::min_keys());
+            let value = node.take_value(Geometry::min_keys());
+            let sibling_index = index - Geometry::min_keys() - 1;
+            sibling.copy_keys(
+                sibling_index,
+                sibling_index + 1,
+                Geometry::min_keys() - sibling_index,
+            );
+            sibling.copy_values(
+                sibling_index,
+                sibling_index + 1,
+                Geometry::min_keys() - sibling_index,
+            );
             sibling.write_key(sibling_index, pending.key);
             sibling.write_value(sibling_index, pending.value);
             (key, value)
         };
-        node.set_len(MIN_KEYS);
-        sibling.set_len(MAX_KEYS - MIN_KEYS);
+        node.set_len(Geometry::min_keys());
+        sibling.set_len(Geometry::max_keys() - Geometry::min_keys());
         PendingEntry {
             key: promoted.0,
             value: promoted.1,
@@ -516,53 +551,106 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     ) -> PendingEntry<K, V> {
         let edge = sibling;
         let sibling = edge.view();
-        let promoted = if index < MIN_KEYS {
-            sibling.move_keys_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
-            sibling.move_values_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
-            let key = node.take_key(MIN_KEYS - 1);
-            let value = node.take_value(MIN_KEYS - 1);
-            node.copy_keys(index, index + 1, MIN_KEYS - 1 - index);
-            node.copy_values(index, index + 1, MIN_KEYS - 1 - index);
+        let promoted = if index < Geometry::min_keys() {
+            sibling.move_keys_from(
+                node,
+                Geometry::min_keys(),
+                0,
+                Geometry::max_keys() - Geometry::min_keys(),
+            );
+            sibling.move_values_from(
+                node,
+                Geometry::min_keys(),
+                0,
+                Geometry::max_keys() - Geometry::min_keys(),
+            );
+            let key = node.take_key(Geometry::min_keys() - 1);
+            let value = node.take_value(Geometry::min_keys() - 1);
+            node.copy_keys(index, index + 1, Geometry::min_keys() - 1 - index);
+            node.copy_values(index, index + 1, Geometry::min_keys() - 1 - index);
             node.write_key(index, pending.key);
             node.write_value(index, pending.value);
-            let _ = sibling.move_children_from(node, MIN_KEYS, 0, MAX_KEYS + 1 - MIN_KEYS);
-            let _ = node.copy_children(index + 1, index + 2, MIN_KEYS - 1 - index);
+            let _ = sibling.move_children_from(
+                node,
+                Geometry::min_keys(),
+                0,
+                Geometry::max_keys() + 1 - Geometry::min_keys(),
+            );
+            let _ = node.copy_children(index + 1, index + 2, Geometry::min_keys() - 1 - index);
             if let Some(right) = pending.right {
                 let _ = node.write_child(index + 1, right);
             }
             (key, value)
-        } else if index == MIN_KEYS {
-            sibling.move_keys_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
-            sibling.move_values_from(node, MIN_KEYS, 0, MAX_KEYS - MIN_KEYS);
-            let _ = sibling.move_children_from(node, MIN_KEYS + 1, 1, MAX_KEYS - MIN_KEYS);
+        } else if index == Geometry::min_keys() {
+            sibling.move_keys_from(
+                node,
+                Geometry::min_keys(),
+                0,
+                Geometry::max_keys() - Geometry::min_keys(),
+            );
+            sibling.move_values_from(
+                node,
+                Geometry::min_keys(),
+                0,
+                Geometry::max_keys() - Geometry::min_keys(),
+            );
+            let _ = sibling.move_children_from(
+                node,
+                Geometry::min_keys() + 1,
+                1,
+                Geometry::max_keys() - Geometry::min_keys(),
+            );
             if let Some(right) = pending.right {
                 let _ = sibling.write_child(0, right);
             }
             (pending.key, pending.value)
         } else {
-            sibling.move_keys_from(node, MIN_KEYS + 1, 0, MAX_KEYS - MIN_KEYS - 1);
-            sibling.move_values_from(node, MIN_KEYS + 1, 0, MAX_KEYS - MIN_KEYS - 1);
-            let key = node.take_key(MIN_KEYS);
-            let value = node.take_value(MIN_KEYS);
-            let sibling_index = index - MIN_KEYS - 1;
-            sibling.copy_keys(sibling_index, sibling_index + 1, MIN_KEYS - sibling_index);
-            sibling.copy_values(sibling_index, sibling_index + 1, MIN_KEYS - sibling_index);
+            sibling.move_keys_from(
+                node,
+                Geometry::min_keys() + 1,
+                0,
+                Geometry::max_keys() - Geometry::min_keys() - 1,
+            );
+            sibling.move_values_from(
+                node,
+                Geometry::min_keys() + 1,
+                0,
+                Geometry::max_keys() - Geometry::min_keys() - 1,
+            );
+            let key = node.take_key(Geometry::min_keys());
+            let value = node.take_value(Geometry::min_keys());
+            let sibling_index = index - Geometry::min_keys() - 1;
+            sibling.copy_keys(
+                sibling_index,
+                sibling_index + 1,
+                Geometry::min_keys() - sibling_index,
+            );
+            sibling.copy_values(
+                sibling_index,
+                sibling_index + 1,
+                Geometry::min_keys() - sibling_index,
+            );
             sibling.write_key(sibling_index, pending.key);
             sibling.write_value(sibling_index, pending.value);
-            let _ = sibling.move_children_from(node, MIN_KEYS + 1, 0, MAX_KEYS - MIN_KEYS);
-            let right_index = index - MIN_KEYS;
+            let _ = sibling.move_children_from(
+                node,
+                Geometry::min_keys() + 1,
+                0,
+                Geometry::max_keys() - Geometry::min_keys(),
+            );
+            let right_index = index - Geometry::min_keys();
             let _ = sibling.copy_children(
                 right_index,
                 right_index + 1,
-                MAX_KEYS - MIN_KEYS - right_index,
+                Geometry::max_keys() - Geometry::min_keys() - right_index,
             );
             if let Some(right) = pending.right {
                 let _ = sibling.write_child(right_index, right);
             }
             (key, value)
         };
-        node.set_len(MIN_KEYS);
-        sibling.set_len(MAX_KEYS - MIN_KEYS);
+        node.set_len(Geometry::min_keys());
+        sibling.set_len(Geometry::max_keys() - Geometry::min_keys());
         PendingEntry {
             key: promoted.0,
             value: promoted.1,
@@ -601,7 +689,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         *self.len -= 1;
         // Most removals don't underflow. Only enter the ancestor loop
         // when an edge might change (including an empty root leaf).
-        if leaf.len() < MIN_KEYS {
+        if leaf.len() < Geometry::min_keys() {
             self.repair_underflow(leaf, path, resume);
         }
     }
@@ -623,7 +711,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 }
                 return;
             }
-            if node.len() >= MIN_KEYS {
+            if node.len() >= Geometry::min_keys() {
                 return;
             }
             let Some(frame) = path.pop() else {
@@ -633,7 +721,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             let index = frame.child_index();
             if index > 0
                 && let Some(left) = parent.child(index - 1)
-                && left.len() > MIN_KEYS
+                && left.len() > Geometry::min_keys()
             {
                 #[cfg(feature = "diagnostics")]
                 BTreeDiagnostics::record_borrow();
@@ -645,7 +733,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             }
             if index < parent.len()
                 && let Some(right) = parent.child(index + 1)
-                && right.len() > MIN_KEYS
+                && right.len() > Geometry::min_keys()
             {
                 #[cfg(feature = "diagnostics")]
                 BTreeDiagnostics::record_borrow();

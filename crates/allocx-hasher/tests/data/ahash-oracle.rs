@@ -9,10 +9,10 @@ mod cases;
 
 fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
-    for [a, b, c, d] in cases::SEEDS {
+    for [a, b, c, d] in cases::Transcript::seeds() {
         let builder = RandomState::with_seeds(a, b, c, d);
         let answers = cases::Transcript::answers(&builder);
-        assert_eq!(answers.len(), cases::ANSWERS_PER_SEED);
+        assert_eq!(answers.len(), cases::Transcript::answers_per_seed());
         for answer in answers {
             out.write_all(&answer.to_le_bytes())?;
         }

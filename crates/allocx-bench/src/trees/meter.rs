@@ -18,9 +18,9 @@ static BLOCKS: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 
-#[derive(Clone, Copy)]
 /// Counting system allocator. Only an audit executable may install it as
 /// its global allocator, so it also sees allocations made by std.
+#[derive(Clone, Copy)]
 pub struct Meter;
 
 // SAFETY: The original pointer and layout are always passed unchanged to

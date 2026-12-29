@@ -107,6 +107,7 @@ mod concurrent {
     }
 }
 
+/// Exclusive, non-fair synchronization of the book only.
 #[cfg(all(
     feature = "shared-book",
     target_has_atomic = "ptr",
@@ -116,10 +117,9 @@ mod concurrent {
             any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
         ),
         all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(target_arch = "x86_64", target_os = "windows")
     )
 ))]
-/// Exclusive, non-fair synchronization of the book only.
 #[repr(align(128))]
 pub struct Shared(ShortGate);
 

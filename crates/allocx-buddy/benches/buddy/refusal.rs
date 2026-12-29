@@ -3,13 +3,16 @@
 
 use std::io::Result;
 
-use super::pool::{Backing, PAGE, Page, Pool, ROOTS, Table};
+use super::pool::{Backing, Page, Pool, Table};
 use allocx_bench::{BenchConfig, Comparison, Datum, Failure, HostSystem, Output, Stage, Workload};
 use allocx_buddy::{
     Allocated, Borrowed, Buddy, BuddyOptions, Budget, Geometry, Index16, Index32, InitStage, Native,
 };
 use allocx_core::{AllocError, Allocate, Release};
 use allocx_quota::{Quota, QuotaLimits};
+
+const PAGE: usize = Pool::page_size();
+const ROOTS: usize = Pool::roots();
 
 fn boundaries() -> [Failure<'static>; 3] {
     let mut pages = Backing::new();

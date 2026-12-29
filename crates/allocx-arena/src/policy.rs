@@ -103,10 +103,12 @@ pub(crate) struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    pub(crate) const ROOT: Self = Self {
-        depth: 0,
-        mark: None,
-    };
+    pub(crate) const fn root() -> Self {
+        Self {
+            depth: 0,
+            mark: None,
+        }
+    }
 
     pub(crate) fn scoped(depth: usize, mark: &'a Mark) -> Self {
         Self {

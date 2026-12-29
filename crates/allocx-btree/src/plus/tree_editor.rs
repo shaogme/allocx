@@ -9,9 +9,7 @@ use crate::{
     map::{InsertOutcome, TreeInsertError},
     plus::{
         node::{
-            BoundaryRef, InternalPtr, LeafPtr, MAX_HEIGHT, MAX_INTERNAL_SEPARATORS,
-            MAX_LEAF_ENTRIES, MIN_INTERNAL_CHILDREN, MIN_LEAF_ENTRIES, NodeEdge, NodeKind, NodePtr,
-            ReservedNode,
+            BoundaryRef, Geometry, InternalPtr, LeafPtr, NodeEdge, NodeKind, NodePtr, ReservedNode,
         },
         ops::TreeOps,
         prepared_insertion::{
@@ -159,7 +157,9 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                     old_value,
                 });
             }
-            InsertSearchResult::Vacant { leaf, index } if leaf.len() < MAX_LEAF_ENTRIES => {
+            InsertSearchResult::Vacant { leaf, index }
+                if leaf.len() < Geometry::max_leaf_entries() =>
+            {
                 let Some(new_len) = (*editor.len).checked_add(1) else {
                     return Err(TreeInsertError::new(
                         ReserveError::CapacityOverflow,
@@ -267,20 +267,21 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             return Err((ReserveError::CapacityOverflow, key));
         };
         let mut full_ancestors = 0;
-        if leaf.len() == MAX_LEAF_ENTRIES {
+        if leaf.len() == Geometry::max_leaf_entries() {
             while let Some(frame) = path.frame_from_end(full_ancestors) {
-                if frame.node().len() < MAX_INTERNAL_SEPARATORS {
+                if frame.node().len() < Geometry::max_internal_separators() {
                     break;
                 }
                 full_ancestors += 1;
             }
         }
-        let needs_new_root = leaf.len() == MAX_LEAF_ENTRIES && full_ancestors == path.len();
+        let needs_new_root =
+            leaf.len() == Geometry::max_leaf_entries() && full_ancestors == path.len();
         let new_height = if needs_new_root {
             let Some(height) = self.height.checked_add(1) else {
                 return Err((ReserveError::CapacityOverflow, key));
             };
-            if height > MAX_HEIGHT {
+            if height > Geometry::max_height() {
                 return Err((ReserveError::CapacityOverflow, key));
             }
             height
@@ -325,7 +326,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         let root = self.root_view()?;
         let mut path = RemovalPath::new();
         let (leaf, index) = TreeSearch::find_for_remove(Some(root), key, &mut path)?;
-        if leaf.len() <= MIN_LEAF_ENTRIES {
+        if leaf.len() <= Geometry::min_leaf_entries() {
             let path = path.materialize(root)?;
             return self.remove_entry_at(leaf, index, path);
         }
@@ -349,7 +350,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         let removed = TreeOps::remove_leaf(leaf, index);
         *self.len -= 1;
         if index == 0 && leaf.len() != 0 {
-            let refresh_boundary = leaf.len() >= MIN_LEAF_ENTRIES
+            let refresh_boundary = leaf.len() >= Geometry::min_leaf_entries()
                 || path
                     .frame_from_end(0)
                     .is_none_or(|frame| frame.child_index() == 0);
@@ -358,7 +359,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 Self::refresh_minimum_boundary(&path, leaf);
             }
         }
-        if leaf.len() < MIN_LEAF_ENTRIES {
+        if leaf.len() < Geometry::min_leaf_entries() {
             self.repair_underflow(NodePtr::from_leaf(leaf), path);
         }
         Some(removed)
@@ -378,7 +379,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         let removed = TreeOps::remove_leaf(leaf, index);
         *self.len -= 1;
         if index == 0 && leaf.len() != 0 {
-            let refresh_boundary = leaf.len() >= MIN_LEAF_ENTRIES
+            let refresh_boundary = leaf.len() >= Geometry::min_leaf_entries()
                 || path
                     .frame_from_end(0)
                     .is_none_or(|frame| frame.child_index() == 0);
@@ -386,7 +387,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 Self::refresh_minimum_boundary(&path, leaf);
             }
         }
-        if leaf.len() < MIN_LEAF_ENTRIES {
+        if leaf.len() < Geometry::min_leaf_entries() {
             self.repair_underflow(NodePtr::from_leaf(leaf), path);
         }
         removed
@@ -407,7 +408,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         }
         let removed = TreeOps::remove_leaf(leaf, 0);
         *self.len -= 1;
-        if leaf.len() < MIN_LEAF_ENTRIES {
+        if leaf.len() < Geometry::min_leaf_entries() {
             self.repair_underflow(NodePtr::from_leaf(leaf), path);
         }
         Some(removed)
@@ -427,7 +428,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         let index = leaf.len().checked_sub(1)?;
         let removed = TreeOps::remove_leaf(leaf, index);
         *self.len -= 1;
-        if leaf.len() < MIN_LEAF_ENTRIES {
+        if leaf.len() < Geometry::min_leaf_entries() {
             self.repair_underflow(NodePtr::from_leaf(leaf), path);
         }
         Some(removed)
@@ -462,11 +463,11 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
     fn repair_underflow(&mut self, mut node: NodePtr<K, V>, mut path: SearchPath<K, V>) {
         loop {
             if let Some(leaf) = node.leaf() {
-                if leaf.len() >= MIN_LEAF_ENTRIES {
+                if leaf.len() >= Geometry::min_leaf_entries() {
                     return;
                 }
             } else if let Some(internal) = node.internal() {
-                if internal.len() + 1 >= MIN_INTERNAL_CHILDREN {
+                if internal.len() + 1 >= Geometry::min_internal_children() {
                     return;
                 }
             } else {
@@ -564,7 +565,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             None
         };
         if let Some(left) = left {
-            if left.len() + leaf.len() <= MAX_LEAF_ENTRIES {
+            if left.len() + leaf.len() <= Geometry::max_leaf_entries() {
                 #[cfg(feature = "diagnostics")]
                 BPlusDiagnostics::record_merge();
                 TreeOps::merge_leaves(left, leaf);
@@ -587,7 +588,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
                 UnderflowRepair::Stop
             }
         } else if let Some(right) = right {
-            if leaf.len() + right.len() <= MAX_LEAF_ENTRIES {
+            if leaf.len() + right.len() <= Geometry::max_leaf_entries() {
                 #[cfg(feature = "diagnostics")]
                 BPlusDiagnostics::record_merge();
                 TreeOps::merge_leaves(leaf, right);
@@ -642,7 +643,7 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
         } else {
             None
         };
-        if let Some(left) = left.filter(|left| left.len() + 1 > MIN_INTERNAL_CHILDREN) {
+        if let Some(left) = left.filter(|left| left.len() + 1 > Geometry::min_internal_children()) {
             let Some(current_minimum) = parent.boundary(child_index - 1) else {
                 return UnderflowRepair::Stop;
             };
@@ -663,7 +664,9 @@ impl<'a, K, V, A: Release> TreeEditor<'a, K, V, A> {
             }
             return UnderflowRepair::Stop;
         }
-        if let Some(right) = right.filter(|right| right.len() + 1 > MIN_INTERNAL_CHILDREN) {
+        if let Some(right) =
+            right.filter(|right| right.len() + 1 > Geometry::min_internal_children())
+        {
             let Some(moved_minimum) = parent.boundary(child_index) else {
                 return UnderflowRepair::Stop;
             };

@@ -463,7 +463,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
             budget,
             backend: PhantomData,
             #[cfg(feature = "diagnostic-events")]
-            events: [EventCount::ZERO; 3],
+            events: [EventCount::zero(); 3],
         }
     }
 

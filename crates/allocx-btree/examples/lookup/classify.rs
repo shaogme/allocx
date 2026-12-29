@@ -6,7 +6,7 @@ use std::{
 
 use allocx_btree::BTreeDiagnostics;
 
-use crate::input::{BATCH, Map, Queries, Rng};
+use crate::input::{Map, Queries, Rng};
 
 pub struct Profile {
     writer: BufWriter<File>,
@@ -61,7 +61,7 @@ impl Profile {
             // Mix low and high ranks. Small classes deliberately cycle.
             let mut rng = Rng::new(0xfa81_127b_6115_d50f);
             rng.shuffle(&mut group);
-            let batch: Vec<_> = group.iter().copied().cycle().take(BATCH).collect();
+            let batch: Vec<_> = group.iter().copied().cycle().take(Rng::batch()).collect();
             write!(self.writer, "{history},{name}").expect("write");
             for k in &batch {
                 write!(self.writer, ",{k}").expect("write");

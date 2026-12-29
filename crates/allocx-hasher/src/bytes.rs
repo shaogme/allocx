@@ -145,7 +145,7 @@ impl Xxh3Bytes {
         // All long branches use exactly the same secret bytes.
         let derived;
         let secret = if self.seed == 0 {
-            &Secret::DEFAULT
+            Secret::embedded()
         } else {
             derived = Secret::derive(self.seed);
             &derived

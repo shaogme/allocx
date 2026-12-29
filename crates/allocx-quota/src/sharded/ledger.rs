@@ -119,10 +119,12 @@ impl Amount {
 
 impl Watermarks {
     /// Bypasses lane caches and debits the global pair directly.
-    pub const GLOBAL: Self = Self {
-        low: Amount::ZERO,
-        high: Amount::ZERO,
-    };
+    pub const fn global() -> Self {
+        Self {
+            low: Amount::ZERO,
+            high: Amount::ZERO,
+        }
+    }
 
     /// Selects low and high idle allowances in requested bytes and blocks.
     /// The quota constructor checks these against the effective limits.

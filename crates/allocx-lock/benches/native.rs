@@ -15,7 +15,7 @@ use std::{
 
 use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload, pin_current_worker};
 
-use crate::adapter::{Algorithm, Evidence, Held, TIMEOUT};
+use crate::adapter::{Algorithm, Evidence, Held};
 
 #[cfg(target_os = "linux")]
 fn thread_cpu() -> Option<Duration> {
@@ -222,7 +222,7 @@ impl<L: Algorithm> Trial<'_, L> {
             }
             drop(ready);
             for _ in self.cpus {
-                waiting.recv_timeout(TIMEOUT).map_err(Error::other)?;
+                waiting.recv_timeout(L::timeout()).map_err(Error::other)?;
             }
             for tx in triggers {
                 tx.send(()).map_err(Error::other)?;

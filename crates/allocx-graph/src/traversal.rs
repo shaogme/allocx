@@ -240,11 +240,11 @@ impl<T, V: Release, Q: Release> Scratch<T, V, Q> {
         // Previous visits are not a caller-owned result. If the second issuance fails,
         // the first buffer may have changed its grant, but the graph has not changed.
         self.visited
-            .try_resize_bits(span, false, ReservePolicy::KNOWN)
+            .try_resize_bits(span, false, ReservePolicy::known())
             .map_err(TraversalError::Visited)?;
         let additional = live.saturating_sub(self.frontier.len());
         self.frontier
-            .try_reserve_with(additional, ReservePolicy::KNOWN)
+            .try_reserve_with(additional, ReservePolicy::known())
             .map_err(TraversalError::Frontier)?;
         self.visited.fill(false);
         self.frontier.clear();

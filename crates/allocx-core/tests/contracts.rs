@@ -83,7 +83,7 @@ fn allocation_request_rejects_zero_and_preserves_valid_layout() {
 
 #[test]
 fn errors_are_fixed_and_reserve_conversion_is_lossless() {
-    let alloc_error = AllocError::backend(BackendDomain::POSIX_ERRNO, 17);
+    let alloc_error = AllocError::backend(BackendDomain::posix_errno(), 17);
     assert_eq!(
         ReserveError::from(alloc_error),
         ReserveError::Alloc(alloc_error)
@@ -105,38 +105,38 @@ fn direct_errors_have_one_cause_and_one_category_flag() {
     assert_single_cause(
         AllocError::exhausted(),
         AllocErrorKind::Exhausted,
-        ErrorFlags::EXHAUSTED,
+        ErrorFlags::exhausted(),
     );
     assert_single_cause(
         AllocError::unsupported_layout(),
         AllocErrorKind::UnsupportedLayout,
-        ErrorFlags::UNSUPPORTED_LAYOUT,
+        ErrorFlags::unsupported_layout(),
     );
     assert_single_cause(
         AllocError::quota_exceeded(),
         AllocErrorKind::QuotaExceeded,
-        ErrorFlags::QUOTA_EXCEEDED,
+        ErrorFlags::quota_exceeded(),
     );
     assert_single_cause(
         AllocError::metadata_exhausted(),
         AllocErrorKind::MetadataExhausted,
-        ErrorFlags::METADATA_EXHAUSTED,
+        ErrorFlags::metadata_exhausted(),
     );
     assert_single_cause(
         AllocError::would_block(),
         AllocErrorKind::WouldBlock,
-        ErrorFlags::WOULD_BLOCK,
+        ErrorFlags::would_block(),
     );
     assert_single_cause(
         AllocError::corrupt_state(),
         AllocErrorKind::CorruptState,
-        ErrorFlags::CORRUPT_STATE,
+        ErrorFlags::corrupt_state(),
     );
 
-    let domain = BackendDomain::POSIX_ERRNO;
+    let domain = BackendDomain::posix_errno();
     let backend = AllocError::backend(domain, -17);
     assert_eq!(backend.kind(), AllocErrorKind::Backend);
-    assert_eq!(backend.flags(), ErrorFlags::BACKEND);
+    assert_eq!(backend.flags(), ErrorFlags::backend());
     assert_eq!(
         backend.first_cause().backend(),
         Some(BackendError::new(domain, -17))
@@ -145,10 +145,10 @@ fn direct_errors_have_one_cause_and_one_category_flag() {
 
 #[test]
 fn backend_domains_validate_custom_values_and_preserve_codes() {
-    assert_eq!(BackendDomain::UNKNOWN.value(), 0);
-    assert_eq!(BackendDomain::POSIX_ERRNO.value(), 1);
-    assert_eq!(BackendDomain::WINDOWS_LAST_ERROR.value(), 2);
-    assert_eq!(BackendDomain::WASI_ERRNO.value(), 3);
+    assert_eq!(BackendDomain::unknown().value(), 0);
+    assert_eq!(BackendDomain::posix_errno().value(), 1);
+    assert_eq!(BackendDomain::windows_last_error().value(), 2);
+    assert_eq!(BackendDomain::wasi_errno().value(), 3);
     assert_eq!(BackendDomain::custom(127), None);
     assert_eq!(
         BackendDomain::custom(128).map(BackendDomain::value),
@@ -170,20 +170,20 @@ fn merged_errors_keep_end_causes_and_union_category_flags() {
         AllocErrorKind::QuotaExceeded
     );
     assert_eq!(secondary.final_cause().kind(), AllocErrorKind::Exhausted);
-    assert!(secondary.flags().contains(ErrorFlags::QUOTA_EXCEEDED));
-    assert!(secondary.flags().contains(ErrorFlags::EXHAUSTED));
+    assert!(secondary.flags().contains(ErrorFlags::quota_exceeded()));
+    assert!(secondary.flags().contains(ErrorFlags::exhausted()));
     assert_eq!(secondary.failure_count(), 2);
     assert!(!secondary.context_truncated());
 
-    let domain = BackendDomain::WASI_ERRNO;
+    let domain = BackendDomain::wasi_errno();
     let nested = AllocError::backend(domain, 21).with_prior(secondary);
     assert_eq!(nested.first_cause().kind(), AllocErrorKind::QuotaExceeded);
     assert_eq!(nested.final_cause().kind(), AllocErrorKind::Backend);
     assert_eq!(nested.failure_count(), 3);
     assert!(nested.context_truncated());
-    assert!(nested.flags().contains(ErrorFlags::QUOTA_EXCEEDED));
-    assert!(nested.flags().contains(ErrorFlags::EXHAUSTED));
-    assert!(nested.flags().contains(ErrorFlags::BACKEND));
+    assert!(nested.flags().contains(ErrorFlags::quota_exceeded()));
+    assert!(nested.flags().contains(ErrorFlags::exhausted()));
+    assert!(nested.flags().contains(ErrorFlags::backend()));
     assert_eq!(
         nested.final_cause().backend(),
         Some(BackendError::new(domain, 21))

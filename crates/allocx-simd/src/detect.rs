@@ -231,7 +231,7 @@ cfg_select! {
                         InitSource::MuslCpuid
                     }
                     HostProbe::LocalCpuid => InitSource::LocalCpuid,
-                    HostProbe::GlibcSnapshot if platform::Provider::GLIBC_AVAILABLE => {
+                    HostProbe::GlibcSnapshot if platform::Provider::glibc_available() => {
                         InitSource::GlibcSnapshot
                     }
                     HostProbe::GlibcSnapshot => return Err(InitError::Unavailable),

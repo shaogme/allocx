@@ -48,21 +48,21 @@ fn wrapped_head_in_an_odd_grant_survives_refusal_and_is_linearized_on_success() 
     ring.try_push_back(6).expect("one spare slot");
     let old_head = ring.get(0).expect("live front") as *const u8;
     let old_request = ring.allocation_request();
-    ring.try_reserve_with(2, ReservePolicy::EXACT)
+    ring.try_reserve_with(2, ReservePolicy::exact())
         .expect("fits without renewal");
     assert_eq!(ring.get(0).expect("live front") as *const u8, old_head);
     assert_eq!(alloc.resizes(), 0);
 
     alloc.inject(GrantFault::Refuse(AllocError::quota_exceeded()));
     assert_eq!(
-        ring.try_reserve_with(4, ReservePolicy::GROW),
+        ring.try_reserve_with(4, ReservePolicy::grow()),
         Err(ReserveError::Alloc(AllocError::quota_exceeded()))
     );
     assert_eq!(ring.get(0).expect("live front") as *const u8, old_head);
     assert_eq!(ring.allocation_request(), old_request);
     assert_eq!(ring.granted_bytes(), 5);
     assert!(ring.iter().copied().eq([4, 5, 6]));
-    ring.try_reserve_with(4, ReservePolicy::GROW)
+    ring.try_reserve_with(4, ReservePolicy::grow())
         .expect("successful replacement");
     assert_eq!(ring.requested_bytes(), 7);
     assert!(ring.iter().copied().eq([4, 5, 6]));
@@ -118,7 +118,7 @@ fn copy_of_wrapped_live_values_uses_old_authority_and_commits_input_atomically()
     assert_eq!(alloc.resizes(), 0);
     alloc.inject(GrantFault::Refuse(AllocError::quota_exceeded()));
     assert_eq!(
-        ring.try_extend_from_slice_with(&[[8; 3]], ReservePolicy::GROW),
+        ring.try_extend_from_slice_with(&[[8; 3]], ReservePolicy::grow()),
         Err(ReserveError::Alloc(AllocError::quota_exceeded()))
     );
     assert_eq!(ring.get(0).expect("valid ring operation") as *const _, old);
@@ -126,7 +126,7 @@ fn copy_of_wrapped_live_values_uses_old_authority_and_commits_input_atomically()
     assert_eq!(ring.granted_bytes(), 127);
     assert!(ring.iter().copied().eq((3..8).map(|n| [n; 3])));
     assert_eq!(alloc.generation(), 1);
-    ring.try_extend_from_slice_with(&[[8; 3]], ReservePolicy::GROW)
+    ring.try_extend_from_slice_with(&[[8; 3]], ReservePolicy::grow())
         .expect("valid ring operation");
     assert_eq!((ring.requested_bytes(), ring.granted_bytes()), (144, 256));
     assert!(ring.iter().copied().eq((3..9).map(|n| [n; 3])));
@@ -213,7 +213,7 @@ fn over_aligned_nonclone_front_insert_and_stream_return_exactly_one_owner() {
         .try_push_front_with(value, ceiling(0))
         .expect_err("ceiling refuses");
     assert!(
-        d.try_push_front_with(err.into_value(), ReservePolicy::EXACT)
+        d.try_push_front_with(err.into_value(), ReservePolicy::exact())
             .is_ok()
     );
     assert_eq!(d.allocator().generation(), 1);
@@ -227,7 +227,7 @@ fn over_aligned_nonclone_front_insert_and_stream_return_exactly_one_owner() {
         panic!("out of bounds accepted");
     };
     assert!(
-        d.try_insert_with(0, err.into_value(), ReservePolicy::GROW)
+        d.try_insert_with(0, err.into_value(), ReservePolicy::grow())
             .is_ok()
     );
     assert!(d.try_extend_with(&mut input, ceiling(0)).is_ok());

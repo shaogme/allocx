@@ -39,7 +39,7 @@ impl TreeProvider for Pmu {
         // Warm the keys, then measure one complete trace per event. Keep
         // checking, CSV writing, fixture construction and drop outside.
         check(spec.expected, run(1)?.0)?;
-        for event in Event::ALL {
+        for event in Event::all() {
             let reading = event.measure(|| run(1).map(|(datum, _)| datum))?;
             let (value, reason) = match reading {
                 #[cfg(all(

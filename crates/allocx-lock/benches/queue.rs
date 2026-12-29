@@ -15,7 +15,7 @@ use std::{
 use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload, pin_current_worker};
 use allocx_lock::{BenchmarkCounters, FifoRawMutex, RawMutex};
 
-use crate::adapter::{Algorithm, Evidence, Held, TIMEOUT};
+use crate::adapter::{Algorithm, Evidence, Held};
 
 struct Grant {
     worker: usize,
@@ -39,7 +39,7 @@ impl Round {
             if current.queue_depth == depth && current.wait_calls != 0 {
                 return Ok(());
             }
-            if started.elapsed() >= TIMEOUT {
+            if started.elapsed() >= RawMutex::timeout() {
                 return Err(Error::other("queue publication deadline exceeded"));
             }
             yield_now();
@@ -62,12 +62,12 @@ impl Round {
                 ready.send(()).map_err(Error::other)?;
                 // Timeout or controller dropout drops the guard normally.
                 // Waiters remain in their own calls until notification.
-                request.recv_timeout(TIMEOUT).map_err(Error::other)?;
+                request.recv_timeout(L::timeout()).map_err(Error::other)?;
                 let _ = mark.set(Instant::now());
                 drop(owner);
                 Ok(())
             });
-            acquired.recv_timeout(TIMEOUT).map_err(Error::other)?;
+            acquired.recv_timeout(L::timeout()).map_err(Error::other)?;
             let started = Instant::now();
             let mut waiters = Vec::new();
             for (position, &worker) in order.iter().enumerate() {
@@ -92,7 +92,7 @@ impl Round {
                         latency,
                     })
                 }));
-                attached.recv_timeout(TIMEOUT).map_err(Error::other)?;
+                attached.recv_timeout(L::timeout()).map_err(Error::other)?;
                 Self::wait_for_publication(position + 1, started)?;
             }
             release.send(()).map_err(Error::other)?;

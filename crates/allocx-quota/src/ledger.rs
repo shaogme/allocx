@@ -44,7 +44,7 @@ impl Transition {
         else {
             return true;
         };
-        BudgetAxis::ALL.into_iter().all(|axis| {
+        BudgetAxis::all().into_iter().all(|axis| {
             held.get(axis)
                 .checked_add(unknown.get(axis))
                 .is_some_and(|used| used <= reserved.get(axis))
@@ -131,7 +131,7 @@ impl<const N: usize> Ledger<N> {
         }; 7];
         let mut i = 0;
         while i < axes.len() {
-            axes[i].limit = limits.limit(BudgetAxis::ALL[i]);
+            axes[i].limit = limits.limit(BudgetAxis::all()[i]);
             i += 1;
         }
         Self {
@@ -239,7 +239,7 @@ impl<const N: usize> Ledger<N> {
             return Err(BudgetError::UnsupportedCoverage);
         }
         let mut refusal = None;
-        for axis in BudgetAxis::ALL {
+        for axis in BudgetAxis::all() {
             let requested = charge.get(axis);
             if requested == 0 {
                 continue;
@@ -267,7 +267,7 @@ impl<const N: usize> Ledger<N> {
         if let Some(error) = refusal {
             return Err(error);
         }
-        for axis in BudgetAxis::ALL {
+        for axis in BudgetAxis::all() {
             let value = charge.get(axis);
             if value != 0 {
                 let row = &mut self.axes[axis as usize];
@@ -293,19 +293,19 @@ impl<const N: usize> Ledger<N> {
             self.corrupt = true;
             movement = Transition::Settle {
                 reserved: amount,
-                held: BudgetCharge::ZERO,
+                held: BudgetCharge::zero(),
                 unknown: amount,
             };
         }
         let owner = &mut self.owners[id.index];
-        if BudgetAxis::ALL
+        if BudgetAxis::all()
             .into_iter()
             .any(|axis| movement.available(owner.balances[axis as usize]) < amount.get(axis))
         {
             self.corrupt = true;
             return;
         }
-        for axis in BudgetAxis::ALL {
+        for axis in BudgetAxis::all() {
             if amount.get(axis) != 0 {
                 let i = axis as usize;
                 movement.apply(&mut owner.balances[i], &mut self.axes[i], axis);

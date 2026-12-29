@@ -168,7 +168,10 @@ fn worker_handoff_moves_payload_and_both_ledgers_return_to_zero() {
         AllocError::quota_exceeded()
     );
     let sample = combined.try_snapshot().expect("live");
-    assert_eq!(sample.failed_category(ErrorFlags::QUOTA_EXCEEDED), Some(1));
+    assert_eq!(
+        sample.failed_category(ErrorFlags::quota_exceeded()),
+        Some(1)
+    );
     assert_eq!(sample.stats().live_blocks(), Some(1));
     assert_eq!(sample.stats().peak_live_bytes(), Some(128));
     // SAFETY: Full allocation owned here, with original request.
@@ -187,7 +190,7 @@ fn in_flight_debit_and_paused_release_exclude_readers_and_keep_the_budget_charge
             pause_release,
         };
         let quota =
-            ShardedQuota::<_, 2>::try_new(inner, QuotaLimits::new(64, 1), Watermarks::GLOBAL)
+            ShardedQuota::<_, 2>::try_new(inner, QuotaLimits::new(64, 1), Watermarks::global())
                 .expect("quota");
         let stats = AtomicStats::<_, 2>::try_new(quota, PeakMode::Off).expect("stats");
         let spec = request();
@@ -287,7 +290,8 @@ fn parallel_pressure_and_shared_lanes_never_report_a_mixed_or_oversubscribed_sam
 fn both_roots_can_be_checked_and_initialized_in_static_storage() {
     type Domain = AtomicStats<ShardedQuota<Heap, 2>, 2>;
     static DOMAIN: Domain = {
-        let quota = match ShardedQuota::try_new(Heap, QuotaLimits::new(64, 1), Watermarks::GLOBAL) {
+        let quota = match ShardedQuota::try_new(Heap, QuotaLimits::new(64, 1), Watermarks::global())
+        {
             Ok(root) => root,
             Err(_) => panic!("invalid quota"),
         };

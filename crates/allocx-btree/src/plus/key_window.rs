@@ -8,7 +8,7 @@ use crate::{
     plus::{
         BPlus,
         local_edit::LocalEdit,
-        node::{MAX_LEAF_ENTRIES, MIN_LEAF_ENTRIES, NodeEdge, NodeKind, NodePtr, ReservedNode},
+        node::{Geometry, NodeEdge, NodeKind, NodePtr, ReservedNode},
         same_leaf::SameLeaf,
         storage::TreeStorage,
         tree_editor::TreeEditor,
@@ -338,9 +338,9 @@ impl<'a, K: Ord, V, A: Release> KeyWindow<'a, K, V, A> {
             let min = if self.state.root().height() == 0 {
                 1
             } else {
-                MIN_LEAF_ENTRIES
+                Geometry::min_leaf_entries()
             };
-            if (min..=MAX_LEAF_ENTRIES).contains(&new_leaf_len) {
+            if (min..=Geometry::max_leaf_entries()).contains(&new_leaf_len) {
                 let edit = self.state.edit();
                 return SameLeaf::new(leaf, lo.offset(), removed).commit(
                     edit.allocator,

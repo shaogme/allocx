@@ -49,9 +49,9 @@ impl<const C: usize> sealed::Policy<C> for NoClassEvents {
     }
 }
 
-#[cfg(feature = "inspect-ext")]
 /// Experimental. Seven bounded, non-blocking event meters per class.
 /// Counts never determine storage admission or ownership.
+#[cfg(feature = "inspect-ext")]
 pub struct ClassEvents<const C: usize>([[AtomicEvent; 7]; C]);
 
 #[cfg(feature = "inspect-ext")]

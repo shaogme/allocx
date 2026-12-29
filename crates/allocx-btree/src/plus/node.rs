@@ -25,13 +25,13 @@ thread_local! {
 
 const LEAF_STORAGE: usize = 64;
 
-pub(crate) const MAX_INTERNAL_CHILDREN: usize = 63;
+const MAX_INTERNAL_CHILDREN: usize = 63;
 
-pub(crate) const MAX_LEAF_ENTRIES: usize = LEAF_STORAGE;
-pub(crate) const MIN_LEAF_ENTRIES: usize = MAX_LEAF_ENTRIES.div_ceil(2);
-pub(crate) const MIN_INTERNAL_CHILDREN: usize = MAX_INTERNAL_CHILDREN.div_ceil(2);
-pub(crate) const MAX_INTERNAL_SEPARATORS: usize = MAX_INTERNAL_CHILDREN - 1;
-pub(crate) const PARTIAL_EMPTY_INTERNAL_LEN: usize = u8::MAX as usize;
+const MAX_LEAF_ENTRIES: usize = LEAF_STORAGE;
+const MIN_LEAF_ENTRIES: usize = MAX_LEAF_ENTRIES.div_ceil(2);
+const MIN_INTERNAL_CHILDREN: usize = MAX_INTERNAL_CHILDREN.div_ceil(2);
+const MAX_INTERNAL_SEPARATORS: usize = MAX_INTERNAL_CHILDREN - 1;
+const PARTIAL_EMPTY_INTERNAL_LEN: usize = u8::MAX as usize;
 const INTERNAL_BOUNDARY_STORAGE: usize = MAX_INTERNAL_CHILDREN;
 const INTERNAL_CHILD_STORAGE: usize = MAX_INTERNAL_CHILDREN + 1;
 const LEAF_SLOT_MASK: u64 = if LEAF_STORAGE == u64::BITS as usize {
@@ -57,9 +57,45 @@ const fn maximum_height() -> usize {
     }
 }
 
-pub(crate) const MAX_HEIGHT: usize = maximum_height();
-pub(crate) const MAX_PATH: usize = MAX_HEIGHT + 1;
+const MAX_HEIGHT: usize = maximum_height();
+const MAX_PATH: usize = MAX_HEIGHT + 1;
 const MAX_RESERVATIONS: usize = MAX_HEIGHT + 2;
+
+pub(crate) struct Geometry;
+
+impl Geometry {
+    pub(crate) const fn max_internal_children() -> usize {
+        MAX_INTERNAL_CHILDREN
+    }
+
+    pub(crate) const fn max_leaf_entries() -> usize {
+        MAX_LEAF_ENTRIES
+    }
+
+    pub(crate) const fn min_leaf_entries() -> usize {
+        MIN_LEAF_ENTRIES
+    }
+
+    pub(crate) const fn min_internal_children() -> usize {
+        MIN_INTERNAL_CHILDREN
+    }
+
+    pub(crate) const fn max_internal_separators() -> usize {
+        MAX_INTERNAL_SEPARATORS
+    }
+
+    pub(crate) const fn partial_empty_internal_len() -> usize {
+        PARTIAL_EMPTY_INTERNAL_LEN
+    }
+
+    pub(crate) const fn max_height() -> usize {
+        MAX_HEIGHT
+    }
+
+    pub(crate) const fn max_path() -> usize {
+        MAX_PATH
+    }
+}
 
 pub(crate) struct LeafPtr<K, V> {
     pointer: NonNull<()>,

@@ -17,7 +17,7 @@ fn slotmap_only_facade_preserves_keys_and_reports_exact_requests() {
     let recorder = GrantRecorder::<_, 1>::new(&model);
     let mut table = SlotMap::<u32, _>::new_in(&recorder);
     table
-        .try_reserve_with(1, ReservePolicy::EXACT)
+        .try_reserve_with(1, ReservePolicy::exact())
         .expect("exact");
     let key = table.try_insert(1).expect("reserved");
     let start = table.requested_bytes();

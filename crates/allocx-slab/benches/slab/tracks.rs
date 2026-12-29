@@ -7,7 +7,7 @@ use std::{
     mem::size_of,
 };
 
-use super::pool::{LIMIT, PAGE, Pool};
+use super::pool::Pool;
 use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload};
 use allocx_core::{AllocRequest, Inspect, LiveBlock, Release, Trim, TrimReport};
 use allocx_slab::{Inline, PageLayout, Slab, SlabOptions, WindowSlab};
@@ -17,6 +17,8 @@ use allocx_bench::Observation;
 #[cfg(feature = "diagnostics")]
 use allocx_slab::Work;
 
+const LIMIT: usize = Pool::limit();
+const PAGE: usize = Pool::page_size();
 const WORD: usize = usize::BITS as usize;
 const REFERENCE: &str = "patricia.inline32";
 const CANDIDATE: &str = "window.inline32";

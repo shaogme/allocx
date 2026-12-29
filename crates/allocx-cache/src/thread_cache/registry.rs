@@ -13,17 +13,12 @@ use core::{
 
 use super::{
     budget::CacheMetadata,
-    control::{
-        ACTIVE, BINDING, BUSY, CLOSING, Control, DRAINING, EXHAUSTED, FREE, QUARANTINED, State,
-    },
+    control::{Control, Phase, State},
     retention::{DrainReport, Local, Retention},
 };
 
 #[cfg(feature = "managed-retire")]
-use super::{
-    control::{CLAIMED, READY},
-    retention::WorkBudget,
-};
+use super::retention::WorkBudget;
 
 /// A diagnostic identifier, not a capability to access a slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,13 +260,13 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         if self.local.poisoned() {
             self.owner.isolate(self.slot, self.state);
         } else {
-            self.slot.control.publish(self.state.at(ACTIVE));
+            self.slot.control.publish(self.state.at(Phase::Active));
         }
     }
 }
 
-#[cfg(feature = "managed-retire")]
 /// Nonblocking scan bound plus the work allowed in one subsequent finish.
+#[cfg(feature = "managed-retire")]
 #[derive(Clone, Copy, Debug)]
 pub struct ReapBudget {
     /// Maximum registry entries examined.
@@ -282,9 +277,9 @@ pub struct ReapBudget {
     pub blocks: usize,
 }
 
-#[cfg(feature = "managed-retire")]
 /// Exclusive right to release a bounded part of an explicitly detached table.
 /// Drop re-publishes untouched work; forgetting a claim pins that slot and its charges.
+#[cfg(feature = "managed-retire")]
 #[must_use = "finish a claim at a point where calling the upstream is allowed"]
 pub struct RetiredWork<
     A: Release + Sync + 'static,
@@ -299,8 +294,8 @@ pub struct RetiredWork<
     finished: bool,
 }
 
-#[cfg(feature = "managed-retire")]
 /// A bounded scan. No scan calls the upstream. Only an explicit detached handoff qualifies.
+#[cfg(feature = "managed-retire")]
 pub struct ReapScan<
     A: Release + Sync + 'static,
     const C: usize,
@@ -330,13 +325,13 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
 
     fn isolate(&self, slot: &BoundSlot<A, C, S, P>, state: State) {
         self.retention.counters().isolate();
-        slot.control.publish(state.at(QUARANTINED));
+        slot.control.publish(state.at(Phase::Quarantined));
     }
 
     // Must be the last access by the previous owner, after irrevocable detachment.
     fn recycle(&self, slot: &BoundSlot<A, C, S, P>, state: State) {
         let next = state.next(self.slots.len());
-        if next.phase() == EXHAUSTED {
+        if next.phase() == Phase::Exhausted {
             self.retention.counters().exhausted();
         }
         slot.control.publish(next);
@@ -353,10 +348,10 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         let mut exhausted = 0;
         for slot in self.slots {
             let state = slot.control.load();
-            if state.phase() == EXHAUSTED {
+            if state.phase() == Phase::Exhausted {
                 exhausted += 1;
             }
-            if state.phase() != FREE || !slot.control.claim(state, BINDING) {
+            if state.phase() != Phase::Free || !slot.control.claim(state, Phase::Binding) {
                 continue;
             }
             slot.local.start(self.retention.epoch());
@@ -369,7 +364,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
                 }
                 return Err(error.into());
             }
-            slot.control.publish(state.at(ACTIVE));
+            slot.control.publish(state.at(Phase::Active));
             return Ok(Registration {
                 created: true,
                 tag: state.tag(),
@@ -385,8 +380,8 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
     fn active(slot: &BoundSlot<A, C, S, P>) -> Result<State, ContextError> {
         let state = slot.control.load();
         match state.phase() {
-            ACTIVE => Ok(state),
-            QUARANTINED => Err(ContextError::Quarantined),
+            Phase::Active => Ok(state),
+            Phase::Quarantined => Err(ContextError::Quarantined),
             _ => Err(ContextError::Busy),
         }
     }
@@ -398,7 +393,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
     pub(super) fn enter(&'static self) -> Result<Access<A, C, S, P>, ContextError> {
         let slot = self.current()?;
         let state = Self::active(slot)?;
-        if !slot.control.claim(state, BUSY) {
+        if !slot.control.claim(state, Phase::Busy) {
             return Err(ContextError::Busy);
         }
         Ok(Access {
@@ -424,7 +419,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         handoff: bool,
     ) -> Result<DrainReport, ContextError> {
         let state = Self::active(slot)?;
-        if !slot.control.claim(state, CLOSING) {
+        if !slot.control.claim(state, Phase::Closing) {
             return Err(ContextError::Busy);
         }
         if !native && let Err(error) = self.key.begin_detach(slot) {
@@ -435,7 +430,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             #[cfg(feature = "managed-retire")]
             {
                 self.retention.counters().handoff();
-                slot.control.publish(state.at(READY));
+                slot.control.publish(state.at(Phase::Ready));
                 Ok(DrainReport::default())
             }
             #[cfg(not(feature = "managed-retire"))]
@@ -444,7 +439,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
                 Err(ContextError::Disabled)
             }
         } else {
-            slot.control.publish(state.at(DRAINING));
+            slot.control.publish(state.at(Phase::Draining));
             let report = self.retention.flush_all(&slot.local);
             if report.complete {
                 self.recycle(slot, state);
@@ -493,7 +488,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             let state = slot.control.load();
             scan.inspected += 1;
             match state.phase() {
-                READY if slot.control.claim(state, CLAIMED) => {
+                Phase::Ready if slot.control.claim(state, Phase::Claimed) => {
                     scan.work = Some(RetiredWork {
                         owner: self,
                         slot,
@@ -506,10 +501,10 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
                     });
                     break;
                 }
-                ACTIVE => scan.unproven += 1,
-                QUARANTINED => scan.quarantined += 1,
-                EXHAUSTED => scan.exhausted += 1,
-                FREE => (),
+                Phase::Active => scan.unproven += 1,
+                Phase::Quarantined => scan.quarantined += 1,
+                Phase::Exhausted => scan.exhausted += 1,
+                Phase::Free => (),
                 _ => scan.busy += 1,
             }
         }
@@ -541,7 +536,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
 {
     fn drop(&mut self) {
         if !self.finished {
-            self.slot.control.publish(self.state.at(READY));
+            self.slot.control.publish(self.state.at(Phase::Ready));
         }
     }
 }
@@ -578,7 +573,7 @@ fn uncertain_detach_never_releases_the_slot_to_a_new_binding() {
         controller.close(slot, false, false),
         Err(ContextError::Busy)
     );
-    assert_eq!(slot.control.load().phase(), QUARANTINED);
+    assert_eq!(slot.control.load().phase(), Phase::Quarantined);
     controller.key.end_detach().expect("clear test marker");
     assert_eq!(controller.register(), Err(ContextError::Full));
     assert_eq!(controller.retention.snapshot().quarantined_slots, 1);

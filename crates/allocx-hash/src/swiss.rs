@@ -1,20 +1,24 @@
 use crate::{
     backend::{Cursor, Hit, Query, Search},
-    grouped::{ControlGroup16 as Group, DELETED, EMPTY, Masks, WIDTH},
+    grouped::{ControlGroup16 as Group, Masks},
 };
+
+const WIDTH: usize = Group::width();
+const EMPTY: u8 = Group::empty_byte();
+const DELETED: u8 = Group::deleted_byte();
 
 pub(crate) struct Groups;
 
 impl Groups {
-    pub(crate) const FULL_MASK: u64 = {
-        assert!(DELETED == 0x80);
+    pub(crate) const fn full_mask() -> u64 {
+        const { assert!(DELETED == 0x80) };
         u64::from_le_bytes([DELETED; 8])
-    };
+    }
 
     // Each Swiss group contains two whole words. A live tag has its high
     // bit clear; little-endian decoding keeps physical slot order on all targets.
     pub(crate) fn live_mask(bytes: [u8; 8]) -> u64 {
-        !u64::from_le_bytes(bytes) & Self::FULL_MASK
+        !u64::from_le_bytes(bytes) & Self::full_mask()
     }
 
     pub(crate) fn reset(ctrl: &mut [u8]) {
@@ -183,7 +187,7 @@ impl Groups {
 
     #[inline]
     fn has_empty(group: &[u8; WIDTH]) -> bool {
-        if Masks::VECTOR {
+        if Masks::vector() {
             return Masks::empty(group) != 0;
         }
         // Among valid controls only EMPTY has both top bits set.

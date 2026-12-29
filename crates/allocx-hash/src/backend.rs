@@ -9,7 +9,7 @@ use {
     allocx_core::Unmetered,
 };
 
-pub(crate) const BUCKET: usize = 127;
+const BUCKET: usize = 127;
 
 /// Two requests in a mutable batch resolved to the same live entry.
 /// Both fields are zero-based input positions, never storage indices.
@@ -50,22 +50,22 @@ pub trait Backend<K>: Sealed<K> {}
 /// Fixed groups of 16 control bytes with triangular group probing.
 pub struct Swiss;
 
-#[cfg(feature = "tpht-chained")]
 /// Experiment geometry: 97.5% rather than 95%, and one head per key rather than four.
+#[cfg(feature = "tpht-chained")]
 pub struct ChainedConfig<const DENSE: bool, const SHORT: bool>;
 
-#[cfg(feature = "tpht-chained")]
 /// Experimental full-key tiny-pointer chains for u32/u64.
+#[cfg(feature = "tpht-chained")]
 pub type TphtChained = ChainedConfig<true, false>;
-#[cfg(feature = "tpht-chained")]
 /// A map with the experimental tiny-pointer chain backend.
-pub type ChainedMap<K, V, A, S, P = Unmetered> = HashMap<K, V, A, S, TphtChained, P>;
 #[cfg(feature = "tpht-chained")]
+pub type ChainedMap<K, V, A, S, P = Unmetered> = HashMap<K, V, A, S, TphtChained, P>;
 /// A set with the experimental tiny-pointer chain backend.
+#[cfg(feature = "tpht-chained")]
 pub type ChainedSet<K, A, S, P = Unmetered> = HashSet<K, A, S, TphtChained, P>;
 
-#[cfg(feature = "diagnostics")]
 /// Structural observations. Byte counts include alignment but not the table object.
+#[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Diagnostics {
     /// Physical slots, including empty ones.
@@ -184,6 +184,10 @@ pub(crate) struct Cursor {
 }
 
 impl Geometry {
+    pub(crate) const fn bucket() -> usize {
+        BUCKET
+    }
+
     #[cfg(feature = "diagnostics")]
     pub(crate) fn swiss_diagnostics(self, bytes: usize, deleted: usize) -> Diagnostics {
         Diagnostics {

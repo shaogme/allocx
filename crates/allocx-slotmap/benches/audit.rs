@@ -47,8 +47,8 @@ impl Case {
 
     fn policy(self, exact: usize) -> ReservePolicy {
         match self {
-            Self::Exact => ReservePolicy::EXACT,
-            Self::Granted | Self::Refused => ReservePolicy::KNOWN,
+            Self::Exact => ReservePolicy::exact(),
+            Self::Granted | Self::Refused => ReservePolicy::known(),
             Self::Bounded => ReservePolicy::new(
                 Growth::Minimum,
                 GrantPolicy::Bounded {
@@ -83,7 +83,7 @@ impl Audit {
         let exact = {
             let mut table = SlotMap::<[u64; 3], _>::new_in(&buddy);
             table
-                .try_reserve_with(REQUESTED_SLOTS, ReservePolicy::EXACT)
+                .try_reserve_with(REQUESTED_SLOTS, ReservePolicy::exact())
                 .map_err(Error::other)?;
             table.requested_bytes()
         };

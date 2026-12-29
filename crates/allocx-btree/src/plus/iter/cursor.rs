@@ -7,7 +7,7 @@ use core::{
 use crate::{
     map::RangeError,
     plus::{
-        node::{LeafPtr, MAX_INTERNAL_CHILDREN, MAX_PATH, NodePtr},
+        node::{Geometry, LeafPtr, NodePtr},
         search::TreeSearch,
     },
 };
@@ -28,8 +28,8 @@ pub(super) struct RangePositions<K, V> {
 const EDGE_BITS: u32 = 6;
 
 // Every child index fits a digit; a valid root-to-leaf path cannot overflow.
-const _: () = assert!(MAX_INTERNAL_CHILDREN <= 1 << EDGE_BITS);
-const _: () = assert!(MAX_PATH <= (u128::BITS / EDGE_BITS) as usize);
+const _: () = assert!(Geometry::max_internal_children() <= 1 << EDGE_BITS);
+const _: () = assert!(Geometry::max_path() <= (u128::BITS / EDGE_BITS) as usize);
 
 struct Route<K, V> {
     leaf: LeafPtr<K, V>,

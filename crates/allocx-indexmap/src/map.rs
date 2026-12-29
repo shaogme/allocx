@@ -106,7 +106,7 @@ impl<K, V, A: Release, S> IndexMap<K, V, A, S> {
         allocator: A,
     ) -> Result<Self, ReserveError> {
         let mut map = Self::with_hasher_in(builder, allocator);
-        map.try_reserve_with(capacity, ReservePolicy::KNOWN)?;
+        map.try_reserve_with(capacity, ReservePolicy::known())?;
         Ok(map)
     }
 
@@ -170,7 +170,7 @@ impl<K, V, A: Release, S> IndexMap<K, V, A, S> {
     /// Reserves room for this many consecutive distinct new pairs.
     /// A refusal leaves both backing blocks and their capacities unchanged.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(additional, ReservePolicy::GROW)
+        self.try_reserve_with(additional, ReservePolicy::grow())
     }
 
     /// Ensures space for at least this many additional entries.
@@ -377,7 +377,7 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher> IndexMap<K, V, A, S> {
         key: K,
         value: V,
     ) -> Result<InsertOutcome<K, V>, PushError<(K, V)>> {
-        self.try_insert_with(key, value, ReservePolicy::GROW)
+        self.try_insert_with(key, value, ReservePolicy::grow())
     }
 
     /// Selects one acquisition policy if this insertion needs an entry block.

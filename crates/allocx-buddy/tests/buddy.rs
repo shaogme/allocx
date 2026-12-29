@@ -273,10 +273,10 @@ fn source_failures_map_to_core_errors_and_return_the_source() {
         (SourceError::Unsupported, AllocError::unsupported_layout()),
         (
             SourceError::Backend {
-                domain: BackendDomain::POSIX_ERRNO,
+                domain: BackendDomain::posix_errno(),
                 code: -17,
             },
-            AllocError::backend(BackendDomain::POSIX_ERRNO, -17),
+            AllocError::backend(BackendDomain::posix_errno(), -17),
         ),
     ];
     for (source_failure, expected) in cases {

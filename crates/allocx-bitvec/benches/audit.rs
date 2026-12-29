@@ -85,7 +85,7 @@ impl Case {
         let quota = Quota::with_access_limit(&slab, QuotaLimits::new(usize::MAX, 1), slot_size);
         let rec = GrantRecorder::<_, 1>::new(&quota);
         let (policy, access) = match self {
-            Self::Exact => (ReservePolicy::EXACT, 2 * S),
+            Self::Exact => (ReservePolicy::exact(), 2 * S),
             Self::Bounded => (
                 ReservePolicy::new(
                     Growth::Minimum,
@@ -95,7 +95,7 @@ impl Case {
                 ),
                 2 * S + 1,
             ),
-            _ => (ReservePolicy::KNOWN, slot_size),
+            _ => (ReservePolicy::known(), slot_size),
         };
         let mut bits = BitVec::try_with_capacity_bits_with_policy_in(2 * W, &rec, policy)
             .map_err(Error::other)?;

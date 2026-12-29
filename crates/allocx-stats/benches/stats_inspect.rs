@@ -22,7 +22,7 @@ use allocx_core::{
 };
 use allocx_stats::{AtomicStats, PeakMode, Stats, diag::SNAPSHOT};
 
-use support::{BYTES, Host, Protocol};
+use support::{Host, Protocol};
 
 #[derive(Clone, Copy)]
 enum Case {
@@ -161,7 +161,7 @@ impl Case {
             trace_digest: Protocol::digest(self.name().bytes().map(u64::from).chain([
                 seed,
                 n as u64,
-                BYTES as u64,
+                Protocol::bytes() as u64,
             ])),
             expected: Datum {
                 units_per_iter: n as u64,
@@ -220,9 +220,9 @@ impl Case {
             "allocx-stats::Stats"
         };
         let expected = MemoryStats::from_parts(MemoryStatsParts {
-            live_requested_bytes: Some(BYTES),
+            live_requested_bytes: Some(Protocol::bytes()),
             live_blocks: Some(1),
-            peak_live_bytes: Some(BYTES),
+            peak_live_bytes: Some(Protocol::bytes()),
             failed_requests: Some(failures),
             ..MemoryStatsParts::default()
         });

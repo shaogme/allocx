@@ -1,9 +1,6 @@
 use core::{mem::MaybeUninit, ptr};
 
-use crate::plus::node::{
-    BoundaryRef, InternalPtr, LeafPtr, MAX_INTERNAL_CHILDREN, MIN_INTERNAL_CHILDREN,
-    MIN_LEAF_ENTRIES, NodeEdge,
-};
+use crate::plus::node::{BoundaryRef, Geometry, InternalPtr, LeafPtr, NodeEdge};
 
 #[cfg(feature = "diagnostics")]
 use crate::plus::diagnostics::BPlusDiagnostics;
@@ -30,20 +27,20 @@ impl TreeOps {
     ) {
         #[cfg(feature = "diagnostics")]
         BPlusDiagnostics::record_leaf_split();
-        let left_len = if index < MIN_LEAF_ENTRIES {
-            MIN_LEAF_ENTRIES - 1
+        let left_len = if index < Geometry::min_leaf_entries() {
+            Geometry::min_leaf_entries() - 1
         } else {
-            MIN_LEAF_ENTRIES
+            Geometry::min_leaf_entries()
         };
         // SAFETY: The full left leaf owns its initialized suffix and the reserved right leaf is
         // empty; moving the suffix preserves the ownership of every key and payload.
         unsafe { left.move_suffix_to(right, left_len) };
-        if index < MIN_LEAF_ENTRIES {
+        if index < Geometry::min_leaf_entries() {
             // SAFETY: The new left prefix has one free payload slot and the original gap is valid.
             unsafe { left.insert_entry(index, key, value) };
         } else {
             // SAFETY: The right suffix has one free slot at the translated insertion position.
-            unsafe { right.insert_entry(index - MIN_LEAF_ENTRIES, key, value) };
+            unsafe { right.insert_entry(index - Geometry::min_leaf_entries(), key, value) };
         }
 
         let old_next = left.next();
@@ -107,32 +104,38 @@ impl TreeOps {
         #[cfg(feature = "diagnostics")]
         BPlusDiagnostics::record_internal_split();
         // SAFETY: The caller guarantees the overflowing node has this active boundary.
-        let promoted_boundary =
-            unsafe { left.boundary(MIN_INTERNAL_CHILDREN - 1).unwrap_unchecked() };
+        let promoted_boundary = unsafe {
+            left.boundary(Geometry::min_internal_children() - 1)
+                .unwrap_unchecked()
+        };
         let old_len = left.len();
-        let moved_child_count = MAX_INTERNAL_CHILDREN + 1 - MIN_INTERNAL_CHILDREN;
-        let moved_boundary_count = old_len - MIN_INTERNAL_CHILDREN;
+        let moved_child_count =
+            Geometry::max_internal_children() + 1 - Geometry::min_internal_children();
+        let moved_boundary_count = old_len - Geometry::min_internal_children();
         // SAFETY: The right node is empty, the moved suffixes are initialized, and the source and
         // destination nodes are distinct allocations. Child source slots are cleared after move.
         unsafe {
             ptr::copy_nonoverlapping(
-                left.child_base_pointer().add(MIN_INTERNAL_CHILDREN),
+                left.child_base_pointer()
+                    .add(Geometry::min_internal_children()),
                 right.child_base_pointer(),
                 moved_child_count,
             );
             ptr::copy_nonoverlapping(
-                left.boundary_base_pointer().add(MIN_INTERNAL_CHILDREN),
+                left.boundary_base_pointer()
+                    .add(Geometry::min_internal_children()),
                 right.boundary_base_pointer(),
                 moved_boundary_count,
             );
-            let mut child_index = MIN_INTERNAL_CHILDREN;
-            while child_index < MAX_INTERNAL_CHILDREN + 1 {
+            let mut child_index = Geometry::min_internal_children();
+            while child_index < Geometry::max_internal_children() + 1 {
                 left.child_base_pointer().add(child_index).write(None);
                 child_index += 1;
             }
         }
-        left.set_len(MIN_INTERNAL_CHILDREN - 1);
-        right.set_len(MAX_INTERNAL_CHILDREN + 1 - MIN_INTERNAL_CHILDREN - 1);
+        left.set_len(Geometry::min_internal_children() - 1);
+        right
+            .set_len(Geometry::max_internal_children() + 1 - Geometry::min_internal_children() - 1);
         promoted_boundary
     }
 
@@ -152,14 +155,14 @@ impl TreeOps {
     pub(crate) fn redistribute_leaves<K, V>(left: LeafPtr<K, V>, right: LeafPtr<K, V>) {
         let left_len = left.len();
         let right_len = right.len();
-        if left_len < MIN_LEAF_ENTRIES {
-            let moved = MIN_LEAF_ENTRIES - left_len;
+        if left_len < Geometry::min_leaf_entries() {
+            let moved = Geometry::min_leaf_entries() - left_len;
             for _ in 0..moved {
                 // SAFETY: The right entry is initialized and the left leaf has a free slot.
                 unsafe { right.move_entry_to(0, left, left.len()) };
             }
-        } else if right_len < MIN_LEAF_ENTRIES {
-            let moved = MIN_LEAF_ENTRIES - right_len;
+        } else if right_len < Geometry::min_leaf_entries() {
+            let moved = Geometry::min_leaf_entries() - right_len;
             for index in (left_len - moved..left_len).rev() {
                 // SAFETY: The descending range visits the original left suffix exactly once, and
                 // the right sibling has room for each entry before its old entries.

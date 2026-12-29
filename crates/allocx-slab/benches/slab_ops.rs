@@ -18,8 +18,10 @@ use std::{
 };
 
 use allocx_bench::{BenchConfig, Output, Stage, pin_current_worker};
-use pool::LIMIT;
+use pool::Pool;
 use tracks::Tracks;
+
+const LIMIT: usize = Pool::limit();
 
 #[cfg(not(feature = "diagnostics"))]
 use refusal::Refusals;

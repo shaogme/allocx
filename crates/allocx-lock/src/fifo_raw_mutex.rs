@@ -312,9 +312,9 @@ impl Default for FifoRawMutex {
     }
 }
 
-#[cfg(feature = "diagnostic-events")]
 /// Experimental per-instance counters, independent of benchmark
 /// instrumentation. The underlying lock's safety contract applies.
+#[cfg(feature = "diagnostic-events")]
 pub struct ProfiledFifoRawMutex {
     raw: FifoRawMutex,
     stats: Counters,

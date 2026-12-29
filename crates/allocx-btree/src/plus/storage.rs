@@ -6,8 +6,7 @@ use core::{
 use allocx_core::{Release, ReserveError};
 
 use crate::plus::node::{
-    BoundaryRef, LeafPtr, MAX_HEIGHT, MAX_INTERNAL_CHILDREN, MAX_LEAF_ENTRIES, NodeEdge, NodeKind,
-    NodePtr, PARTIAL_EMPTY_INTERNAL_LEN, ReservedNode,
+    BoundaryRef, Geometry, LeafPtr, NodeEdge, NodeKind, NodePtr, ReservedNode,
 };
 
 pub(crate) struct TreeStorage;
@@ -21,7 +20,7 @@ struct CloneFrame<K, V> {
 
 struct CloneGuard<'a, K, V, A: Release> {
     allocator: &'a A,
-    frames: [MaybeUninit<CloneFrame<K, V>>; MAX_HEIGHT + 1],
+    frames: [MaybeUninit<CloneFrame<K, V>>; Geometry::max_height() + 1],
     depth: usize,
     last_leaf: Option<LeafPtr<K, V>>,
 }
@@ -30,7 +29,7 @@ impl<'a, K, V, A: Release> CloneGuard<'a, K, V, A> {
     fn new(allocator: &'a A) -> Self {
         Self {
             allocator,
-            frames: [const { MaybeUninit::uninit() }; MAX_HEIGHT + 1],
+            frames: [const { MaybeUninit::uninit() }; Geometry::max_height() + 1],
             depth: 0,
             last_leaf: None,
         }
@@ -75,7 +74,7 @@ impl<'a, K, V, A: Release> CloneGuard<'a, K, V, A> {
             return Err(child.target);
         };
         let child_index = parent.next_child;
-        if child_index >= MAX_INTERNAL_CHILDREN {
+        if child_index >= Geometry::max_internal_children() {
             return Err(child.target);
         }
         if child_index > 0 {
@@ -126,7 +125,7 @@ struct DropFrame<K, V> {
 
 struct TreeDropGuard<'a, K, V, A: Release> {
     allocator: &'a A,
-    frames: [MaybeUninit<DropFrame<K, V>>; MAX_HEIGHT + 1],
+    frames: [MaybeUninit<DropFrame<K, V>>; Geometry::max_height() + 1],
     depth: usize,
 }
 
@@ -134,7 +133,7 @@ impl<'a, K, V, A: Release> TreeDropGuard<'a, K, V, A> {
     fn new(allocator: &'a A) -> Self {
         Self {
             allocator,
-            frames: [const { MaybeUninit::uninit() }; MAX_HEIGHT + 1],
+            frames: [const { MaybeUninit::uninit() }; Geometry::max_height() + 1],
             depth: 0,
         }
     }
@@ -179,7 +178,7 @@ impl<'a, K, V, A: Release> TreeDropGuard<'a, K, V, A> {
     }
 
     fn child_count(internal_len: usize) -> usize {
-        if internal_len == PARTIAL_EMPTY_INTERNAL_LEN {
+        if internal_len == Geometry::partial_empty_internal_len() {
             0
         } else {
             internal_len + 1
@@ -294,7 +293,7 @@ impl TreeStorage {
             if let (Some(source_leaf), Some(target_leaf)) =
                 (frame.source.leaf(), frame.target.view().leaf())
             {
-                if source_leaf.len() > MAX_LEAF_ENTRIES {
+                if source_leaf.len() > Geometry::max_leaf_entries() {
                     return Err(ReserveError::CapacityOverflow);
                 }
                 let mut index = 0;
@@ -331,7 +330,7 @@ impl TreeStorage {
                 return Err(ReserveError::CapacityOverflow);
             };
             let source_len = source_internal.len();
-            if source_len == 0 || source_len >= MAX_INTERNAL_CHILDREN {
+            if source_len == 0 || source_len >= Geometry::max_internal_children() {
                 return Err(ReserveError::CapacityOverflow);
             }
             let child_count = source_len + 1;
@@ -373,7 +372,7 @@ impl TreeStorage {
         let reserved = ReservedNode::<K, V, A>::try_new(allocator, kind)?;
         let node = reserved.into_node();
         if let Some(internal) = node.view().internal() {
-            internal.set_len(PARTIAL_EMPTY_INTERNAL_LEN);
+            internal.set_len(Geometry::partial_empty_internal_len());
         }
         Ok(node)
     }

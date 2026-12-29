@@ -114,8 +114,8 @@ pub mod diagnostics {
     pub use crate::metrics::AtomicEvent;
 }
 
-#[cfg(feature = "diagnostic-events")]
 /// A monotonic event count or maximum, with a sticky overflow indicator.
+#[cfg(feature = "diagnostic-events")]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EventCount {
     value: usize,
@@ -125,10 +125,12 @@ pub struct EventCount {
 #[cfg(feature = "diagnostic-events")]
 impl EventCount {
     /// A zero count with no arithmetic overflow.
-    pub const ZERO: Self = Self {
-        value: 0,
-        overflow: false,
-    };
+    pub const fn zero() -> Self {
+        Self {
+            value: 0,
+            overflow: false,
+        }
+    }
 
     /// Adds an increment, saturating the count and retaining any overflow.
     pub fn add(&mut self, amount: usize) {
@@ -283,14 +285,14 @@ mod events_tests {
 
     #[test]
     fn arithmetic_and_peak_preserve_exact_max_and_sticky_overflow() {
-        let mut count = EventCount::ZERO;
+        let mut count = EventCount::zero();
         count.add(usize::MAX);
         assert_eq!(count.value(), usize::MAX);
         assert!(!count.overflowed());
         count.add(1);
         assert!(count.overflowed());
 
-        let mut peak = EventCount::ZERO;
+        let mut peak = EventCount::zero();
         peak.observe_peak(Some(usize::MAX));
         assert_eq!(peak.value(), usize::MAX);
         assert!(!peak.overflowed());

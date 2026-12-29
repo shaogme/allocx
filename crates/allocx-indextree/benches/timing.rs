@@ -6,7 +6,7 @@ use std::{
 
 use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload};
 
-use super::backend::{Digest, Direct, EXIT, Reference, Tree};
+use super::backend::{Digest, Direct, Reference, Tree};
 
 pub(super) struct Timing;
 
@@ -165,7 +165,7 @@ impl Trace {
             self.walk_binary(index * 2 + 1, events, out);
             self.walk_binary(index * 2 + 2, events, out);
             if events {
-                out.push(value ^ EXIT);
+                out.push(value ^ Digest::exit());
             }
         }
     }

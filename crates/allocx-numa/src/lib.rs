@@ -23,7 +23,7 @@ use allocx_vm::{
 };
 
 /// Maximum node id representable by the fixed-size placement mask.
-pub const MAX_NODE_MASK_BITS: usize = 4096;
+const MAX_NODE_MASK_BITS: usize = 4096;
 
 /// A validated node mask borrowed from caller-owned storage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +55,11 @@ impl Display for NodeSetError {
 impl Error for NodeSetError {}
 
 impl<'nodes> NodeSet<'nodes> {
+    /// Maximum node id representable by a fixed-size placement mask.
+    pub const fn max_node_mask_bits() -> usize {
+        MAX_NODE_MASK_BITS
+    }
+
     /// Validates a native-word bit mask without allocating or copying it.
     pub fn try_new(words: &'nodes [usize]) -> Result<Self, NodeSetError> {
         if words.is_empty() {
@@ -679,7 +684,7 @@ mod tests {
     use allocx_vm::{PageState, VmError, VmPlacementKind, VmSource};
 
     #[cfg(target_os = "linux")]
-    use super::{DegradationReason, MAX_NODE_MASK_BITS, NumaInitFailure};
+    use super::{DegradationReason, NumaInitFailure};
 
     #[test]
     fn node_sets_validate_masks_and_select_bits() {
@@ -836,7 +841,7 @@ mod tests {
         let source = VmSource::try_new(64 * 1024, &mut metadata)
             .unwrap_or_else(|error| panic!("VM source creation failed: {}", error.error()));
         let policy = PlacementPolicy::new(
-            NumaPolicy::Preferred(MAX_NODE_MASK_BITS - 1),
+            NumaPolicy::Preferred(NodeSet::max_node_mask_bits() - 1),
             Enforcement::BestEffort,
         );
         let source = match NumaVmSource::try_new(source, policy) {
@@ -857,7 +862,7 @@ mod tests {
         let source = VmSource::try_new(64 * 1024, &mut metadata)
             .unwrap_or_else(|error| panic!("VM source creation failed: {}", error.error()));
         let policy = PlacementPolicy::new(
-            NumaPolicy::Preferred(MAX_NODE_MASK_BITS - 1),
+            NumaPolicy::Preferred(NodeSet::max_node_mask_bits() - 1),
             Enforcement::Strict,
         );
         let error = match NumaVmSource::try_new(source, policy) {
@@ -930,8 +935,10 @@ mod tests {
                 .expect("reserve");
             let page = vm.page_size();
             book.stop_admission();
-            let policy =
-                PlacementPolicy::new(NumaPolicy::Preferred(MAX_NODE_MASK_BITS - 1), enforcement);
+            let policy = PlacementPolicy::new(
+                NumaPolicy::Preferred(NodeSet::max_node_mask_bits() - 1),
+                enforcement,
+            );
             let NumaSetup::Rejected(error) = NumaVmSource::try_new(vm, policy) else {
                 panic!("rejected node")
             };
@@ -987,10 +994,10 @@ pub mod diag {
         ATTEMPTED, DEGRADED, ERRORS, HITS, OTHER, POLICY, REASON, RESULT, UNAVAILABLE, UNSUPPORTED,
     };
 }
-#[cfg(feature = "inspect-ext")]
 /// Fixed observation batch, never stores addresses or makes OS calls.
 /// Caller supplies strictly increasing node IDs (at most 32). Counted
 /// observations need not correspond to distinct pages.
+#[cfg(feature = "inspect-ext")]
 pub struct PlacementSamples<const N: usize> {
     ids: [usize; N],
     counts: [usize; N],

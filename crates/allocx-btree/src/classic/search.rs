@@ -1,11 +1,11 @@
 use core::{borrow::Borrow, cmp::Ordering, mem::MaybeUninit};
 
-use crate::classic::node::{MAX_HEIGHT, MAX_KEYS, MIN_KEYS, NodePtr};
+use crate::classic::node::{Geometry, NodePtr};
 
 #[cfg(feature = "diagnostics")]
 use crate::classic::diagnostics::BTreeSearchStep;
 
-const MAX_PATH: usize = MAX_HEIGHT;
+const MAX_PATH: usize = Geometry::max_height();
 
 pub struct SearchFrame<K, V> {
     node: NodePtr<K, V>,
@@ -141,10 +141,10 @@ impl TreeSearch {
         // For a perfect interval the halves are equal, so every step is
         // known without a query-dependent length, regardless of key size.
         // Preserve the general midpoint search at all other occupancies.
-        if (MIN_KEYS + 1).is_power_of_two() && len == MIN_KEYS {
+        if (Geometry::min_keys() + 1).is_power_of_two() && len == Geometry::min_keys() {
             // SAFETY: the initialized key prefix has exactly MIN_KEYS elements.
-            let prefix = unsafe { &*keys.cast::<[K; MIN_KEYS]>() };
-            let mut step = MIN_KEYS.div_ceil(2);
+            let prefix = unsafe { &*keys.cast::<[K; Geometry::min_keys()]>() };
+            let mut step = Geometry::min_keys().div_ceil(2);
             while step != 0 {
                 // The current interval contains 2 * step - 1 keys.
                 let middle = low + step - 1;
@@ -159,7 +159,7 @@ impl TreeSearch {
             }
             return NodeSearchResult::Vacant(low);
         }
-        for _ in 0..MAX_KEYS.ilog2() {
+        for _ in 0..Geometry::max_keys().ilog2() {
             if len <= 1 {
                 break;
             }

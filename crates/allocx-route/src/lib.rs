@@ -35,8 +35,8 @@ pub struct LayoutBounds {
     max_align: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 /// The fixed set of primary allocation errors that may use the secondary backend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FallbackPolicy {
     retry_exhausted: bool,
     retry_unsupported_layout: bool,
@@ -310,25 +310,25 @@ impl<A: Release, B: Release> Fallback<A, B> {
 
     fn should_retry(&self, error: AllocError) -> bool {
         let flags = error.flags();
-        Self::allows(flags, ErrorFlags::EXHAUSTED, self.policy.retry_exhausted)
+        Self::allows(flags, ErrorFlags::exhausted(), self.policy.retry_exhausted)
             && Self::allows(
                 flags,
-                ErrorFlags::UNSUPPORTED_LAYOUT,
+                ErrorFlags::unsupported_layout(),
                 self.policy.retry_unsupported_layout,
             )
             && Self::allows(
                 flags,
-                ErrorFlags::QUOTA_EXCEEDED,
+                ErrorFlags::quota_exceeded(),
                 self.policy.retry_quota_exceeded,
             )
             && Self::allows(
                 flags,
-                ErrorFlags::WOULD_BLOCK,
+                ErrorFlags::would_block(),
                 self.policy.retry_would_block,
             )
-            && !flags.contains(ErrorFlags::METADATA_EXHAUSTED)
-            && !flags.contains(ErrorFlags::CORRUPT_STATE)
-            && !flags.contains(ErrorFlags::BACKEND)
+            && !flags.contains(ErrorFlags::metadata_exhausted())
+            && !flags.contains(ErrorFlags::corrupt_state())
+            && !flags.contains(ErrorFlags::backend())
     }
 
     fn allows(flags: ErrorFlags, category: ErrorFlags, enabled: bool) -> bool {

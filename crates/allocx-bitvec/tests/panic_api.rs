@@ -17,7 +17,7 @@ fn iterator_and_growth_count_logical_bits_across_a_machine_word() {
     let endpoint = GrantRecorder::<_, 1>::new(HostSystem);
     let mut v = BitVec::with_capacity_bits_in(w, &endpoint);
     v.reserve_bits(w);
-    v.resize_bits(w - 1, true, ReservePolicy::GROW);
+    v.resize_bits(w - 1, true, ReservePolicy::grow());
     endpoint.inject(GrantFault::Refuse(AllocError::exhausted()));
     assert!(catch_unwind(AssertUnwindSafe(|| v.extend([false, true]))).is_err());
     assert_eq!(v.len(), w);

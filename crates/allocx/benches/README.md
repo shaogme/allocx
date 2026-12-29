@@ -20,7 +20,7 @@ python3 scripts/bench.py verify --input "$out/resize"
 每轮使用新映射。先按种子写满 N 个 u64（smoke 256，small 16,384，
 `--items` 为 1 到 524,288；没有 full 判据）。记旧请求 O = 8N 字节，设段长
 T = max(本机页长, next_power_of_two(2O))。预留 3T 地址，给两段 T 对齐的租约留足余量。
-第一次租约容纳旧块；调用一次 `try_reserve_with(T/8 - N, ReservePolicy::EXACT)`，需要完整的新段。
+第一次租约容纳旧块；调用一次 `try_reserve_with(T/8 - N, ReservePolicy::exact())`，需要完整的新段。
 逻辑配额只有 T 字节、1 块，按净增长记账。下游则先获取暂存许可，再申请新块，
 复制旧前缀并释放旧块。验证地址、实际容量、全部元素、每轴拒绝数、峰值及释放结算。
 

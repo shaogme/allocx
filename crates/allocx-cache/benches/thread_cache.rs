@@ -14,9 +14,11 @@ use std::{
 
 use allocx_bench::{BenchConfig, Comparison, Datum, Observation, Output, Stage, Workload};
 
-use fixture::{Contract, Instance, LIMIT, OWNERS, Policy, SLOTS};
+use fixture::{Contract, Instance, Policy};
 use load::{Case, Trace};
 use team::{Sample, Team};
+
+const OWNERS: usize = Contract::owners();
 
 const LOCAL: &[Case] = &[
     Case::Hit,
@@ -91,10 +93,34 @@ fn observations(
     };
     emit("setup", "workers", 0, "threads", trace.workers())?;
     emit("setup", "owner_limit", 0, "slots", owner_limit)?;
-    emit("setup", "class_slots_per_owner", 0, "slots", SLOTS)?;
-    emit("setup", "budget", 0, "bytes", LIMIT.block_bytes())?;
-    emit("setup", "high_water", 0, "bytes", LIMIT.high_bytes())?;
-    emit("setup", "low_water", 0, "bytes", LIMIT.low_bytes())?;
+    emit(
+        "setup",
+        "class_slots_per_owner",
+        0,
+        "slots",
+        Contract::slots(),
+    )?;
+    emit(
+        "setup",
+        "budget",
+        0,
+        "bytes",
+        Contract::limit().block_bytes(),
+    )?;
+    emit(
+        "setup",
+        "high_water",
+        0,
+        "bytes",
+        Contract::limit().high_bytes(),
+    )?;
+    emit(
+        "setup",
+        "low_water",
+        0,
+        "bytes",
+        Contract::limit().low_bytes(),
+    )?;
     emit("run", "registrations", 0, "contexts", registrations)?;
     emit("run", "requests", 0, "pairs", trace.total())?;
     // Every registration and allocation is checked. Unexpected failures abort
@@ -152,7 +178,7 @@ fn observations(
             "class_limit",
             index,
             "bytes",
-            LIMIT.class_bytes()[i],
+            Contract::limit().class_bytes()[i],
         )?;
         emit(
             "run",

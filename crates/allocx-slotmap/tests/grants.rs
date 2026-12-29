@@ -42,7 +42,7 @@ fn unit_stride() -> usize {
     .expect("valid fixture operation");
     let mut table = SlotMap::<u64, _>::new_in(&alloc);
     table
-        .try_reserve_with(1, ReservePolicy::EXACT)
+        .try_reserve_with(1, ReservePolicy::exact())
         .expect("valid fixture operation");
     table.requested_bytes()
 }

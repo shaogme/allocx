@@ -13,9 +13,8 @@ use crate::{
     pages::{PageLayoutError, PageState, PageStates, Pages, VmMetadata, VmMode},
     protocol::{
         ActivationError, BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport,
-        PurgeLimits, PurgePolicy, ReclaimError, ReclaimReport, VM_BACKEND_DOMAIN, VmError,
-        VmOperation, VmOptions, VmPlacement, VmPlacementError, VmPlacementKind,
-        VmPlacementQueryError, VmPlan,
+        PurgeLimits, PurgePolicy, ReclaimError, ReclaimReport, VmError, VmOperation, VmOptions,
+        VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError, VmPlan,
     },
     reservation::{MappingState, Reservation, VmInitError},
 };
@@ -438,7 +437,7 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
 
     fn backend_error(operation: VmOperation) -> SourceError {
         SourceError::Backend {
-            domain: VM_BACKEND_DOMAIN,
+            domain: VmOperation::backend_domain(),
             code: operation.source_error_code(),
         }
     }

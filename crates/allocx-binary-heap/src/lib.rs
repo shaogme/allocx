@@ -126,7 +126,7 @@ impl<T, A: Release> BinaryHeap<T, A> {
 
     /// Creates an empty heap with at least the requested capacity.
     pub fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::EXACT)
+        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::exact())
     }
 
     /// Creates empty storage with a policy for the initial request only.
@@ -156,7 +156,7 @@ impl<T, A: Release> BinaryHeap<T, A> {
 
     /// Reserves slots without comparing values; new requests use geometric growth with exact authorization.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(additional, ReservePolicy::GROW_EXACT)
+        self.try_reserve_with(additional, ReservePolicy::grow_exact())
     }
 
     /// Reserves additional element slots with the supplied one-call policy.
@@ -218,7 +218,7 @@ impl<T, A: Release> BinaryHeap<T, A> {
         Ok(BinaryHeap {
             values: self
                 .values
-                .try_clone_with_policy_in(allocator, ReservePolicy::EXACT)?,
+                .try_clone_with_policy_in(allocator, ReservePolicy::exact())?,
         })
     }
 
@@ -298,7 +298,7 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
     /// Pushes items in input order, restoring heap order after every push.
     /// The prefix remains committed; `input` is just past the returned item.
     pub fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
-        self.try_extend_with(input, ReservePolicy::GROW_EXACT)
+        self.try_extend_with(input, ReservePolicy::grow_exact())
     }
 
     /// As [Self::try_extend], using the same policy for each push in this call.
@@ -341,7 +341,7 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
         batch: &mut Vec<T, B>,
         order: &mut [usize],
     ) -> Result<(), BatchError> {
-        self.try_append_batch_with(batch, order, ReservePolicy::GROW_EXACT)
+        self.try_append_batch_with(batch, order, ReservePolicy::grow_exact())
     }
 
     /// As [Self::try_append_batch], applying the policy only at the single reservation point,
@@ -385,7 +385,7 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
 
     /// Inserts a value after calculating its complete sift-up path.
     pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
-        self.try_push_with(value, ReservePolicy::GROW_EXACT)
+        self.try_push_with(value, ReservePolicy::grow_exact())
     }
 
     /// Reserves with this policy before comparing. Comparison panic keeps the old order
@@ -538,8 +538,8 @@ impl<T: Ord, A: Release> BinaryHeap<T, A> {
         values
     }
 
-    #[cfg(feature = "panic-api")]
     /// Inserts a value and panics if storage cannot grow.
+    #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn push(&mut self, value: T) {
         let completed = self.try_push(value).is_ok();

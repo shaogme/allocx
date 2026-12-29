@@ -123,7 +123,7 @@ fn buddy_relocation_preserves_words_above_exact_request() {
     assert_eq!(bits.requested_capacity_bits(), 3 * W);
     let before = bits.usable_capacity_bits();
     assert!(before > 3 * W);
-    bits.try_resize_bits(before, false, ReservePolicy::GROW)
+    bits.try_resize_bits(before, false, ReservePolicy::grow())
         .expect("live");
     bits.replace_bit(before - 1, true).expect("granted bit");
     bits.try_push(true).expect("move");
@@ -154,14 +154,14 @@ fn sharded_quota_keeps_independent_request_and_access_counts() {
     let quota = ShardedQuota::<_, 2>::try_with_access_limit(
         &buddy,
         QuotaLimits::new(3 * S, 1),
-        Watermarks::GLOBAL,
+        Watermarks::global(),
         4 * S,
     )
     .expect("limits");
     let mut bits = BitVec::try_with_capacity_bits_in(3 * W, &quota).expect("issue");
     let cap = bits.usable_capacity_bits();
     assert_eq!(cap, 4 * W);
-    bits.try_resize_bits(cap, true, ReservePolicy::GROW)
+    bits.try_resize_bits(cap, true, ReservePolicy::grow())
         .expect("uses grant");
     let snap = quota.try_access_snapshot().expect("quiescent");
     assert_eq!(

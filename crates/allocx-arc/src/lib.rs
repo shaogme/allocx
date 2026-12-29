@@ -959,8 +959,8 @@ impl<T: Serialize, A: Release> Arc<T, A> {
     }
 }
 
-#[cfg(feature = "serde")]
 /// Constructs a **new**, unshared strong owner in the supplied domain for each payload.
+#[cfg(feature = "serde")]
 pub struct ArcValueSeed<T, A> {
     allocator: A,
     value: PhantomData<fn() -> T>,

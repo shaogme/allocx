@@ -5,13 +5,15 @@ use std::{io::Result, marker::PhantomData, time::Duration};
 use allocx_bench::{Observation, Output, Workload};
 use allocx_lock::{FifoRawMutex, RawMutex};
 
-pub(super) const TIMEOUT: Duration = Duration::from_secs(10);
-
 // The adapter is private: every call site uses a fresh lock, no recursion and
 // scoped workers. Neither timeouts nor error paths cancel individual threads.
 // The controller can terminate the entire process if a native call wedges.
 pub(super) trait Algorithm: Default + Sync {
     const NAME: &'static str;
+
+    fn timeout() -> Duration {
+        Duration::from_secs(10)
+    }
 
     unsafe fn enter(&self);
 

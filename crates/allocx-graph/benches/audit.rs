@@ -58,10 +58,10 @@ fn observe<const WORDS: usize>(kind: Kind, seed: u64) -> Result<Record> {
     let mut graph = DiGraph::<u64, Weight<WORDS>, _, _>::with_allocators(&nodes, &edges);
     let n = kind.amount();
     graph
-        .try_reserve_nodes_with((n > 0) as usize, ReservePolicy::EXACT)
+        .try_reserve_nodes_with((n > 0) as usize, ReservePolicy::exact())
         .map_err(Error::other)?;
     graph
-        .try_reserve_edges_with(n, ReservePolicy::EXACT)
+        .try_reserve_edges_with(n, ReservePolicy::exact())
         .map_err(Error::other)?;
     if n != 0 {
         let node = graph

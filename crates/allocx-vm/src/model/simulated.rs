@@ -12,8 +12,8 @@ use crate::{
     backend::{BatchResult, ReleaseResult, ReserveFailure, VmBackend},
 };
 
-pub(super) const PAGE: usize = 4096;
-pub(super) const LEN: usize = 8 * PAGE;
+const PAGE: usize = 4096;
+const LEN: usize = 8 * PAGE;
 const REGION_ALIGN: usize = 2 * PAGE;
 // A static with 8 KiB alignment exceeds the MSVC PE section alignment.
 // Align a subrange instead, leaving one extra byte for the fault injector.
@@ -76,6 +76,14 @@ impl Injection {
 }
 
 impl Simulated {
+    pub(super) const fn page_size() -> usize {
+        PAGE
+    }
+
+    pub(super) const fn length() -> usize {
+        LEN
+    }
+
     pub(super) const fn new() -> Self {
         Self {
             bytes: UnsafeCell::new([0; STORAGE_LEN]),

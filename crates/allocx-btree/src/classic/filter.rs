@@ -4,7 +4,7 @@ use allocx_core::Release;
 
 use crate::{
     classic::{
-        node::{MAX_HEIGHT, NodePtr},
+        node::{Geometry, NodePtr},
         ops::TreeEditor,
         search::{SearchFrame, SearchPath},
     },
@@ -14,7 +14,7 @@ use crate::{
 /// A gap in sorted order, encoded from the leaf up. Indices remain meaningful across
 /// node moves; no pointer into an old path survives a structural edit.
 pub(crate) struct Resume {
-    positions: [usize; MAX_HEIGHT + 1],
+    positions: [usize; Geometry::max_height() + 1],
 }
 
 impl Resume {
@@ -56,7 +56,7 @@ impl<'a, K, V, A: Release> Filter<'a, K, V, A> {
             path: SearchPath::new(),
         };
         filter.descend(&Resume {
-            positions: [0; MAX_HEIGHT + 1],
+            positions: [0; Geometry::max_height() + 1],
         });
         filter
     }
@@ -120,7 +120,7 @@ impl<K, V, A: Release> FilterCursor<K, V> for Filter<'_, K, V, A> {
             }
             let internal = !node.is_leaf();
             let mut gap = Resume {
-                positions: [0; MAX_HEIGHT + 1],
+                positions: [0; Geometry::max_height() + 1],
             };
             self.node = None;
             let pair = self

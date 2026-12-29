@@ -11,13 +11,15 @@ use allocx_bench::{
     pin_current_worker,
 };
 use allocx_core::{
-    AllocError, Allocate, Endpoint, InspectOutput, InspectReport, LiveBlock, Release,
+    AllocError, Allocate, Endpoint, InspectOutput, InspectReport, LiveBlock, Release, ResizeRange,
 };
 use allocx_quota::{
     Book, BudgetLimits, BudgetSnapshot, Overlap, Quota, QuotaLimits, ShardedQuota, Watermarks,
 };
 
-use super::{PRESERVE, Suite};
+use super::Suite;
+
+const PRESERVE: [ResizeRange; 1] = Suite::preserve();
 
 pub(super) struct Evidence {
     refusals: Vec<Failure<'static>>,

@@ -11,10 +11,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::pool::{BACKING, BATCH, Driver, Engine, Fixture, Path};
+use super::pool::{Driver, Engine, Fixture, Path};
 use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload, pin_current_worker};
 use allocx_core::{AllocRequest, LiveBlock};
 use allocx_shard::ProbePolicy;
+
+const BACKING: usize = Fixture::backing_size();
+const BATCH: usize = Fixture::batch_size();
 
 type Packet = [Option<LiveBlock>; BATCH];
 

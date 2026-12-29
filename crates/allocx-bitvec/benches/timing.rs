@@ -80,7 +80,7 @@ impl Bits for Local {
 
     fn append(&mut self, rhs: &mut Self) {
         self.0
-            .try_extend_bits_from(&rhs.0, ReservePolicy::GROW)
+            .try_extend_bits_from(&rhs.0, ReservePolicy::grow())
             .expect("room");
         rhs.0.clear();
     }

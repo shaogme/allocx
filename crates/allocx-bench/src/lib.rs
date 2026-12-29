@@ -108,14 +108,14 @@ fn pin_linux(cpu: usize) -> IoResult<()> {
     }
 }
 
-#[cfg(feature = "host-allocator")]
 /// Explicit adapter for hosted experiments. It uses Core's default
 /// allocate-copy-release resize; it does not benchmark native realloc.
+#[cfg(feature = "host-allocator")]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostSystem;
 
-#[cfg(feature = "host-allocator")]
 // SAFETY: System allocates disjoint live storage with the requested nonzero layout.
+#[cfg(feature = "host-allocator")]
 unsafe impl Allocate for HostSystem {
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         let request = goal.request();
@@ -145,9 +145,9 @@ unsafe impl Allocate for HostSystem {
     }
 }
 
-#[cfg(feature = "host-allocator")]
 // SAFETY: The caller guarantees unique ownership and the original request; System dealloc
 // does not invalidate other blocks and does not allocate or unwind on this path.
+#[cfg(feature = "host-allocator")]
 unsafe impl Release for HostSystem {
     unsafe fn release(&self, current: LiveBlock) {
         let ptr = current.pointer();

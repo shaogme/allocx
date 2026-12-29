@@ -82,14 +82,14 @@ impl Case {
 
     fn policy(self, request: usize) -> ReservePolicy {
         match self {
-            Self::Exact => ReservePolicy::EXACT,
+            Self::Exact => ReservePolicy::exact(),
             Self::Bound => ReservePolicy::new(
                 Growth::Minimum,
                 GrantPolicy::Bounded {
                     max_bytes: request + 1,
                 },
             ),
-            _ => ReservePolicy::KNOWN,
+            _ => ReservePolicy::known(),
         }
     }
 }
@@ -97,7 +97,7 @@ impl Case {
 fn observe<T: Debug + Eq>(case: Case, seed: u64, value: impl Fn(u64) -> T) -> Result<Received> {
     let mut exact = Forest::<T, _>::new_in(HostSystem);
     exact
-        .try_reserve_nodes_with(1, ReservePolicy::EXACT)
+        .try_reserve_nodes_with(1, ReservePolicy::exact())
         .map_err(Error::other)?;
     let stride = exact.requested_bytes();
     let request = SLOTS * stride;

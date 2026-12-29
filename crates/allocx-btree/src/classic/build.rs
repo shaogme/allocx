@@ -5,7 +5,7 @@
 use crate::{
     backend::{Root, Shape},
     classic::{
-        node::{MAX_CHILDREN, MAX_HEIGHT, NodeEdge, NodeKind, NodePtr, ReservedNode},
+        node::{Geometry, NodeEdge, NodeKind, NodePtr, ReservedNode},
         storage::TreeStorage,
     },
 };
@@ -56,16 +56,16 @@ impl<'a, K, V, A: Release> Forest<'a, K, V, A> {
         }
         // L leaves imply exactly L-1 internal entries. Choose the least
         // L with len-(L-1) <= L*MAX_KEYS without evaluating len+1.
-        let leaves = len / MAX_CHILDREN + 1;
+        let leaves = len / Geometry::max_children() + 1;
         let leaf_entries = len - (leaves - 1);
-        let mut layers = [Share::default(); MAX_HEIGHT];
+        let mut layers = [Share::default(); Geometry::max_height()];
         let mut height = 0;
         let mut width = leaves;
         let mut bytes = leaves
             .checked_mul(ReservedNode::<K, V, A>::bytes(NodeKind::Leaf))
             .ok_or(ReserveError::CapacityOverflow)?;
         while width > 1 {
-            let parents = width.div_ceil(MAX_CHILDREN);
+            let parents = width.div_ceil(Geometry::max_children());
             let request = parents
                 .checked_mul(ReservedNode::<K, V, A>::bytes(NodeKind::Internal))
                 .ok_or(ReserveError::CapacityOverflow)?;

@@ -12,9 +12,7 @@ use allocx_bench::Datum;
 use allocx_cache::ContextError;
 use allocx_core::{AllocRequest, BlockGuard};
 
-use crate::fixture::{Cache, Contract, Policy, SLOTS};
-
-pub(super) const BURST: usize = 12;
+use crate::fixture::{Cache, Contract, Policy};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Case {
@@ -32,6 +30,10 @@ pub(super) enum Case {
 }
 
 impl Case {
+    pub(super) const fn burst_size() -> usize {
+        12
+    }
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Hit => "cache.hit",
@@ -92,7 +94,7 @@ pub(super) struct Trace {
 impl Trace {
     pub(super) fn new(case: Case, seed: u64, items: usize, workers: usize) -> Self {
         let per_owner = if case.lifecycle() {
-            items.min(SLOTS)
+            items.min(Contract::slots())
         } else {
             items
         };
@@ -256,7 +258,7 @@ impl<const A: bool> Worker<A> {
     }
 
     fn burst(&self, start: usize, end: usize) -> Result<u64> {
-        let mut slots = [const { None }; SLOTS];
+        let mut slots = [const { None }; { Contract::slots() }];
         let blocks = &mut slots[..end - start];
         for (i, block) in blocks.iter_mut().enumerate() {
             *block = Some(self.take(start + i)?);
@@ -273,11 +275,11 @@ impl<const A: bool> Worker<A> {
         let n = self.trace.per_owner;
         match self.trace.case {
             Case::Credit | Case::Refill => {
-                for i in (0..n).step_by(BURST) {
+                for i in (0..n).step_by(Case::burst_size()) {
                     self.cache
                         .try_flush_current_thread()
                         .map_err(Error::other)?;
-                    sum += self.burst(i, (i + BURST).min(n))?;
+                    sum += self.burst(i, (i + Case::burst_size()).min(n))?;
                 }
             }
             Case::Idle | Case::Exit | Case::Handoff => return self.burst(0, n),

@@ -12,7 +12,7 @@ use allocx_core::Release;
 use crate::{
     backend::Root,
     plus::{
-        node::{MAX_HEIGHT, MAX_PATH, NodeEdge, NodeKind, NodePtr},
+        node::{Geometry, NodeEdge, NodeKind, NodePtr},
         storage::TreeStorage,
         window_paths::Gap,
     },
@@ -26,7 +26,7 @@ use self::{
 
 pub(super) struct LocalEdit<K, V> {
     leaves: Leaves<K, V>,
-    levels: [Option<Branches<K, V>>; MAX_PATH],
+    levels: [Option<Branches<K, V>>; Geometry::max_path()],
     depth: usize,
     extra_root: bool,
     height: usize,
@@ -44,7 +44,7 @@ impl<K, V> LocalEdit<K, V> {
         let mut count = leaves.outputs();
         let mut plan = Self {
             leaves,
-            levels: [const { None }; MAX_PATH],
+            levels: [const { None }; Geometry::max_path()],
             depth: 0,
             extra_root: false,
             height: 0,
@@ -63,7 +63,7 @@ impl<K, V> LocalEdit<K, V> {
         }
         plan.extra_root = count > 1;
         plan.height += usize::from(plan.extra_root);
-        if plan.height > MAX_HEIGHT {
+        if plan.height > Geometry::max_height() {
             return Err(RunEditError::capacity_overflow());
         }
         Ok(plan)

@@ -155,8 +155,8 @@ pub enum InspectOutputError {
     CountersNotEmpty,
 }
 
-#[cfg(feature = "inspect-ext")]
 /// Error constructing a three-buffer observation sink.
+#[cfg(feature = "inspect-ext")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiagnosticError {
     /// Invalid legacy node or counter buffers.
@@ -171,9 +171,9 @@ pub enum DiagnosticError {
     Duplicate,
 }
 
-#[cfg(feature = "inspect-ext")]
 /// One borrowed observation configuration, shared by every successive
 /// capture into the same output.
+#[cfg(feature = "inspect-ext")]
 #[derive(Clone, Copy, Debug)]
 pub struct DiagnosticRequest<'a> {
     selected: Option<&'a [MetricDef]>,
@@ -271,16 +271,16 @@ pub trait Inspect {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>);
 }
 
-#[cfg(feature = "inspect-ext")]
 /// Use this during lock-protected traversal. Forgetting the guard leaves
 /// scanning disabled. A nested guard cannot loosen its parent's restriction.
+#[cfg(feature = "inspect-ext")]
 pub struct FastOnly<'b, 'a> {
     out: &'b mut InspectOutput<'a>,
     prior: bool,
 }
 
-#[cfg(feature = "inspect-ext")]
 /// Structural work units must be conservatively bounded before observation.
+#[cfg(feature = "inspect-ext")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Cost {
     /// Fixed work independent of the number of managed objects.
@@ -292,9 +292,9 @@ pub enum Cost {
     Unbounded,
 }
 
-#[cfg(feature = "inspect-ext")]
 /// An all-or-nothing reservation. Only commit publishes the prefix; an
 /// abandoned writer leaves truncation sticky and may spend its work budget.
+#[cfg(feature = "inspect-ext")]
 pub struct Batch<'a, 'b> {
     sink: &'a mut Sink<'b>,
     node: InspectNodeIndex,

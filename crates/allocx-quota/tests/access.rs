@@ -51,7 +51,7 @@ struct Empty;
 const ZERO: QuotaLimits = QuotaLimits::new(0, 0);
 
 static STATIC: ShardedQuota<Empty, 2, 1> =
-    match ShardedQuota::try_with_access_limit(Empty, ZERO, Watermarks::GLOBAL, usize::MAX) {
+    match ShardedQuota::try_with_access_limit(Empty, ZERO, Watermarks::global(), usize::MAX) {
         Ok(root) => root,
         Err(_) => panic!("static quota configuration"),
     };
@@ -252,8 +252,9 @@ fn construction_extremes_and_exact_domains() {
         assert_eq!(reason, e.reason());
         assert!(ptr::eq(e.into_inner(), &inner));
     }
-    let exact = ShardedQuota::<_, 2>::try_new(&inner, QuotaLimits::new(64, 2), Watermarks::GLOBAL)
-        .expect("exact");
+    let exact =
+        ShardedQuota::<_, 2>::try_new(&inner, QuotaLimits::new(64, 2), Watermarks::global())
+            .expect("exact");
     let owner = exact.try_allocate(goal(17, 52)).expect("ordinary");
     assert_eq!(owner.granted_len(), 17);
     assert_eq!(exact.access_limit(), None);
@@ -264,7 +265,7 @@ fn construction_extremes_and_exact_domains() {
         let mut q = ShardedQuota::<_, 1>::try_with_access_limit(
             &inner,
             QuotaLimits::new(64, 2),
-            Watermarks::GLOBAL,
+            Watermarks::global(),
             max,
         )
         .expect("independent");
@@ -297,7 +298,7 @@ fn admission_clips_ceiling_charges_actual_and_excludes_exact() {
     let mut q = ShardedQuota::<_, 2>::try_with_access_limit(
         &inner,
         QuotaLimits::new(64, 3),
-        Watermarks::GLOBAL,
+        Watermarks::global(),
         52,
     )
     .expect("quota");
@@ -339,7 +340,7 @@ fn one_slot_sees_one_inner_call_and_keeps_prepared_failure_vacant() {
         let q = ShardedQuota::<_, 2>::try_with_access_limit(
             endpoint,
             QuotaLimits::new(24, 1),
-            Watermarks::GLOBAL,
+            Watermarks::global(),
             25,
         )
         .expect("quota");
@@ -391,7 +392,7 @@ fn resize_four_directions_and_same_layout_renewal_are_transactional() {
     let q = ShardedQuota::<_, 2>::try_with_access_limit(
         &inner,
         QuotaLimits::new(64, 2),
-        Watermarks::GLOBAL,
+        Watermarks::global(),
         64,
     )
     .expect("quota");
@@ -457,7 +458,7 @@ fn reentry_commits_an_independent_ticket_and_cannot_spend_old_credit() {
         let q = ShardedQuota::<_, 2>::try_with_access_limit(
             &inner,
             QuotaLimits::new(96, 2),
-            Watermarks::GLOBAL,
+            Watermarks::global(),
             64,
         )
         .expect("quota");
@@ -508,7 +509,7 @@ fn states<const N: usize>() {
             let limit = QuotaLimits::new(bytes, blocks);
             let high = if blocks == 0 { 0 } else { bytes };
             for marks in [
-                Watermarks::GLOBAL,
+                Watermarks::global(),
                 Watermarks::new(
                     QuotaLimits::new(high / 2, blocks.min(high) / 2),
                     QuotaLimits::new(high, blocks.min(high)),
@@ -635,7 +636,7 @@ fn another_thread_cannot_spend_a_pending_ceiling_but_does_not_wait_for_the_backe
     let q = ShardedQuota::<_, 2>::try_with_access_limit(
         inner,
         QuotaLimits::new(96, 2),
-        Watermarks::GLOBAL,
+        Watermarks::global(),
         64,
     )
     .expect("root");

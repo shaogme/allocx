@@ -62,19 +62,39 @@ pub struct ErrorFlags(u16);
 
 impl ErrorFlags {
     /// The summary contains an `Exhausted` error.
-    pub const EXHAUSTED: Self = Self(1 << 0);
+    pub const fn exhausted() -> Self {
+        Self(1 << 0)
+    }
+
     /// The summary contains an `UnsupportedLayout` error.
-    pub const UNSUPPORTED_LAYOUT: Self = Self(1 << 1);
+    pub const fn unsupported_layout() -> Self {
+        Self(1 << 1)
+    }
+
     /// The summary contains a `QuotaExceeded` error.
-    pub const QUOTA_EXCEEDED: Self = Self(1 << 2);
+    pub const fn quota_exceeded() -> Self {
+        Self(1 << 2)
+    }
+
     /// The summary contains a `MetadataExhausted` error.
-    pub const METADATA_EXHAUSTED: Self = Self(1 << 3);
+    pub const fn metadata_exhausted() -> Self {
+        Self(1 << 3)
+    }
+
     /// The summary contains a `WouldBlock` error.
-    pub const WOULD_BLOCK: Self = Self(1 << 4);
+    pub const fn would_block() -> Self {
+        Self(1 << 4)
+    }
+
     /// The summary contains a `CorruptState` error.
-    pub const CORRUPT_STATE: Self = Self(1 << 5);
+    pub const fn corrupt_state() -> Self {
+        Self(1 << 5)
+    }
+
     /// The summary contains a backend error.
-    pub const BACKEND: Self = Self(1 << 6);
+    pub const fn backend() -> Self {
+        Self(1 << 6)
+    }
 
     /// Returns whether every category in `other` is present in this set.
     pub const fn contains(self, other: Self) -> bool {
@@ -95,13 +115,13 @@ impl ErrorFlags {
 impl AllocErrorKind {
     const fn flag(self) -> ErrorFlags {
         match self {
-            Self::Exhausted => ErrorFlags::EXHAUSTED,
-            Self::UnsupportedLayout => ErrorFlags::UNSUPPORTED_LAYOUT,
-            Self::QuotaExceeded => ErrorFlags::QUOTA_EXCEEDED,
-            Self::MetadataExhausted => ErrorFlags::METADATA_EXHAUSTED,
-            Self::WouldBlock => ErrorFlags::WOULD_BLOCK,
-            Self::CorruptState => ErrorFlags::CORRUPT_STATE,
-            Self::Backend => ErrorFlags::BACKEND,
+            Self::Exhausted => ErrorFlags::exhausted(),
+            Self::UnsupportedLayout => ErrorFlags::unsupported_layout(),
+            Self::QuotaExceeded => ErrorFlags::quota_exceeded(),
+            Self::MetadataExhausted => ErrorFlags::metadata_exhausted(),
+            Self::WouldBlock => ErrorFlags::would_block(),
+            Self::CorruptState => ErrorFlags::corrupt_state(),
+            Self::Backend => ErrorFlags::backend(),
         }
     }
 }
@@ -112,13 +132,24 @@ pub struct BackendDomain(u8);
 
 impl BackendDomain {
     /// An adapter could not identify the backend code namespace.
-    pub const UNKNOWN: Self = Self(0);
+    pub const fn unknown() -> Self {
+        Self(0)
+    }
+
     /// POSIX `errno` namespace.
-    pub const POSIX_ERRNO: Self = Self(1);
+    pub const fn posix_errno() -> Self {
+        Self(1)
+    }
+
     /// Windows last-error namespace.
-    pub const WINDOWS_LAST_ERROR: Self = Self(2);
+    pub const fn windows_last_error() -> Self {
+        Self(2)
+    }
+
     /// WASI errno namespace.
-    pub const WASI_ERRNO: Self = Self(3);
+    pub const fn wasi_errno() -> Self {
+        Self(3)
+    }
 
     /// Creates a project-defined domain in the reserved custom range.
     pub const fn custom(value: u8) -> Option<Self> {

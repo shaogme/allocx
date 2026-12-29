@@ -131,7 +131,7 @@ fn slab_same_slot_renews_and_partial_authorization_is_not_a_complete_row() {
         ReserveError::GrantCeilingTooSmall { .. }
     ));
     assert_eq!(m.storage_stats().entry_requested_bytes, 4 * ROW);
-    m.try_insert_with(4, 24, ReservePolicy::EXACT)
+    m.try_insert_with(4, 24, ReservePolicy::exact())
         .expect("same slot rebinds a larger request");
     assert_eq!(
         from_ref(m.get_at(0).expect("same address after reborrowing").1),

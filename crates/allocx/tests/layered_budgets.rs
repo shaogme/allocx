@@ -129,7 +129,7 @@ fn moving_release_keeps_both_overlapping_blocks_and_staging_until_acceptance() {
     let a = Overlap::new(&pause, book.bind::<Endpoint>().expect("first"));
     let other = Overlap::new(Heap, book.bind::<Endpoint>().expect("other"));
     let q =
-        ShardedQuota::<_, 2>::try_new(a, QuotaLimits::new(96, 1), Watermarks::GLOBAL).expect("Q");
+        ShardedQuota::<_, 2>::try_new(a, QuotaLimits::new(96, 1), Watermarks::global()).expect("Q");
     let old = request(64);
     let new = request(96);
     let result = thread::scope(|scope| {

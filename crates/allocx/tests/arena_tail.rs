@@ -165,18 +165,19 @@ fn forwarded<A: Release>(allocator: A) {
     let mut v = Vec::<u32, _>::new_in(allocator);
     v.try_push(9).expect("first");
     let first = v.as_ptr().addr();
-    v.try_reserve_with(15, ReservePolicy::EXACT).expect("grow");
+    v.try_reserve_with(15, ReservePolicy::exact())
+        .expect("grow");
     assert_eq!(v.usable_capacity(), 16);
     assert_eq!(v.as_ptr().addr(), first);
     assert_eq!(
-        v.try_reserve_with(16, ReservePolicy::EXACT),
+        v.try_reserve_with(16, ReservePolicy::exact()),
         Err(ReserveError::Alloc(AllocError::exhausted()))
     );
     assert_eq!(&*v, &[9]);
     assert_eq!(v.usable_capacity(), 16);
     v.try_shrink_exact().expect("shrink");
     assert_eq!(v.usable_capacity(), 1);
-    v.try_reserve_with(15, ReservePolicy::EXACT)
+    v.try_reserve_with(15, ReservePolicy::exact())
         .expect("regrow");
     v.clear();
     assert_eq!(v.usable_capacity(), 16);

@@ -3,9 +3,11 @@
 use core::ops::Range;
 
 use crate::pages::{
-    layout::{PageLayout, WIDTH},
+    layout::PageLayout,
     search::{Event, Phase, Work},
 };
+
+const WIDTH: usize = PageLayout::word_width();
 
 #[derive(Default)]
 struct Node {

@@ -197,7 +197,7 @@ impl<T, A: Release> VecDeque<T, A> {
     /// Appends each item at the back, stopping at the first failure.
     /// The prefix remains committed; `input` is just past the returned item.
     pub fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
-        self.try_extend_with(input, ReservePolicy::GROW_EXACT)
+        self.try_extend_with(input, ReservePolicy::grow_exact())
     }
 
     /// Appends in input order with this policy. Each accepted item is committed; on refusal
@@ -218,7 +218,7 @@ impl<T, A: Release> VecDeque<T, A> {
     where
         T: Copy,
     {
-        self.try_extend_from_slice_with(values, ReservePolicy::GROW_EXACT)
+        self.try_extend_from_slice_with(values, ReservePolicy::grow_exact())
     }
 
     /// Reserves once before copying the entire slice. A refusal leaves the ring untouched;
@@ -261,7 +261,7 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Creates an empty deque with at least the requested capacity.
     pub fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::EXACT)
+        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::exact())
     }
 
     /// Creates empty storage with a policy for the initial request only.
@@ -330,7 +330,7 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Reserves enough capacity for `additional` elements.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(additional, ReservePolicy::GROW_EXACT)
+        self.try_reserve_with(additional, ReservePolicy::grow_exact())
     }
 
     /// Reserves additional element slots with the supplied one-call policy.
@@ -363,7 +363,7 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Appends `value` to the back, returning it if storage cannot grow.
     pub fn try_push_back(&mut self, value: T) -> Result<(), PushError<T>> {
-        self.try_push_back_with(value, ReservePolicy::GROW_EXACT)
+        self.try_push_back_with(value, ReservePolicy::grow_exact())
     }
 
     /// As [Self::try_push_back], choosing the policy for any required growth.
@@ -394,7 +394,7 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Prepends `value` to the front, returning it if storage cannot grow.
     pub fn try_push_front(&mut self, value: T) -> Result<(), PushError<T>> {
-        self.try_push_front_with(value, ReservePolicy::GROW_EXACT)
+        self.try_push_front_with(value, ReservePolicy::grow_exact())
     }
 
     /// As [Self::try_push_front], choosing the policy for any required growth.
@@ -490,7 +490,7 @@ impl<T, A: Release> VecDeque<T, A> {
 
     /// Inserts `value` at `index`, returning it on invalid index or allocation failure.
     pub fn try_insert(&mut self, index: usize, value: T) -> Result<(), InsertError<T>> {
-        self.try_insert_with(index, value, ReservePolicy::GROW_EXACT)
+        self.try_insert_with(index, value, ReservePolicy::grow_exact())
     }
 
     /// Checks the index before reserving with this policy, returning the value on either error.
@@ -703,16 +703,16 @@ impl<T, A: Release> VecDeque<T, A> {
         }
     }
 
-    #[cfg(feature = "panic-api")]
     /// Appends `value` and panics if storage cannot grow.
+    #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn push_back(&mut self, value: T) {
         let completed = self.try_push_back(value).is_ok();
         assert!(completed, "allocx: VecDeque::push_back failed");
     }
 
-    #[cfg(feature = "panic-api")]
     /// Prepends `value` and panics if storage cannot grow.
+    #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn push_front(&mut self, value: T) {
         let completed = self.try_push_front(value).is_ok();

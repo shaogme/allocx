@@ -15,13 +15,25 @@ use allocx_cache::{
 };
 use allocx_core::{AllocError, AllocGoal, AllocRequest, Allocate, LiveBlock, Release};
 
-pub(super) const OWNERS: usize = 16;
-pub(super) const SLOTS: usize = 16;
-pub(super) const LIMIT: CacheBudget<2> = CacheBudget::new(98_304, [24_576, 73_728], 49_152, 86_016);
+const OWNERS: usize = 16;
+const SLOTS: usize = 16;
+const LIMIT: CacheBudget<2> = CacheBudget::new(98_304, [24_576, 73_728], 49_152, 86_016);
 
 pub(super) struct Contract;
 
 impl Contract {
+    pub(super) const fn owners() -> usize {
+        OWNERS
+    }
+
+    pub(super) const fn slots() -> usize {
+        SLOTS
+    }
+
+    pub(super) const fn limit() -> CacheBudget<2> {
+        LIMIT
+    }
+
     pub(super) fn require(ok: bool, reason: &'static str) -> IoResult<()> {
         if ok {
             Ok(())
@@ -113,9 +125,9 @@ unsafe impl<const AUDIT: bool> Release for Host<AUDIT> {
     }
 }
 
-pub(super) type Cache<const AUDIT: bool> = ThreadCache<Host<AUDIT>, 2, SLOTS>;
+pub(super) type Cache<const AUDIT: bool> = ThreadCache<Host<AUDIT>, 2, { Contract::slots() }>;
 
-type Storage<const AUDIT: bool> = ThreadCacheStorage<Host<AUDIT>, 2, SLOTS>;
+type Storage<const AUDIT: bool> = ThreadCacheStorage<Host<AUDIT>, 2, { Contract::slots() }>;
 
 pub(super) struct Snapshot {
     pub state: CacheSnapshot<2>,
@@ -123,10 +135,10 @@ pub(super) struct Snapshot {
     pub releases: usize,
 }
 
-pub(super) struct Instance<const AUDIT: bool, const N: usize = OWNERS> {
+pub(super) struct Instance<const AUDIT: bool, const N: usize = { Contract::owners() }> {
     host: Host<AUDIT>,
     storage: Storage<AUDIT>,
-    registry: OwnerRegistry<Host<AUDIT>, 2, SLOTS, N>,
+    registry: OwnerRegistry<Host<AUDIT>, 2, { Contract::slots() }, N>,
 }
 
 impl<const AUDIT: bool, const N: usize> Instance<AUDIT, N> {
@@ -150,7 +162,7 @@ impl<const AUDIT: bool, const N: usize> Instance<AUDIT, N> {
                 &self.registry,
                 CacheConfig {
                     classes: classes(),
-                    budget: Some(LIMIT),
+                    budget: Some(Contract::limit()),
                     policy: policy.build(),
                 },
             )
@@ -185,11 +197,11 @@ impl<const AUDIT: bool, const N: usize> Instance<AUDIT, N> {
         let charged = state.retained_bytes + state.credit_bytes;
         Contract::require(
             state.charged_bytes == Some(charged)
-                && charged <= LIMIT.block_bytes()
+                && charged <= Contract::limit().block_bytes()
                 && state.class_charged.iter().sum::<usize>() == charged
                 && (0..2).all(|i| {
                     let used = state.class_charged[i];
-                    used <= LIMIT.class_bytes()[i]
+                    used <= Contract::limit().class_bytes()[i]
                         && used.is_multiple_of(bytes[i])
                         && state.cached_blocks[i] * bytes[i] <= used
                 })

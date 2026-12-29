@@ -24,8 +24,8 @@ pub(crate) struct Edit<'a, E, A> {
     pub(crate) allocator: &'a A,
 }
 
-#[cfg(feature = "diagnostics")]
 /// Counts of pairs and their slots in classic internal nodes.
+#[cfg(feature = "diagnostics")]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct InternalPayload {
     /// Number of initialized internal pairs.
@@ -34,8 +34,8 @@ pub struct InternalPayload {
     pub capacity: usize,
 }
 
-#[cfg(feature = "diagnostics")]
 /// Occupancy of live nodes. Counts are collected for one tree.
+#[cfg(feature = "diagnostics")]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct TreeStructure {
     /// Total live nodes.

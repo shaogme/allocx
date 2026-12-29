@@ -145,7 +145,7 @@ impl<'a, K, V> Iterator for Iter<'a, K, V> {
         for (word, &bytes) in chunks.iter().enumerate().skip(cursor / 8) {
             let mut bits = Groups::live_mask(bytes) & pending;
             pending = u64::MAX;
-            if bits == Groups::FULL_MASK {
+            if bits == Groups::full_mask() {
                 for i in 0..8 {
                     acc = f(acc, visit(word * 8 + i));
                 }

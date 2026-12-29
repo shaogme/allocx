@@ -72,13 +72,24 @@ impl GrantPolicy {
 
 impl ReservePolicy {
     /// Streaming sequence growth: geometric minimum and optional additional storage.
-    pub const GROW: Self = Self::new(Growth::Doubling, GrantPolicy::AllowExcess);
+    pub const fn grow() -> Self {
+        Self::new(Growth::Doubling, GrantPolicy::AllowExcess)
+    }
+
     /// Geometric growth, authorizing exactly the selected request on each new issuance.
-    pub const GROW_EXACT: Self = Self::new(Growth::Doubling, GrantPolicy::Exact);
+    pub const fn grow_exact() -> Self {
+        Self::new(Growth::Doubling, GrantPolicy::Exact)
+    }
+
     /// Known element count: request that count, accepting an explicit grant.
-    pub const KNOWN: Self = Self::new(Growth::Minimum, GrantPolicy::AllowExcess);
+    pub const fn known() -> Self {
+        Self::new(Growth::Minimum, GrantPolicy::AllowExcess)
+    }
+
     /// Request and authorize just the required count on the next issuance.
-    pub const EXACT: Self = Self::new(Growth::Minimum, GrantPolicy::Exact);
+    pub const fn exact() -> Self {
+        Self::new(Growth::Minimum, GrantPolicy::Exact)
+    }
 
     /// Combines independent growth and authorization decisions.
     pub const fn new(growth: Growth, grant: GrantPolicy) -> Self {

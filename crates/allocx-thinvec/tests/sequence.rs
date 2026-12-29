@@ -72,7 +72,7 @@ fn slice_and_iterator_match_a_reference_trace() {
             }
             4 => {
                 target
-                    .try_reserve_with(5, ReservePolicy::KNOWN)
+                    .try_reserve_with(5, ReservePolicy::known())
                     .expect("reserve");
             }
             _ => {
@@ -260,8 +260,8 @@ fn checked_capacity_and_recoverable_traits_preserve_all_inputs() {
 fn owning_handle_is_retained_even_when_empty() {
     let rc = Rc::new(());
     struct Handle(Rc<()>);
-    // SAFETY: All tickets are directly issued by the single stateless test system.
 
+    // SAFETY: All tickets are directly issued by the single stateless test system.
     unsafe impl Allocate for Handle {
         fn try_allocate(&self, g: AllocGoal) -> Result<LiveBlock, AllocError> {
             HostSystem.try_allocate(g)

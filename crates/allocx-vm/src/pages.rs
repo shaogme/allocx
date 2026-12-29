@@ -13,7 +13,6 @@ pub use crate::pages::search::PageIndexStats;
 
 use crate::pages::{
     bitmap::Bitmap,
-    layout::WIDTH,
     runs::Runs,
     search::{Event, Phase, Work},
 };
@@ -23,6 +22,8 @@ use core::{
     ops::Range,
     slice::{from_raw_parts, from_raw_parts_mut},
 };
+
+const WIDTH: usize = PageLayout::word_width();
 
 #[derive(Clone, Copy, Debug)]
 enum StateData<'a> {

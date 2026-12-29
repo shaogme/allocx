@@ -144,7 +144,7 @@ fn exact_layout_limits_and_small_direct_pages() {
         IndexedPlan::try_new(options, 0).err(),
         Some(AllocError::metadata_exhausted())
     );
-    assert!(IndexedPlan::try_new(options, Directory::LIMIT + 1).is_err());
+    assert!(IndexedPlan::try_new(options, Directory::limit() + 1).is_err());
     let plan = IndexedPlan::try_new(options, 17).expect("representable");
     assert_eq!(plan.limit(), 17);
     assert_eq!(plan.page_layout().slots(), 1);
@@ -285,7 +285,7 @@ fn borrowed_tables_survive_engine_moves_busy_close_and_trim_regrowth() {
 fn paired_allocator_failure_preserves_namespace_and_recoverable_owners() {
     let pages = Single::default();
     let metadata = Single::default();
-    let backend = AllocError::backend(BackendDomain::POSIX_ERRNO, 12);
+    let backend = AllocError::backend(BackendDomain::posix_errno(), 12);
     metadata.failure.set(Some(backend));
     // SAFETY: Independent Single instances issue disjoint heap blocks.
     let error =
@@ -448,7 +448,7 @@ fn live_slot_uses_slab_occupancy_and_rolls_back_page_callback_failures() {
     let old = request(17);
     let goal = old.with_ceiling(31).expect("bounded request");
     let mut slot = LiveSlot::new();
-    let backend = AllocError::backend(BackendDomain::POSIX_ERRNO, 12);
+    let backend = AllocError::backend(BackendDomain::posix_errno(), 12);
     pages.failure.set(Some(backend));
     assert_eq!(slot.try_allocate_with(endpoint, goal), Err(backend));
     assert!(slot.is_empty());
@@ -798,7 +798,7 @@ fn same_layout_swap_must_honor_failure_and_disjoint_replacement() {
     ];
     let mut slab = Slab::try_new_in(&pages, compact(64)).expect("limited provider");
     let mut p = slab.try_allocate(slot.exact()).expect("first page");
-    let backend = AllocError::backend(BackendDomain::POSIX_ERRNO, 12);
+    let backend = AllocError::backend(BackendDomain::posix_errno(), 12);
     pages.failure.set(Some(backend));
     // SAFETY: Initialize the two disjoint values before the swap attempt.
     // Refusal leaves this owner and its byte positions unchanged.

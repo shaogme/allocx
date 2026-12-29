@@ -75,18 +75,18 @@ fn pressure(background: usize) {
     for p in &mut owners[..background] {
         *p = Some(buddy.try_allocate(block.exact()).expect("background"));
     }
-    let mut v = Vec::try_with_capacity_with_policy_in(128, &buddy, ReservePolicy::EXACT)
+    let mut v = Vec::try_with_capacity_with_policy_in(128, &buddy, ReservePolicy::exact())
         .expect("last vector block");
     for n in 0..128_u64 {
         v.try_push([n; 3]).expect("initial capacity");
     }
     let old = v.as_ptr().addr();
-    v.try_reserve_with(1, ReservePolicy::EXACT)
+    v.try_reserve_with(1, ReservePolicy::exact())
         .expect("3,096 B still fit in 4 KiB");
     assert_eq!((v.len(), v.usable_capacity()), (128, 129));
     assert_eq!(v.as_ptr().addr(), old);
     for n in 128..170_u64 {
-        v.try_reserve_with(1, ReservePolicy::EXACT)
+        v.try_reserve_with(1, ReservePolicy::exact())
             .expect("same order");
         v.try_push([n; 3]).expect("reserved tail");
     }
@@ -94,7 +94,7 @@ fn pressure(background: usize) {
     assert_eq!(buddy.live_blocks(), background + 1);
     assert_eq!(buddy.root_count(), 1);
     assert_eq!(
-        v.try_reserve_with(1, ReservePolicy::EXACT),
+        v.try_reserve_with(1, ReservePolicy::exact()),
         Err(ReserveError::Alloc(AllocError::exhausted()))
     );
     assert_eq!((v.len(), v.usable_capacity()), (170, 170));
@@ -126,8 +126,8 @@ fn spare_block_is_not_needed_for_same_order_growth() {
 }
 
 fn filled<A: Release>(a: A) -> Vec<u8, A> {
-    let mut v =
-        Vec::try_with_capacity_with_policy_in(17, a, ReservePolicy::EXACT).expect("initial vector");
+    let mut v = Vec::try_with_capacity_with_policy_in(17, a, ReservePolicy::exact())
+        .expect("initial vector");
     for i in 0..17 {
         v.try_push(i).expect("initial capacity");
     }
@@ -146,13 +146,13 @@ fn slab_growth<const N: usize>() {
     assert_eq!(v.try_reserve(1), unsupported);
     assert_eq!((v.usable_capacity(), v.as_ptr().addr()), (17, addr));
     for size in [24, 25] {
-        v.try_reserve_with(size - 17, ReservePolicy::EXACT)
+        v.try_reserve_with(size - 17, ReservePolicy::exact())
             .expect("same slot");
         assert_eq!((v.len(), v.usable_capacity()), (17, size));
         assert_eq!(v.as_ptr().addr(), addr);
         assert_eq!((slab.page_count(), buddy.live_blocks()), (1, 1));
     }
-    assert_eq!(v.try_reserve_with(9, ReservePolicy::EXACT), unsupported);
+    assert_eq!(v.try_reserve_with(9, ReservePolicy::exact()), unsupported);
     assert_eq!((v.usable_capacity(), v.as_ptr().addr()), (25, addr));
     for i in 17..25 {
         v.try_push(i).expect("granted tail");
@@ -249,12 +249,12 @@ fn net_growth_is_admitted_before_reusing_a_slot() {
     let mut v = filled(&stats);
     let old = v.as_ptr().addr();
     assert_eq!(
-        v.try_reserve_with(8, ReservePolicy::EXACT),
+        v.try_reserve_with(8, ReservePolicy::exact()),
         Err(ReserveError::Alloc(AllocError::quota_exceeded()))
     );
     assert_eq!((v.usable_capacity(), v.as_ptr().addr()), (17, old));
     assert_eq!((live(&quota), live(&stats)), (17, 17));
-    v.try_reserve_with(7, ReservePolicy::EXACT)
+    v.try_reserve_with(7, ReservePolicy::exact())
         .expect("admitted growth");
     assert_eq!((v.usable_capacity(), v.as_ptr().addr()), (24, old));
     assert_eq!((live(&quota), live(&stats)), (24, 24));
@@ -276,7 +276,7 @@ fn overlap_still_reserves_both_blocks_before_replacement() {
         let endpoint = Overlap::new(&buddy, book.bind::<Endpoint>().expect("endpoint port"));
         let mut v = filled(&endpoint);
         let addr = v.as_ptr().addr();
-        let result = v.try_reserve_with(7, ReservePolicy::EXACT);
+        let result = v.try_reserve_with(7, ReservePolicy::exact());
         if peak == 41 && scratch == 24 {
             result.expect("overlap and transient budget");
             assert_eq!(v.usable_capacity(), 24);
@@ -316,11 +316,11 @@ fn layout_route_must_change_endpoints_even_within_one_order() {
     };
     let mut v = filled(&route);
     let old = v.as_ptr().addr();
-    v.try_reserve_with(7, ReservePolicy::EXACT)
+    v.try_reserve_with(7, ReservePolicy::exact())
         .expect("same route");
     assert_eq!(old, v.as_ptr().addr());
     assert_eq!((live(&left), live(&right)), (24, 0));
-    v.try_reserve_with(8, ReservePolicy::EXACT)
+    v.try_reserve_with(8, ReservePolicy::exact())
         .expect("separate route");
     assert_ne!(old, v.as_ptr().addr());
     assert!(v.iter().copied().eq(0..17));
@@ -334,16 +334,16 @@ fn raw_buffer_records_full_requests_after_success_and_failure() {
     let mut memory = Storage::new();
     let buddy = memory.buddy();
     let trace = TracingAllocator::new(&buddy, 4).expect("trace buffer");
-    let mut v = Vec::try_with_capacity_with_policy_in(3, &trace, ReservePolicy::EXACT)
+    let mut v = Vec::try_with_capacity_with_policy_in(3, &trace, ReservePolicy::exact())
         .expect("trace owner");
     v.try_push(43_u64).expect("first value");
     let addr = v.as_ptr().addr();
-    v.try_reserve_with(3, ReservePolicy::EXACT)
+    v.try_reserve_with(3, ReservePolicy::exact())
         .expect("same-order resize");
     assert_eq!(v.as_ptr().addr(), addr);
     let reject = AllocError::unsupported_layout();
     assert_eq!(
-        v.try_reserve_with(8192, ReservePolicy::EXACT),
+        v.try_reserve_with(8192, ReservePolicy::exact()),
         Err(ReserveError::Alloc(reject))
     );
     assert_eq!(v.as_slice(), &[43]);
@@ -405,15 +405,15 @@ fn empty_zero_sized_and_padded_values_keep_their_ownership() {
     let buddy = memory.buddy();
     let mut empty = Vec::<u8, _>::new_in(&buddy);
     empty
-        .try_reserve_with(0, ReservePolicy::EXACT)
+        .try_reserve_with(0, ReservePolicy::exact())
         .expect("zero reserve");
     let mut zst = Vec::new_in(&buddy);
     zst.try_push(()).expect("zero-sized value");
-    zst.try_reserve_with(8, ReservePolicy::EXACT)
+    zst.try_reserve_with(8, ReservePolicy::exact())
         .expect("zero-sized reserve");
     assert_eq!(buddy.live_blocks(), 0);
     let drops = Cell::new(0);
-    let mut values = Vec::try_with_capacity_with_policy_in(3, &buddy, ReservePolicy::EXACT)
+    let mut values = Vec::try_with_capacity_with_policy_in(3, &buddy, ReservePolicy::exact())
         .expect("three padded values");
     for tag in 0..3 {
         values
@@ -422,7 +422,7 @@ fn empty_zero_sized_and_padded_values_keep_their_ownership() {
     }
     let old = values.as_ptr().addr();
     values
-        .try_reserve_with(1, ReservePolicy::EXACT)
+        .try_reserve_with(1, ReservePolicy::exact())
         .expect("same-order tail");
     assert_eq!(values.as_ptr().addr(), old);
     assert!(values.iter().map(|v| v.tag).eq(0..3));

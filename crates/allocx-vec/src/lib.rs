@@ -78,7 +78,7 @@ impl<T: Clone, A: Release> TryCloneIn for Vec<T, A> {
     type Cloned<B: Release> = Vec<T, B>;
 
     fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
-        Vec::clone_slice_in(self.as_slice(), allocator, ReservePolicy::KNOWN)
+        Vec::clone_slice_in(self.as_slice(), allocator, ReservePolicy::known())
     }
 }
 
@@ -89,7 +89,7 @@ impl<T: Clone, A: Release + Clone> TryClone for Vec<T, A> {
         Self::clone_slice_in(
             self.as_slice(),
             self.allocator().clone(),
-            ReservePolicy::KNOWN,
+            ReservePolicy::known(),
         )
     }
 }
@@ -177,7 +177,7 @@ impl<T, A: Release> Extend<T> for Vec<T, A> {
 
 impl<'a, T: Clone, A: Release + ?Sized> TryFromBorrowedIn<[T], &'a A> for Vec<T, &'a A> {
     fn try_from_borrowed_in(value: &[T], allocator: &'a A) -> Result<Self, BuildInError<&'a A>> {
-        Self::clone_slice_in(value, allocator, ReservePolicy::KNOWN)
+        Self::clone_slice_in(value, allocator, ReservePolicy::known())
             .map_err(|error| BuildInError::new(error, allocator))
     }
 }
@@ -377,7 +377,7 @@ impl<T, A: Release> Vec<T, A> {
 
     /// Reserves enough space for `additional` elements using geometric growth.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(additional, ReservePolicy::GROW)
+        self.try_reserve_with(additional, ReservePolicy::grow())
     }
 
     /// Reserves space for this operation. Existing authority is never revoked by a no-op.
@@ -433,7 +433,7 @@ impl<T, A: Release> Vec<T, A> {
     where
         T: Copy,
     {
-        self.try_extend_from_slice_with(values, ReservePolicy::GROW)
+        self.try_extend_from_slice_with(values, ReservePolicy::grow())
     }
 
     /// Reserves once with the selected issuance policy before copying the complete slice.
@@ -483,7 +483,7 @@ impl<T, A: Release> Vec<T, A> {
     where
         T: Copy,
     {
-        self.try_insert_from_slice_with(index, values, ReservePolicy::GROW)
+        self.try_insert_from_slice_with(index, values, ReservePolicy::grow())
     }
 
     /// Validates the index and reserves the full copied insertion before moving any value.
@@ -557,7 +557,7 @@ impl<T, A: Release> Vec<T, A> {
         range: Range<usize>,
         exchange: &mut Vec<T, B>,
     ) -> Result<(), ExchangeError> {
-        self.try_exchange_range_with(range, exchange, ReservePolicy::GROW)
+        self.try_exchange_range_with(range, exchange, ReservePolicy::grow())
     }
 
     /// As [Self::try_exchange_range], selecting the issuance policy for the only side that may grow.

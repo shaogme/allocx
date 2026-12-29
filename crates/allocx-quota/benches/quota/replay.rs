@@ -10,14 +10,19 @@ use std::{
 };
 
 use allocx_bench::{HostSystem, Observation, Output, Workload, pin_current_worker};
-use allocx_core::{AllocError, Allocate, BudgetCharge, BudgetHold, BudgetPort, Rebuild, Release};
+use allocx_core::{
+    AllocError, Allocate, BudgetCharge, BudgetHold, BudgetPort, Rebuild, Release, ResizeRange,
+};
 use allocx_quota::{
     AxisSnapshot, Book, BudgetLimits, Gate, Quota, QuotaLimits, QuotaSnapshot, ShardedQuota,
     SharedBook, Watermarks,
 };
 use allocx_sync::SpinLock;
 
-use super::{Case, Input, LANES, PRESERVE, Suite, Trace};
+use super::{Case, Input, Suite, Trace};
+
+const LANES: usize = Suite::lanes();
+const PRESERVE: [ResizeRange; 1] = Suite::preserve();
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Arm {
@@ -192,7 +197,7 @@ fn sharded(trace: &Trace<'_>, case: Case, count: usize, cached: bool) -> Result<
     let marks = if cached {
         Watermarks::new(QuotaLimits::new(128, 2), QuotaLimits::new(256, 4))
     } else {
-        Watermarks::GLOBAL
+        Watermarks::global()
     };
     let mut quota = ShardedQuota::<_, LANES>::try_new(HostSystem, trace.limits, marks)
         .expect("limits fit the packed pair");

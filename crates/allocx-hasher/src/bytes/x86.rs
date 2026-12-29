@@ -11,7 +11,7 @@ use core::{
     mem::transmute,
 };
 
-use super::portable::{Codec, INITIAL, P32, Secret};
+use super::portable::{Codec, Secret};
 
 // One macro keeps the lane arithmetic identical across register widths.
 // Data and secret are always 64-byte slices (even for a partial block's
@@ -23,7 +23,7 @@ macro_rules! kernel {
         pub(super) unsafe fn $name(input: &[u8], key: &Secret) -> u64 {
             // SAFETY: Both arrays are 64 bytes, and every integer bit pattern
             // is a valid vector of integer lanes. x86_64 is little endian.
-            let mut acc = unsafe { transmute::<[u64; 8], [$v; 64 / $bytes]>(INITIAL) };
+            let mut acc = unsafe { transmute::<[u64; 8], [$v; 64 / $bytes]>(Codec::initial()) };
             Codec::traverse(
                 input,
                 key,
@@ -45,7 +45,7 @@ macro_rules! kernel {
                     }
                 },
                 |words, mask| {
-                    let prime = $broadcast(P32 as i64);
+                    let prime = $broadcast(Codec::p32() as i64);
                     for (i, a) in words.iter_mut().enumerate() {
                         // SAFETY: i indexes a full width of this 64-byte secret stripe.
                         let k =

@@ -7,13 +7,13 @@
 use allocx_simd::{Backend, Block16, Needles3};
 
 /// Width of a complete control group in bytes.
-pub const WIDTH: usize = 16;
+const WIDTH: usize = 16;
 
 /// A vacant control byte that terminates the probe after its group.
-pub const EMPTY: u8 = 0xff;
+const EMPTY: u8 = 0xff;
 
 /// A vacant control byte that does not terminate the probe.
-pub const DELETED: u8 = 0x80;
+const DELETED: u8 = 0x80;
 
 /// Shared control-group primitives. Only integer slots and byte masks
 /// cross the crate boundary, not values, raw pointers or tickets.
@@ -21,11 +21,19 @@ pub struct ControlGroup16;
 
 impl ControlGroup16 {
     /// Width in bytes.
-    pub const WIDTH: usize = WIDTH;
+    pub const fn width() -> usize {
+        WIDTH
+    }
+
     /// Vacancy which terminates lookup after visiting the complete group.
-    pub const EMPTY: u8 = EMPTY;
+    pub const fn empty_byte() -> u8 {
+        EMPTY
+    }
+
     /// Vacancy which does not terminate lookup.
-    pub const DELETED: u8 = DELETED;
+    pub const fn deleted_byte() -> u8 {
+        DELETED
+    }
 
     /// The seven-bit tag; cannot be confused with either vacancy byte.
     #[inline]
@@ -56,7 +64,7 @@ impl ControlGroup16 {
     #[inline]
     pub fn read_masks(bytes: &[u8; WIDTH], hash: u64) -> [u16; 2] {
         let tag = Self::tag(hash);
-        let masks = if Masks::VECTOR {
+        let masks = if Masks::vector() {
             Masks::read(bytes, tag, false)
         } else {
             Masks::readonly(bytes, tag)
@@ -88,9 +96,13 @@ impl Masks {
     // Only a statically compiled SSE2 group changes the Hash implementation.
     // A merged runtime-dispatch feature must not affect this decision.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    pub(crate) const VECTOR: bool = matches!(Block16::BACKEND, Backend::Sse2);
+    pub(crate) const fn vector() -> bool {
+        matches!(Block16::backend(), Backend::Sse2)
+    }
     #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-    pub(crate) const VECTOR: bool = false;
+    pub(crate) const fn vector() -> bool {
+        false
+    }
 
     #[inline]
     pub(crate) const fn bits(self) -> [u16; 3] {
@@ -117,7 +129,7 @@ impl Masks {
     #[inline]
     pub(crate) fn read(bytes: &[u8; WIDTH], tag: u8, reuse: bool) -> Self {
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        if Self::VECTOR {
+        if Self::vector() {
             if reuse {
                 let [hit, empty, deleted] =
                     Block16::match3(bytes, Needles3([tag, EMPTY, DELETED])).0;
@@ -161,7 +173,7 @@ impl Masks {
     #[inline]
     pub(crate) fn empty(bytes: &[u8; WIDTH]) -> u16 {
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        if Self::VECTOR {
+        if Self::vector() {
             return Block16::match1(bytes, EMPTY).bits();
         }
         Self::scalar(bytes, 0).empty

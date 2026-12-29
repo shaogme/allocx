@@ -6,7 +6,7 @@ use core::{
     mem::{MaybeUninit, size_of},
 };
 
-pub(crate) const WIDTH: usize = u64::BITS as usize;
+const WIDTH: usize = u64::BITS as usize;
 const WORD: usize = size_of::<u64>();
 const FIELD: usize = size_of::<u32>();
 
@@ -111,6 +111,10 @@ impl Display for PageLayoutError {
 impl Error for PageLayoutError {}
 
 impl PageLayout {
+    pub(crate) const fn word_width() -> usize {
+        WIDTH
+    }
+
     /// Computes a layout for exactly `pages` pages of `page_size` bytes.
     /// Optional alignment columns are in **bytes**. Runs uses 32-bit page
     /// lengths and therefore accepts at most `u32::MAX` pages.

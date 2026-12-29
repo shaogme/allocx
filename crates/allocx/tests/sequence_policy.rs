@@ -37,7 +37,7 @@ fn streaming_never_prescans_or_replays_the_supplier_after_unwind() {
         max_metadata_records: 8,
     })
     .expect("model");
-    let p = ReservePolicy::EXACT;
+    let p = ReservePolicy::exact();
     let mut text = String::new_in(&allocator);
     let mut input = PausedAfterOne { calls: 0 };
     assert!(catch_unwind(AssertUnwindSafe(|| text.try_extend_with(&mut input, p))).is_err());

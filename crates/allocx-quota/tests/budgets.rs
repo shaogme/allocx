@@ -441,7 +441,7 @@ fn seven_snapshot_dimensions_match_the_inspect_order_and_stay_frozen() {
     let report = out.capture(&snapshot);
     assert!(!report.nodes_truncated() && !report.counters_truncated());
     for (i, (name, limit)) in expected.into_iter().enumerate() {
-        assert_eq!(named[i], snapshot.axis(BudgetAxis::ALL[i]));
+        assert_eq!(named[i], snapshot.axis(BudgetAxis::all()[i]));
         assert_eq!(named[i].limit, limit);
         let node = out.nodes()[i + 1].expect("axis node");
         assert_eq!(node.component(), name);

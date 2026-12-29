@@ -15,13 +15,17 @@ use allocx_core::{
     LiveBlock, MemoryStats, Release,
 };
 
-pub const BYTES: usize = 64;
+const BYTES: usize = 64;
 
 type Suite = fn(&BenchConfig, &mut Output, usize, u64) -> IoResult<()>;
 
 pub struct Protocol;
 
 impl Protocol {
+    pub const fn bytes() -> usize {
+        BYTES
+    }
+
     pub fn require(valid: bool, reason: &'static str) -> IoResult<()> {
         if valid {
             Ok(())

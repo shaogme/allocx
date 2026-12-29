@@ -5,7 +5,7 @@ use core::{
 
 use allocx_core::{Release, ReserveError};
 
-use crate::classic::node::{MAX_HEIGHT, NodeEdge, NodePtr, ReservedNode};
+use crate::classic::node::{Geometry, NodeEdge, NodePtr, ReservedNode};
 
 struct DropFrame<K, V> {
     node: NodeEdge<K, V>,
@@ -17,7 +17,7 @@ struct DropFrame<K, V> {
 
 struct TreeDropGuard<'a, K, V, A: Release> {
     allocator: &'a A,
-    frames: [MaybeUninit<DropFrame<K, V>>; MAX_HEIGHT + 1],
+    frames: [MaybeUninit<DropFrame<K, V>>; Geometry::max_height() + 1],
     depth: usize,
 }
 
@@ -25,7 +25,7 @@ impl<'a, K, V, A: Release> TreeDropGuard<'a, K, V, A> {
     fn new(allocator: &'a A) -> Self {
         Self {
             allocator,
-            frames: [const { MaybeUninit::uninit() }; MAX_HEIGHT + 1],
+            frames: [const { MaybeUninit::uninit() }; Geometry::max_height() + 1],
             depth: 0,
         }
     }

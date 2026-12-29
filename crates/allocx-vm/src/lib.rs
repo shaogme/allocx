@@ -78,9 +78,8 @@ pub use crate::{
     pages::{PageLayout, PageLayoutError, PageOffsets, PageState, PageStates, VmMetadata, VmMode},
     protocol::{
         ActivationError, BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport,
-        PurgeLimits, PurgePolicy, ReclaimError, ReclaimReport, StepStop, VM_BACKEND_DOMAIN,
-        VmError, VmOperation, VmOptions, VmPlacement, VmPlacementError, VmPlacementKind,
-        VmPlacementQueryError, VmPlan,
+        PurgeLimits, PurgePolicy, ReclaimError, ReclaimReport, StepStop, VmError, VmOperation,
+        VmOptions, VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError, VmPlan,
     },
     reservation::{MappingState, VmInitError},
     vm_source::{VmFinish, VmSource},

@@ -34,12 +34,14 @@ pub struct Directory {
 
 impl Directory {
     /// Maximum number of addressable slots including the spare branch.
-    pub const LIMIT: usize = (BRANCH - 1) as usize;
+    pub const fn limit() -> usize {
+        (BRANCH - 1) as usize
+    }
 
     /// Pairs an empty directory with the supplied columns.
     pub fn initialize(columns: &mut Columns<'_>) -> Option<Self> {
         let n = columns.keys.len();
-        if n > Self::LIMIT
+        if n > Self::limit()
             || n != columns.forks.len()
             || n != columns.leaves_free.len()
             || n != columns.forks_free.len()

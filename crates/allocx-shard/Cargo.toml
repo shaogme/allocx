@@ -18,7 +18,7 @@ allocx-slab = { workspace = true, optional = true }
 allocx-sync = { workspace = true, optional = true, features = ["parking-mutex"] }
 
 [dev-dependencies]
-allocx-bench = { path = "../allocx-bench" }
+allocx-bench = { workspace = true }
 allocx-quota.workspace = true
 allocx-source.workspace = true
 allocx-testkit.workspace = true

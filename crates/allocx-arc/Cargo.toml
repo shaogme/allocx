@@ -15,7 +15,7 @@ allocx-core.workspace = true
 serde = { workspace = true, optional = true }
 
 [target.'cfg(target_has_atomic = "ptr")'.dev-dependencies]
-allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-bench = { workspace = true, features = ["host-allocator"] }
 allocx-testkit.workspace = true
 loom = "0.7.3"
 

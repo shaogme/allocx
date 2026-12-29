@@ -143,7 +143,7 @@ fn combined_zst_length_overflow_precedes_scratch_or_comparison() {
     assert!(heap.try_push(()).is_ok());
     let mut batch = Vec::new_in(&a);
     assert_eq!(batch.try_extend_from_slice(&[(); usize::MAX]), Ok(()));
-    let outcome = heap.try_append_batch_with(&mut batch, &mut [], ReservePolicy::KNOWN);
+    let outcome = heap.try_append_batch_with(&mut batch, &mut [], ReservePolicy::known());
     let batch_len = batch.len();
     forget(batch);
     assert_eq!(outcome, Err(BatchError::CapacityOverflow));
@@ -247,7 +247,7 @@ fn every_batch_comparison_precedes_reservation_and_any_move() {
         audit.comparisons.set(0);
         audit.fail.set(Some(fail));
         let attempt = catch_unwind(AssertUnwindSafe(|| {
-            heap.try_append_batch_with(&mut batch, &mut order, ReservePolicy::KNOWN)
+            heap.try_append_batch_with(&mut batch, &mut order, ReservePolicy::known())
         }));
         if let Ok(outcome) = attempt {
             assert_eq!(outcome, Ok(()));
@@ -315,7 +315,7 @@ fn single_refusal_does_not_compare_but_reservation_survives_each_comparison_unwi
         assert_eq!(heap.usable_capacity(), 4);
         audit.fail.set(Some(fail));
         let result = catch_unwind(AssertUnwindSafe(|| {
-            heap.try_push_with(value, ReservePolicy::EXACT)
+            heap.try_push_with(value, ReservePolicy::exact())
         }));
         assert_eq!(heap.usable_capacity(), 5);
         if fail < 2 {

@@ -360,8 +360,8 @@ enum View<'a> {
     Fifo(&'a ProfiledFifoRawMutex),
 }
 
-#[cfg(feature = "inspect-ext")]
 /// Observation-only independent reads. No payload lock, reset or parking.
+#[cfg(feature = "inspect-ext")]
 pub struct LockView<'a>(View<'a>);
 
 #[cfg(feature = "inspect-ext")]

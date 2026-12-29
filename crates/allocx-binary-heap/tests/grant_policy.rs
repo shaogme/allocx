@@ -65,7 +65,7 @@ fn two_issuers_keep_their_tickets_through_batch_refusal_retry_and_sort() {
     let a = store.endpoint();
     let b = other.endpoint();
     let mut h = BinaryHeap::new_in(&a as &dyn Release);
-    h.try_extend_with(&mut [2u32, 7].into_iter(), ReservePolicy::EXACT)
+    h.try_extend_with(&mut [2u32, 7].into_iter(), ReservePolicy::exact())
         .expect("valid heap fixture");
     assert_eq!((h.requested_bytes(), h.granted_bytes()), (8, 8));
     let mut batch = Vec::try_with_capacity_with_policy_in(3, &b as &dyn Release, bounded(15))
@@ -99,7 +99,7 @@ fn two_issuers_keep_their_tickets_through_batch_refusal_retry_and_sort() {
     );
     a.inject(GrantFault::Refuse(AllocError::quota_exceeded()));
     assert_eq!(
-        h.try_append_batch_with(&mut batch, &mut scratch, ReservePolicy::GROW),
+        h.try_append_batch_with(&mut batch, &mut scratch, ReservePolicy::grow()),
         Err(BatchError::Exchange(ExchangeError::Reserve {
             side: ExchangeSide::Destination,
             cause: ReserveError::Alloc(AllocError::quota_exceeded())
@@ -112,7 +112,7 @@ fn two_issuers_keep_their_tickets_through_batch_refusal_retry_and_sort() {
     assert_eq!(batch.as_ptr(), old_b);
     assert_eq!(batch.allocation_request(), b_ticket);
     assert_eq!((a.generation(), b.generation()), generation);
-    h.try_append_batch_with(&mut batch, &mut scratch, ReservePolicy::GROW)
+    h.try_append_batch_with(&mut batch, &mut scratch, ReservePolicy::grow())
         .expect("valid heap fixture");
     assert_eq!((h.requested_bytes(), h.granted_bytes()), (20, 32));
     assert_eq!(batch.len(), 0);
@@ -142,7 +142,7 @@ fn reserving_unsortable_nonclone_values_uses_no_comparison_and_no_hidden_policy(
     let mut store = Storage([MaybeUninit::uninit(); 4096]);
     let a = store.endpoint();
     let mut h = BinaryHeap::<Unordered, _>::new_in(&a as &dyn Release);
-    h.try_reserve_with(1, ReservePolicy::KNOWN)
+    h.try_reserve_with(1, ReservePolicy::known())
         .expect("valid heap fixture");
     assert_eq!(h.spare_capacity(), 4);
     TryReserve::try_reserve(&mut h, 4).expect("valid heap fixture");

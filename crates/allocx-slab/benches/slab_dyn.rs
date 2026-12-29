@@ -20,7 +20,10 @@ use allocx_core::{
     AllocError, AllocGoal, AllocRequest, Allocate, LiveBlock, LiveSlot, Release, ResizeRange, Trim,
 };
 use allocx_slab::{Allocated, Borrowed, Inline, Slab, WindowSlab};
-use pool::{LIMIT, PAGE, Pool};
+use pool::Pool;
+
+const LIMIT: usize = Pool::limit();
+const PAGE: usize = Pool::page_size();
 
 const RAW: u8 = 0;
 const CHECKED: u8 = 1;

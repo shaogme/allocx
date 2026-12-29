@@ -16,7 +16,7 @@ use allocx_core::{Inspect, InspectOutput, MemoryStats, Release};
 use allocx_stats::{AtomicStats, PeakMode, Stats};
 
 use pairs::{Sample, Trace};
-use support::{BYTES, Host, Protocol};
+use support::{Host, Protocol};
 
 #[derive(Clone, Copy)]
 enum Policy {
@@ -56,7 +56,7 @@ fn local<A: Release + Inspect>(
         )?;
     } else {
         Sample::check_empty(stats)?;
-        let peak = (!matches!(policy, Policy::Off)).then_some(BYTES);
+        let peak = (!matches!(policy, Policy::Off)).then_some(Protocol::bytes());
         Protocol::require(stats.peak_live_bytes() == peak, "unexpected local peak")?;
     }
     Ok(Sample::new(

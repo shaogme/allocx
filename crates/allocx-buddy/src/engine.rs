@@ -59,7 +59,7 @@ impl<B: Store> State<B> {
         Self {
             control: Control {
                 #[cfg(feature = "diagnostic-events")]
-                changes: [EventCount::ZERO; 2],
+                changes: [EventCount::zero(); 2],
                 index,
                 nonempty: 0,
                 blocks: 0,

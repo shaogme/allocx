@@ -61,7 +61,7 @@ fn format_error_reports_only_new_bytes_and_allows_explicit_rollback() {
     let mut text = String::try_from_str_in("🦀", model()).expect("prefix");
     for fragment in ["", "你好"] {
         let error = text
-            .try_write_fmt_with(format_args!("{}", Reject(fragment)), ReservePolicy::KNOWN)
+            .try_write_fmt_with(format_args!("{}", Reject(fragment)), ReservePolicy::known())
             .expect_err("rejected");
         assert_eq!(error.cause(), WriteFmtCause::Format);
         assert!(error.source().is_none());
@@ -158,7 +158,7 @@ fn callback_unwind_preserves_committed_fragments() {
     let mut text = String::try_from_str_in("start", model()).expect("prefix");
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let callback = PanicAfterPrefix(|| panic!("formatter panic"));
-        let _ = text.try_write_fmt_with(format_args!("{callback}"), ReservePolicy::GROW);
+        let _ = text.try_write_fmt_with(format_args!("{callback}"), ReservePolicy::grow());
     }));
     assert!(outcome.is_err());
     assert_eq!(text.as_str(), "start€");
@@ -188,7 +188,7 @@ fn bounded_formatter_latches_the_first_geometric_refusal_even_on_callback_ok() {
     assert_eq!(callback.calls.get(), 1);
     assert_eq!(callback.rejected.get(), [true; 4]);
     assert_eq!(allocator.requests_seen(), 1);
-    text.try_write_fmt_with(format_args!("🦀"), ReservePolicy::EXACT)
+    text.try_write_fmt_with(format_args!("🦀"), ReservePolicy::exact())
         .expect("complete format");
     assert_eq!(text.as_str(), "abc你🦀");
     assert_eq!((text.requested_bytes(), text.granted_bytes()), (10, 10));

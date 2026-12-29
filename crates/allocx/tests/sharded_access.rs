@@ -51,7 +51,7 @@ fn buddy_vec_distinguishes_default_exact_explicit_and_local_authorization() {
     let buddy = store.buddy();
     let trace = GrantRecorder::<_, 2>::new(&buddy);
     let limits = QuotaLimits::new(3072, 1);
-    let exact = ShardedQuota::<_, 2>::try_new(&trace, limits, Watermarks::GLOBAL).expect("exact");
+    let exact = ShardedQuota::<_, 2>::try_new(&trace, limits, Watermarks::global()).expect("exact");
     {
         let mut v = Vec::try_with_capacity_in(128, &exact).expect("exact allocation");
         Fixture::balances(&exact, 3072, 3072, 1);
@@ -152,7 +152,7 @@ fn two_cross_order_policies_move_the_authorized_tail_not_just_the_request() {
         rows(&mut v, 170);
         let p = v.as_ptr();
         if exact {
-            v.try_reserve_with(1, ReservePolicy::EXACT)
+            v.try_reserve_with(1, ReservePolicy::exact())
                 .expect("171 exact");
         }
         v.try_push([170; 3]).expect("one new order");
@@ -260,7 +260,7 @@ fn slab_vec_uses_payload_not_stride_and_exact_only_and_empty_owners_do_not_bypas
     assert_eq!(zst.allocation_request(), None);
     assert_eq!(trace.generation(), 0);
     Fixture::balances(&q, 0, 0, 0);
-    let default = ShardedQuota::<_, 2>::try_new(&trace, limits, Watermarks::GLOBAL)
+    let default = ShardedQuota::<_, 2>::try_new(&trace, limits, Watermarks::global())
         .expect("exact-only sharded root");
     let local = Quota::with_access_limit(&trace, limits, 25);
     let arms: [(&dyn Release, u8); 2] = [(&default, 17), (&local, 25)];

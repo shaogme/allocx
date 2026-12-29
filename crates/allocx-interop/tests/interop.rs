@@ -1,5 +1,5 @@
 use std::{
-    alloc::{AllocError as StdError, Allocator, GlobalAlloc, Layout},
+    alloc::{AllocError as StdError, Allocator, GlobalAlloc, Layout, System},
     cell::{Cell, UnsafeCell},
     mem::MaybeUninit,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -13,7 +13,7 @@ use allocx_buffer::BufferSource;
 use allocx_core::{
     AllocError, AllocErrorKind, AllocRequest, Allocate, Domain, Release, ResizeRange, Zeroed,
 };
-use allocx_interop::{FromAllocator, FromGlobalAlloc, LocalStdBridge, RUST_BACKEND_DOMAIN, StdOps};
+use allocx_interop::{FromAllocator, FromGlobalAlloc, LocalStdBridge, StdOps};
 use allocx_quota::{Quota, QuotaLimits, QuotaStats};
 use allocx_vec::Vec as AxVec;
 
@@ -208,7 +208,7 @@ fn request(size: usize, align: usize) -> AllocRequest {
 fn check_declined(e: AllocError) {
     assert_eq!(e.kind(), AllocErrorKind::Backend);
     let code = e.final_cause().backend().expect("opaque refusal");
-    assert_eq!(code.domain(), RUST_BACKEND_DOMAIN);
+    assert_eq!(code.domain(), FromGlobalAlloc::<System>::backend_domain());
     assert_eq!(code.code(), 1);
 }
 

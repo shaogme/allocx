@@ -117,7 +117,7 @@ fn layouts_are_checked_before_binding_and_track_actual_target_width() {
     );
     for (h, n) in [
         (4, 0),
-        (4, Directory::LIMIT + 1),
+        (4, Directory::limit() + 1),
         (usize::BITS, 1),
         (usize::BITS - 1, 1),
         (usize::BITS - 2, 4),
@@ -392,7 +392,7 @@ unsafe impl<A: Release> Allocate for Counted<A> {
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.calls.set(self.calls.get() + 1);
         if self.fail {
-            return Err(AllocError::backend(BackendDomain::POSIX_ERRNO, -75));
+            return Err(AllocError::backend(BackendDomain::posix_errno(), -75));
         }
         if self.original.get().is_some() {
             return Err(AllocError::exhausted());
@@ -422,7 +422,7 @@ unsafe impl ExtentSource for NoLease<'_> {
     fn try_acquire(&mut self, _: AllocRequest) -> Result<Extent, SourceError> {
         self.0.set(self.0.get() + 1);
         Err(SourceError::Backend {
-            domain: BackendDomain::POSIX_ERRNO,
+            domain: BackendDomain::posix_errno(),
             code: -75,
         })
     }
@@ -443,7 +443,7 @@ fn data_and_metadata_errors_keep_namespace_and_roll_back_exactly_once() {
         fail: true,
     };
     let attempts = Cell::new(0);
-    let backend = AllocError::backend(BackendDomain::POSIX_ERRNO, -75);
+    let backend = AllocError::backend(BackendDomain::posix_errno(), -75);
     for stage in [InitStage::Metadata, InitStage::Source] {
         let err = Buddy::try_new_in(NoLease(&attempts), g, Allocated::<_, Native>::new(&meta))
             .err()

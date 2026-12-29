@@ -198,7 +198,9 @@ cfg_select! {
         type Fixed = U8x16;
 
         impl U8x16 {
-            const BACKEND: Backend = Backend::Scalar;
+            const fn backend() -> Backend {
+                Backend::Scalar
+            }
 
             #[inline]
             fn masks<const N: usize>(bytes: &[u8; 16], needles: [u8; N]) -> [u16; N] {
@@ -221,7 +223,9 @@ pub struct Block16;
 
 impl Block16 {
     /// Compiled implementation of fixed masks; independent of slice policies.
-    pub const BACKEND: Backend = Fixed::BACKEND;
+    pub const fn backend() -> Backend {
+        Fixed::backend()
+    }
 
     /// Exact byte equality. Bit zero names the first input byte.
     #[inline]

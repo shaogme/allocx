@@ -870,7 +870,7 @@ unsafe impl<S: ExtentSource, P: TailPolicy, const N: usize> Allocate for Arena<S
 unsafe impl<S: ExtentSource, P: TailPolicy, const N: usize> Release for Arena<S, P, N> {
     #[inline(always)]
     unsafe fn release(&self, block: LiveBlock) {
-        self.release_block(block.pointer().addr().get(), block.request(), Frame::ROOT);
+        self.release_block(block.pointer().addr().get(), block.request(), Frame::root());
     }
 
     #[inline(always)]
@@ -879,7 +879,7 @@ unsafe impl<S: ExtentSource, P: TailPolicy, const N: usize> Release for Arena<S,
         // user callbacks or fallible operations are performed by retirement.
         unsafe {
             slot.retire_with(|pointer, request| {
-                self.release_block(pointer.addr().get(), request, Frame::ROOT);
+                self.release_block(pointer.addr().get(), request, Frame::root());
             });
         }
     }
@@ -891,7 +891,7 @@ unsafe impl<S: ExtentSource, P: TailPolicy, const N: usize> Release for Arena<S,
         ranges: &[ResizeRange],
     ) -> Result<(), AllocError> {
         if P::TRACK
-            && let Some(resized) = self.try_tail_resize(Frame::ROOT, current, goal, ranges)?
+            && let Some(resized) = self.try_tail_resize(Frame::root(), current, goal, ranges)?
         {
             // SAFETY: The tail check validated this generation and committed exactly the new cursor.
             *current = unsafe { LiveBlock::issue(resized, goal, goal.request().layout().size()) };

@@ -9,9 +9,9 @@ use core::{
 use allocx_core::{AllocRequest, BlockGuard, ExactBase, Release, ReserveError};
 
 const MIN_DEGREE: usize = 8;
-pub const MIN_KEYS: usize = MIN_DEGREE - 1;
-pub const MAX_KEYS: usize = 2 * MIN_DEGREE - 1;
-pub const MAX_CHILDREN: usize = 2 * MIN_DEGREE;
+const MIN_KEYS: usize = MIN_DEGREE - 1;
+const MAX_KEYS: usize = 2 * MIN_DEGREE - 1;
+const MAX_CHILDREN: usize = 2 * MIN_DEGREE;
 
 const fn maximum_height() -> usize {
     let mut minimum_keys = 1_usize;
@@ -28,7 +28,7 @@ const fn maximum_height() -> usize {
     }
 }
 
-pub const MAX_HEIGHT: usize = maximum_height();
+const MAX_HEIGHT: usize = maximum_height();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NodeKind {
@@ -36,7 +36,31 @@ pub enum NodeKind {
     Internal,
 }
 
-pub const MAX_RESERVATIONS: usize = MAX_HEIGHT + 2;
+const MAX_RESERVATIONS: usize = MAX_HEIGHT + 2;
+
+pub(crate) struct Geometry;
+
+impl Geometry {
+    pub(crate) const fn min_keys() -> usize {
+        MIN_KEYS
+    }
+
+    pub(crate) const fn max_keys() -> usize {
+        MAX_KEYS
+    }
+
+    pub(crate) const fn max_children() -> usize {
+        MAX_CHILDREN
+    }
+
+    pub(crate) const fn max_height() -> usize {
+        MAX_HEIGHT
+    }
+
+    pub(crate) const fn max_reservations() -> usize {
+        MAX_RESERVATIONS
+    }
+}
 
 pub struct NodePtr<K, V> {
     tagged_pointer: NonNull<()>,
@@ -448,7 +472,7 @@ impl<K, V, A: Release> Drop for ReservedNode<'_, K, V, A> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_HEIGHT, MAX_RESERVATIONS, NodeEdge};
+    use super::{Geometry, NodeEdge};
 
     #[test]
     fn owning_edge_stays_one_word() {
@@ -473,9 +497,9 @@ mod tests {
             assert!(minimum_keys < (1_u128 << pointer_bits));
             assert!(next_minimum_keys > maximum_length);
             if pointer_bits == usize::BITS as usize {
-                assert_eq!(MAX_HEIGHT, maximum_height);
+                assert_eq!(Geometry::max_height(), maximum_height);
             }
         }
-        assert_eq!(MAX_RESERVATIONS, MAX_HEIGHT + 2);
+        assert_eq!(Geometry::max_reservations(), Geometry::max_height() + 2);
     }
 }

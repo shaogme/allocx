@@ -531,7 +531,7 @@ impl<T, A: Release, Tag> Forest<T, A, Tag> {
     /// authorized excess. An error may consume the allocator.
     pub fn try_with_capacity_and_tag_in(nodes: usize, allocator: A) -> Result<Self, ReserveError> {
         let mut forest = Self::with_tag_in(allocator);
-        forest.try_reserve_nodes_with(nodes, ReservePolicy::KNOWN)?;
+        forest.try_reserve_nodes_with(nodes, ReservePolicy::known())?;
         Ok(forest)
     }
 
@@ -572,7 +572,7 @@ impl<T, A: Release, Tag> Forest<T, A, Tag> {
 
     /// Prepares for the next `additional` insertions, accepting authorized excess.
     pub fn try_reserve_nodes(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_nodes_with(additional, ReservePolicy::GROW)
+        self.try_reserve_nodes_with(additional, ReservePolicy::grow())
     }
 
     /// Reserves room for additional nodes without publishing any.
@@ -641,7 +641,7 @@ impl<T, A: Release, Tag> Forest<T, A, Tag> {
         position: Position<NodeId<Tag>>,
         value: T,
     ) -> Result<NodeId<Tag>, InsertError<T>> {
-        self.try_insert_at_with_policy(position, value, ReservePolicy::GROW)
+        self.try_insert_at_with_policy(position, value, ReservePolicy::grow())
     }
 
     /// Inserts one leaf at the requested position and returns its identity.

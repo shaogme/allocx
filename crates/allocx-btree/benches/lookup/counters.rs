@@ -37,13 +37,15 @@ pub(super) enum Event {
 }
 
 impl Event {
-    pub(super) const ALL: [Self; 5] = [
-        Self::Cycles,
-        Self::Instructions,
-        Self::L1Misses,
-        Self::LlcMisses,
-        Self::BranchMisses,
-    ];
+    pub(super) const fn all() -> [Self; 5] {
+        [
+            Self::Cycles,
+            Self::Instructions,
+            Self::L1Misses,
+            Self::LlcMisses,
+            Self::BranchMisses,
+        ]
+    }
 
     pub(super) fn name(self) -> &'static str {
         match self {

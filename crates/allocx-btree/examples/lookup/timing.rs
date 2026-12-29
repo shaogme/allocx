@@ -3,7 +3,7 @@ use std::{
     time::Instant,
 };
 
-use crate::input::{BATCH, Map, Queries};
+use crate::input::{Map, Queries, Rng};
 
 pub struct Screen {
     classes: String,
@@ -125,7 +125,7 @@ impl Screen {
         let mut separators = Vec::new();
         for (label, batch) in samples {
             let name = format!("{history}/{label}");
-            assert_eq!(batch.len(), BATCH);
+            assert_eq!(batch.len(), Rng::batch());
             for k in &batch {
                 assert_eq!(map.get(k), std.get(k));
             }

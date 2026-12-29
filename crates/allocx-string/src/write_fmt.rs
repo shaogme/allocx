@@ -135,7 +135,7 @@ fn capacity_overflow_is_not_collapsed_into_format_or_allocation_failure() {
     let sink = FmtSink {
         dst: &mut text,
         first,
-        policy: ReservePolicy::GROW_EXACT,
+        policy: ReservePolicy::grow_exact(),
     };
     let error = sink.finish(0, Ok(())).expect_err("latched overflow");
     assert_eq!(

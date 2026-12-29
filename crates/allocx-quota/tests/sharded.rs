@@ -91,19 +91,19 @@ fn model() -> ModelAllocator {
 #[test]
 fn construction_checks_effective_bits_watermarks_and_returns_the_domain() {
     let inner = model();
-    let err = ShardedQuota::<_, 0>::try_new(&inner, QuotaLimits::new(1, 1), Watermarks::GLOBAL)
+    let err = ShardedQuota::<_, 0>::try_new(&inner, QuotaLimits::new(1, 1), Watermarks::global())
         .err()
         .expect("no lanes");
     assert_eq!(err.reason(), QuotaInitReason::ZeroLanes);
     assert!(eq(err.into_inner(), &inner));
     let half = 1_usize << (usize::BITS / 2);
     let limit = QuotaLimits::new(half, half);
-    let err = ShardedQuota::<_, 1>::try_new(&inner, limit, Watermarks::GLOBAL)
+    let err = ShardedQuota::<_, 1>::try_new(&inner, limit, Watermarks::global())
         .err()
         .expect("too wide");
     assert_eq!(err.reason(), QuotaInitReason::LimitsNotPackable);
     let limit = QuotaLimits::new(half - 1, half - 1);
-    let q = ShardedQuota::<_, 2>::try_new(&inner, limit, Watermarks::GLOBAL)
+    let q = ShardedQuota::<_, 2>::try_new(&inner, limit, Watermarks::global())
         .expect("exact bit boundary");
     assert_eq!(q.try_snapshot().expect("snapshot").global(), limit);
     let limit = QuotaLimits::new(8, usize::MAX);
@@ -132,7 +132,7 @@ fn construction_checks_effective_bits_watermarks_and_returns_the_domain() {
         QuotaLimits::new(usize::MAX, 0),
     ] {
         let empty =
-            ShardedQuota::<_, 1>::try_new(&inner, limit, Watermarks::GLOBAL).expect("zero state");
+            ShardedQuota::<_, 1>::try_new(&inner, limit, Watermarks::global()).expect("zero state");
         assert_eq!(
             empty
                 .try_allocate(request(1, 1).exact())
@@ -305,7 +305,7 @@ fn small_states<const N: usize>() {
             let limit = QuotaLimits::new(bytes, blocks);
             let high = if blocks == 0 { 0 } else { bytes };
             for settings in [
-                Watermarks::GLOBAL,
+                Watermarks::global(),
                 marks(high, blocks.min(high)),
                 marks(high / 2, blocks.min(high) / 2),
             ] {
@@ -393,7 +393,7 @@ fn detail_sharded_snapshot_reuses_the_same_read() {
     };
     use allocx_quota::diag::SNAPSHOT;
 
-    let q = ShardedQuota::<_, 2>::try_new(model(), QuotaLimits::new(16, 2), Watermarks::GLOBAL)
+    let q = ShardedQuota::<_, 2>::try_new(model(), QuotaLimits::new(16, 2), Watermarks::global())
         .expect("quota");
     let req = request(8, 1);
     let p = q.try_allocate(req.exact()).expect("charged");

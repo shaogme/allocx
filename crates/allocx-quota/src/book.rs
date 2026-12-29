@@ -257,33 +257,19 @@ impl<const N: usize, G: Gate> Drop for Pending<'_, N, G> {
     fn drop(&mut self) {
         if !self.settled {
             self.finish(
-                BudgetCharge::ZERO,
+                BudgetCharge::zero(),
                 if self.started {
                     self.reserved
                 } else {
-                    BudgetCharge::ZERO
+                    BudgetCharge::zero()
                 },
             );
         }
     }
 }
 
-#[cfg(all(
-    feature = "shared-book",
-    target_has_atomic = "ptr",
-    any(
-        all(
-            target_os = "linux",
-            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-        ),
-        all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )
-))]
 /// A shared ledger with the same precision as the single-thread version.
 /// Not for asynchronous cancellation, interrupts or signal handlers.
-pub type SharedBook<const N: usize> = Book<N, Shared>;
-
 #[cfg(all(
     feature = "shared-book",
     target_has_atomic = "ptr",
@@ -296,8 +282,22 @@ pub type SharedBook<const N: usize> = Book<N, Shared>;
         all(target_os = "windows", target_arch = "x86_64")
     )
 ))]
+pub type SharedBook<const N: usize> = Book<N, Shared>;
+
 // SAFETY: Shared::enter obtains exclusive access before any references
 // are formed, publishing every mutation to the next acquirer.
+#[cfg(all(
+    feature = "shared-book",
+    target_has_atomic = "ptr",
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
+))]
 unsafe impl<const N: usize> Sync for Book<N, Shared> {}
 
 #[cfg(all(

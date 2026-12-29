@@ -50,7 +50,7 @@ fn stride() -> usize {
     let endpoint = model();
     let mut forest = Forest::<u64, _>::new_in(&endpoint);
     forest
-        .try_reserve_nodes_with(1, ReservePolicy::EXACT)
+        .try_reserve_nodes_with(1, ReservePolicy::exact())
         .expect("valid fixture operation");
     forest.requested_bytes()
 }
@@ -296,7 +296,7 @@ fn exact_and_bounded_modes_can_refuse_extra_authorization() {
         assert!((unit..=cap).contains(&grant));
         assert_eq!(forest.usable_slot_capacity(), 1);
         forest
-            .try_reserve_nodes_with(1, ReservePolicy::EXACT)
+            .try_reserve_nodes_with(1, ReservePolicy::exact())
             .expect("valid fixture operation");
         assert_eq!(
             forest.granted_bytes(),

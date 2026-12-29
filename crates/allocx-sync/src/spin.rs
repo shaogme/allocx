@@ -173,9 +173,9 @@ pub mod spin_diag {
     pub use super::metric_defs::{CONTENDED, HINTS, LOCK};
 }
 
-#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
 /// Experimental, opt-in attempts and spin hints. No unprotected view
 /// into the inner allocator is provided.
+#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
 pub struct ProfiledSpinLock<A> {
     inner: SpinLock<A>,
     calls: AtomicEvent,
@@ -227,8 +227,8 @@ impl<A> ProfiledSpinLock<A> {
     }
 }
 
-#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
 // SAFETY: Every allocation request is serialized and delegated unchanged to the same inner domain.
+#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
 unsafe impl<A: Allocate + Send> Allocate for ProfiledSpinLock<A> {
     #[inline(always)]
     fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
@@ -247,8 +247,8 @@ unsafe impl<A: Allocate + Send> Allocate for ProfiledSpinLock<A> {
     }
 }
 
-#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
 // SAFETY: The exact pointer and request are forwarded while exclusive access to A is held.
+#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
 unsafe impl<A: Release + Send> Release for ProfiledSpinLock<A> {
     #[inline(always)]
     unsafe fn release(&self, current: LiveBlock) {
@@ -273,8 +273,8 @@ unsafe impl<A: Release + Send> Release for ProfiledSpinLock<A> {
     }
 }
 
-#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
 // SAFETY: The same lock serializes in-place resize and preserves the inner address guarantees.
+#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
 unsafe impl<A: InPlaceResize + Send> InPlaceResize for ProfiledSpinLock<A> {
     unsafe fn try_resize_in_place(
         &self,
@@ -286,9 +286,9 @@ unsafe impl<A: InPlaceResize + Send> InPlaceResize for ProfiledSpinLock<A> {
     }
 }
 
-#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
 // SAFETY: Trim has exclusive access to the wrapper, so it can access the inner value without
 // synchronization and preserves the inner partial-progress report unchanged.
+#[cfg(all(feature = "inspect-ext", target_has_atomic = "ptr"))]
 unsafe impl<A: Trim + Send> Trim for ProfiledSpinLock<A> {
     fn try_trim(&mut self, target_bytes: usize) -> Result<TrimReport, TrimError> {
         self.inner.inner.get_mut().try_trim(target_bytes)

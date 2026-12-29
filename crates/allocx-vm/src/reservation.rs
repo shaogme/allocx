@@ -197,11 +197,11 @@ impl<'m, P: BudgetPort<Vm>> Reservation<'m, P> {
             #[cfg(any(target_os = "linux", target_os = "android", test))]
             Err(ReserveFailure::OwnershipLost) => {
                 self.state = MappingState::OwnershipLost;
-                pending.settle(BudgetCharge::ZERO, v);
+                pending.settle(BudgetCharge::zero(), v);
                 return Err(VmError::OwnershipLost);
             }
             Err(ReserveFailure::Denied) => {
-                pending.commit(BudgetCharge::ZERO);
+                pending.commit(BudgetCharge::zero());
                 return Err(VmError::Backend(VmOperation::Reserve));
             }
         };
@@ -211,7 +211,7 @@ impl<'m, P: BudgetPort<Vm>> Reservation<'m, P> {
             // SAFETY: The reservation is newly acquired and was never published.
             return match unsafe { self.backend.release(base, self.len) } {
                 ReleaseResult::Released => {
-                    pending.commit(BudgetCharge::ZERO);
+                    pending.commit(BudgetCharge::zero());
                     Err(VmError::InvalidReservationSize)
                 }
                 ReleaseResult::Failed { still_owned: true } => {
@@ -221,7 +221,7 @@ impl<'m, P: BudgetPort<Vm>> Reservation<'m, P> {
                     Err(VmError::Backend(VmOperation::Release))
                 }
                 ReleaseResult::Failed { still_owned: false } => {
-                    pending.settle(BudgetCharge::ZERO, v);
+                    pending.settle(BudgetCharge::zero(), v);
                     self.state = MappingState::OwnershipLost;
                     Err(VmError::OwnershipLost)
                 }

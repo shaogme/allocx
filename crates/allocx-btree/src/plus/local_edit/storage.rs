@@ -4,7 +4,7 @@ use allocx_core::Release;
 
 use crate::{
     plus::node::{
-        BoundaryRef, InternalPtr, LeafPtr, MAX_PATH, NodeEdge, NodeKind, NodePtr, ReservedNode,
+        BoundaryRef, Geometry, InternalPtr, LeafPtr, NodeEdge, NodeKind, NodePtr, ReservedNode,
     },
     run::RunEditError,
 };
@@ -13,7 +13,7 @@ use crate::{
 // neighbor is included only if the original packing would be underfull.
 // This gives at most three output nodes at each depth, including leaf level.
 const WIDTH: usize = 3;
-const MAX_SPARES: usize = (MAX_PATH + 1) * WIDTH + 1;
+const MAX_SPARES: usize = (Geometry::max_path() + 1) * WIDTH + 1;
 
 pub(super) struct Packing {
     total: usize,

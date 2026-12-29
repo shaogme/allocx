@@ -94,7 +94,9 @@ impl Error for PoolError {}
 
 impl<const N: usize> FixedPools<N> {
     /// Size and alignment of each backing region in bytes.
-    pub const STRIDE: usize = ROOT_BYTES;
+    pub const fn stride() -> usize {
+        ROOT_BYTES
+    }
 
     /// Constructs disjoint locked Buddy shards. Returns a configuration
     /// or storage error before publishing any shard.
@@ -125,7 +127,7 @@ impl<const N: usize> FixedPools<N> {
         // to the exact slice. Neither that engine nor the lock is exposed.
         unsafe {
             Self::build(backing, home, policy, |bytes| {
-                if options.slab_size > Self::STRIDE {
+                if options.slab_size > Self::stride() {
                     return Err(AllocError::unsupported_layout());
                 }
                 Slab::try_new_in(buddy(bytes)?, options)
@@ -144,14 +146,14 @@ impl<const N: usize> FixedPools<N> {
         mut factory: impl FnMut(&'a mut [MaybeUninit<u8>]) -> Result<A, AllocError>,
     ) -> Result<ShardedAllocator<A, N, H, GrantWindows<N>>, PoolError> {
         policy.check(N, &home).map_err(PoolError::Config)?;
-        let offset = backing.as_ptr().align_offset(Self::STRIDE);
+        let offset = backing.as_ptr().align_offset(Self::stride());
         let end = pool_end(offset, N)?;
         let region = backing
             .get_mut(offset..end)
             .ok_or(PoolError::InsufficientStorage)?;
         let base = region.as_ptr().addr();
         base.checked_add(region.len()).ok_or(PoolError::Overflow)?;
-        let ranges = array::from_fn(|i| Window::new(base + i * Self::STRIDE, Self::STRIDE));
+        let ranges = array::from_fn(|i| Window::new(base + i * Self::stride(), Self::stride()));
         let owners = Windows::validate(ranges).map_err(PoolError::Config)?;
         let mut engines: [Option<A>; N] = [const { None }; N];
         for (index, bytes) in region

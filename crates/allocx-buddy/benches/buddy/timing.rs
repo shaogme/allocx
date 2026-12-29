@@ -6,7 +6,12 @@ use allocx_bench::{BenchConfig, Comparison, Datum, HostSystem, Output, Stage, Wo
 use allocx_buddy::{Allocated, Borrowed, Buddy, Geometry, Metadata};
 use allocx_core::{AllocRequest, Allocate, LiveBlock, Release, Trim};
 
-use super::pool::{Backing, Engine, LEAF, LEAVES, PAGE, Page, Pool, ROOTS, Table};
+use super::pool::{Backing, Engine, Page, Pool, Table};
+
+const ROOTS: usize = Pool::roots();
+const PAGE: usize = Pool::page_size();
+const LEAF: usize = Pool::leaf_size();
+const LEAVES: usize = Pool::leaves_per_page();
 
 trait Policy {
     type Storage<'a>: Metadata;

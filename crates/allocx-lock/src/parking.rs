@@ -66,7 +66,9 @@ pub(crate) struct BackendFailure(FatalResult);
 
 #[cfg(test)]
 impl BackendFailure {
-    pub(crate) const POISONED_GATE: Self = Self(FatalResult::Invariant);
+    pub(crate) const fn poisoned_gate() -> Self {
+        Self(FatalResult::Invariant)
+    }
 }
 
 impl Recheck {

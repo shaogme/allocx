@@ -2,7 +2,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{
     backend::TreeStructure,
-    plus::node::{MAX_HEIGHT, NodePtr},
+    plus::node::{Geometry, NodePtr},
 };
 
 static NODE_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
@@ -120,7 +120,7 @@ impl StructureAccumulator {
     }
 
     fn visit<K, V>(&mut self, node: NodePtr<K, V>, depth: usize) {
-        if depth > MAX_HEIGHT {
+        if depth > Geometry::max_height() {
             return;
         }
         self.node_count += 1;

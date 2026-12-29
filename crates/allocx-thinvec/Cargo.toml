@@ -24,14 +24,14 @@ allocx-core.workspace = true
 serde_json = "1"
 serde_test.workspace = true
 # Repo-only integration and benchmark fixtures, not dependencies of the published leaf.
-allocx-testkit = { path = "../allocx-testkit" }
-allocx-buffer = { path = "../allocx-buffer" }
-allocx-buddy = { path = "../allocx-buddy", features = ["inspect-ext"] }
-allocx-slab = { path = "../allocx-slab" }
-allocx-quota = { path = "../allocx-quota" }
-allocx-shard = { path = "../allocx-shard", features = ["pools"] }
-allocx-vec = { path = "../allocx-vec" }
-allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-testkit = { workspace = true }
+allocx-buffer = { workspace = true }
+allocx-buddy = { workspace = true, features = ["inspect-ext"] }
+allocx-slab = { workspace = true }
+allocx-quota = { workspace = true }
+allocx-shard = { workspace = true, features = ["pools"] }
+allocx-vec = { workspace = true }
+allocx-bench = { workspace = true, features = ["host-allocator"] }
 thin-vec = "=0.2.21"
 
 [[bench]]

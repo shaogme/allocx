@@ -32,4 +32,4 @@ mod import;
 mod tickets;
 
 pub use export::{LocalStdBridge, StdOps, StdView};
-pub use import::{AllocateOnly, FromAllocator, FromGlobalAlloc, RUST_BACKEND_DOMAIN, WithRelease};
+pub use import::{AllocateOnly, FromAllocator, FromGlobalAlloc, WithRelease};

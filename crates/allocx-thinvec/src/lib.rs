@@ -137,7 +137,7 @@ impl<T, A: Release> ThinVec<T, A> {
 
     /// Reserves at least the stated element count; additional complete authorized slots are usable.
     pub fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::KNOWN)
+        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::known())
     }
 
     /// Applies growth and byte authorization to the whole combined allocation.
@@ -215,7 +215,7 @@ impl<T, A: Release> ThinVec<T, A> {
 
     /// Reserves additional slots with the ordinary geometric growth policy.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(additional, ReservePolicy::GROW)
+        self.try_reserve_with(additional, ReservePolicy::grow())
     }
 
     /// Reserve relative to len. A sufficient existing grant is never reissued.
@@ -270,7 +270,7 @@ impl<T, A: Release> ThinVec<T, A> {
 
     /// Appends one value, returning it and the capacity error on refusal.
     pub fn try_push(&mut self, value: T) -> Result<(), PushError<T>> {
-        self.try_push_with(value, ReservePolicy::GROW)
+        self.try_push_with(value, ReservePolicy::grow())
     }
 
     /// Uses the given policy only if a new allocation or renewal is really needed.
@@ -350,7 +350,7 @@ impl<T, A: Release> ThinVec<T, A> {
 
     /// Commits a prefix; failed item is recoverable and iterator is just past it.
     pub fn try_extend<I: Iterator<Item = T>>(&mut self, input: &mut I) -> Result<(), PushError<T>> {
-        self.try_extend_with(input, ReservePolicy::GROW)
+        self.try_extend_with(input, ReservePolicy::grow())
     }
 
     /// Applies the same policy at *every* subsequent renewal, not only the first.
@@ -451,7 +451,7 @@ impl<T, A: Release> TryFromIterIn for ThinVec<T, A> {
     ) -> Result<Self, Self::Error<I::IntoIter>> {
         let mut iter = input.into_iter();
         let mut output = Self::new_in(allocator);
-        if let Err(e) = output.try_reserve_with(iter.size_hint().0, ReservePolicy::KNOWN) {
+        if let Err(e) = output.try_reserve_with(iter.size_hint().0, ReservePolicy::known()) {
             return Err(CollectError::new(e, output, None, iter));
         }
         match output.try_extend(&mut iter) {

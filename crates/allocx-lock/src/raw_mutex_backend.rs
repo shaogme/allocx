@@ -108,8 +108,8 @@ static QUEUE_DEPTH: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "bench-instrumentation")]
 static QUEUE_DEPTH_PEAK: AtomicUsize = AtomicUsize::new(0);
 
-#[cfg(feature = "bench-instrumentation")]
 /// Counts collected by the optional raw-lock benchmark instrumentation.
+#[cfg(feature = "bench-instrumentation")]
 pub struct BenchmarkCounters {
     /// Calls made to the platform wait primitive.
     pub wait_calls: usize,
@@ -512,12 +512,12 @@ impl Parking for LoomBackend {
         let mut guard = event
             .gate
             .lock()
-            .map_err(|_| BackendFailure::POISONED_GATE)?;
+            .map_err(|_| BackendFailure::poisoned_gate())?;
         while event.state.load(LoomOrdering::Acquire) == 1 {
             guard = event
                 .condition
                 .wait(guard)
-                .map_err(|_| BackendFailure::POISONED_GATE)?;
+                .map_err(|_| BackendFailure::poisoned_gate())?;
         }
         Ok(Recheck)
     }
@@ -529,7 +529,7 @@ impl Parking for LoomBackend {
             let _guard = event
                 .gate
                 .lock()
-                .map_err(|_| BackendFailure::POISONED_GATE)?;
+                .map_err(|_| BackendFailure::poisoned_gate())?;
             event.condition.notify_one();
         }
         event.wake_active.store(0, LoomOrdering::Release);

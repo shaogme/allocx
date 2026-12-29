@@ -2,10 +2,7 @@ use allocx_core::Release;
 
 use crate::{
     plus::{
-        node::{
-            InternalPtr, LeafPtr, MAX_INTERNAL_CHILDREN, MAX_LEAF_ENTRIES, MIN_INTERNAL_CHILDREN,
-            MIN_LEAF_ENTRIES, NodePtr,
-        },
+        node::{Geometry, InternalPtr, LeafPtr, NodePtr},
         window_paths::At,
     },
     run::RunEditError,
@@ -100,7 +97,7 @@ impl<K, V> Leaves<K, V> {
         let mut tail = [Some(LeafSpan::suffix(right, right.len() - end)), None];
         let mut total = first + incoming + right.len() - end;
         if total != 0
-            && total < MIN_LEAF_ENTRIES
+            && total < Geometry::min_leaf_entries()
             && let Some((outside, after)) = band.absorb_neighbor()
         {
             let leaf = outside.leaf().ok_or(RunEditError::InvalidWindow)?;
@@ -112,7 +109,12 @@ impl<K, V> Leaves<K, V> {
                 head[0] = Some(LeafSpan::prefix(leaf, count));
             }
         }
-        let pack = Packing::new(total, MAX_LEAF_ENTRIES, MIN_LEAF_ENTRIES, band.is_whole())?;
+        let pack = Packing::new(
+            total,
+            Geometry::max_leaf_entries(),
+            Geometry::min_leaf_entries(),
+            band.is_whole(),
+        )?;
         Ok(Self {
             head,
             tail,
@@ -185,7 +187,7 @@ impl<K, V> Branches<K, V> {
         let mut tail = [Some(ChildSpan::new(hi, last + 1..hi.len() + 1)), None];
         let mut total = first + incoming + hi.len() - last;
         if total != 0
-            && total < MIN_INTERNAL_CHILDREN
+            && total < Geometry::min_internal_children()
             && let Some((outside, after)) = band.absorb_neighbor()
         {
             let parent = outside.internal().ok_or(RunEditError::InvalidWindow)?;
@@ -201,7 +203,12 @@ impl<K, V> Branches<K, V> {
         Ok(Self {
             head,
             tail,
-            pack: Packing::new(total, MAX_INTERNAL_CHILDREN, MIN_INTERNAL_CHILDREN, whole)?,
+            pack: Packing::new(
+                total,
+                Geometry::max_internal_children(),
+                Geometry::min_internal_children(),
+                whole,
+            )?,
             promote: whole && total == 1,
         })
     }

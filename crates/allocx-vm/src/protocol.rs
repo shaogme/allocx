@@ -86,6 +86,14 @@ impl Display for VmOperation {
 }
 
 impl VmOperation {
+    /// Error namespace used for backend operation codes.
+    pub const fn backend_domain() -> BackendDomain {
+        match BackendDomain::custom(128) {
+            Some(domain) => domain,
+            None => BackendDomain::unknown(),
+        }
+    }
+
     /// Returns this operation's stable code when represented by SourceError::Backend.
     pub const fn source_error_code(self) -> i32 {
         match self {
@@ -98,12 +106,6 @@ impl VmOperation {
         }
     }
 }
-
-/// The custom backend error domain used by VM source operation codes.
-pub const VM_BACKEND_DOMAIN: BackendDomain = match BackendDomain::custom(128) {
-    Some(domain) => domain,
-    None => BackendDomain::UNKNOWN,
-};
 
 /// Why a VM placement request could not be installed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -159,7 +161,7 @@ impl VmPlacementError {
                 SourceError::Unsupported
             }
             Self::Reset(_) | Self::Backend => SourceError::Backend {
-                domain: VM_BACKEND_DOMAIN,
+                domain: VmOperation::backend_domain(),
                 code: self.source_error_code(),
             },
         }
@@ -280,7 +282,7 @@ impl ActivationError {
             confirmed_bytes,
             quarantined_bytes,
             ..Self::new(SourceError::Backend {
-                domain: VM_BACKEND_DOMAIN,
+                domain: VmOperation::backend_domain(),
                 code: VmOperation::Commit.source_error_code(),
             })
         }

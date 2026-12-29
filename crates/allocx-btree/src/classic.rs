@@ -279,7 +279,7 @@ mod tests {
 
     use crate::{
         BTreeMap as OrderedMap, Entry, InsertOutcome, RangeError,
-        classic::node::{MAX_KEYS, MIN_KEYS, NodePtr},
+        classic::node::{Geometry, NodePtr},
         classic::search::{SearchPath, SearchResult, TreeSearch},
     };
 
@@ -497,8 +497,8 @@ mod tests {
         facts: &mut TreeFacts,
     ) -> usize {
         let len = node.len();
-        assert!(len <= MAX_KEYS);
-        assert!(is_root || len >= MIN_KEYS);
+        assert!(len <= Geometry::max_keys());
+        assert!(is_root || len >= Geometry::min_keys());
         assert!(!is_root || len > 0);
         if !node.is_leaf() {
             assert!(!is_root || len >= 1);
@@ -656,7 +656,7 @@ mod tests {
     #[test]
     fn failed_root_growth_releases_reserved_nodes_and_preserves_inputs() {
         let mut oracle = OracleMap::new();
-        for key in 0..MAX_KEYS as i32 {
+        for key in 0..Geometry::max_keys() as i32 {
             oracle.insert(key, key * 3);
         }
         for failed_request in [2, 3] {
@@ -666,7 +666,7 @@ mod tests {
             };
             let allocator = FaultInjectingAllocator::new(allocator(), Some(fail_on_request));
             let mut map = BTreeMap::with_backend_in(allocator);
-            for key in 0..MAX_KEYS as i32 {
+            for key in 0..Geometry::max_keys() as i32 {
                 assert!(map.try_insert(key, key * 3).is_ok());
             }
             let Some(root_before) = Classic::view(map.test_state()) else {
@@ -674,7 +674,7 @@ mod tests {
             };
             let live_blocks_before = inner_stats(map.allocator()).live_blocks();
 
-            let full_key = MAX_KEYS as i32;
+            let full_key = Geometry::max_keys() as i32;
             let error = match map.try_insert(full_key, full_key * 3) {
                 Ok(_) => panic!("the selected node reservation must fail"),
                 Err(error) => error,
@@ -686,7 +686,7 @@ mod tests {
             assert_same_shape(root_before, root_after);
             validate(&map);
             compare_contents(&map, &oracle);
-            assert_eq!(map.len(), MAX_KEYS);
+            assert_eq!(map.len(), Geometry::max_keys());
             assert_eq!(
                 inner_stats(map.allocator()).live_blocks(),
                 live_blocks_before
@@ -697,10 +697,10 @@ mod tests {
 
     #[test]
     fn root_split_handles_every_leaf_insertion_position() {
-        for missing in 0..MAX_KEYS as i32 + 1 {
+        for missing in 0..Geometry::max_keys() as i32 + 1 {
             let mut map = BTreeMap::with_backend_in(allocator());
             let mut oracle = OracleMap::new();
-            for key in 0..MAX_KEYS as i32 + 1 {
+            for key in 0..Geometry::max_keys() as i32 + 1 {
                 if key != missing {
                     assert!(map.try_insert(key, key * 3).is_ok());
                     oracle.insert(key, key * 3);
@@ -718,8 +718,8 @@ mod tests {
 
     #[test]
     fn two_level_split_preserves_every_child_edge_and_promoted_value() {
-        for edge in 0..=MAX_KEYS {
-            if cfg!(miri) && edge != MIN_KEYS {
+        for edge in 0..=Geometry::max_keys() {
+            if cfg!(miri) && edge != Geometry::min_keys() {
                 continue;
             }
             let mut map =
@@ -731,20 +731,20 @@ mod tests {
                 oracle.insert(k, k);
             }
             let root = Classic::view(map.test_state()).expect("root");
-            assert_eq!(root.len(), MAX_KEYS);
+            assert_eq!(root.len(), Geometry::max_keys());
             let leaf = root.child(edge).expect("target child");
             let first = edge as i32 * 8 * 32;
             // Fill just this child. Leave the median vacant so its value
             // will travel up one or (at child seven) two levels.
-            let gap = first + MIN_KEYS as i32;
+            let gap = first + Geometry::min_keys() as i32;
             for k in (first + 1..)
                 .filter(|&k| k != gap)
-                .take(MAX_KEYS - leaf.len())
+                .take(Geometry::max_keys() - leaf.len())
             {
                 map.try_insert(k, k).expect("fill child");
                 oracle.insert(k, k);
             }
-            assert_eq!(leaf.len(), MAX_KEYS);
+            assert_eq!(leaf.len(), Geometry::max_keys());
             let before = map.allocator().requests_seen();
             let Entry::Vacant(entry) = map.try_entry(gap).expect("preflight") else {
                 panic!("median is absent");
@@ -810,7 +810,7 @@ mod tests {
         let drops = Cell::new(0);
         let mut map = BTreeMap::with_backend_in(FaultInjectingAllocator::new(allocator(), None));
         let mut oracle = OracleMap::new();
-        for i in 0..=MAX_KEYS as u64 {
+        for i in 0..=Geometry::max_keys() as u64 {
             let (k, v) = ([i; 4], [!i; 4]);
             assert!(map.try_insert(k, (v, DropValue(&drops))).is_ok());
             oracle.insert(k, v);
@@ -822,10 +822,10 @@ mod tests {
         // The last slot needs neither a shift nor a repair. Then both
         // leaves are at MIN_KEYS, so removing the separator via its
         // predecessor must merge the two leaves and collapse the root.
-        for step in 0..=MAX_KEYS {
+        for step in 0..=Geometry::max_keys() {
             let key = match step {
-                0 => [MAX_KEYS as u64; 4],
-                1 => [MIN_KEYS as u64; 4],
+                0 => [Geometry::max_keys() as u64; 4],
+                1 => [Geometry::min_keys() as u64; 4],
                 _ => *oracle.keys().nth(oracle.len() / 2).expect("middle"),
             };
             let (k, (v, owned)) = map.remove_entry(&key).expect("stored");
@@ -853,12 +853,12 @@ mod tests {
     fn non_splitting_insert_does_not_request_an_allocation() {
         let allocator = FaultInjectingAllocator::new(allocator(), None);
         let mut map = BTreeMap::with_backend_in(allocator);
-        for key in 0..MIN_KEYS as i32 {
+        for key in 0..Geometry::min_keys() as i32 {
             assert!(map.try_insert(key, key).is_ok());
         }
         let requests_before = map.allocator().requests_seen();
         assert!(matches!(
-            map.try_insert(MIN_KEYS as i32, MIN_KEYS as i32),
+            map.try_insert(Geometry::min_keys() as i32, Geometry::min_keys() as i32),
             Ok(InsertOutcome::Inserted)
         ));
         assert_eq!(map.allocator().requests_seen(), requests_before);
@@ -874,7 +874,7 @@ mod tests {
     fn binary_search_and_range_iteration_bound_key_comparisons() {
         let comparisons = Cell::new(0);
         let mut small_map = BTreeMap::with_backend_in(allocator());
-        for value in 0..MAX_KEYS as i32 {
+        for value in 0..Geometry::max_keys() as i32 {
             assert!(
                 small_map
                     .try_insert(
@@ -887,7 +887,7 @@ mod tests {
                     .is_ok()
             );
         }
-        for value in 0..=MAX_KEYS as i32 * 2 - 1 {
+        for value in 0..=Geometry::max_keys() as i32 * 2 - 1 {
             comparisons.set(0);
             let query = CountedKey {
                 value,
@@ -897,7 +897,8 @@ mod tests {
                 small_map.get(&query).copied(),
                 (value % 2 == 0).then_some(value / 2)
             );
-            let comparison_bound = usize::BITS as usize - MAX_KEYS.leading_zeros() as usize;
+            let comparison_bound =
+                usize::BITS as usize - Geometry::max_keys().leading_zeros() as usize;
             assert!(comparisons.get() <= comparison_bound);
         }
 
@@ -1238,7 +1239,7 @@ mod tests {
     fn zero_sized_values_keep_logical_slots_during_mutable_iteration_and_drop() {
         ZERO_VALUE_DROPS.store(0, AtomicOrdering::Relaxed);
         let mut map = BTreeMap::with_backend_in(allocator());
-        for key in 0..MAX_KEYS as i32 {
+        for key in 0..Geometry::max_keys() as i32 {
             assert!(map.try_insert(key, ZeroValue).is_ok());
         }
         {
@@ -1253,7 +1254,10 @@ mod tests {
             for _ in iter {}
         }
         drop(map);
-        assert_eq!(ZERO_VALUE_DROPS.load(AtomicOrdering::Relaxed), MAX_KEYS);
+        assert_eq!(
+            ZERO_VALUE_DROPS.load(AtomicOrdering::Relaxed),
+            Geometry::max_keys()
+        );
     }
 
     #[test]

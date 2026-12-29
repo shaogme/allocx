@@ -15,9 +15,9 @@ use allocx_quota::QuotaLimits;
 use boundary::Evidence;
 use replay::{Arm, Trial};
 
-pub(super) const LANES: usize = 16;
+const LANES: usize = 16;
 
-pub(super) const PRESERVE: [ResizeRange; 1] = [ResizeRange {
+const PRESERVE: [ResizeRange; 1] = [ResizeRange {
     source_offset: 0,
     destination_offset: 0,
     len: 1,
@@ -26,6 +26,14 @@ pub(super) const PRESERVE: [ResizeRange; 1] = [ResizeRange {
 pub(super) struct Suite;
 
 impl Suite {
+    pub(super) const fn lanes() -> usize {
+        LANES
+    }
+
+    pub(super) const fn preserve() -> [ResizeRange; 1] {
+        PRESERVE
+    }
+
     pub(super) fn request(bytes: usize) -> AllocRequest {
         let layout = Layout::from_size_align(bytes, 8).expect("bounded size");
         AllocRequest::try_new(layout).expect("nonzero")

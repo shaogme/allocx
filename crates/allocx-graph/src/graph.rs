@@ -196,7 +196,7 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
 
     /// Inserts an isolated node, preserving the input on failure.
     pub fn try_add_node(&mut self, weight: N) -> Result<NodeId<Tag>, PushError<N>> {
-        self.try_add_node_with_policy(weight, ReservePolicy::GROW)
+        self.try_add_node_with_policy(weight, ReservePolicy::grow())
     }
 
     /// Adds an isolated node and returns its identity.
@@ -237,7 +237,7 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         target: NodeId<Tag>,
         weight: E,
     ) -> Result<EdgeId<Tag>, LinkError<E>> {
-        self.try_link_with_policy(source, target, weight, ReservePolicy::GROW)
+        self.try_link_with_policy(source, target, weight, ReservePolicy::grow())
     }
 
     /// Links two live nodes and returns the identity of the new edge.

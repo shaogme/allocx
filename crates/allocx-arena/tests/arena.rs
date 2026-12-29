@@ -101,7 +101,7 @@ fn failed_initialization_returns_its_source_for_retry() {
 
 #[test]
 fn source_backend_domain_and_code_survive_arena_error_mapping() {
-    let domain = BackendDomain::POSIX_ERRNO;
+    let domain = BackendDomain::posix_errno();
     let source_error = SourceError::Backend { domain, code: -19 };
     let error = match Arena::try_new_in(
         FailingSource {

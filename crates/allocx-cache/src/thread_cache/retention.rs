@@ -10,7 +10,7 @@ use allocx_core::{
 
 use super::{
     budget::{CacheBudget, CacheMetadata, CachePolicy, Ledger},
-    class::{HEADER_CACHED, HEADER_LIVE, HEADER_RELEASED, ThreadCacheClass, ThreadCacheHeader},
+    class::{HeaderState, ThreadCacheClass, ThreadCacheHeader},
     counters::{CacheSnapshot, ClassInstrumentation, Counters},
 };
 
@@ -302,19 +302,19 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         // SAFETY: Exclusive custody of the cached backing block; its header was
         // initialized on admission, and contains only integers (all bit patterns valid).
         let header = unsafe { &mut *base.pointer().as_ptr().cast::<ThreadCacheHeader>() };
-        if header.checked_tag(index, HEADER_CACHED).is_none() {
+        if header.checked_tag(index, HeaderState::Cached).is_none() {
             // Keep both the slot and the charge. Never reuse or free the damaged block.
             local.push(index, base);
             local.poisoned.set(true);
             self.metrics.corrupt();
             return None;
         }
-        header.set_state(HEADER_RELEASED);
+        header.set_state(HeaderState::Released);
         self.metrics.remove(index);
         Some(base)
     }
 
-    fn write_header(base: NonNull<u8>, index: usize, tag: usize, state: u8) {
+    fn write_header(base: NonNull<u8>, index: usize, tag: usize, state: HeaderState) {
         // SAFETY: Callers own a normalized backing block with room and alignment
         // for the class header. No header reference survives this write.
         unsafe {
@@ -331,7 +331,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         tag: usize,
         request: AllocRequest,
     ) -> LiveBlock {
-        Self::write_header(base.pointer(), index, tag, HEADER_LIVE);
+        Self::write_header(base.pointer(), index, tag, HeaderState::Live);
         // SAFETY: This sole token carries the entire normalized allocation.
         // The immutable index selected by the client layout determines its
         // aligned prefix and exact upstream witness, including on bypass.
@@ -363,7 +363,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             let Ok(block) = BlockGuard::try_new(self.upstream, request) else {
                 break;
             };
-            Self::write_header(block.pointer(), index, 0, HEADER_CACHED);
+            Self::write_header(block.pointer(), index, 0, HeaderState::Cached);
             local.push(
                 index,
                 block
@@ -487,7 +487,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             }
             ticket.commit();
         }
-        Self::write_header(base.pointer(), index, 0, HEADER_CACHED);
+        Self::write_header(base.pointer(), index, 0, HeaderState::Cached);
         local.push(index, base);
         self.metrics.store(index, bytes);
         Ok(())
@@ -522,11 +522,11 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
         let mut base = unsafe { payload.offset(-(class.prefix() as isize)) };
         // SAFETY: The checked prefix covers the initialized integer-only header.
         let header = unsafe { &mut *base.pointer().cast::<ThreadCacheHeader>().as_ptr() };
-        let Some(tag) = header.checked_tag(index, HEADER_LIVE) else {
+        let Some(tag) = header.checked_tag(index, HeaderState::Live) else {
             self.metrics.corrupt();
             return;
         };
-        header.set_state(HEADER_RELEASED);
+        header.set_state(HeaderState::Released);
         if let Some((local, current_tag)) = current {
             if current_tag == tag {
                 base = match self.admit(local, index, base) {
@@ -577,7 +577,7 @@ fn corrupt_cached_header_is_not_delivered_or_speculatively_refunded() {
     table.push(0, owner);
     // SAFETY: This test has exclusive custody and deliberately changes the state.
     unsafe {
-        (*base.cast::<ThreadCacheHeader>().as_ptr()).set_state(HEADER_LIVE);
+        (*base.cast::<ThreadCacheHeader>().as_ptr()).set_state(HeaderState::Live);
     }
     assert!(r.allocate(class.request(), Some((&table, 1))).is_err());
     assert!(table.poisoned());

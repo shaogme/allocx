@@ -320,7 +320,7 @@ fn trial(trace: &Trace, path: Path, timed: bool) -> Evidence {
 
     let additional = chunk / WORD - v.len();
     let start = timed.then(Instant::now);
-    let status = black_box(&mut v).try_reserve_with(black_box(additional), ReservePolicy::EXACT);
+    let status = black_box(&mut v).try_reserve_with(black_box(additional), ReservePolicy::exact());
     let elapsed = start.map_or(Duration::ZERO, |start| start.elapsed());
 
     let after = Cut::read("resize", &book, q.stats());

@@ -104,7 +104,7 @@ impl Mode for Indexed {
     type Offsets = RadixOffsets;
     type View<'a> = Columns<'a>;
 
-    const LIMIT: usize = Directory::LIMIT;
+    const LIMIT: usize = Directory::limit();
 
     #[inline]
     fn base(owner: &Self::Owner) -> NonNull<u8> {
@@ -301,7 +301,7 @@ impl<A: Release, P: BudgetPort<Page>> Supply<BudgetedPages<A, P>> for Indexed {
                 Ok(page)
             }
             Err(error) => {
-                hold.commit(BudgetCharge::ZERO);
+                hold.commit(BudgetCharge::zero());
                 Err(error)
             }
         }

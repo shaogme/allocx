@@ -18,8 +18,10 @@ use std::{
 };
 
 use allocx_bench::{BenchConfig, Output, Stage, pin_current_worker};
-use pool::LEAVES;
+use pool::Pool;
 use retention::Trace;
+
+const LEAVES: usize = Pool::leaves_per_page();
 
 #[cfg(not(feature = "diagnostics"))]
 use refusal::Refusals;

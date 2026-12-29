@@ -306,7 +306,7 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
     /// Uses minimum growth and allows excess; failure consumes the allocator.
     pub fn try_with_capacity_and_key_in(count: usize, allocator: A) -> Result<Self, ReserveError> {
         let mut map = Self::with_key_in(allocator);
-        map.try_reserve_with(count, ReservePolicy::KNOWN)?;
+        map.try_reserve_with(count, ReservePolicy::known())?;
         Ok(map)
     }
 
@@ -385,7 +385,7 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
     /// Reserves at least `additional` insertions without changing existing keys.
     /// Uses geometric growth and accepts authorized excess.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(additional, ReservePolicy::GROW)
+        self.try_reserve_with(additional, ReservePolicy::grow())
     }
 
     /// Reserves room for additional insertions without publishing a key.
@@ -449,7 +449,7 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
     /// Inserts a value or returns it with the exact reservation error.
     #[inline]
     pub fn try_insert(&mut self, value: T) -> Result<K, PushError<T>> {
-        self.try_insert_with_policy(value, ReservePolicy::GROW)
+        self.try_insert_with_policy(value, ReservePolicy::grow())
     }
 
     /// Publishes one value and returns its new generational key.

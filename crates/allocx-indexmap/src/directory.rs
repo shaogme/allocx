@@ -7,9 +7,9 @@ use core::{
 use allocx_core::{AllocRequest, LiveSlot, Release, ReserveError};
 use allocx_hash::ControlGroup16 as Group;
 
-const WIDTH: usize = Group::WIDTH;
-const EMPTY: u8 = Group::EMPTY;
-const DELETED: u8 = Group::DELETED;
+const WIDTH: usize = Group::width();
+const EMPTY: u8 = Group::empty_byte();
+const DELETED: u8 = Group::deleted_byte();
 
 type Rank = MaybeUninit<usize>;
 

@@ -5,13 +5,16 @@ mod simulated;
 use core::{alloc::Layout, mem::size_of_val};
 
 use crate::{PageState, VmError, VmMetadata, VmOperation, VmPlacement, VmPlacementError, VmSource};
-use simulated::{LEN, PAGE, Simulated};
+use simulated::Simulated;
 
 use allocx_core::{AllocRequest, BudgetAxis, BudgetError, Inspect, InspectOutput, Lease, Vm};
 use allocx_quota::{Book, BudgetLimits};
 use allocx_source::{
     BoundedExtentSource, BudgetedExtents, ExtentSource, ReclaimFree, SourceError, SourceOutcome,
 };
+
+const LEN: usize = Simulated::length();
+const PAGE: usize = Simulated::page_size();
 
 fn request(size: usize) -> AllocRequest {
     AllocRequest::try_new(Layout::from_size_align(size, 1).expect("layout")).expect("request")

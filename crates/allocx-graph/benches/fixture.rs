@@ -78,10 +78,10 @@ impl<D: Direction, const WORDS: usize> Fixture<WORDS> for Direct<D, WORDS> {
     fn with_capacity(nodes: usize, edges: usize) -> Result<Self> {
         let mut graph = Self::with_allocators(HostSystem, HostSystem);
         graph
-            .try_reserve_nodes_with(nodes, ReservePolicy::EXACT)
+            .try_reserve_nodes_with(nodes, ReservePolicy::exact())
             .map_err(Error::other)?;
         graph
-            .try_reserve_edges_with(edges, ReservePolicy::EXACT)
+            .try_reserve_edges_with(edges, ReservePolicy::exact())
             .map_err(Error::other)?;
         Ok(graph)
     }

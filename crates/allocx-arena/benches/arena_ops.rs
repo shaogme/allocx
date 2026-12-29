@@ -32,7 +32,12 @@ use allocx_bench::{
 use allocx_core::{InspectOutput, Trim};
 use allocx_source::ExtentSource;
 
-use memory::{Backing, Block, CHUNK, COUNT, LEASE, Linear, STEP};
+use memory::{Backing, Block, Linear};
+
+const CHUNK: usize = Backing::chunk_size();
+const COUNT: usize = Backing::count();
+const LEASE: usize = Backing::lease_size();
+const STEP: usize = Backing::step_size();
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Policy {
@@ -315,7 +320,7 @@ impl Replay {
     }
 
     fn chunks<const CHECK: bool>(&mut self, tag: u8) -> u64 {
-        let mut arena = Arena::<_, _, COUNT>::try_chunked_in(
+        let mut arena = Arena::<_, _, { COUNT }>::try_chunked_in(
             black_box(&mut self.backing).source(),
             CHUNK.ilog2(),
             Bump,

@@ -645,8 +645,8 @@ impl<T: Serialize, A: Release> Rc<T, A> {
     }
 }
 
-#[cfg(feature = "serde")]
 /// Constructs a **new**, unshared strong owner in the supplied domain for each payload.
+#[cfg(feature = "serde")]
 pub struct RcValueSeed<T, A> {
     allocator: A,
     value: PhantomData<fn() -> T>,

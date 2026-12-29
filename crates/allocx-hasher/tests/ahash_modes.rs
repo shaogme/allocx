@@ -3,7 +3,7 @@
 #[path = "data/ahash-cases.rs"]
 mod cases;
 
-use self::cases::{ANSWERS_PER_SEED, SEEDS, Transcript};
+use self::cases::Transcript;
 use allocx_bench::HostSystem;
 use allocx_hash::{HashMap, HashSet};
 use allocx_hasher::AHashPortableBuild;
@@ -26,14 +26,15 @@ use {
     allocx_simd::{Capabilities, KernelClass, Policy},
 };
 
-const PORTABLE: &[u8; 8 * ANSWERS_PER_SEED * SEEDS.len()] =
+const PORTABLE: &[u8; 8 * Transcript::answers_per_seed() * Transcript::seeds().len()] =
     include_bytes!("data/ahash-portable.bin");
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-const AES_XMM: &[u8; 8 * ANSWERS_PER_SEED * SEEDS.len()] = include_bytes!("data/ahash-aes-xmm.bin");
+const AES_XMM: &[u8; 8 * Transcript::answers_per_seed() * Transcript::seeds().len()] =
+    include_bytes!("data/ahash-aes-xmm.bin");
 
 fn known_answers<B: BuildHasher>(builder: &B, fixture: &[u8], row: usize) {
-    let from = 8 * ANSWERS_PER_SEED * row;
-    let expected = fixture[from..from + 8 * ANSWERS_PER_SEED]
+    let from = 8 * Transcript::answers_per_seed() * row;
+    let expected = fixture[from..from + 8 * Transcript::answers_per_seed()]
         .as_chunks::<8>()
         .0;
     let actual = Transcript::answers(builder);
@@ -126,14 +127,14 @@ fn compare_upstream<B: BuildHasher>(builder: &B, seeds: [u64; 4]) {
 
 #[test]
 fn portable_matches_the_pinned_reference_and_works_as_a_table_builder() {
-    for (row, seeds) in SEEDS.into_iter().enumerate() {
+    for (row, seeds) in Transcript::seeds().into_iter().enumerate() {
         let b = AHashPortableBuild::with_seeds(seeds);
         known_answers(&b, PORTABLE, row);
         clone_preserves_prefix(&b);
         #[cfg(all(target_arch = "x86_64", any(not(target_feature = "aes"), miri)))]
         compare_upstream(&b, seeds);
     }
-    verify_borrowed_keys(AHashPortableBuild::with_seeds(SEEDS[1]));
+    verify_borrowed_keys(AHashPortableBuild::with_seeds(Transcript::seeds()[1]));
 }
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
@@ -143,7 +144,7 @@ fn aes_gates_on_the_exact_class_and_keeps_its_fixed_profile() {
     let restricted = caps.restrict(Policy::NoAvx512);
     let enabled = caps.supports(KernelClass::AesXmm);
     assert_eq!(restricted.supports(KernelClass::AesXmm), enabled);
-    assert!(AHashAesBuild::try_bind(SEEDS[0], Capabilities::scalar()).is_none());
+    assert!(AHashAesBuild::try_bind(Transcript::seeds()[0], Capabilities::scalar()).is_none());
     if cfg!(all(
         target_feature = "aes",
         target_feature = "sse2",
@@ -151,7 +152,7 @@ fn aes_gates_on_the_exact_class_and_keeps_its_fixed_profile() {
     )) {
         assert!(enabled, "compiler-guaranteed AES-XMM was not published");
     }
-    for (row, seeds) in SEEDS.into_iter().enumerate() {
+    for (row, seeds) in Transcript::seeds().into_iter().enumerate() {
         let bound = AHashAesBuild::try_bind(seeds, restricted);
         assert_eq!(bound.is_some(), enabled);
         if let Some(b) = bound {

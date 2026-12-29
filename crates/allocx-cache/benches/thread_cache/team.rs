@@ -15,12 +15,10 @@ use allocx_bench::{Datum, pin_current_worker};
 use allocx_cache::WorkBudget;
 
 use crate::{
-    fixture::{Cache, Contract, Instance, Policy, SLOTS, Snapshot},
-    load::{BURST, Case, Trace, Worker},
+    fixture::{Cache, Contract, Instance, Policy, Snapshot},
+    load::{Case, Trace, Worker},
 };
 
-#[cfg(feature = "managed-retire")]
-use crate::fixture::OWNERS;
 #[cfg(feature = "managed-retire")]
 use allocx_cache::{CacheSnapshot, ReapBudget};
 
@@ -52,7 +50,7 @@ fn finish<const A: bool>(owner: &Worker<A>, cache: &'static Cache<A>, case: Case
                 .map_err(Error::other)?;
             steps += 1;
             Contract::require(
-                steps <= SLOTS && (1..=2).contains(&drain.blocks),
+                steps <= Contract::slots() && (1..=2).contains(&drain.blocks),
                 "poll made no progress",
             )?;
             if drain.complete {
@@ -72,7 +70,7 @@ fn finish<const A: bool>(owner: &Worker<A>, cache: &'static Cache<A>, case: Case
 
 #[cfg(feature = "managed-retire")]
 const SCAN: ReapBudget = ReapBudget {
-    slots: OWNERS,
+    slots: Contract::owners(),
     classes: 2,
     blocks: 2,
 };
@@ -145,8 +143,8 @@ fn check_burst(trace: Trace, sample: &Sample, policy: Policy, reps: usize) -> bo
         return policy == Policy::Refill || (hits == 0 && refilled == 0);
     }
     let n = trace.per_owner();
-    let classes = (n / BURST) * 2 + (n % BURST).min(2);
-    let last = (n - 1) % BURST + 1;
+    let classes = (n / Case::burst_size()) * 2 + (n % Case::burst_size()).min(2);
+    let last = (n - 1) % Case::burst_size() + 1;
     let occupied = held.cached_blocks.iter().sum::<usize>();
     let bytes = [96, 288];
     let charge_ok = (0..2).all(|i| {

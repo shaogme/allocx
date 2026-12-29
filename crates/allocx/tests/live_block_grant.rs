@@ -244,7 +244,7 @@ fn all_4080_live_bytes_survive_exact_and_geometric_cross_order_growth() {
         }
         let old = v.as_ptr();
         if exact {
-            v.try_reserve_with(1, ReservePolicy::EXACT)
+            v.try_reserve_with(1, ReservePolicy::exact())
                 .expect("171 exact");
         }
         v.try_push([170; 3]).expect("cross order");
@@ -705,7 +705,7 @@ fn granted_vec_through_quota_and_locked_shards_uses_the_actual_owner() {
     assert_eq!(q.stats().live_accessible_bytes(), 4096);
     assert_eq!(q.stats().live_requested_bytes(), 3072);
     assert_eq!(
-        v.try_reserve_with(1, ReservePolicy::EXACT),
+        v.try_reserve_with(1, ReservePolicy::exact()),
         Err(ReserveError::Alloc(AllocError::quota_exceeded()))
     );
     drop(v);
@@ -1134,7 +1134,7 @@ fn reserve_preflights_geometry_then_the_ceiling_and_never_revokes_a_fitting_gran
     assert_eq!((v.requested_capacity(), v.usable_capacity()), (9, 12));
     assert_eq!(v.spare_capacity(), 4);
     let generation = trace.generation();
-    v.try_reserve_with(4, ReservePolicy::EXACT)
+    v.try_reserve_with(4, ReservePolicy::exact())
         .expect("already fits");
     v.try_reserve_with(
         4,
@@ -1270,7 +1270,7 @@ fn mixed_policy_exchange_failure_keeps_both_records_and_callback_clone_reserves_
     let mut second = Storage::new();
     let a = GrantRecorder::<_, 2>::new(first.buddy());
     let b = GrantRecorder::<_, 2>::new(second.buddy());
-    let mut left = Vec::<u8, _>::try_with_capacity_with_policy_in(5, &a, ReservePolicy::EXACT)
+    let mut left = Vec::<u8, _>::try_with_capacity_with_policy_in(5, &a, ReservePolicy::exact())
         .expect("five exact");
     let mut right = Vec::<u8, _>::try_with_capacity_in(6, &b).expect("six requested, more granted");
     left.try_extend_from_slice(b"abcde").expect("five");
@@ -1320,7 +1320,7 @@ fn mixed_policy_exchange_failure_keeps_both_records_and_callback_clone_reserves_
     );
     assert_eq!((a.resizes(), b.resizes()), (1, 0));
     let fresh = right
-        .try_clone_with_policy_in(&a, ReservePolicy::GROW)
+        .try_clone_with_policy_in(&a, ReservePolicy::grow())
         .expect("fresh from len=1");
     assert_eq!(fresh.requested_capacity(), 4);
     assert_eq!(fresh.as_slice(), b"b");

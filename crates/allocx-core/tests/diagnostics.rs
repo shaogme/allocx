@@ -200,7 +200,7 @@ fn exact_max_and_sticky_overflow_are_different() {
     {
         use allocx_core::{EventCount, diagnostics::Reading};
 
-        let mut c = EventCount::ZERO;
+        let mut c = EventCount::zero();
         c.add(usize::MAX);
         assert_eq!(Reading::from(c), Exact(usize::MAX));
         c.add(2);

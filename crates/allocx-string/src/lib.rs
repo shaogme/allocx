@@ -286,7 +286,7 @@ impl<A: Release> String<A> {
 
     /// Creates an empty string with at least the requested byte capacity.
     pub fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
-        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::EXACT)
+        Self::try_with_capacity_with_policy_in(capacity, allocator, ReservePolicy::exact())
     }
 
     /// Creates empty storage with a policy for the initial request only.
@@ -367,7 +367,7 @@ impl<A: Release> String<A> {
         Ok(String {
             bytes: self
                 .bytes
-                .try_clone_with_policy_in(allocator, ReservePolicy::EXACT)?,
+                .try_clone_with_policy_in(allocator, ReservePolicy::exact())?,
         })
     }
 
@@ -407,7 +407,7 @@ impl<A: Release> String<A> {
 
     /// Reserves enough byte capacity for `additional` bytes.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_with(additional, ReservePolicy::GROW_EXACT)
+        self.try_reserve_with(additional, ReservePolicy::grow_exact())
     }
 
     /// Reserves additional bytes with the supplied one-call policy.
@@ -450,7 +450,7 @@ impl<A: Release> String<A> {
     /// [`WriteFmtError::original_len`] to undo the append without shrinking capacity.
     /// If a formatter panics the panic propagates; committed fragments remain valid.
     pub fn try_write_fmt(&mut self, args: fmt::Arguments<'_>) -> Result<(), WriteFmtError> {
-        self.try_write_fmt_with(args, ReservePolicy::GROW_EXACT)
+        self.try_write_fmt_with(args, ReservePolicy::grow_exact())
     }
 
     /// As [Self::try_write_fmt], with a policy for every issuance in this one formatting call.
@@ -464,7 +464,7 @@ impl<A: Release> String<A> {
 
     /// Appends one Unicode scalar value, returning it on failure.
     pub fn try_push(&mut self, ch: char) -> Result<(), StringPushError> {
-        self.try_push_with(ch, ReservePolicy::GROW_EXACT)
+        self.try_push_with(ch, ReservePolicy::grow_exact())
     }
 
     /// As [Self::try_push], choosing the policy for the entire scalar's encoding.
@@ -483,7 +483,7 @@ impl<A: Release> String<A> {
         &mut self,
         input: &mut I,
     ) -> Result<(), StringPushError> {
-        self.try_extend_with(input, ReservePolicy::GROW_EXACT)
+        self.try_extend_with(input, ReservePolicy::grow_exact())
     }
 
     /// Commits one scalar at a time with this policy. On refusal `input` is past the returned
@@ -540,7 +540,7 @@ impl<A: Release> String<A> {
 
     /// Inserts a UTF-8 string at a valid byte boundary.
     pub fn try_insert_str(&mut self, byte_index: usize, text: &str) -> Result<(), StringEditError> {
-        self.try_insert_str_with(byte_index, text, ReservePolicy::GROW_EXACT)
+        self.try_insert_str_with(byte_index, text, ReservePolicy::grow_exact())
     }
 
     /// Validates the byte index before reserving for the whole insertion, even for empty text.

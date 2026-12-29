@@ -16,7 +16,7 @@ use allocx_core::{BlockGuard, Release};
 use allocx_stats::{AtomicStats, PeakMode};
 
 use pairs::{Sample, Span, Trace};
-use support::{BYTES, Host, Protocol};
+use support::{Host, Protocol};
 
 const LANES: usize = 64;
 
@@ -121,7 +121,8 @@ impl Team<'_> {
             match self.mode {
                 PeakMode::Off => counts.peak_live_bytes().is_none(),
                 PeakMode::Exact => counts.peak_live_bytes().is_some_and(|p| {
-                    p.is_multiple_of(BYTES) && (BYTES..=BYTES * self.cpus.len()).contains(&p)
+                    p.is_multiple_of(Protocol::bytes())
+                        && (Protocol::bytes()..=Protocol::bytes() * self.cpus.len()).contains(&p)
                 }),
             },
             "atomic peak outside logical live bound",
@@ -155,10 +156,10 @@ impl Team<'_> {
                 .map_err(|_| Error::other("quiescent snapshot"))?;
             let counts = snapshot.stats();
             Protocol::require(
-                counts.live_requested_bytes() == Some(remaining * BYTES)
+                counts.live_requested_bytes() == Some(remaining * Protocol::bytes())
                     && counts.live_blocks() == Some(remaining)
                     && counts.peak_live_bytes()
-                        == (self.mode == PeakMode::Exact).then_some(n * BYTES)
+                        == (self.mode == PeakMode::Exact).then_some(n * Protocol::bytes())
                     && counts.failed_requests() == Some(0)
                     && !counts.counters_saturated(),
                 "live-wave imbalance",

@@ -8,9 +8,14 @@ use core::{
 use allocx_core::AllocRequest;
 
 const HEADER_SIGNATURE: u32 = 0xA110_CA7E;
-pub(super) const HEADER_LIVE: u8 = 1;
-pub(super) const HEADER_CACHED: u8 = 2;
-pub(super) const HEADER_RELEASED: u8 = 3;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(super) enum HeaderState {
+    Live = 1,
+    Cached = 2,
+    Released = 3,
+}
 
 /// Why a thread-cache class cannot be configured.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,11 +50,11 @@ pub(super) struct ThreadCacheHeader {
     tag: usize,
     class_index: usize,
     signature: u32,
-    state: u8,
+    state: HeaderState,
 }
 
 impl ThreadCacheHeader {
-    pub(super) fn new(class_index: usize, tag: usize, state: u8) -> Self {
+    pub(super) fn new(class_index: usize, tag: usize, state: HeaderState) -> Self {
         Self {
             tag,
             class_index,
@@ -63,14 +68,14 @@ impl ThreadCacheHeader {
         HEADER_SIGNATURE ^ folded as u32 ^ (class_index as u32).rotate_left(11)
     }
 
-    pub(super) fn checked_tag(&self, class_index: usize, state: u8) -> Option<usize> {
+    pub(super) fn checked_tag(&self, class_index: usize, state: HeaderState) -> Option<usize> {
         (self.class_index == class_index
             && self.signature == Self::signature(class_index, self.tag)
             && self.state == state)
             .then_some(self.tag)
     }
 
-    pub(super) fn set_state(&mut self, state: u8) {
+    pub(super) fn set_state(&mut self, state: HeaderState) {
         self.state = state;
     }
 }
@@ -78,12 +83,12 @@ impl ThreadCacheHeader {
 #[cfg(test)]
 #[test]
 fn class_header_rejects_damaged_or_mismatched_tags() {
-    let mut header = ThreadCacheHeader::new(2, 17, HEADER_LIVE);
-    assert_eq!(header.checked_tag(2, HEADER_LIVE), Some(17));
-    assert_eq!(header.checked_tag(1, HEADER_LIVE), None);
-    assert_eq!(header.checked_tag(2, HEADER_CACHED), None);
+    let mut header = ThreadCacheHeader::new(2, 17, HeaderState::Live);
+    assert_eq!(header.checked_tag(2, HeaderState::Live), Some(17));
+    assert_eq!(header.checked_tag(1, HeaderState::Live), None);
+    assert_eq!(header.checked_tag(2, HeaderState::Cached), None);
     header.tag ^= 1;
-    assert_eq!(header.checked_tag(2, HEADER_LIVE), None);
+    assert_eq!(header.checked_tag(2, HeaderState::Live), None);
 }
 
 impl Display for ThreadCacheClassError {

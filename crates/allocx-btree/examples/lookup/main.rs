@@ -10,7 +10,7 @@ mod timing;
 
 use std::env::args;
 
-use self::input::{BATCH, Heap, Map, Rng};
+use self::input::{Heap, Map, Rng};
 
 #[cfg(feature = "diagnostics")]
 use self::classify::Profile;
@@ -21,7 +21,7 @@ use self::timing::Screen;
 fn main() {
     let mut arguments = args().skip(1);
     let n: usize = arguments.next().expect("items").parse().expect("integer");
-    assert!((BATCH..=262_144).contains(&n));
+    assert!((Rng::batch()..=262_144).contains(&n));
     let seed: u64 = arguments.next().expect("seed").parse().expect("integer");
     let classes = arguments.next().expect("path to physical classes");
     assert!(arguments.next().is_none());

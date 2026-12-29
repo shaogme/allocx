@@ -18,8 +18,8 @@ use allocx_bench::{
 };
 use allocx_core::AllocRequest;
 use allocx_numa::{
-    DegradationReason, Enforcement, MAX_NODE_MASK_BITS, NodeSet, NumaPolicy, NumaSetup,
-    NumaVmSource, PlacementOutcome, PlacementPolicy, PlacementReport, PlacementResult, PolicyKind,
+    DegradationReason, Enforcement, NodeSet, NumaPolicy, NumaSetup, NumaVmSource, PlacementOutcome,
+    PlacementPolicy, PlacementReport, PlacementResult, PolicyKind,
 };
 use allocx_source::{Extent, ExtentSource};
 use allocx_vm::{PageState, VmMode, VmOptions, VmPlacementQueryError, VmPlan, VmSource};
@@ -74,7 +74,7 @@ fn node(inputs: &RunInputs, key: &str) -> Result<usize> {
         .params
         .get(key)
         .and_then(|v| v.parse().ok())
-        .filter(|&v| v < MAX_NODE_MASK_BITS)
+        .filter(|&v| v < NodeSet::max_node_mask_bits())
         .ok_or_else(|| Error::other(format!("missing or invalid --param {key}")))
 }
 
@@ -618,7 +618,7 @@ fn main() -> Result<()> {
             Case::best_effort("numa.native.interleave.v1", NumaPolicy::Interleave(nodes)),
             Case::best_effort(
                 "numa.native.preferred-edge.v1",
-                NumaPolicy::Preferred(MAX_NODE_MASK_BITS - 1),
+                NumaPolicy::Preferred(NodeSet::max_node_mask_bits() - 1),
             ),
         ],
         "remote" => vec![

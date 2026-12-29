@@ -45,7 +45,7 @@ impl Build {
     ) -> AxVec<u32, A> {
         let mut v = AxVec::new_in(allocator);
         if self == Self::Reserved {
-            v.try_reserve_with(data.len(), ReservePolicy::EXACT)
+            v.try_reserve_with(data.len(), ReservePolicy::exact())
                 .expect("preallocate");
             inspect(0, v.usable_capacity());
         }
@@ -57,7 +57,7 @@ impl Build {
         } else {
             for chunk in data.chunks(32) {
                 if self == Self::Exact {
-                    v.try_reserve_with(chunk.len(), ReservePolicy::EXACT)
+                    v.try_reserve_with(chunk.len(), ReservePolicy::exact())
                         .expect("exact");
                 } else if self == Self::ThreeHalves {
                     v.try_reserve_with(

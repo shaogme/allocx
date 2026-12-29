@@ -34,7 +34,7 @@ impl Storage {
 fn edge_stride() -> usize {
     let mut graph = DiGraph::<(), [u64; 3], _, _>::with_allocators(HostSystem, HostSystem);
     graph
-        .try_reserve_edges_with(1, ReservePolicy::EXACT)
+        .try_reserve_edges_with(1, ReservePolicy::exact())
         .expect("one slot");
     graph.edge_storage().requested_bytes
 }
@@ -53,7 +53,7 @@ fn buddy_uses_full_edges_in_its_grant_and_quota_rejects_each_axis_independently(
         let edges = GrantRecorder::<_, 1>::new(&quota);
         let mut graph = DiGraph::with_allocators(HostSystem, &edges);
         graph
-            .try_reserve_edges_with(count, ReservePolicy::KNOWN)
+            .try_reserve_edges_with(count, ReservePolicy::known())
             .expect("granted slots");
         let current = graph.edge_storage();
         assert_eq!(current.requested_bytes, need);
@@ -74,7 +74,7 @@ fn buddy_uses_full_edges_in_its_grant_and_quota_rejects_each_axis_independently(
         assert_eq!(usage.live_accessible_bytes(), granted);
         assert_eq!((edges.generation(), edges.resizes()), (1, 0));
         let failure = graph
-            .try_link_with_policy(a, b, [99; 3], ReservePolicy::KNOWN)
+            .try_link_with_policy(a, b, [99; 3], ReservePolicy::known())
             .expect_err("quota refuses one extra complete slot");
         assert_eq!(
             failure.kind(),
@@ -113,7 +113,7 @@ fn slab_tail_bytes_do_not_create_half_an_edge_record_or_change_release() {
     let edges = GrantRecorder::<_, 1>::new(&slab);
     let mut graph = DiGraph::with_allocators(HostSystem, &edges);
     graph
-        .try_reserve_edges_with(1, ReservePolicy::KNOWN)
+        .try_reserve_edges_with(1, ReservePolicy::known())
         .expect("prime");
     let a = graph.try_add_node(()).expect("node");
     let first = graph.try_link(a, a, [1_u64; 3]).expect("first slot");
@@ -126,7 +126,7 @@ fn slab_tail_bytes_do_not_create_half_an_edge_record_or_change_release() {
     assert_eq!((before.usable_slots, before.insertion_headroom), (2, 0));
     assert_eq!(edges.resizes(), 0);
     let failure = graph
-        .try_link_with_policy(a, a, [3_u64; 3], ReservePolicy::KNOWN)
+        .try_link_with_policy(a, a, [3_u64; 3], ReservePolicy::known())
         .expect_err("third will not fit");
     assert_eq!(
         failure.kind(),

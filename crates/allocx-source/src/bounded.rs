@@ -105,7 +105,7 @@ impl<'a, S: BoundedExtentSource> ExtentOffer<'a, S> {
                 }
                 // C4: no lease was transferred. Lower layers retain any
                 // activation charges independently of this lease account.
-                ticket.commit(BudgetCharge::ZERO);
+                ticket.commit(BudgetCharge::zero());
                 Err(error)
             }
         }

@@ -159,7 +159,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
                 .compare_exchange(FAIL_CREATE, 0, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
             {
-                return Err(BackendError::new(BackendDomain::POSIX_ERRNO, 11));
+                return Err(BackendError::new(BackendDomain::posix_errno(), 11));
             }
             Platform::create_key(Self::destroy)
         })
@@ -185,7 +185,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
             .is_ok()
         {
             return Err(TlsError::Backend(BackendError::new(
-                BackendDomain::POSIX_ERRNO,
+                BackendDomain::posix_errno(),
                 5,
             )));
         }
@@ -199,7 +199,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
         #[cfg(test)]
         if fault == FAIL_STORE {
             return Err(TlsError::Backend(BackendError::new(
-                BackendDomain::POSIX_ERRNO,
+                BackendDomain::posix_errno(),
                 12,
             )));
         }
@@ -209,7 +209,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
         #[cfg(test)]
         if fault == FAIL_AFTER_STORE {
             return Err(TlsError::Backend(BackendError::new(
-                BackendDomain::POSIX_ERRNO,
+                BackendDomain::posix_errno(),
                 12,
             )));
         }
@@ -280,7 +280,7 @@ fn lookups_do_not_initialize_or_wait_and_key_creation_is_retryable() {
         assert!(matches!(KEY.current(), Err(TlsError::Reentrant)));
         assert_eq!(KEY.bind(&OBJECT), Err(TlsError::Reentrant));
         assert_eq!(KEY.native.published(), Err(TlsError::Reentrant));
-        Err(BackendError::new(BackendDomain::POSIX_ERRNO, 11))
+        Err(BackendError::new(BackendDomain::posix_errno(), 11))
     });
     assert!(matches!(failed, Err(TlsError::KeyCreation(_))));
     assert_eq!(KEY.native.published(), Ok(None));

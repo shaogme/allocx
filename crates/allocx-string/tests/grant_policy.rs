@@ -139,7 +139,7 @@ fn complete_scalars_and_index_checks_preserve_the_issuer_and_iterator_tail() {
     let ch = refused.into_value();
     alloc.inject(GrantFault::Refuse(AllocError::quota_exceeded()));
     let refusal = s
-        .try_push_with(ch, ReservePolicy::GROW)
+        .try_push_with(ch, ReservePolicy::grow())
         .expect_err("operation must be refused");
     assert_eq!(
         refusal.error(),
@@ -149,7 +149,7 @@ fn complete_scalars_and_index_checks_preserve_the_issuer_and_iterator_tail() {
     assert_eq!(s.allocation_request(), request);
     assert_eq!(s.as_str(), "éa猫");
     assert_eq!(alloc.generation(), 2);
-    s.try_push_with(refusal.into_value(), ReservePolicy::GROW)
+    s.try_push_with(refusal.into_value(), ReservePolicy::grow())
         .expect("valid UTF-8 operation");
     s.try_extend_with(&mut chars, bounded(0))
         .expect("valid UTF-8 operation");

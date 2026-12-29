@@ -25,11 +25,11 @@ rustc-hash = { version = "=2.1.5", default-features = false }
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "windows", target_vendor = "apple", target_os = "wasi", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", target_os = "illumos", target_os = "solaris"))'.dependencies]
 getrandom = { version = "=0.3.4", default-features = false, optional = true }
 [dev-dependencies]
-allocx-testkit = { path = "../allocx-testkit" }
+allocx-testkit = { workspace = true }
 ahash = { version = "=0.8.12", default-features = false }
-allocx-hash = { path = "../allocx-hash", default-features = false }
-allocx-indexmap = { path = "../allocx-indexmap", default-features = false }
-allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-hash = { workspace = true }
+allocx-indexmap = { workspace = true }
+allocx-bench = { workspace = true, features = ["host-allocator"] }
 
 [[bench]]
 name = "hasher_ops"

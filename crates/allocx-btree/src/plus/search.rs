@@ -4,9 +4,7 @@ use core::{
     mem::{MaybeUninit, size_of},
 };
 
-use crate::plus::node::{
-    BoundaryRef, InternalPtr, LeafPtr, MAX_INTERNAL_SEPARATORS, MAX_PATH, NodePtr,
-};
+use crate::plus::node::{BoundaryRef, Geometry, InternalPtr, LeafPtr, NodePtr};
 
 #[cfg(feature = "diagnostics")]
 use crate::plus::diagnostics::BPlusDiagnostics;
@@ -39,20 +37,20 @@ impl<K, V> SearchFrame<K, V> {
 }
 
 pub(crate) struct SearchPath<K, V> {
-    nodes: [MaybeUninit<InternalPtr<K, V>>; MAX_PATH],
-    child_indices: [MaybeUninit<u8>; MAX_PATH],
+    nodes: [MaybeUninit<InternalPtr<K, V>>; Geometry::max_path()],
+    child_indices: [MaybeUninit<u8>; Geometry::max_path()],
     len: usize,
 }
 
 pub(crate) struct RemovalPath {
-    child_indices: [MaybeUninit<u8>; MAX_PATH],
+    child_indices: [MaybeUninit<u8>; Geometry::max_path()],
     len: usize,
 }
 
 impl RemovalPath {
     pub(crate) fn new() -> Self {
         Self {
-            child_indices: [const { MaybeUninit::uninit() }; MAX_PATH],
+            child_indices: [const { MaybeUninit::uninit() }; Geometry::max_path()],
             len: 0,
         }
     }
@@ -93,8 +91,8 @@ impl RemovalPath {
 impl<K, V> SearchPath<K, V> {
     pub(crate) fn new() -> Self {
         Self {
-            nodes: [const { MaybeUninit::uninit() }; MAX_PATH],
-            child_indices: [const { MaybeUninit::uninit() }; MAX_PATH],
+            nodes: [const { MaybeUninit::uninit() }; Geometry::max_path()],
+            child_indices: [const { MaybeUninit::uninit() }; Geometry::max_path()],
             len: 0,
         }
     }
@@ -204,7 +202,7 @@ impl TreeSearch {
             }
             let internal = node.internal()?;
             let separator_count = internal.len();
-            if separator_count > MAX_INTERNAL_SEPARATORS {
+            if separator_count > Geometry::max_internal_separators() {
                 return None;
             }
             let boundaries = internal.boundary_base_pointer();
@@ -284,7 +282,7 @@ impl TreeSearch {
             }
             let internal = node.internal()?;
             let separator_count = internal.len();
-            if separator_count > MAX_INTERNAL_SEPARATORS {
+            if separator_count > Geometry::max_internal_separators() {
                 return None;
             }
             let boundaries = internal.boundary_base_pointer();
@@ -450,7 +448,7 @@ impl TreeSearch {
         Q: Ord + ?Sized,
     {
         let separator_count = internal.len();
-        if separator_count > MAX_INTERNAL_SEPARATORS {
+        if separator_count > Geometry::max_internal_separators() {
             return None;
         }
         let boundaries = internal.boundary_base_pointer();
@@ -463,7 +461,7 @@ impl TreeSearch {
         Q: Ord + ?Sized,
     {
         let separator_count = internal.len();
-        if separator_count > MAX_INTERNAL_SEPARATORS {
+        if separator_count > Geometry::max_internal_separators() {
             return None;
         }
         let boundaries = internal.boundary_base_pointer();
@@ -480,7 +478,7 @@ impl TreeSearch {
         Q: Ord + ?Sized,
     {
         let separator_count = internal.len();
-        if separator_count > MAX_INTERNAL_SEPARATORS {
+        if separator_count > Geometry::max_internal_separators() {
             return None;
         }
         let boundaries = internal.boundary_base_pointer();
@@ -502,7 +500,7 @@ impl TreeSearch {
         Q: Ord + ?Sized,
     {
         let separator_count = internal.len();
-        if separator_count > MAX_INTERNAL_SEPARATORS {
+        if separator_count > Geometry::max_internal_separators() {
             return None;
         }
         let boundaries = internal.boundary_base_pointer();
@@ -566,7 +564,7 @@ impl TreeSearch {
         Q: Ord + ?Sized,
     {
         let count = internal.len();
-        if count > MAX_INTERNAL_SEPARATORS {
+        if count > Geometry::max_internal_separators() {
             return None;
         }
         let boundaries = internal.boundary_base_pointer();

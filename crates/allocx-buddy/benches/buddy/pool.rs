@@ -7,10 +7,10 @@ use allocx_buffer::BufferSource;
 use allocx_core::{AllocRequest, Trim, TrimReport};
 use allocx_source::{Extent, ExtentSource, SourceError, SourceOutcome};
 
-pub(super) const ROOTS: usize = 4;
-pub(super) const PAGE: usize = 4096;
-pub(super) const LEAF: usize = 16;
-pub(super) const LEAVES: usize = PAGE / LEAF;
+const ROOTS: usize = 4;
+const PAGE: usize = 4096;
+const LEAF: usize = 16;
+const LEAVES: usize = PAGE / LEAF;
 
 pub(super) type Table<C = Native> = Inline<ROOTS, 64, 9, C>;
 
@@ -46,6 +46,22 @@ impl Backing {
 }
 
 impl<'a> Pool<'a> {
+    pub(super) const fn roots() -> usize {
+        ROOTS
+    }
+
+    pub(super) const fn page_size() -> usize {
+        PAGE
+    }
+
+    pub(super) const fn leaf_size() -> usize {
+        LEAF
+    }
+
+    pub(super) const fn leaves_per_page() -> usize {
+        LEAVES
+    }
+
     pub(super) fn new(backing: &'a mut Backing) -> Self {
         let pages = &mut backing.0;
         Self {

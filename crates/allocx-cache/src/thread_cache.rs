@@ -23,7 +23,7 @@ pub use self::{
 };
 
 use self::{
-    control::MAX_TAG,
+    control::State,
     registry::{Access, Controller},
     retention::Retention,
 };
@@ -179,7 +179,7 @@ impl<
             budget,
             policy,
         } = config;
-        if N == 0 || N > MAX_TAG {
+        if N == 0 || N > State::max_tag() {
             return Err(ThreadCacheInitError::InvalidCapacity);
         }
         if policy.credit_batch() == 0
@@ -331,15 +331,15 @@ impl<
         self.controller.retention().snapshot()
     }
 
-    #[cfg(feature = "managed-retire")]
     /// Explicitly detaches a quiescent table without returning the blocks yet.
     /// The caller must provide maintenance; this does not start a background worker.
+    #[cfg(feature = "managed-retire")]
     pub fn handoff_current_thread(&self) -> Result<(), ContextError> {
         self.controller.handoff()
     }
 
-    #[cfg(feature = "managed-retire")]
     /// Inspects only control words, never calls the upstream, and takes at most one claim.
+    #[cfg(feature = "managed-retire")]
     pub fn reap_retired(&self, budget: ReapBudget) -> Result<ReapScan<A, C, S, P>, ContextError> {
         self.controller.reap(budget)
     }
@@ -427,20 +427,25 @@ mod control {
     #[cfg(test)]
     use loom::sync::atomic::AtomicUsize as ModelWord;
 
-    pub(super) const FREE: usize = 0;
-    pub(super) const BINDING: usize = 1;
-    pub(super) const ACTIVE: usize = 2;
-    pub(super) const BUSY: usize = 3;
-    pub(super) const CLOSING: usize = 4;
-    pub(super) const DRAINING: usize = 5;
-    pub(super) const QUARANTINED: usize = 6;
-    pub(super) const EXHAUSTED: usize = 7;
-    #[cfg(feature = "managed-retire")]
-    pub(super) const READY: usize = 8;
-    #[cfg(feature = "managed-retire")]
-    pub(super) const CLAIMED: usize = 9;
     const BITS: usize = 4;
-    pub(super) const MAX_TAG: usize = usize::MAX >> BITS;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[repr(usize)]
+    pub(super) enum Phase {
+        Free = 0,
+        Binding = 1,
+        Active = 2,
+        Busy = 3,
+        Closing = 4,
+        Draining = 5,
+        Quarantined = 6,
+        Exhausted = 7,
+        #[cfg(feature = "managed-retire")]
+        Ready = 8,
+        #[cfg(feature = "managed-retire")]
+        Claimed = 9,
+        Unknown = 15,
+    }
 
     pub(super) trait Word {
         fn read(&self, order: Ordering) -> usize;
@@ -487,25 +492,43 @@ mod control {
 
     impl State {
         pub(super) const fn free(tag: usize) -> Self {
-            Self(tag << BITS)
+            Self((tag << BITS) | Phase::Free as usize)
+        }
+
+        pub(super) const fn max_tag() -> usize {
+            usize::MAX >> BITS
         }
 
         pub(super) const fn tag(self) -> usize {
             self.0 >> BITS
         }
 
-        pub(super) const fn phase(self) -> usize {
-            self.0 & ((1 << BITS) - 1)
+        pub(super) const fn phase(self) -> Phase {
+            match self.0 & ((1 << BITS) - 1) {
+                0 => Phase::Free,
+                1 => Phase::Binding,
+                2 => Phase::Active,
+                3 => Phase::Busy,
+                4 => Phase::Closing,
+                5 => Phase::Draining,
+                6 => Phase::Quarantined,
+                7 => Phase::Exhausted,
+                #[cfg(feature = "managed-retire")]
+                8 => Phase::Ready,
+                #[cfg(feature = "managed-retire")]
+                9 => Phase::Claimed,
+                _ => Phase::Unknown,
+            }
         }
 
-        pub(super) const fn at(self, phase: usize) -> Self {
-            Self((self.tag() << BITS) | phase)
+        pub(super) const fn at(self, phase: Phase) -> Self {
+            Self((self.tag() << BITS) | phase as usize)
         }
 
         pub(super) fn next(self, stride: usize) -> Self {
             match self.tag().checked_add(stride) {
-                Some(tag) if tag <= MAX_TAG => Self::free(tag),
-                _ => self.at(EXHAUSTED),
+                Some(tag) if tag <= Self::max_tag() => Self::free(tag),
+                _ => self.at(Phase::Exhausted),
             }
         }
     }
@@ -519,7 +542,7 @@ mod control {
             State(self.0.read(Ordering::Acquire))
         }
 
-        pub(super) fn claim(&self, state: State, new_phase: usize) -> bool {
+        pub(super) fn claim(&self, state: State, new_phase: Phase) -> bool {
             self.0
                 .cas(state.0, state.at(new_phase).0, Ordering::AcqRel)
                 .is_ok()
@@ -533,22 +556,25 @@ mod control {
 
     #[cfg(test)]
     mod tests {
-        use super::{ACTIVE, BUSY, CLOSING, Control, EXHAUSTED, MAX_TAG, State};
+        use super::{Control, Phase, State};
         use core::sync::atomic::AtomicUsize;
 
         #[test]
         fn old_incarnation_cannot_claim_or_wrap() {
             let cell = Control::new(AtomicUsize::new(0));
-            let old = State::free(2).at(ACTIVE);
+            let old = State::free(2).at(Phase::Active);
             cell.publish(old);
-            assert!(cell.claim(old, BUSY));
-            assert!(!cell.claim(old, CLOSING));
+            assert!(cell.claim(old, Phase::Busy));
+            assert!(!cell.claim(old, Phase::Closing));
             cell.publish(old);
-            assert!(cell.claim(old, CLOSING));
-            cell.publish(old.next(3).at(ACTIVE));
-            assert!(!cell.claim(old, CLOSING));
+            assert!(cell.claim(old, Phase::Closing));
+            cell.publish(old.next(3).at(Phase::Active));
+            assert!(!cell.claim(old, Phase::Closing));
             assert_eq!(cell.load().tag(), 5);
-            assert_eq!(State::free(MAX_TAG).next(1).phase(), EXHAUSTED);
+            assert_eq!(
+                State::free(State::max_tag()).next(1).phase(),
+                Phase::Exhausted
+            );
         }
     }
 }
@@ -565,11 +591,10 @@ mod loom_tests {
 
     use super::{
         budget::{CacheBudget, Ledger},
-        control::{ACTIVE, BUSY, CLOSING, Control, DRAINING, State},
+        control::{Control, Phase, State},
     };
 
     #[cfg(feature = "managed-retire")]
-    use super::control::{CLAIMED, READY};
     #[cfg(feature = "managed-retire")]
     use core::sync::atomic::Ordering;
 
@@ -614,22 +639,22 @@ mod loom_tests {
     fn a_busy_owner_cannot_be_claimed_by_an_exit_path() {
         schedules(|| {
             let cell = Arc::new(Control::new(AtomicUsize::new(0)));
-            let active = State::free(1).at(ACTIVE);
+            let active = State::free(1).at(Phase::Active);
             cell.publish(active);
             let observer = Arc::clone(&cell);
             let other = thread::spawn(move || {
-                if observer.claim(active, CLOSING) {
-                    observer.publish(active.at(DRAINING));
+                if observer.claim(active, Phase::Closing) {
+                    observer.publish(active.at(Phase::Draining));
                     observer.publish(active.next(1));
                 }
             });
-            if cell.claim(active, BUSY) {
+            if cell.claim(active, Phase::Busy) {
                 thread::yield_now();
-                assert_eq!(cell.load().phase(), BUSY);
+                assert_eq!(cell.load().phase(), Phase::Busy);
                 // Simulated loss of a notification: never forcibly reset Busy.
             }
             other.join().expect("observer");
-            assert!(matches!(cell.load(),s if s == active.at(BUSY) || s==active.next(1)));
+            assert!(matches!(cell.load(),s if s == active.at(Phase::Busy) || s==active.next(1)));
         });
     }
 
@@ -638,31 +663,31 @@ mod loom_tests {
     fn simultaneous_exit_and_handoff_choose_only_one_retirement() {
         schedules(|| {
             let cell = Arc::new(Control::new(AtomicUsize::new(0)));
-            let active = State::free(1).at(ACTIVE);
+            let active = State::free(1).at(Phase::Active);
             cell.publish(active);
             let callback = Arc::clone(&cell);
             let other = thread::spawn(move || {
-                if !callback.claim(active, CLOSING) {
+                if !callback.claim(active, Phase::Closing) {
                     return false;
                 }
-                callback.publish(active.at(DRAINING));
+                callback.publish(active.at(Phase::Draining));
                 callback.publish(active.next(1));
                 true
             });
-            let handoff = cell.claim(active, CLOSING);
+            let handoff = cell.claim(active, Phase::Closing);
             if handoff {
-                cell.publish(active.at(READY));
+                cell.publish(active.at(Phase::Ready));
             }
             assert_ne!(handoff, other.join().expect("callback"));
             assert_eq!(
                 cell.load(),
                 if handoff {
-                    active.at(READY)
+                    active.at(Phase::Ready)
                 } else {
                     active.next(1)
                 }
             );
-            assert!(!cell.claim(active, CLOSING));
+            assert!(!cell.claim(active, Phase::Closing));
         });
     }
 
@@ -672,28 +697,28 @@ mod loom_tests {
         schedules(|| {
             let cell = Arc::new(Control::new(AtomicUsize::new(0)));
             let releases = Arc::new(AtomicUsize::new(0));
-            let ready = State::free(3).at(READY);
+            let ready = State::free(3).at(Phase::Ready);
             cell.publish(ready);
             let peer = Arc::clone(&cell);
             let returned = Arc::clone(&releases);
             let other = thread::spawn(move || {
-                if peer.claim(ready, CLAIMED) {
+                if peer.claim(ready, Phase::Claimed) {
                     assert_eq!(returned.fetch_add(1, Ordering::Relaxed), 0);
                     peer.publish(ready.next(2));
                 }
             });
-            if cell.claim(ready, CLAIMED) {
+            if cell.claim(ready, Phase::Claimed) {
                 // Drop, not finish: no upstream call and no tag change.
                 cell.publish(ready);
             }
-            if cell.claim(ready, CLAIMED) {
+            if cell.claim(ready, Phase::Claimed) {
                 assert_eq!(releases.fetch_add(1, Ordering::Relaxed), 0);
                 cell.publish(ready.next(2));
             }
             other.join().expect("second scanner");
             assert_eq!(cell.load(), ready.next(2));
             assert_eq!(releases.load(Ordering::Relaxed), 1);
-            assert!(!cell.claim(ready, CLAIMED));
+            assert!(!cell.claim(ready, Phase::Claimed));
         });
     }
 }

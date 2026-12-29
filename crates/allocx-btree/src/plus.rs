@@ -275,10 +275,7 @@ mod tests {
 
     use crate::{
         map::BTreeMap,
-        plus::node::{
-            LeafPtr, MAX_INTERNAL_CHILDREN, MAX_LEAF_ENTRIES, MIN_INTERNAL_CHILDREN,
-            MIN_LEAF_ENTRIES, NodePtr,
-        },
+        plus::node::{Geometry, LeafPtr, NodePtr},
         set::BTreeSet,
     };
 
@@ -343,9 +340,9 @@ mod tests {
         if let Some(leaf) = node.leaf() {
             let len = leaf.len();
             if !leaf.payload_slots_are_valid()
-                || len > MAX_LEAF_ENTRIES
+                || len > Geometry::max_leaf_entries()
                 || (is_root && len == 0)
-                || (!is_root && len < MIN_LEAF_ENTRIES)
+                || (!is_root && len < Geometry::min_leaf_entries())
             {
                 return None;
             }
@@ -370,9 +367,9 @@ mod tests {
 
         let internal = node.internal()?;
         let len = internal.len();
-        if len + 1 > MAX_INTERNAL_CHILDREN
+        if len + 1 > Geometry::max_internal_children()
             || (is_root && len == 0)
-            || (!is_root && len + 1 < MIN_INTERNAL_CHILDREN)
+            || (!is_root && len + 1 < Geometry::min_internal_children())
         {
             return None;
         }
@@ -469,8 +466,8 @@ mod tests {
         let mut oracle = OracleMap::new();
         // Ascending splits leave two minimum-sized internal nodes. Give their target
         // leaves one spare key each, and the next sibling two spare keys to lend from.
-        let stride = 4 * MIN_LEAF_ENTRIES;
-        let ancestor_min = stride * MIN_INTERNAL_CHILDREN;
+        let stride = 4 * Geometry::min_leaf_entries();
+        let ancestor_min = stride * Geometry::min_internal_children();
         let sibling_min = ancestor_min + stride;
         let extras = [
             stride + 1,
@@ -478,7 +475,7 @@ mod tests {
             sibling_min + 1,
             sibling_min + 2,
         ];
-        for key in (0..=MIN_LEAF_ENTRIES * (MAX_INTERNAL_CHILDREN + 1))
+        for key in (0..=Geometry::min_leaf_entries() * (Geometry::max_internal_children() + 1))
             .map(|i| 4 * i)
             .chain(extras)
         {
@@ -573,8 +570,8 @@ mod tests {
         );
         assert_eq!(structure.entries, 3_333);
         assert!(structure.leaf_count > 1);
-        assert!(structure.min_leaf_entries >= MIN_LEAF_ENTRIES);
-        assert!(structure.max_leaf_entries <= MAX_LEAF_ENTRIES);
+        assert!(structure.min_leaf_entries >= Geometry::min_leaf_entries());
+        assert!(structure.max_leaf_entries <= Geometry::max_leaf_entries());
         assert!(structure.min_internal_children >= 2);
         assert!(structure.internal_child_count >= structure.internal_count * 2);
         assert!(structure.internal_child_capacity >= structure.internal_count);
@@ -590,15 +587,17 @@ mod tests {
     fn leaf_slot_directory_survives_split_redistribution_and_merge() {
         let mut map = BTreeMap::new_in(allocator());
         let mut oracle = OracleMap::new();
-        for index in 0..MAX_LEAF_ENTRIES {
+        for index in 0..Geometry::max_leaf_entries() {
             let key = index as i32 * 10;
             assert!(map.try_insert(key, key * 7).is_ok());
             oracle.insert(key, key * 7);
         }
-        for _ in 0..MIN_LEAF_ENTRIES {
+        for _ in 0..Geometry::min_leaf_entries() {
             assert_eq!(map.pop_first(), oracle.pop_first());
         }
-        for index in MAX_LEAF_ENTRIES..MAX_LEAF_ENTRIES + MIN_LEAF_ENTRIES {
+        for index in Geometry::max_leaf_entries()
+            ..Geometry::max_leaf_entries() + Geometry::min_leaf_entries()
+        {
             let key = index as i32 * 10;
             assert!(map.try_insert(key, key * 7).is_ok());
             oracle.insert(key, key * 7);
@@ -606,9 +605,9 @@ mod tests {
         let Some(full_leaf) = BPlus::view(map.test_state()).and_then(NodePtr::leaf) else {
             panic!("the full tree must still be a leaf");
         };
-        assert_eq!(full_leaf.len(), MAX_LEAF_ENTRIES);
+        assert_eq!(full_leaf.len(), Geometry::max_leaf_entries());
         assert!(full_leaf.payload_slots_are_valid());
-        let split_key = (MAX_LEAF_ENTRIES + MIN_LEAF_ENTRIES) as i32 * 10;
+        let split_key = (Geometry::max_leaf_entries() + Geometry::min_leaf_entries()) as i32 * 10;
         assert!(map.try_insert(split_key, split_key * 7).is_ok());
         oracle.insert(split_key, split_key * 7);
         Verification::check(&map);
@@ -621,7 +620,7 @@ mod tests {
         let Some(merged_leaf) = root.leaf() else {
             panic!("merging the root's children must collapse the root");
         };
-        assert_eq!(merged_leaf.len(), MAX_LEAF_ENTRIES - 1);
+        assert_eq!(merged_leaf.len(), Geometry::max_leaf_entries() - 1);
         assert_eq!(
             map.iter()
                 .map(|(key, value)| (*key, *value))

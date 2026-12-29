@@ -6,10 +6,10 @@ use allocx_buffer::BufferSource;
 use allocx_core::{AllocRequest, BlockGuard, Release};
 use allocx_source::{Extent, ExtentSource, SourceError};
 
-pub(super) const STEP: usize = 8;
-pub(super) const CHUNK: usize = 64;
-pub(super) const LEASE: usize = 2 * CHUNK;
-pub(super) const COUNT: usize = 3;
+const STEP: usize = 8;
+const CHUNK: usize = 64;
+const LEASE: usize = 2 * CHUNK;
+const COUNT: usize = 3;
 
 fn request(bytes: usize) -> AllocRequest {
     let layout = Layout::from_size_align(bytes, 1).expect("bounded trajectory");
@@ -99,6 +99,22 @@ pub(super) struct Pool<'a> {
 pub(super) struct Backing([[MaybeUninit<u8>; LEASE]; COUNT]);
 
 impl Backing {
+    pub(super) const fn step_size() -> usize {
+        STEP
+    }
+
+    pub(super) const fn chunk_size() -> usize {
+        CHUNK
+    }
+
+    pub(super) const fn lease_size() -> usize {
+        LEASE
+    }
+
+    pub(super) const fn count() -> usize {
+        COUNT
+    }
+
     pub(super) fn empty() -> Self {
         Self([[MaybeUninit::uninit(); LEASE]; COUNT])
     }

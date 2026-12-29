@@ -3,11 +3,13 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use super::pool::ROOT;
+use super::pool::Fixture;
 use allocx_core::{
     AllocError, AllocGoal, Allocate, Inspect, InspectNodeIndex, InspectOutput, LiveBlock, Release,
     Trim, TrimError, TrimReport,
 };
+
+const ROOT: usize = Fixture::root_size();
 
 struct Counters {
     attempts: AtomicUsize,

@@ -32,7 +32,9 @@ pub(crate) struct Avx512;
 
 #[cfg(target_feature = "sse2")]
 impl Sse2 {
-    pub(crate) const BACKEND: Backend = Backend::Sse2;
+    pub(crate) const fn backend() -> Backend {
+        Backend::Sse2
+    }
 
     #[inline]
     pub(crate) fn masks<const N: usize>(bytes: &[u8; 16], needles: [u8; N]) -> [u16; N] {

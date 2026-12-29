@@ -16,7 +16,7 @@ allocx-source.workspace = true
 allocx-vm.workspace = true
 
 [dev-dependencies]
-allocx-bench = { path = "../allocx-bench" }
+allocx-bench = { workspace = true }
 allocx-quota.workspace = true
 
 [features]

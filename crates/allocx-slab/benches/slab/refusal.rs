@@ -2,7 +2,7 @@
 
 use std::{io::Result, mem::MaybeUninit};
 
-use super::pool::{PAGE, Pool};
+use super::pool::Pool;
 use allocx_bench::{BenchConfig, Comparison, Datum, Failure, HostSystem, Output, Stage, Workload};
 use allocx_core::{AllocError, Allocate, Release};
 use allocx_quota::{Quota, QuotaLimits};
@@ -10,6 +10,7 @@ use allocx_slab::{
     Allocated, Borrowed, Budget, IndexedPlan, InitStage, Inline, Slab, SlabOptions, WindowSlab,
 };
 
+const PAGE: usize = Pool::page_size();
 const CLASS: SlabOptions = Pool::options(2048, 64, PAGE);
 
 #[repr(align(64))]

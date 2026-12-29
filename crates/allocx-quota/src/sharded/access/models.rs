@@ -123,7 +123,7 @@ fn loom_impossible_minimum_cannot_take_the_only_block_from_a_fitting_peer() {
             ShardedQuota::<_, 2>::try_with_access_limit(
                 Slots,
                 QuotaLimits::new(100, 1),
-                Watermarks::GLOBAL,
+                Watermarks::global(),
                 8,
             )
             .expect("root"),
@@ -155,7 +155,7 @@ fn loom_last_e_or_block_has_one_live_ticket_across_lanes() {
                 ShardedQuota::<_, 2>::try_with_access_limit(
                     Slots,
                     limits.0,
-                    Watermarks::GLOBAL,
+                    Watermarks::global(),
                     limits.1,
                 )
                 .expect("root"),
@@ -251,7 +251,7 @@ fn loom_opposite_resize_deltas_do_not_loan_old_access_to_a_competing_ticket() {
             ShardedQuota::<_, 2>::try_with_access_limit(
                 Slots,
                 QuotaLimits::new(8, 2),
-                Watermarks::GLOBAL,
+                Watermarks::global(),
                 4,
             )
             .expect("root"),
@@ -291,7 +291,7 @@ fn loom_one_rollback_does_not_erase_same_lane_peer_or_its_next_generation() {
     explore(2, || {
         let limits = QuotaLimits::new(8, 2);
         let q = Arc::new(
-            ShardedQuota::<_, 2>::try_with_access_limit(Slots, limits, Watermarks::GLOBAL, 8)
+            ShardedQuota::<_, 2>::try_with_access_limit(Slots, limits, Watermarks::global(), 8)
                 .expect("root"),
         );
         let peer = q.clone();
@@ -332,7 +332,7 @@ fn loom_poison_stops_admission_not_valid_retirement_or_its_refund() {
         let mut q = ShardedQuota::<_, 2>::try_with_access_limit(
             Slots,
             QuotaLimits::new(8, 1),
-            Watermarks::GLOBAL,
+            Watermarks::global(),
             8,
         )
         .expect("root");

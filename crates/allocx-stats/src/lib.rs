@@ -38,7 +38,7 @@ use allocx_core::{
     ResizeRange, Trim, TrimError, TrimReport,
 };
 
-use errors::ERROR_COUNTER_SPECS;
+use errors::ErrorCounterSpecs;
 
 mod errors {
     use allocx_core::ErrorFlags;
@@ -49,36 +49,42 @@ mod errors {
         pub(super) name: &'static str,
     }
 
-    pub(super) const ERROR_COUNTER_SPECS: [ErrorCounterSpec; 7] = [
-        ErrorCounterSpec {
-            flag: ErrorFlags::EXHAUSTED,
-            name: "allocx-stats::failed_exhausted",
-        },
-        ErrorCounterSpec {
-            flag: ErrorFlags::UNSUPPORTED_LAYOUT,
-            name: "allocx-stats::failed_unsupported_layout",
-        },
-        ErrorCounterSpec {
-            flag: ErrorFlags::QUOTA_EXCEEDED,
-            name: "allocx-stats::failed_quota_exceeded",
-        },
-        ErrorCounterSpec {
-            flag: ErrorFlags::METADATA_EXHAUSTED,
-            name: "allocx-stats::failed_metadata_exhausted",
-        },
-        ErrorCounterSpec {
-            flag: ErrorFlags::WOULD_BLOCK,
-            name: "allocx-stats::failed_would_block",
-        },
-        ErrorCounterSpec {
-            flag: ErrorFlags::CORRUPT_STATE,
-            name: "allocx-stats::failed_corrupt_state",
-        },
-        ErrorCounterSpec {
-            flag: ErrorFlags::BACKEND,
-            name: "allocx-stats::failed_backend",
-        },
-    ];
+    pub(super) struct ErrorCounterSpecs;
+
+    impl ErrorCounterSpecs {
+        pub(super) const fn all() -> [ErrorCounterSpec; 7] {
+            [
+                ErrorCounterSpec {
+                    flag: ErrorFlags::exhausted(),
+                    name: "allocx-stats::failed_exhausted",
+                },
+                ErrorCounterSpec {
+                    flag: ErrorFlags::unsupported_layout(),
+                    name: "allocx-stats::failed_unsupported_layout",
+                },
+                ErrorCounterSpec {
+                    flag: ErrorFlags::quota_exceeded(),
+                    name: "allocx-stats::failed_quota_exceeded",
+                },
+                ErrorCounterSpec {
+                    flag: ErrorFlags::metadata_exhausted(),
+                    name: "allocx-stats::failed_metadata_exhausted",
+                },
+                ErrorCounterSpec {
+                    flag: ErrorFlags::would_block(),
+                    name: "allocx-stats::failed_would_block",
+                },
+                ErrorCounterSpec {
+                    flag: ErrorFlags::corrupt_state(),
+                    name: "allocx-stats::failed_corrupt_state",
+                },
+                ErrorCounterSpec {
+                    flag: ErrorFlags::backend(),
+                    name: "allocx-stats::failed_backend",
+                },
+            ]
+        }
+    }
 }
 
 /// Accessible bytes across ordinary and grant owners. These are independent
@@ -216,7 +222,7 @@ impl StatsState {
     }
 
     fn record_error_categories(&mut self, flags: ErrorFlags) {
-        for (spec, (value, saturated)) in ERROR_COUNTER_SPECS.iter().zip(
+        for (spec, (value, saturated)) in ErrorCounterSpecs::all().iter().zip(
             self.failed_categories
                 .iter_mut()
                 .zip(self.failed_categories_saturated.iter_mut()),
@@ -501,7 +507,7 @@ impl<A: Inspect + Release, const TRACK: usize> Inspect for Stats<A, TRACK> {
             state.trim_failures,
             state.trim_failures_saturated,
         );
-        for (spec, (value, saturated)) in ERROR_COUNTER_SPECS.iter().zip(
+        for (spec, (value, saturated)) in ErrorCounterSpecs::all().iter().zip(
             state
                 .failed_categories
                 .iter()
@@ -549,7 +555,7 @@ impl Inspect for StatsInspectAllocator {
 fn error_category_counters_saturate_independently() {
     let mut state = StatsState::empty();
     state.failed_categories = [usize::MAX, 0, 0, 0, 0, 0, 0];
-    state.record_error_categories(ErrorFlags::EXHAUSTED.union(ErrorFlags::QUOTA_EXCEEDED));
+    state.record_error_categories(ErrorFlags::exhausted().union(ErrorFlags::quota_exceeded()));
     assert_eq!(state.failed_categories.first(), Some(&usize::MAX));
     assert_eq!(state.failed_categories.get(2), Some(&1));
     assert_eq!(state.failed_categories_saturated.first(), Some(&true));

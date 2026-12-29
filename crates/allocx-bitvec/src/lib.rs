@@ -10,7 +10,7 @@
 //!
 //! fn nine_bits<A: Release>(allocator: A) -> Result<(), ReserveError> {
 //!     let mut bits = BitVec::new_in(allocator);
-//!     bits.try_resize_bits(9, false, ReservePolicy::KNOWN)?;
+//!     bits.try_resize_bits(9, false, ReservePolicy::known())?;
 //!     bits.replace_bit(8, true).expect("within the logical sequence");
 //!     let mut bytes = [0; 2];
 //!     bits.write_lsb0_bytes(&mut bytes).expect("exact byte length");
@@ -196,7 +196,7 @@ impl<A: Release> BitVec<A> {
 
     /// Requests enough whole words for `bits`, accepting explicit excess.
     pub fn try_with_capacity_bits_in(bits: usize, allocator: A) -> Result<Self, ReserveError> {
-        Self::try_with_capacity_bits_with_policy_in(bits, allocator, ReservePolicy::KNOWN)
+        Self::try_with_capacity_bits_with_policy_in(bits, allocator, ReservePolicy::known())
     }
 
     /// Reserves word storage according to the supplied policy. The resulting length is zero.
@@ -212,7 +212,7 @@ impl<A: Release> BitVec<A> {
 
     /// Creates `bits` initialized to `value` using a known-size request.
     pub fn try_from_elem_in(bits: usize, value: bool, allocator: A) -> Result<Self, ReserveError> {
-        Self::try_from_elem_with_policy_in(bits, value, allocator, ReservePolicy::KNOWN)
+        Self::try_from_elem_with_policy_in(bits, value, allocator, ReservePolicy::known())
     }
 
     /// Creates a repeated sequence with explicit growth and authorization.
@@ -300,7 +300,7 @@ impl<A: Release> BitVec<A> {
 
     /// Reserves space for additional bits with the default streaming growth policy.
     pub fn try_reserve_bits(&mut self, additional: usize) -> Result<(), ReserveError> {
-        self.try_reserve_bits_with(additional, ReservePolicy::GROW)
+        self.try_reserve_bits_with(additional, ReservePolicy::grow())
     }
 
     /// Reserves once by whole words. Failure preserves the old ticket and content.
@@ -341,7 +341,7 @@ impl<A: Release> BitVec<A> {
     /// Appends with geometric word growth and explicit grant acceptance.
     #[inline]
     pub fn try_push(&mut self, bit: bool) -> Result<(), PushError<bool>> {
-        self.try_push_with(bit, ReservePolicy::GROW)
+        self.try_push_with(bit, ReservePolicy::grow())
     }
 
     /// Appends using `policy` only if a new ticket is needed.
@@ -663,7 +663,8 @@ impl<A: Release> TryFromIterIn for BitVec<A> {
     ) -> Result<Self, Self::Error<I::IntoIter>> {
         let mut partial = Self::new_in(allocator);
         let mut remaining = input.into_iter();
-        if let Err(e) = partial.try_reserve_bits_with(remaining.size_hint().0, ReservePolicy::KNOWN)
+        if let Err(e) =
+            partial.try_reserve_bits_with(remaining.size_hint().0, ReservePolicy::known())
         {
             return Err(CollectError::new(e, partial, None, remaining));
         }

@@ -7,7 +7,7 @@ use std::{
 use allocx_btree::{BTreeMap, Classic};
 use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
 
-pub const BATCH: usize = 4_096;
+const BATCH: usize = 4_096;
 
 #[derive(Default)]
 pub struct Heap(Cell<usize>);
@@ -48,6 +48,10 @@ unsafe impl Release for Heap {
 }
 
 impl Rng {
+    pub const fn batch() -> usize {
+        BATCH
+    }
+
     pub fn new(seed: u64) -> Self {
         Self(seed)
     }

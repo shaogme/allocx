@@ -3,10 +3,7 @@ use core::mem::replace;
 use allocx_core::{Release, ReserveError};
 
 use crate::plus::{
-    node::{
-        BoundaryRef, LeafPtr, MAX_INTERNAL_SEPARATORS, MAX_LEAF_ENTRIES, MIN_LEAF_ENTRIES,
-        NodeKind, ReservationPool,
-    },
+    node::{BoundaryRef, Geometry, LeafPtr, NodeKind, ReservationPool},
     ops::TreeOps,
     search::SearchPath,
     tree_editor::TreeEditor,
@@ -126,7 +123,7 @@ impl<'a, K, V, A: Release> PreparedInsertion<'a, K, V, A> {
         value: V,
     ) -> Result<&'a mut V, PreparedInsertionError<K, V>> {
         if let Some(leaf) = self.leaf
-            && leaf.len() < MAX_LEAF_ENTRIES
+            && leaf.len() < Geometry::max_leaf_entries()
         {
             // SAFETY: The prepared search found this vacant index in a non-full leaf.
             unsafe { TreeOps::insert_leaf(leaf, self.index, self.key, value) };
@@ -148,7 +145,7 @@ impl<'a, K, V, A: Release> PreparedInsertion<'a, K, V, A> {
                     });
                 }
             }
-            Some(leaf) if leaf.len() == MAX_LEAF_ENTRIES => {
+            Some(leaf) if leaf.len() == Geometry::max_leaf_entries() => {
                 if let Err(error) = reservations.reserve(self.editor.allocator(), NodeKind::Leaf) {
                     return Err(PreparedInsertionError {
                         error,
@@ -174,7 +171,9 @@ impl<'a, K, V, A: Release> PreparedInsertion<'a, K, V, A> {
             Some(_) => {}
         }
 
-        let splitting_leaf = self.leaf.is_some_and(|leaf| leaf.len() == MAX_LEAF_ENTRIES);
+        let splitting_leaf = self
+            .leaf
+            .is_some_and(|leaf| leaf.len() == Geometry::max_leaf_entries());
         let leaf_reservations = usize::from(self.leaf.is_none() || splitting_leaf);
         let internal_reservations = if splitting_leaf {
             self.full_ancestors + usize::from(self.needs_new_root)
@@ -230,11 +229,11 @@ impl<'a, K, V, A: Release> PreparedInsertion<'a, K, V, A> {
         let mut right_node = unsafe { reservations.take_validated(0) };
         // SAFETY: Reservation validation guarantees this node is a leaf.
         let right_leaf = unsafe { right_node.view().leaf().unwrap_unchecked() };
-        let inserted_in_left = self.index < MIN_LEAF_ENTRIES;
+        let inserted_in_left = self.index < Geometry::min_leaf_entries();
         let inserted_index = if inserted_in_left {
             self.index
         } else {
-            self.index - MIN_LEAF_ENTRIES
+            self.index - Geometry::min_leaf_entries()
         };
         TreeOps::split_leaf_insert(leaf, right_leaf, self.index, self.key, value);
         let value_pointer = if inserted_in_left {
@@ -253,7 +252,7 @@ impl<'a, K, V, A: Release> PreparedInsertion<'a, K, V, A> {
                 unsafe {
                     TreeOps::insert_child(parent, frame.child_index(), right_node, right_boundary)
                 };
-                if parent.len() <= MAX_INTERNAL_SEPARATORS {
+                if parent.len() <= Geometry::max_internal_separators() {
                     break;
                 }
                 // SAFETY: Every full ancestor has an internal sibling reservation in sequence.

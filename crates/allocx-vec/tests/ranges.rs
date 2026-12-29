@@ -317,7 +317,7 @@ fn growth_is_per_request_and_a_failed_preference_is_not_retried() {
     let a = model(13);
     let mut v = bytes(&a, &[0; 5]);
     assert_eq!(
-        v.try_reserve_with(1, ReservePolicy::GROW),
+        v.try_reserve_with(1, ReservePolicy::grow()),
         Err(ReserveError::Alloc(AllocError::exhausted()))
     );
     assert_eq!(v.usable_capacity(), 5);
@@ -329,10 +329,10 @@ fn growth_is_per_request_and_a_failed_preference_is_not_retried() {
         Ok(())
     );
     assert_eq!(v.usable_capacity(), 8);
-    assert_eq!(v.try_reserve_with(1, ReservePolicy::EXACT), Ok(()));
+    assert_eq!(v.try_reserve_with(1, ReservePolicy::exact()), Ok(()));
     assert_eq!(v.usable_capacity(), 8);
     assert_eq!(
-        v.try_reserve_with(usize::MAX, ReservePolicy::EXACT),
+        v.try_reserve_with(usize::MAX, ReservePolicy::exact()),
         Err(ReserveError::CapacityOverflow)
     );
     drop(v);
@@ -348,7 +348,7 @@ fn growth_is_per_request_and_a_failed_preference_is_not_retried() {
         Ok(())
     );
     assert_eq!(other.usable_capacity(), 4);
-    assert_eq!(other.try_reserve_with(5, ReservePolicy::EXACT), Ok(()));
+    assert_eq!(other.try_reserve_with(5, ReservePolicy::exact()), Ok(()));
     assert_eq!(other.usable_capacity(), 5);
     assert_eq!(
         other.try_reserve_with(

@@ -54,7 +54,7 @@ pub struct OwnerSnapshot {
     pub generation: usize,
     /// Bound cut, or None for an unused slot.
     pub cut: Option<BudgetCut>,
-    /// Per-axis balances in [`BudgetAxis::ALL`] order.
+    /// Per-axis balances in [`BudgetAxis::all()`] order.
     pub balances: [OwnerBalance; 7],
 }
 
@@ -92,7 +92,7 @@ impl BudgetSnapshot {
         Self { axes, status }
     }
 
-    /// Reads one of the seven dimensions in [`BudgetAxis::ALL`] order.
+    /// Reads one of the seven dimensions in [`BudgetAxis::all()`] order.
     pub const fn axis(&self, axis: BudgetAxis) -> AxisSnapshot {
         self.axes[axis as usize]
     }

@@ -134,7 +134,7 @@ impl Platform {
             let native_key = native_key.cast_unsigned();
             Ok(native_key)
         } else {
-            Err(BackendError::new(BackendDomain::POSIX_ERRNO, result))
+            Err(BackendError::new(BackendDomain::posix_errno(), result))
         }
     }
 
@@ -146,7 +146,7 @@ impl Platform {
             // SAFETY: GetLastError is valid after a failed Win32 API call.
             let error = unsafe { GetLastError() };
             Err(BackendError::new(
-                BackendDomain::WINDOWS_LAST_ERROR,
+                BackendDomain::windows_last_error(),
                 error as i32,
             ))
         } else {
@@ -189,7 +189,7 @@ impl Platform {
             const ERROR_INVALID_PARAMETER: u32 = 87;
             if value.is_null() && !matches!(error, 0 | ERROR_INVALID_PARAMETER) {
                 return Err(BackendError::new(
-                    BackendDomain::WINDOWS_LAST_ERROR,
+                    BackendDomain::windows_last_error(),
                     error as i32,
                 ));
             }
@@ -210,7 +210,7 @@ impl Platform {
         if result == 0 {
             Ok(())
         } else {
-            Err(BackendError::new(BackendDomain::POSIX_ERRNO, result))
+            Err(BackendError::new(BackendDomain::posix_errno(), result))
         }
     }
 
@@ -227,7 +227,7 @@ impl Platform {
             // SAFETY: GetLastError is valid after a failed Win32 API call.
             let error = unsafe { GetLastError() };
             Err(BackendError::new(
-                BackendDomain::WINDOWS_LAST_ERROR,
+                BackendDomain::windows_last_error(),
                 error as i32,
             ))
         }

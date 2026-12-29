@@ -99,7 +99,7 @@ fn bulk_append_all_offsets_preserves_carry_and_new_tail() {
             let other = BitVec::try_from_iter_in(tail.iter().copied(), &a)
                 .ok()
                 .expect("other");
-            bits.try_extend_bits_from(&other, ReservePolicy::EXACT)
+            bits.try_extend_bits_from(&other, ReservePolicy::exact())
                 .expect("append");
             oracle.extend_from_slice(&tail);
             assert_bits(&bits, &oracle);
@@ -119,7 +119,7 @@ fn randomized_resize_never_publishes_discarded_or_uninitialized_bits() {
         let n = (x >> 5) % (3 * W + 9);
         match x % 9 {
             0 => {
-                bits.try_resize_bits(n, v, ReservePolicy::GROW)
+                bits.try_resize_bits(n, v, ReservePolicy::grow())
                     .expect("resize");
                 expected.resize(n, v);
             }
@@ -155,7 +155,7 @@ fn randomized_resize_never_publishes_discarded_or_uninitialized_bits() {
                 }
             }
             _ => {
-                bits.try_resize_bits(n, v, ReservePolicy::EXACT)
+                bits.try_resize_bits(n, v, ReservePolicy::exact())
                     .expect("resize");
                 expected.resize(n, v);
             }
@@ -229,7 +229,7 @@ fn checked_limits_and_iterator_positions() {
     let mut empty = BitVec::new_in(&a);
     assert!(
         empty
-            .try_reserve_bits_with(usize::MAX, ReservePolicy::EXACT)
+            .try_reserve_bits_with(usize::MAX, ReservePolicy::exact())
             .is_err()
     );
     assert_eq!(empty.requested_bytes(), 0);

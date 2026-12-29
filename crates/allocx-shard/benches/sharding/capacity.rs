@@ -8,7 +8,7 @@ use std::{
 
 use super::{
     meter::Ledger,
-    pool::{BACKING, Driver, Engine, Fixture, LayoutInfo, PAGE, Path, ROOT},
+    pool::{Driver, Engine, Fixture, LayoutInfo, Path},
 };
 use allocx_bench::{
     BenchConfig, Comparison, Datum, Failure, Observation, Output, Stage, Workload,
@@ -16,6 +16,10 @@ use allocx_bench::{
 };
 use allocx_core::{AllocError, AllocRequest, LiveBlock};
 use allocx_shard::ProbePolicy;
+
+const BACKING: usize = Fixture::backing_size();
+const PAGE: usize = Fixture::page_size();
+const ROOT: usize = Fixture::root_size();
 
 struct Block {
     ptr: LiveBlock,

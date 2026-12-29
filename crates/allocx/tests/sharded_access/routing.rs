@@ -165,17 +165,17 @@ impl Delay {
     }
 }
 
-#[cfg(all(feature = "shard-owner-table", feature = "sync"))]
 // SAFETY: The wrapper transfers all goals to one immutable, shared endpoint.
+#[cfg(all(feature = "shard-owner-table", feature = "sync"))]
 unsafe impl<A: Release> Allocate for AfterFree<'_, A> {
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.inner.try_allocate(goal)
     }
 }
 
-#[cfg(all(feature = "shard-owner-table", feature = "sync"))]
 // SAFETY: The old owner is first handed off in full; after that only non-owning
 // synchronization is touched, never the old base, record or restored storage.
+#[cfg(all(feature = "shard-owner-table", feature = "sync"))]
 unsafe impl<A: Release> Release for AfterFree<'_, A> {
     unsafe fn release(&self, current: LiveBlock) {
         // SAFETY: Forward exactly the original complete record.

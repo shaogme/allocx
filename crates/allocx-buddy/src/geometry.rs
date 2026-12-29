@@ -144,7 +144,7 @@ impl Geometry {
     pub fn try_new(options: BuddyOptions, roots: usize) -> Result<Self, AllocError> {
         let invalid = AllocError::unsupported_layout();
         let root = 1usize.checked_shl(options.root_order).ok_or(invalid)?;
-        if options.min_order > options.root_order || roots == 0 || roots > Directory::LIMIT {
+        if options.min_order > options.root_order || roots == 0 || roots > Directory::limit() {
             return Err(invalid);
         }
         root.checked_mul(roots).ok_or(invalid)?;

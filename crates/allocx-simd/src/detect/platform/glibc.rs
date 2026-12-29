@@ -2,7 +2,7 @@ use core::array::from_fn;
 
 use crate::{
     InitSource,
-    detect::publication::{AVX2, AVX512_BASE, BW, F, Grant, PRE_AVX, SAVE_AVX, SSE2},
+    detect::publication::{FeatureBits, Grant},
     engine::Profile,
 };
 
@@ -62,9 +62,11 @@ impl Glibc {
     // Some(None) rejects an unrecognized baseline. None continues to
     // leaf seven; no invented value for XCR0 represents an active bit.
     fn narrow(one: [u32; 4]) -> Option<Option<Profile>> {
-        if one[EDX] & SSE2 != SSE2 {
+        if one[EDX] & FeatureBits::sse2() != FeatureBits::sse2() {
             Some(None)
-        } else if one[ECX] & (PRE_AVX | SAVE_AVX) != PRE_AVX | SAVE_AVX {
+        } else if one[ECX] & (FeatureBits::pre_avx() | FeatureBits::save_avx())
+            != FeatureBits::pre_avx() | FeatureBits::save_avx()
+        {
             Some(Some(Profile::Sse2))
         } else {
             None
@@ -72,11 +74,13 @@ impl Glibc {
     }
 
     fn wide(ecx: u32, ebx: u32) -> Profile {
-        if ebx & AVX2 == 0 {
+        if ebx & FeatureBits::avx2() == 0 {
             Profile::Sse2
-        } else if ecx & AVX512_BASE != AVX512_BASE || ebx & F == 0 {
+        } else if ecx & FeatureBits::avx512_base() != FeatureBits::avx512_base()
+            || ebx & FeatureBits::f() == 0
+        {
             Profile::Avx2
-        } else if ebx & BW == 0 {
+        } else if ebx & FeatureBits::bw() == 0 {
             Profile::Avx512F
         } else {
             Profile::Avx512Bw
@@ -86,13 +90,27 @@ impl Glibc {
 
 #[test]
 fn individually_active_extensions_never_fill_a_dependency_hole() {
-    let one = [0, 0, PRE_AVX | SAVE_AVX | AVX512_BASE, SSE2];
+    let one = [
+        0,
+        0,
+        FeatureBits::pre_avx() | FeatureBits::save_avx() | FeatureBits::avx512_base(),
+        FeatureBits::sse2(),
+    ];
     assert_eq!(Glibc::narrow(one), None);
-    let all = AVX2 | F | BW;
+    let all = FeatureBits::avx2() | FeatureBits::f() | FeatureBits::bw();
     assert_eq!(Glibc::wide(one[ECX], all), Profile::Avx512Bw);
-    assert_eq!(Glibc::wide(one[ECX], all & !BW), Profile::Avx512F);
-    assert_eq!(Glibc::wide(one[ECX], all & !F), Profile::Avx2);
-    assert_eq!(Glibc::wide(one[ECX], all & !AVX2), Profile::Sse2);
+    assert_eq!(
+        Glibc::wide(one[ECX], all & !FeatureBits::bw()),
+        Profile::Avx512F
+    );
+    assert_eq!(
+        Glibc::wide(one[ECX], all & !FeatureBits::f()),
+        Profile::Avx2
+    );
+    assert_eq!(
+        Glibc::wide(one[ECX], all & !FeatureBits::avx2()),
+        Profile::Sse2
+    );
     for index in [12, 29] {
         assert_eq!(Glibc::wide(one[ECX] & !(1 << index), all), Profile::Avx2);
     }
@@ -103,10 +121,7 @@ fn independently_usable_ext_bits_require_both_presence_and_active_evidence() {
     // glibc's public feature table includes AES, but disabling an arbitrary
     // name through glibc.cpu.hwcaps is not a guaranteed loader interface.
     // Test all four evidence combinations at the actual public ABI boundary.
-    use crate::{
-        Capabilities, KernelClass,
-        detect::publication::{AES, DQ},
-    };
+    use crate::{Capabilities, KernelClass, detect::publication::FeatureBits};
     for present in [false, true] {
         for active in [false, true] {
             let leaf = |base, at, bit| {
@@ -122,8 +137,26 @@ fn independently_usable_ext_bits_require_both_presence_and_active_evidence() {
                 }
                 pair.usable()
             };
-            let one = leaf([0, 0, PRE_AVX | SAVE_AVX | AVX512_BASE, SSE2], ECX, AES);
-            let seven = leaf([0, AVX2 | F | BW, 0, 0], EBX, DQ);
+            let one = leaf(
+                [
+                    0,
+                    0,
+                    FeatureBits::pre_avx() | FeatureBits::save_avx() | FeatureBits::avx512_base(),
+                    FeatureBits::sse2(),
+                ],
+                ECX,
+                FeatureBits::aes(),
+            );
+            let seven = leaf(
+                [
+                    0,
+                    FeatureBits::avx2() | FeatureBits::f() | FeatureBits::bw(),
+                    0,
+                    0,
+                ],
+                EBX,
+                FeatureBits::dq(),
+            );
             let g = Grant::extended(
                 InitSource::GlibcSnapshot,
                 Glibc::wide(one[ECX], seven[EBX]),

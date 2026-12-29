@@ -276,7 +276,7 @@ impl<A: Release, const N: usize, H, M: Routing> ShardedAllocator<A, N, H, M> {
         mut prior: AllocError,
     ) -> Result<LiveBlock, AllocError> {
         for _ in 1..self.policy.attempts() {
-            if prior.flags() != ErrorFlags::EXHAUSTED {
+            if prior.flags() != ErrorFlags::exhausted() {
                 break;
             }
             index = if index == N - 1 { 0 } else { index + 1 };

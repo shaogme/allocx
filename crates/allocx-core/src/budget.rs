@@ -121,7 +121,7 @@ pub unsafe trait BudgetHold: Sized {
 
     /// Settle just the confirmed part. The remaining balance was not consumed.
     fn commit(self, held: BudgetCharge) {
-        self.settle(held, BudgetCharge::ZERO);
+        self.settle(held, BudgetCharge::zero());
     }
 }
 
@@ -195,15 +195,17 @@ kind!(Endpoint, Rebuild, Lease, Page, Metadata, Vm, Transaction);
 
 impl BudgetAxis {
     /// All dimensions in deterministic refusal order.
-    pub const ALL: [Self; 7] = [
-        Self::Overlap,
-        Self::Blocks,
-        Self::Transient,
-        Self::Retained,
-        Self::Metadata,
-        Self::Committed,
-        Self::Reservation,
-    ];
+    pub const fn all() -> [Self; 7] {
+        [
+            Self::Overlap,
+            Self::Blocks,
+            Self::Transient,
+            Self::Retained,
+            Self::Metadata,
+            Self::Committed,
+            Self::Reservation,
+        ]
+    }
 }
 
 impl BudgetError {
@@ -220,7 +222,9 @@ impl BudgetError {
 
 impl BudgetCharge {
     /// No outstanding charges.
-    pub const ZERO: Self = Self { values: [0; 7] };
+    pub const fn zero() -> Self {
+        Self { values: [0; 7] }
+    }
 
     /// Request lifetime charge in bytes and blocks.
     pub const fn overlap(bytes: usize, blocks: usize) -> Self {
@@ -275,7 +279,7 @@ impl BudgetCharge {
 
     /// Check the owner role before admitting any part of a vector.
     pub fn supported_by(self, cut: BudgetCut) -> bool {
-        BudgetAxis::ALL.into_iter().all(|axis| {
+        BudgetAxis::all().into_iter().all(|axis| {
             self.get(axis) == 0
                 || match axis {
                     BudgetAxis::Overlap | BudgetAxis::Blocks => cut == BudgetCut::Endpoint,

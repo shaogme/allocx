@@ -152,7 +152,7 @@ fn allocation_failures_preserve_elements_and_return_uninserted_values() {
     assert!(values.try_push(4_u32).is_ok());
     assert!(values.try_push(8_u32).is_ok());
     assert_eq!(
-        values.try_reserve_with(100, ReservePolicy::EXACT),
+        values.try_reserve_with(100, ReservePolicy::exact()),
         Err(ReserveError::Alloc(AllocError::exhausted()))
     );
     assert_eq!(values.as_slice(), &[4, 8]);
@@ -603,7 +603,7 @@ fn every_clone_failure_retires_only_the_written_prefix_in_reverse() {
             let calls = Cell::new(0);
             copies.set(0);
             let result = catch_unwind(AssertUnwindSafe(|| {
-                source.try_clone_by_in(&target, ReservePolicy::KNOWN, |item| {
+                source.try_clone_by_in(&target, ReservePolicy::known(), |item| {
                     calls.set(calls.get() + 1);
                     if item.index == fail {
                         assert!(!unwind);
@@ -653,7 +653,7 @@ fn reserved_push_never_issues_or_consumes_a_full_slot() {
         .try_push_reserved(Token(7))
         .expect_err("empty vector has no slot");
     assert_eq!(a.used(), 0);
-    v.try_reserve_with(1, ReservePolicy::EXACT)
+    v.try_reserve_with(1, ReservePolicy::exact())
         .expect("one exact slot");
     let receipt = v.allocation_request();
     let used = a.used(); // May include leading alignment padding in the arena.

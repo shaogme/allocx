@@ -10,7 +10,9 @@ use crate::engine::Backend;
 pub(crate) struct Neon;
 
 impl Neon {
-    pub(crate) const BACKEND: Backend = Backend::Neon;
+    pub(crate) const fn backend() -> Backend {
+        Backend::Neon
+    }
 
     #[inline]
     fn mask(bits: uint8x16_t) -> u16 {

@@ -100,7 +100,7 @@ fn directory_only_tombstone_cleanup_and_entries_only_resize() {
     }
     let dir = m.storage_stats().directory_slots;
     let before = gate.calls();
-    m.try_reserve_with(4, ReservePolicy::EXACT)
+    m.try_reserve_with(4, ReservePolicy::exact())
         .expect("entries only");
     assert_eq!(gate.calls() - before, 1);
     assert_eq!(

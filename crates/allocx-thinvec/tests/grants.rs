@@ -87,17 +87,18 @@ fn same_address_slab_renewal_partial_tail_and_exact_shrink() {
     )
     .expect("slab");
     let rec = GrantRecorder::<_, 1>::new(&slab);
-    let mut v = ThinVec::<u64, _>::try_with_capacity_with_policy_in(1, &rec, ReservePolicy::EXACT)
-        .expect("one");
+    let mut v =
+        ThinVec::<u64, _>::try_with_capacity_with_policy_in(1, &rec, ReservePolicy::exact())
+            .expect("one");
     let old = v.as_ptr();
     v.try_push_reserved(10).expect("one");
-    v.try_push_with(11, ReservePolicy::KNOWN)
+    v.try_push_with(11, ReservePolicy::known())
         .expect("same slot");
     assert_eq!(old, v.as_ptr());
     assert_eq!(v.requested_capacity(), 2);
     assert_eq!(v.usable_capacity(), 3);
     assert_eq!(v.granted_bytes(), q + 17);
-    v.try_push_with(12, ReservePolicy::EXACT).expect("tail");
+    v.try_push_with(12, ReservePolicy::exact()).expect("tail");
     assert_eq!(rec.generation(), 2);
     rec.inject(GrantFault::Refuse(AllocError::exhausted()));
     assert!(v.try_shrink_exact().is_err());

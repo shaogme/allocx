@@ -239,7 +239,7 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher> IndexSet<K, A, S> {
     /// Appends a new key or returns the duplicate without changing its rank.
     #[inline]
     pub fn try_insert(&mut self, key: K) -> Result<SetInsertOutcome<K>, PushError<K>> {
-        self.try_insert_with(key, ReservePolicy::GROW)
+        self.try_insert_with(key, ReservePolicy::grow())
     }
 
     /// Inserts using the supplied one-issuance policy when growth is needed.

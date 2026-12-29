@@ -15,7 +15,7 @@ serde = { workspace = true, optional = true }
 allocx-core.workspace = true
 
 [dev-dependencies]
-allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-bench = { workspace = true, features = ["host-allocator"] }
 allocx-testkit.workspace = true
 
 [features]

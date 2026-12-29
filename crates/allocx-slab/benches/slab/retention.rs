@@ -6,7 +6,7 @@ use std::{
     mem::MaybeUninit,
 };
 
-use super::pool::{LIMIT, PAGE, Pool};
+use super::pool::Pool;
 use allocx_bench::{
     BenchConfig, Comparison, Datum, HostSystem, Observation, Output, Stage, Workload,
 };
@@ -17,6 +17,8 @@ use allocx_slab::{
     StorageKind, WindowPlan, WindowSlab,
 };
 
+const LIMIT: usize = Pool::limit();
+const PAGE: usize = Pool::page_size();
 const CLASS: SlabOptions = Pool::options(35, 16, PAGE);
 const SLACK: usize = 64;
 

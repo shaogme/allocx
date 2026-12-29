@@ -17,7 +17,11 @@ use allocx_buddy::{Allocated, Borrowed};
 #[cfg(feature = "diagnostics")]
 use allocx_buddy::{Index16, Index32};
 
-use super::pool::{Backing, Engine, LEAF, PAGE, Pool, ROOTS, Table};
+use super::pool::{Backing, Engine, Pool, Table};
+
+const LEAF: usize = Pool::leaf_size();
+const PAGE: usize = Pool::page_size();
+const ROOTS: usize = Pool::roots();
 
 pub(super) struct Trace {
     large: usize,

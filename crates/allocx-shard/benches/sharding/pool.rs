@@ -21,10 +21,10 @@ use allocx_shard::{Bucket, OwnerTable};
 #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
 use super::meter::{Ledger, Metered};
 
-pub(crate) const ROOT: usize = 65_536;
-pub(crate) const PAGE: usize = 4096;
-pub(crate) const BACKING: usize = 8 * ROOT;
-pub(crate) const BATCH: usize = 8;
+const ROOT: usize = 65_536;
+const PAGE: usize = 4096;
+const BACKING: usize = 8 * ROOT;
+const BATCH: usize = 8;
 
 // Eight roots in every experiment. Subdivide the same backing instead of
 // comparing a one-root allocator against eight times as much storage.
@@ -303,6 +303,22 @@ pub(crate) struct LayoutInfo {
 }
 
 impl Fixture {
+    pub(crate) const fn root_size() -> usize {
+        ROOT
+    }
+
+    pub(crate) const fn page_size() -> usize {
+        PAGE
+    }
+
+    pub(crate) const fn backing_size() -> usize {
+        BACKING
+    }
+
+    pub(crate) const fn batch_size() -> usize {
+        BATCH
+    }
+
     pub(crate) fn new(engine: Engine, shards: usize, path: Path, policy: ProbePolicy) -> Self {
         Self {
             engine,

@@ -68,10 +68,10 @@ fn distinct_endpoint_refusals_leave_the_other_table_and_prefunded_insertion_unto
     let edges = GrantRecorder::<_, 1>::new(HostSystem);
     let mut graph = DiGraph::with_allocators(&nodes, &edges);
     graph
-        .try_reserve_nodes_with(1, ReservePolicy::EXACT)
+        .try_reserve_nodes_with(1, ReservePolicy::exact())
         .expect("node slot");
     graph
-        .try_reserve_edges_with(1, ReservePolicy::EXACT)
+        .try_reserve_edges_with(1, ReservePolicy::exact())
         .expect("edge slot");
     let a = graph.try_add_node("a").expect("reserved node");
     let e = graph.try_link(a, a, 1).expect("reserved edge");
@@ -122,7 +122,7 @@ fn unwind_before_edge_commit_leaves_both_heads_and_old_weight_intact() {
     let panic_next = Cell::new(false);
     let mut graph = DiGraph::with_allocators(HostSystem, &edges);
     graph
-        .try_reserve_edges_with(1, ReservePolicy::EXACT)
+        .try_reserve_edges_with(1, ReservePolicy::exact())
         .expect("one edge");
     let a = graph.try_add_node(()).expect("node");
     let b = graph.try_add_node(()).expect("node");
@@ -182,7 +182,7 @@ fn extraction_refuses_before_unlink_and_detaches_before_user_drop_can_panic() {
     let prefix = graph.try_link(b, b, weight(5)).expect("unrelated");
     let mut removed = RemovedEdges::new_in(&output);
     removed
-        .try_reserve_with(1, ReservePolicy::EXACT)
+        .try_reserve_with(1, ReservePolicy::exact())
         .expect("one slot");
     removed
         .try_push_reserved((prefix, weight(6)))

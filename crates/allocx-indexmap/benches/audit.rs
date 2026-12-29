@@ -261,8 +261,8 @@ impl Audit {
                         let observed = match id {
                             "indexmap.peak" => peak(seed)?.count,
                             "indexmap.grant" => {
-                                let exact = grant(seed, ReservePolicy::GROW_EXACT)?;
-                                let capped = grant(seed, ReservePolicy::GROW)?;
+                                let exact = grant(seed, ReservePolicy::grow_exact())?;
+                                let capped = grant(seed, ReservePolicy::grow())?;
                                 if exact.resize_attempts != 1
                                     || capped.resize_attempts != 0
                                     || exact.relocated_bytes == 0
@@ -293,8 +293,8 @@ impl Audit {
                     }
                     Stage::Space if id == "indexmap.grant" => {
                         for (name, policy) in [
-                            ("exact", ReservePolicy::GROW_EXACT),
-                            ("capped", ReservePolicy::GROW),
+                            ("exact", ReservePolicy::grow_exact()),
+                            ("capped", ReservePolicy::grow()),
                         ] {
                             let g = grant(seed, policy)?;
                             metric(out, &w, name, "requested", (g.requested, "byte"))?;

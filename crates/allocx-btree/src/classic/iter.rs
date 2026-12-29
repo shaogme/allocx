@@ -12,7 +12,7 @@ use allocx_core::Release;
 use crate::{
     backend::Detached,
     classic::{
-        node::{MAX_HEIGHT, MAX_KEYS, NodeEdge, NodePtr},
+        node::{Geometry, NodeEdge, NodePtr},
         storage::TreeStorage,
     },
     map::RangeError,
@@ -62,15 +62,15 @@ impl<'a, Q: Ord + ?Sized> Endpoint<'a, Q> {
 // Node headers already require every key count to fit in a byte. The
 // rightmost child index equals that count. Store indices separately so
 // every frame does not acquire a word of padding on 64-bit machines.
-const _: () = assert!(MAX_KEYS <= u8::MAX as usize);
+const _: () = assert!(Geometry::max_keys() <= u8::MAX as usize);
 
 // Only internal nodes need a frame. Each frame records the edge leading
 // to the active leaf; its two adjacent separators still belong to the
 // parent. A leaf run is a *logical* half-open slot interval, not a slice:
 // values from earlier calls may still be exclusively borrowed, even for ZSTs.
 struct Cursor<K, V> {
-    parents: [MaybeUninit<NodePtr<K, V>>; MAX_HEIGHT],
-    edges: [u8; MAX_HEIGHT],
+    parents: [MaybeUninit<NodePtr<K, V>>; Geometry::max_height()],
+    edges: [u8; Geometry::max_height()],
     depth: usize,
     leaf: Option<NodePtr<K, V>>,
     lo: usize,
@@ -88,8 +88,8 @@ impl<K, V> Clone for Cursor<K, V> {
 impl<K, V> Cursor<K, V> {
     fn empty() -> Self {
         Self {
-            parents: [MaybeUninit::uninit(); MAX_HEIGHT],
-            edges: [0; MAX_HEIGHT],
+            parents: [MaybeUninit::uninit(); Geometry::max_height()],
+            edges: [0; Geometry::max_height()],
             depth: 0,
             leaf: None,
             lo: 0,

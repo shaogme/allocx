@@ -14,16 +14,56 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 #[cfg(all(test, not(miri)))]
 use std::{sync::Barrier, thread};
 
-pub(crate) const SSE2: u32 = (1 << 24) | (1 << 25) | (1 << 26);
+const SSE2: u32 = (1 << 24) | (1 << 25) | (1 << 26);
 // LLVM can fold reductions into POPCNT on the SSE4.2 feature chain.
-pub(crate) const PRE_AVX: u32 = 1 | (1 << 9) | (1 << 19) | (1 << 20) | (1 << 23);
-pub(crate) const SAVE_AVX: u32 = (1 << 26) | (1 << 27) | (1 << 28);
-pub(crate) const AVX512_BASE: u32 = (1 << 12) | (1 << 29);
-pub(crate) const AVX2: u32 = 1 << 5;
-pub(crate) const F: u32 = 1 << 16;
-pub(crate) const DQ: u32 = 1 << 17;
-pub(crate) const AES: u32 = 1 << 25;
-pub(crate) const BW: u32 = 1 << 30;
+const PRE_AVX: u32 = 1 | (1 << 9) | (1 << 19) | (1 << 20) | (1 << 23);
+const SAVE_AVX: u32 = (1 << 26) | (1 << 27) | (1 << 28);
+const AVX512_BASE: u32 = (1 << 12) | (1 << 29);
+const AVX2: u32 = 1 << 5;
+const F: u32 = 1 << 16;
+const DQ: u32 = 1 << 17;
+const AES: u32 = 1 << 25;
+const BW: u32 = 1 << 30;
+
+pub(crate) struct FeatureBits;
+
+impl FeatureBits {
+    pub(crate) const fn sse2() -> u32 {
+        SSE2
+    }
+
+    pub(crate) const fn pre_avx() -> u32 {
+        PRE_AVX
+    }
+
+    pub(crate) const fn save_avx() -> u32 {
+        SAVE_AVX
+    }
+
+    pub(crate) const fn avx512_base() -> u32 {
+        AVX512_BASE
+    }
+
+    pub(crate) const fn avx2() -> u32 {
+        AVX2
+    }
+
+    pub(crate) const fn f() -> u32 {
+        F
+    }
+
+    pub(crate) const fn dq() -> u32 {
+        DQ
+    }
+
+    pub(crate) const fn aes() -> u32 {
+        AES
+    }
+
+    pub(crate) const fn bw() -> u32 {
+        BW
+    }
+}
 
 // Keep the established finite source/profile identities separate from independent
 // AES and DQ qualifications. Unknown/reserved combinations always fail closed.
@@ -74,8 +114,9 @@ impl Grant {
     // and obtained the two feature words from one authorized observation.
     pub(crate) fn extended(source: InitSource, profile: Profile, ecx: u32, ebx: u32) -> Self {
         Self {
-            aes: ecx & AES != 0,
-            dq: matches!(profile, Profile::Avx512F | Profile::Avx512Bw) && ebx & DQ != 0,
+            aes: ecx & FeatureBits::aes() != 0,
+            dq: matches!(profile, Profile::Avx512F | Profile::Avx512Bw)
+                && ebx & FeatureBits::dq() != 0,
             ..Self::base(source, profile)
         }
     }
@@ -287,24 +328,30 @@ impl Cache {
             return None;
         }
         let (ecx, edx) = signature();
-        if edx & SSE2 != SSE2 {
+        if edx & FeatureBits::sse2() != FeatureBits::sse2() {
             return None;
         }
         let narrow = Grant::extended(source, Profile::Sse2, ecx, 0);
-        if max_leaf < 7 || ecx & (PRE_AVX | SAVE_AVX) != PRE_AVX | SAVE_AVX {
+        if max_leaf < 7
+            || ecx & (FeatureBits::pre_avx() | FeatureBits::save_avx())
+                != FeatureBits::pre_avx() | FeatureBits::save_avx()
+        {
             return Some(narrow);
         }
         let ebx = extended();
-        if ebx & AVX2 == 0 {
+        if ebx & FeatureBits::avx2() == 0 {
             return Some(narrow);
         }
         let state = xcr();
         if state & 0x06 != 0x06 {
             return Some(narrow);
         }
-        let profile = if state & 0xe6 != 0xe6 || ebx & F == 0 || ecx & AVX512_BASE != AVX512_BASE {
+        let profile = if state & 0xe6 != 0xe6
+            || ebx & FeatureBits::f() == 0
+            || ecx & FeatureBits::avx512_base() != FeatureBits::avx512_base()
+        {
             Profile::Avx2
-        } else if ebx & BW == 0 {
+        } else if ebx & FeatureBits::bw() == 0 {
             Profile::Avx512F
         } else {
             Profile::Avx512Bw
@@ -353,11 +400,17 @@ fn raw_evidence_does_not_evaluate_unauthorized_callbacks() {
         assert_eq!(check(all ^ (1 << bit), all, 0xe6), Some(Profile::Avx2));
     }
     assert_eq!(
-        levels(7, || (all, all), || all & !AVX2, || panic!()),
+        levels(7, || (all, all), || all & !FeatureBits::avx2(), || panic!()),
         Some(Profile::Sse2)
     );
-    assert_eq!(check(all, all & !F, 0xe6), Some(Profile::Avx2));
-    assert_eq!(check(all, all & !BW, 0xe6), Some(Profile::Avx512F));
+    assert_eq!(
+        check(all, all & !FeatureBits::f(), 0xe6),
+        Some(Profile::Avx2)
+    );
+    assert_eq!(
+        check(all, all & !FeatureBits::bw(), 0xe6),
+        Some(Profile::Avx512F)
+    );
     assert_eq!(check(all, all, 0xe6), Some(Profile::Avx512Bw));
 }
 
@@ -500,11 +553,18 @@ fn extended_proofs_are_independent_and_published_atomically() {
     for aes in [false, true] {
         for dq in [false, true] {
             for bw in [false, true] {
-                let one = PRE_AVX | SAVE_AVX | AVX512_BASE | if aes { AES } else { 0 };
-                let seven = AVX2 | F | if dq { DQ } else { 0 } | if bw { BW } else { 0 };
+                let one = FeatureBits::pre_avx()
+                    | FeatureBits::save_avx()
+                    | FeatureBits::avx512_base()
+                    | if aes { FeatureBits::aes() } else { 0 };
+                let seven = FeatureBits::avx2()
+                    | FeatureBits::f()
+                    | if dq { FeatureBits::dq() } else { 0 }
+                    | if bw { FeatureBits::bw() } else { 0 };
                 let prove = |src, ecx, ebx, state| {
-                    let grant = Cache::classify(src, 7, || (ecx, SSE2), || ebx, || state)
-                        .expect("valid x86-64 SSE2 evidence");
+                    let grant =
+                        Cache::classify(src, 7, || (ecx, FeatureBits::sse2()), || ebx, || state)
+                            .expect("valid x86-64 FeatureBits::sse2() evidence");
                     let cache = Cache::new();
                     let sealed = Sealed::Ready(grant);
                     assert_eq!(cache.publish(|| sealed), Ok(sealed));
@@ -537,7 +597,7 @@ fn extended_proofs_are_independent_and_published_atomically() {
                     );
                     // DQ is usable only with the entire F closure, *not* merely leaf 7.DQ.
                     for narrow in [
-                        prove(src, one, seven & !F, 0xe6),
+                        prove(src, one, seven & !FeatureBits::f(), 0xe6),
                         prove(src, one, seven, 0x06),
                         prove(src, one & !(1 << 29), seven, 0xe6),
                     ] {
@@ -546,7 +606,7 @@ fn extended_proofs_are_independent_and_published_atomically() {
                         assert_eq!(narrow.supports(KernelClass::AesXmm), aes);
                     }
                     // No YMM state is needed for AES-XMM on this XMM-qualified host.
-                    let xmm = prove(src, one & !SAVE_AVX, seven, 0);
+                    let xmm = prove(src, one & !FeatureBits::save_avx(), seven, 0);
                     assert_eq!(xmm.supports(KernelClass::AesXmm), aes);
                     assert!(!xmm.supports(KernelClass::Avx2));
                 }

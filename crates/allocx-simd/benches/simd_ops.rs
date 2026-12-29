@@ -164,7 +164,7 @@ impl Suite<'_> {
             id: "fixed.match3",
             items: 16,
             input: trace(&a),
-            setup: format!("three Rust masks vs fixed {:?}", Block16::BACKEND),
+            setup: format!("three Rust masks vs fixed {:?}", Block16::backend()),
             control: "rust",
             digest: reference(),
             calls: 1,
@@ -194,7 +194,7 @@ impl Suite<'_> {
                 input: trace(&a),
                 setup: format!(
                     "Rust vs fixed {:?}; masks={limit}; width=16; offset=0; hot",
-                    Block16::BACKEND
+                    Block16::backend()
                 ),
                 control: "rust",
                 digest: scalar(),

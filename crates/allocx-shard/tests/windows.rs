@@ -248,7 +248,7 @@ fn ring_order_and_error_history_never_probe_non_exhaustion() {
         AllocError::quota_exceeded(),
         AllocError::unsupported_layout(),
         AllocError::would_block(),
-        AllocError::backend(BackendDomain::POSIX_ERRNO, 17),
+        AllocError::backend(BackendDomain::posix_errno(), 17),
         AllocError::corrupt_state(),
         exhausted.with_prior(AllocError::would_block()),
         AllocError::would_block().with_prior(exhausted),

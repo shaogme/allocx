@@ -684,7 +684,7 @@ fn bind_metered<I: Mode, M: TableCost<I>, P: BudgetPort<Metadata>>(
             Ok(table)
         }
         Err(error) => {
-            hold.commit(BudgetCharge::ZERO);
+            hold.commit(BudgetCharge::zero());
             Err(error)
         }
     }

@@ -3,9 +3,11 @@
 use core::ops::Range;
 
 use crate::pages::{
-    layout::{PageLayout, PageState, VmMode, WIDTH},
+    layout::{PageLayout, PageState, VmMode},
     search::{Event, Work},
 };
+
+const WIDTH: usize = PageLayout::word_width();
 
 pub(crate) struct Bitmap<'a, W> {
     layout: &'a PageLayout,

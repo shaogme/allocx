@@ -30,7 +30,7 @@ pub struct QuotaInitError<A> {
 /// one word before calling the inner allocator. Unused credit can temporarily
 /// reside in another lane or be in transit. After one pressure sweep an
 /// allocation may conservatively fail with `QuotaExceeded` even if aggregate
-/// credit suffices. Use [`Watermarks::GLOBAL`] to turn off caching.
+/// credit suffices. Use [`Watermarks::global()`] to turn off caching.
 ///
 /// Calls on the root select lane zero. Only lanes of this same instance may
 /// exchange live owners. This does not add synchronization to the inner

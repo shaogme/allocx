@@ -10,8 +10,8 @@ use allocx_core::{
 use allocx_slab::{CloseOutcome, SlabOptions};
 use allocx_source::{Extent, ExtentSource, SourceError};
 
-pub(super) const LIMIT: usize = 32;
-pub(super) const PAGE: usize = 4096;
+const LIMIT: usize = 32;
+const PAGE: usize = 4096;
 
 pub(super) struct Pool {
     backing: OwnedBlock<HostSystem>,
@@ -21,6 +21,14 @@ pub(super) struct Pool {
 }
 
 impl Pool {
+    pub(super) const fn limit() -> usize {
+        LIMIT
+    }
+
+    pub(super) const fn page_size() -> usize {
+        PAGE
+    }
+
     pub(super) const fn options(size: usize, align: usize, page: usize) -> SlabOptions {
         SlabOptions {
             slot_size: size,

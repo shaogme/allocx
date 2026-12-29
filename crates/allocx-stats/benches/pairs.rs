@@ -9,7 +9,7 @@ use std::{
 use allocx_bench::{Datum, Output, Workload};
 use allocx_core::{AllocRequest, MemoryStats, Release};
 
-use crate::support::{BYTES, Protocol};
+use crate::support::Protocol;
 
 pub struct Span {
     pub start: Instant,
@@ -49,7 +49,7 @@ impl Trace {
         Protocol::digest(
             [
                 self.seed,
-                BYTES as u64,
+                Protocol::bytes() as u64,
                 16,
                 self.items as u64,
                 self.workers as u64,

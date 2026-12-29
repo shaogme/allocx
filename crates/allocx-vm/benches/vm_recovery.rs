@@ -8,9 +8,7 @@ use std::io::{Error, Result};
 
 use allocx_bench::{BenchConfig, Comparison, Datum, Failure, Output, Stage, Workload};
 use allocx_source::{Extent, ExtentSource, SourceError};
-use allocx_vm::{
-    PageState, PurgeLimits, VM_BACKEND_DOMAIN, VmError, VmMode, VmOperation, VmOptions, VmPlan,
-};
+use allocx_vm::{PageState, PurgeLimits, VmError, VmMode, VmOperation, VmOptions, VmPlan};
 
 use fixture::{Host, Input, Metrics, Table};
 
@@ -113,7 +111,7 @@ fn exercise(input: &Input, mut sink: Option<Metrics<'_>>) -> Result<Failure<'sta
     // One successful prefix, one uncertain batch. Neither the untouched
     // free suffix nor the live guard may be misreported as isolated.
     let repair_needed = SourceError::Backend {
-        domain: VM_BACKEND_DOMAIN,
+        domain: VmOperation::backend_domain(),
         code: VmOperation::Repair.source_error_code(),
     };
     Host::check(vm.try_acquire(req).err(), Some(repair_needed))?;

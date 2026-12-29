@@ -366,8 +366,8 @@ fn fallback_preserves_retry_policy_errors_and_returns_the_last_attempt_error() {
     };
     assert_eq!(summary.kind(), AllocErrorKind::Exhausted);
     assert_eq!(summary.first_cause().kind(), AllocErrorKind::QuotaExceeded);
-    assert!(summary.flags().contains(ErrorFlags::QUOTA_EXCEEDED));
-    assert!(summary.flags().contains(ErrorFlags::EXHAUSTED));
+    assert!(summary.flags().contains(ErrorFlags::quota_exceeded()));
+    assert!(summary.flags().contains(ErrorFlags::exhausted()));
     assert_eq!(summary.failure_count(), 2);
 
     // SAFETY: Neither fixture can return a pointer or create overlapping live ranges.
@@ -392,8 +392,12 @@ fn fallback_preserves_retry_policy_errors_and_returns_the_last_attempt_error() {
         both_error.final_cause().kind(),
         AllocErrorKind::UnsupportedLayout
     );
-    assert!(both_error.flags().contains(ErrorFlags::EXHAUSTED));
-    assert!(both_error.flags().contains(ErrorFlags::UNSUPPORTED_LAYOUT));
+    assert!(both_error.flags().contains(ErrorFlags::exhausted()));
+    assert!(
+        both_error
+            .flags()
+            .contains(ErrorFlags::unsupported_layout())
+    );
     assert_eq!(both_error.failure_count(), 2);
     assert!(!both_error.context_truncated());
     assert_eq!(both_fail.diagnostics().retry_exhausted(), 1);
@@ -402,7 +406,7 @@ fn fallback_preserves_retry_policy_errors_and_returns_the_last_attempt_error() {
 
 #[test]
 fn fallback_preserves_backend_domain_in_a_two_failure_summary() {
-    let domain = BackendDomain::WINDOWS_LAST_ERROR;
+    let domain = BackendDomain::windows_last_error();
     // SAFETY: Both fixtures fail without creating allocations or overlapping live ranges.
     let allocator = unsafe {
         Fallback::new(
@@ -432,7 +436,7 @@ fn fallback_preserves_backend_domain_in_a_two_failure_summary() {
         error.final_cause().backend().map(|backend| backend.code()),
         Some(-42)
     );
-    assert!(error.flags().contains(ErrorFlags::BACKEND));
+    assert!(error.flags().contains(ErrorFlags::backend()));
 }
 
 #[test]
@@ -460,7 +464,7 @@ fn fallback_requires_every_primary_category_to_be_retryable() {
     let denied_errors = [
         AllocError::metadata_exhausted(),
         AllocError::corrupt_state(),
-        AllocError::backend(BackendDomain::UNKNOWN, 7),
+        AllocError::backend(BackendDomain::unknown(), 7),
     ];
     for error in denied_errors {
         // SAFETY: Both fixtures fail without creating allocations or overlapping live ranges.

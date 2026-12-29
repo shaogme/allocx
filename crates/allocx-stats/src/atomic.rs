@@ -12,7 +12,7 @@ use allocx_core::{
 };
 use allocx_observe::{Observer, Padded};
 
-use crate::{AccessSnapshot, errors::ERROR_COUNTER_SPECS};
+use crate::{AccessSnapshot, errors::ErrorCounterSpecs};
 
 #[cfg(feature = "quota-lanes")]
 use allocx_quota::{QuotaLane, ShardedQuota};
@@ -31,7 +31,7 @@ const RESIZE: usize = 0;
 const IN_PLACE: usize = 1;
 const TRIM: usize = 2;
 const FIRST_CATEGORY: usize = 3;
-const EVENTS: usize = FIRST_CATEGORY + ERROR_COUNTER_SPECS.len();
+const EVENTS: usize = FIRST_CATEGORY + ErrorCounterSpecs::all().len();
 const OPERATIONS: [&str; FIRST_CATEGORY] = [
     "allocx-stats::resize_failures",
     "allocx-stats::in_place_resize_failures",
@@ -162,16 +162,17 @@ impl AtomicSnapshot {
     /// Count of final allocation errors containing one specific category.
     /// Unknown flags or combinations do not designate a single counter.
     pub fn failed_category(&self, flag: ErrorFlags) -> Option<usize> {
-        ERROR_COUNTER_SPECS
+        ErrorCounterSpecs::all()
             .iter()
             .position(|spec| spec.flag == flag)
             .map(|index| self.events[FIRST_CATEGORY + index].value)
     }
 
     fn append(&self, node: InspectNodeIndex, output: &mut InspectOutput<'_>) {
+        let error_counter_specs = ErrorCounterSpecs::all();
         let names = OPERATIONS
             .into_iter()
-            .chain(ERROR_COUNTER_SPECS.iter().map(|spec| spec.name));
+            .chain(error_counter_specs.iter().map(|spec| spec.name));
         for (name, count) in names.zip(self.events) {
             output.push_counter(node, name, count.value, count.saturated);
         }
@@ -218,7 +219,7 @@ impl Record {
             .events
             .iter()
             .skip(FIRST_CATEGORY)
-            .zip(ERROR_COUNTER_SPECS)
+            .zip(ErrorCounterSpecs::all())
         {
             if error.flags().contains(spec.flag) {
                 event.increment();

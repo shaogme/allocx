@@ -25,12 +25,14 @@ use core::arch::asm;
 pub(crate) struct Provider;
 
 impl Provider {
-    pub(crate) const GLIBC_AVAILABLE: bool = cfg!(all(
-        target_os = "linux",
-        target_env = "gnu",
-        not(target_feature = "crt-static"),
-        allocx_glibc_2_33
-    ));
+    pub(crate) const fn glibc_available() -> bool {
+        cfg!(all(
+            target_os = "linux",
+            target_env = "gnu",
+            not(target_feature = "crt-static"),
+            allocx_glibc_2_33
+        ))
+    }
 
     pub(crate) fn automatic() -> Sealed {
         cfg_select! {

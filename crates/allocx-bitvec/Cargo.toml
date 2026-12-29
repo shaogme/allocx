@@ -20,7 +20,7 @@ allocx-vec.workspace = true
 serde_json = "1"
 serde_test.workspace = true
 allocx-testkit.workspace = true
-allocx-bench = { path = "../allocx-bench", features = ["host-allocator"] }
+allocx-bench = { workspace = true, features = ["host-allocator"] }
 allocx-buddy.workspace = true
 allocx-buffer.workspace = true
 allocx-slab.workspace = true

@@ -76,14 +76,14 @@ impl CachePolicy {
         self
     }
 
-    #[cfg(feature = "managed-retire")]
     /// Allow explicit transfer of already detached registrations to a maintenance caller.
+    #[cfg(feature = "managed-retire")]
     pub const fn managed(&self) -> bool {
         self.managed
     }
 
-    #[cfg(feature = "managed-retire")]
     /// Returns this policy with a new [`managed`](Self::managed) setting.
+    #[cfg(feature = "managed-retire")]
     #[must_use]
     pub const fn with_managed(mut self, managed: bool) -> Self {
         self.managed = managed;

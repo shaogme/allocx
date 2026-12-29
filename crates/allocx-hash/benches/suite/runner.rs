@@ -22,7 +22,7 @@ fn backend() -> Result<(&'static str, &'static str)> {
     if cfg!(feature = "simd") {
         // Require the fixed matcher actually used by Hash, not the slice engine.
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        if Block16::BACKEND == Backend::Sse2 && is_x86_feature_detected!("sse2") {
+        if Block16::backend() == Backend::Sse2 && is_x86_feature_detected!("sse2") {
             return Ok(("simd", "swiss-sse2"));
         }
         return Err(Error::other(
