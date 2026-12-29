@@ -9,6 +9,7 @@ mod cursor;
 mod limits;
 mod program;
 mod scratch;
+mod search_plan;
 mod storage;
 mod syntax;
 

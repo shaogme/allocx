@@ -1,7 +1,7 @@
 use crate::{
     limits::{CompileError, Limit},
     program::Inst,
-    scratch::search_plan::SearchPlan,
+    search_plan::SearchPlan,
     storage::Meter,
     syntax::{Kind, Tree},
 };

@@ -1,5 +1,4 @@
 mod engine;
-pub(crate) mod search_plan;
 
 use crate::{
     limits::{PrepareError, PrepareLimits, SearchError, Work},

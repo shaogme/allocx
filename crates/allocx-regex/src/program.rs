@@ -2,7 +2,8 @@ use crate::{
     compile::Emitter,
     cursor::{FindCursor, FindIter},
     limits::{CompileError, CompileLimits, Limit, PrepareError, SearchError, Work},
-    scratch::{Goal, Mode, Scratch, ScratchLayout, search_plan::SearchPlan},
+    scratch::{Goal, Mode, Scratch, ScratchLayout},
+    search_plan::SearchPlan,
     storage::Meter,
     syntax::Tree,
 };
