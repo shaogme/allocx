@@ -184,6 +184,7 @@ pub(crate) struct Cursor {
 }
 
 impl Geometry {
+    #[cfg(feature = "tpht-chained")]
     pub(crate) const fn bucket() -> usize {
         BUCKET
     }

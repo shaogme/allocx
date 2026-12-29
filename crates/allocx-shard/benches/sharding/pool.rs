@@ -303,10 +303,12 @@ pub(crate) struct LayoutInfo {
 }
 
 impl Fixture {
+    #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
     pub(crate) const fn root_size() -> usize {
         ROOT
     }
 
+    #[cfg(all(feature = "owner-table", feature = "inspect-ext"))]
     pub(crate) const fn page_size() -> usize {
         PAGE
     }

@@ -347,11 +347,11 @@ fn linked_algorithms<A: Release>(a: &A) -> bool {
     let mut values = Vec::new_in(a);
     let mut ring = VecDeque::new_in(a);
     if ring
-        .try_extend_from_slice_with(&[3u8, 1], ReservePolicy::GROW)
+        .try_extend_from_slice_with(&[3u8, 1], ReservePolicy::grow())
         .is_err()
         || ring.pop_front() != Some(3)
         || text
-            .try_write_fmt_with(format_args!("{}", index.len()), ReservePolicy::GROW)
+            .try_write_fmt_with(format_args!("{}", index.len()), ReservePolicy::grow())
             .is_err()
         || text.as_str() != "2"
         || list.cursor_front_mut().try_insert(set.len()).is_err()
@@ -369,7 +369,7 @@ fn linked_algorithms<A: Release>(a: &A) -> bool {
     let Ok(mut owner) = Arc::try_new_cyclic_in(|_| Ok::<_, ()>(ViaClone::new(7_u32)), a) else {
         return false;
     };
-    heap.try_append_batch_with(&mut batch, &mut [0], ReservePolicy::KNOWN)
+    heap.try_append_batch_with(&mut batch, &mut [0], ReservePolicy::known())
         .is_ok()
         && heap.pop() == Some(5)
         && lookup.try_insert(1, 2).is_ok()
