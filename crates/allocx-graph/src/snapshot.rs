@@ -4,7 +4,7 @@ use core::{
     marker::PhantomData,
 };
 
-use crate::{DefaultTag, Directed, Direction, Graph, LinkErrorKind, NodeId};
+use crate::{DefaultTag, Directed, Direction, Graph, LinkErrorKind, NodeId, ReservePolicy};
 use allocx_core::{Release, ReserveError};
 use allocx_vec::Vec;
 use serde::{
@@ -13,12 +13,27 @@ use serde::{
     ser::{Error as SerError, SerializeSeq, SerializeTuple},
 };
 
+const fn snapshot_version() -> u8 {
+    1
+}
+
+/// Reusable ordinal storage in the caller's domain. No ordinal is trusted across preparations.
+pub struct SnapshotScratch<S: Release, Tag = DefaultTag> {
+    ids: Vec<NodeId<Tag>, S>,
+}
+
+/// A snapshot borrowing both a frozen graph and a prepared index.
+pub struct SnapshotRef<'a, G, Tag = DefaultTag> {
+    graph: &'a G,
+    ids: &'a [NodeId<Tag>],
+}
+
 /// Prepared, versioned logical multigraph snapshot; the index belongs to the explicit scratch
 /// domain. Immutable borrowing pins topology, not storage addresses. Iteration order outside
 /// this snapshot (including neighbors and searches) is not part of the protocol.
 pub struct GraphSnapshot<'a, G, S: Release, Tag = DefaultTag> {
     graph: &'a G,
-    ids: Vec<NodeId<Tag>, S>,
+    scratch: SnapshotScratch<S, Tag>,
 }
 
 struct Nodes<'a, N, E, AN: Release, AE: Release, D: Direction, Tag> {
@@ -69,20 +84,64 @@ struct LinkSeed<'a, N, E, AN: Release, AE: Release, D: Direction, Tag> {
     ids: &'a [NodeId<Tag>],
 }
 
+impl<S: Release, Tag> SnapshotScratch<S, Tag> {
+    /// Creates an empty index without issuing a request.
+    pub fn new_in(allocator: S) -> Self {
+        Self {
+            ids: Vec::new_in(allocator),
+        }
+    }
+
+    fn prepare<N, E, AN: Release, AE: Release, D: Direction>(
+        &mut self,
+        graph: &Graph<N, E, AN, AE, D, Tag>,
+    ) -> Result<(), ReserveError> {
+        self.ids.clear();
+        self.ids
+            .try_reserve_with(graph.node_count(), ReservePolicy::known())?;
+        for (node, _) in graph.nodes() {
+            self.ids.try_push(node).map_err(|e| e.error())?;
+        }
+        self.ids
+            .as_mut_slice()
+            .sort_unstable_by_key(|id| id.key().slot_index());
+        Ok(())
+    }
+}
+
+impl<'a, G, S: Release, Tag> GraphSnapshot<'a, G, S, Tag> {
+    /// Reclaims the empty ordinal buffer, retaining its endpoint and current allocation.
+    pub fn into_scratch(mut self) -> SnapshotScratch<S, Tag> {
+        self.scratch.ids.clear();
+        self.scratch
+    }
+}
+
 impl<'a, N, E, AN: Release, AE: Release, S: Release, D: Direction, Tag>
     GraphSnapshot<'a, Graph<N, E, AN, AE, D, Tag>, S, Tag>
 {
     pub(super) fn prepare(
         graph: &'a Graph<N, E, AN, AE, D, Tag>,
-        scratch: S,
+        allocator: S,
     ) -> Result<Self, ReserveError> {
-        let mut ids = Vec::try_with_capacity_in(graph.node_count(), scratch)?;
-        for (node, _) in graph.nodes() {
-            ids.try_push(node).map_err(|e| e.error())?;
-        }
-        ids.as_mut_slice()
-            .sort_unstable_by_key(|id| id.key().slot_index());
-        Ok(Self { graph, ids })
+        let mut scratch = SnapshotScratch::new_in(allocator);
+        scratch.prepare(graph)?;
+        Ok(Self { graph, scratch })
+    }
+}
+
+impl<'a, N, E, AN: Release, AE: Release, D: Direction, Tag>
+    SnapshotRef<'a, Graph<N, E, AN, AE, D, Tag>, Tag>
+{
+    pub(super) fn prepare<S: Release>(
+        graph: &'a Graph<N, E, AN, AE, D, Tag>,
+        scratch: &'a mut SnapshotScratch<S, Tag>,
+    ) -> Result<Self, ReserveError> {
+        scratch.prepare(graph)?;
+        Ok(Self {
+            graph,
+            ids: scratch.ids.as_slice(),
+        })
     }
 }
 
@@ -90,16 +149,28 @@ impl<N: Serialize, E: Serialize, AN: Release, AE: Release, S: Release, D: Direct
     for GraphSnapshot<'_, Graph<N, E, AN, AE, D, Tag>, S, Tag>
 {
     fn serialize<Out: Serializer>(&self, s: Out) -> Result<Out::Ok, Out::Error> {
+        SnapshotRef {
+            graph: self.graph,
+            ids: self.scratch.ids.as_slice(),
+        }
+        .serialize(s)
+    }
+}
+
+impl<N: Serialize, E: Serialize, AN: Release, AE: Release, D: Direction, Tag> Serialize
+    for SnapshotRef<'_, Graph<N, E, AN, AE, D, Tag>, Tag>
+{
+    fn serialize<Out: Serializer>(&self, s: Out) -> Result<Out::Ok, Out::Error> {
         let mut tuple = s.serialize_tuple(4)?;
-        tuple.serialize_element(&1u8)?;
+        tuple.serialize_element(&snapshot_version())?;
         tuple.serialize_element(&D::DIRECTED)?;
         tuple.serialize_element(&Nodes {
             graph: self.graph,
-            ids: self.ids.as_slice(),
+            ids: self.ids,
         })?;
         tuple.serialize_element(&Edges {
             graph: self.graph,
-            ids: self.ids.as_slice(),
+            ids: self.ids,
         })?;
         tuple.end()
     }
@@ -204,7 +275,7 @@ impl<
     }
 
     fn visit_seq<I: SeqAccess<'de>>(self, mut s: I) -> Result<Self::Value, I::Error> {
-        if s.next_element::<u8>()? != Some(1) {
+        if s.next_element::<u8>()? != Some(snapshot_version()) {
             return Err(I::Error::custom("expected graph snapshot version 1"));
         }
         if s.next_element::<bool>()? != Some(D::DIRECTED) {
@@ -224,6 +295,7 @@ impl<
             max: self.max_edges,
         }))?
         .ok_or_else(|| I::Error::custom("missing graph edges"))?;
+        s.next_element_seed(Excess("unexpected trailing graph field"))?;
         Ok(graph)
     }
 }
@@ -341,6 +413,7 @@ impl<'de, N, E: Deserialize<'de>, AN: Release, AE: Release, D: Direction, Tag> V
         let weight = s
             .next_element()?
             .ok_or_else(|| I::Error::custom("missing graph edge weight"))?;
+        s.next_element_seed(Excess("unexpected trailing edge field"))?;
         self.graph
             .try_link(source, target, weight)
             .map_err(|e| match e.kind() {

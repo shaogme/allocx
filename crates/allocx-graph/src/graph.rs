@@ -1,5 +1,5 @@
 #[cfg(feature = "serde")]
-use crate::GraphSnapshot;
+use crate::{GraphSnapshot, SnapshotRef, SnapshotScratch};
 
 use core::{iter::FusedIterator, marker::PhantomData};
 
@@ -144,6 +144,16 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         scratch: S,
     ) -> Result<GraphSnapshot<'_, Self, S, Tag>, ReserveError> {
         GraphSnapshot::prepare(self, scratch)
+    }
+
+    /// Rebuilds snapshot ordinals in a caller-owned reusable buffer. Failure preserves
+    /// the scratch for retry, without publishing stale ordinals or changing the graph.
+    #[cfg(feature = "serde")]
+    pub fn try_snapshot_with<'a, S: Release>(
+        &'a self,
+        scratch: &'a mut SnapshotScratch<S, Tag>,
+    ) -> Result<SnapshotRef<'a, Self, Tag>, ReserveError> {
+        SnapshotRef::prepare(self, scratch)
     }
 
     /// The endpoint that owns the node table's request.

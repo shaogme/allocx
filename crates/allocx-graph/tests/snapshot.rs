@@ -178,7 +178,16 @@ fn exporter_reports_scratch_or_sink_failure_without_changing_graph() {
     let scratch = GrantRecorder::<_, 1>::new(HostSystem);
     let snap = graph.try_snapshot_in(&scratch).expect("valid fixture");
     assert!(to_writer(WriteLimit(9), &snap).is_err());
-    drop(snap);
+    let mut recovered = snap.into_scratch();
+    let retry = graph
+        .try_snapshot_with(&mut recovered)
+        .expect("reuse after writer error");
+    assert_eq!(
+        to_string(&retry).expect("snapshot"),
+        "[1,true,[2],[[0,0,9]]]"
+    );
+    assert_eq!(scratch.generation(), 1);
+    drop(recovered);
     assert_eq!((scratch.live(), scratch.mismatches()), (0, 0));
     assert_eq!(graph.node(n), Some(&2));
     assert_eq!(graph.edge_count(), 1);

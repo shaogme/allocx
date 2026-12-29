@@ -37,7 +37,7 @@ mod interface;
 mod snapshot;
 mod traversal;
 #[cfg(feature = "serde")]
-pub use snapshot::{GraphSeed, GraphSnapshot};
+pub use snapshot::{GraphSeed, GraphSnapshot, SnapshotRef, SnapshotScratch};
 
 pub use allocx_core::{
     ExactOnly, PushError, ReserveError,
