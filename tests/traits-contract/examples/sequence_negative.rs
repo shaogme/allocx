@@ -18,7 +18,7 @@ pub fn old_heap_capacity<T, A: Release>(heap: &ax::binary_heap::BinaryHeap<T, A>
 
 #[cfg(feature = "deque")]
 pub fn not_copy<T, A: Release>(ring: &mut ax::deque::VecDeque<T, A>, input: &[T]) {
-    let _ = ring.try_extend_from_slice_with(input, kernel::typed::ReservePolicy::GROW);
+    let _ = ring.try_extend_from_slice_with(input, kernel::typed::ReservePolicy::grow());
 }
 
 fn main() {}

@@ -222,7 +222,7 @@ pub fn append_in<A: Release>(a: &A) {
 
 #[cfg(feature = "binary-heap")]
 pub fn reserve_unordered<T>(heap: &mut BinaryHeap<T, &dyn Release>) -> Result<(), ReserveError> {
-    heap.try_reserve_with(1, kernel::typed::ReservePolicy::GROW)?;
+    heap.try_reserve_with(1, kernel::typed::ReservePolicy::grow())?;
     kernel::TryReserve::try_reserve(heap, 1)
 }
 
@@ -231,5 +231,5 @@ pub fn push_without_clone<T>(
     ring: &mut VecDeque<T, &dyn Release>,
     v: T,
 ) -> Result<(), kernel::PushError<T>> {
-    ring.try_push_front_with(v, kernel::typed::ReservePolicy::KNOWN)
+    ring.try_push_front_with(v, kernel::typed::ReservePolicy::known())
 }

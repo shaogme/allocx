@@ -48,4 +48,3 @@ cargo test --locked -p allocx-regex
 
 本机另外运行了工作区默认与全特性测试、Clippy、格式、严格 rustdoc、文档与依赖检查、no-alloc 符号验证（含真正的编译与搜索入口），以及 x86_64 和 i686 的严格来源 Miri（各 10 项）。thumbv6m 仅交叉编译，不是目标真实执行。参考 Regex/Typol 仅为开发依赖。由于依赖的工作区组件未发布，独立的离线 registry 验证不能成立；带同一 checkout 的本地依赖补丁可以打包并验证，无发布操作。
 
-与本改动独立的 `scripts/check-fallible-traits.sh` 在干净基线 `53ded2f` 和此分支上都因旧的 `ReservePolicy::GROW` 引用失败。本变更未转而修改容器 API 或把该脚本算作通过。
