@@ -18,8 +18,8 @@ fn roles<D: Direction>() {
     let edges = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(1));
     let drops = Cell::new(0);
     let mut g = Graph::<_, _, _, _, D>::with_allocators(HostSystem, &edges);
-    let a = g.add_node(1);
-    let stale = g.add_node(2);
+    let a = g.add_node_or_panic(1);
+    let stale = g.add_node_or_panic(2);
     assert_eq!(g.take_isolated_node(stale), Ok(2));
     for ([src, dst], attempts) in [([stale, a], 0), ([a, stale], 0), ([a, a], 1)] {
         assert!(

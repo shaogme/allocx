@@ -1,35 +1,29 @@
+mod frames;
+
+pub use self::frames::{Directed, Direction, Undirected};
+
 #[cfg(feature = "serde")]
 use crate::{GraphSnapshot, SnapshotRef, SnapshotScratch};
 
-use core::{iter::FusedIterator, marker::PhantomData};
+use core::{
+    fmt::{self, Debug, Formatter},
+    iter::FusedIterator,
+    marker::PhantomData,
+    slice,
+};
+
+use crate::{Bfs, BfsWorkspace, Dfs, DfsWorkspace, TraversalError, VisitSet};
 
 use allocx_core::{PushError, Release, ReserveError, typed::ReservePolicy};
 use allocx_slotmap::{DefaultTag, MissingKey, SlotKey, SlotMap, SlotPairMut};
 use allocx_vec::Vec;
 
 use super::{
+    graph_views::{EdgeMut, EdgeRef, RemovedEdge},
     interface::{
-        EdgeId, EdgeTag, ExtractNodeError, LinkError, LinkErrorKind, NodeId, NodeTag,
-        TakeNodeError, TraversalError,
+        EdgeId, EdgeTag, ExtractNodeError, LinkError, LinkErrorKind, NodeId, NodeTag, TakeNodeError,
     },
-    traversal::{Bfs, BfsScratch, Dfs, DfsScratch},
 };
-
-mod sealed {
-    pub trait Sealed {}
-}
-
-/// Selects an orientation. Only the built-in orientations implement this trait.
-pub trait Direction: sealed::Sealed {
-    /// Whether matching and traversal follow the stored source-to-target direction.
-    const DIRECTED: bool;
-}
-
-/// The source and target of an edge are distinct roles.
-pub enum Directed {}
-
-/// Its two endpoint roles describe storage, not a traversal direction.
-pub enum Undirected {}
 
 struct Links<Tag> {
     prev: Option<EdgeId<Tag>>,
@@ -85,36 +79,19 @@ pub struct StorageStats {
     pub granted_bytes: usize,
 }
 
-/// A shared view of an edge, with endpoints in their stored roles.
-pub struct EdgeRef<'a, E, Tag = DefaultTag> {
-    id: EdgeId<Tag>,
-    nodes: [NodeId<Tag>; 2],
-    weight: &'a E,
-}
-
 /// A graph with directed edges.
 pub type DiGraph<N, E, AN, AE, Tag = DefaultTag> = Graph<N, E, AN, AE, Directed, Tag>;
 /// A graph with undirected edges.
 pub type UnGraph<N, E, AN, AE, Tag = DefaultTag> = Graph<N, E, AN, AE, Undirected, Tag>;
 /// Caller-owned output for `try_extract_node_into`, containing invalidated IDs and moved weights.
 pub type RemovedEdges<E, A, Tag = DefaultTag> = Vec<(EdgeId<Tag>, E), A>;
+/// Caller-owned, allocator-selected buffer for historical edges with endpoints.
+pub type RemovedEdgeRecords<E, A, Tag = DefaultTag> = Vec<RemovedEdge<E, Tag>, A>;
 
 /// An allocation-free iterator over edges incident to a node.
 pub struct Edges<'a, E, AE: Release, Tag = DefaultTag> {
     edges: &'a SlotMap<EdgeRecord<E, Tag>, AE, SlotKey<EdgeTag<Tag>>>,
     cursor: Cursor<Tag>,
-}
-
-impl sealed::Sealed for Directed {}
-
-impl sealed::Sealed for Undirected {}
-
-impl Direction for Directed {
-    const DIRECTED: bool = true;
-}
-
-impl Direction for Undirected {
-    const DIRECTED: bool = false;
 }
 
 impl<N, E, AN: Release, AE: Release, D: Direction> Graph<N, E, AN, AE, D> {
@@ -216,7 +193,7 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
     /// For a recoverable error use [`Self::try_add_node`].
     #[cfg(feature = "panic-api")]
     #[track_caller]
-    pub fn add_node(&mut self, weight: N) -> NodeId<Tag> {
+    pub fn add_node_or_panic(&mut self, weight: N) -> NodeId<Tag> {
         if let Ok(value) = self.try_add_node(weight) {
             return value;
         }
@@ -386,6 +363,26 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
             .map(|(key, record)| record.view(EdgeId::from_key(key)))
     }
 
+    /// Mutably visits weights without allowing topology or keys to change.
+    pub fn nodes_mut(
+        &mut self,
+    ) -> impl FusedIterator<Item = (NodeId<Tag>, &mut N)> + DoubleEndedIterator + ExactSizeIterator + '_
+    {
+        self.nodes
+            .iter_mut()
+            .map(|(key, record)| (NodeId::from_key(key), &mut record.weight))
+    }
+
+    /// Visits every live edge once. Only its weight is mutable.
+    pub fn edges_mut(
+        &mut self,
+    ) -> impl FusedIterator<Item = EdgeMut<'_, E, Tag>> + DoubleEndedIterator + ExactSizeIterator + '_
+    {
+        self.edges.iter_mut().map(|(key, record)| {
+            EdgeMut::new(EdgeId::from_key(key), record.nodes, &mut record.weight)
+        })
+    }
+
     /// Visits each physical incident edge once, including loops. Missing nodes return None.
     pub fn incident_edges(&self, node: NodeId<Tag>) -> Option<Edges<'_, E, AE, Tag>> {
         self.local_edges(node, Sides::Both)
@@ -397,16 +394,33 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         a: NodeId<Tag>,
         b: NodeId<Tag>,
     ) -> Option<impl FusedIterator<Item = EdgeRef<'_, E, Tag>> + '_> {
-        self.nodes.get(b.key())?;
+        let target = self.nodes.get(b.key())?;
         let sides = if D::DIRECTED { Sides::Out } else { Sides::Both };
-        Some(
-            self.local_edges(a, sides)?
-                .filter(move |edge| edge.other(a) == Some(b)),
-        )
+        let mut edges = self.local_edges(a, sides)?;
+        if target.head[1].is_none() && (D::DIRECTED || target.head[0].is_none()) {
+            edges.cursor.next = [None; 2];
+        }
+        Some(edges.filter(move |edge| {
+            if D::DIRECTED {
+                edge.endpoints()[1] == b
+            } else {
+                edge.incident_neighbor(a) == b
+            }
+        }))
     }
 
     /// Unlinks a live edge in O(1) without allocation, returning its single owned weight.
     pub fn unlink(&mut self, id: EdgeId<Tag>) -> Option<E> {
+        self.unlink_as(id, |record| record.weight)
+    }
+
+    // The output projection is private and static: the ordinary unlink does not
+    // return the link fields or the endpoint pair across a function boundary.
+    fn unlink_as<T>(
+        &mut self,
+        id: EdgeId<Tag>,
+        project: impl FnOnce(EdgeRecord<E, Tag>) -> T,
+    ) -> Option<T> {
         let edge = self.edges.get(id.key())?;
         let nodes = edge.nodes;
         let links = edge.links.each_ref().map(|part| Links {
@@ -422,12 +436,11 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         for (role, part) in links.into_iter().enumerate() {
             self.detach_side(nodes[role], role, part);
         }
-        Some(
+        Some(project(
             self.edges
                 .remove(id.key())
-                .expect("unlinked edge remains live")
-                .weight,
-        )
+                .expect("unlinked edge remains live"),
+        ))
     }
 
     /// Takes an isolated live node without allocating; otherwise leaves the graph unchanged.
@@ -451,31 +464,107 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         node: NodeId<Tag>,
         removed: &mut RemovedEdges<E, B, Tag>,
     ) -> Result<N, ExtractNodeError> {
+        self.try_extract_node_into_with_policy(node, removed, ReservePolicy::grow())
+    }
+
+    /// As [`Self::try_extract_node_into`], with an explicit output reservation policy.
+    pub fn try_extract_node_into_with_policy<B: Release>(
+        &mut self,
+        node: NodeId<Tag>,
+        removed: &mut RemovedEdges<E, B, Tag>,
+        policy: ReservePolicy,
+    ) -> Result<N, ExtractNodeError> {
+        self.extract_into(node, removed, policy, |edge| (edge.id, edge.weight))
+    }
+
+    /// Transfers each incident edge with its historical key, original endpoints and weight.
+    /// The existing output prefix and both graph tables are unchanged on refusal.
+    pub fn try_extract_node_records_into_with_policy<B: Release>(
+        &mut self,
+        node: NodeId<Tag>,
+        removed: &mut RemovedEdgeRecords<E, B, Tag>,
+        policy: ReservePolicy,
+    ) -> Result<N, ExtractNodeError> {
+        self.extract_into(node, removed, policy, |edge| edge)
+    }
+
+    fn extract_into<T, B: Release>(
+        &mut self,
+        node: NodeId<Tag>,
+        removed: &mut Vec<T, B>,
+        policy: ReservePolicy,
+        convert: impl Fn(RemovedEdge<E, Tag>) -> T,
+    ) -> Result<N, ExtractNodeError> {
         let count = self
             .incident_edges(node)
             .ok_or(ExtractNodeError::InvalidNode)?
             .count();
         removed
-            .try_reserve(count)
+            .try_reserve_with(count, policy)
             .map_err(ExtractNodeError::Reserve)?;
-        Ok(self.extract_reserved(node, removed))
+        Ok(self.extract_reserved(node, removed, convert))
     }
 
-    fn extract_reserved<B: Release>(
+    fn extract_reserved<T, B: Release>(
         &mut self,
         node: NodeId<Tag>,
-        removed: &mut RemovedEdges<E, B, Tag>,
+        removed: &mut Vec<T, B>,
+        convert: impl Fn(RemovedEdge<E, Tag>) -> T,
     ) -> N {
+        // Both conversions are internal, infallible moves with no client callbacks.
+        self.drain_node(node, |edge| {
+            assert!(
+                removed.try_push_reserved(convert(edge)).is_ok(),
+                "reserved output"
+            );
+        })
+    }
+
+    /// Removes a node without allocating, dropping its incident weights and returning its value.
+    /// On a weight destructor panic, the current and earlier edges have already been unlinked;
+    /// the node and any remaining edges are still live.
+    pub fn remove_node(&mut self, node: NodeId<Tag>) -> Option<N> {
+        self.nodes.get(node.key())?;
+        Some(self.drain_node(node, drop))
+    }
+
+    fn drain_node(&mut self, node: NodeId<Tag>, mut accept: impl FnMut(RemovedEdge<E, Tag>)) -> N {
         for role in 0..2 {
             while let Some(id) = self.nodes.get(node.key()).expect("live node").head[role] {
-                let weight = self.unlink(id).expect("incident edge is live");
-                assert!(
-                    removed.try_push_reserved((id, weight)).is_ok(),
-                    "reserved output"
-                );
+                let removed = self
+                    .unlink_as(id, |edge| RemovedEdge {
+                        id,
+                        endpoints: edge.nodes,
+                        weight: edge.weight,
+                    })
+                    .expect("incident edge is live");
+                accept(removed);
             }
         }
         self.take_node(node)
+    }
+
+    /// Removes edges without allocation and retains both table grants and all live node keys.
+    /// A destructor can interrupt this O(issued edge slots) scan only between complete unlinks.
+    pub fn clear_edges(&mut self) {
+        for slot in 0..self.edges.issued_slot_span() {
+            if self.edges.is_empty() {
+                break;
+            }
+            if let Some((key, _)) = self.edges.entry_at_slot(slot) {
+                drop(
+                    self.unlink(EdgeId::from_key(key))
+                        .expect("current live slot"),
+                );
+            }
+        }
+    }
+
+    /// Clears edges before nodes, retaining both tables and their key generation histories.
+    /// On unwind, retained nodes never refer to an edge which has already been removed.
+    pub fn clear(&mut self) {
+        self.clear_edges();
+        self.nodes.clear();
     }
 
     fn take_node(&mut self, node: NodeId<Tag>) -> N {
@@ -536,6 +625,58 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         })
     }
 
+    /// Starts breadth-first traversal (directed: outgoing; undirected: both roles).
+    /// Dense scratch uses O(slot span) bits plus O(live nodes) queue entries.
+    /// Sparse scratch uses O(live nodes) entries and O(log(live nodes)) mark lookup.
+    /// No allocation occurs while advancing. A stale start leaves scratch untouched.
+    pub fn try_bfs<'a, S: VisitSet<Tag>, Q: Release>(
+        &'a self,
+        start: NodeId<Tag>,
+        scratch: &'a mut BfsWorkspace<S, Q, Tag>,
+    ) -> Result<Bfs<'a, Self, S, Q, Tag>, TraversalError> {
+        self.try_bfs_many(slice::from_ref(&start), scratch)
+    }
+
+    /// Starts all distinct roots together in slice order (distance zero).
+    /// All roots are validated before a new round clears any working storage.
+    pub fn try_bfs_many<'a, S: VisitSet<Tag>, Q: Release>(
+        &'a self,
+        starts: &[NodeId<Tag>],
+        scratch: &'a mut BfsWorkspace<S, Q, Tag>,
+    ) -> Result<Bfs<'a, Self, S, Q, Tag>, TraversalError> {
+        Bfs::start(self, starts, scratch)
+    }
+
+    /// Starts recursive-order DFS along outgoing edges, or along all undirected edges.
+    /// Dense scratch uses O(slot span) bits plus O(live nodes) frames; sparse scratch
+    /// uses O(live nodes) memory and logarithmic mark lookup. Stepping never allocates.
+    pub fn try_dfs<'a, S: VisitSet<Tag>, Q: Release>(
+        &'a self,
+        start: NodeId<Tag>,
+        scratch: &'a mut DfsWorkspace<S, Q, Tag, D>,
+    ) -> Result<Dfs<'a, Self, S, Q, Tag, D>, TraversalError> {
+        self.validate_sources(slice::from_ref(&start))?;
+        Dfs::start_one(self, start, scratch)
+    }
+
+    /// Starts a sequence of DFS roots; later roots do not preempt or pre-mark
+    /// members of the current component. The original root slice is borrowed, not copied.
+    pub fn try_dfs_many<'a, S: VisitSet<Tag>, Q: Release>(
+        &'a self,
+        starts: &'a [NodeId<Tag>],
+        scratch: &'a mut DfsWorkspace<S, Q, Tag, D>,
+    ) -> Result<Dfs<'a, Self, S, Q, Tag, D>, TraversalError> {
+        self.validate_sources(starts)?;
+        Dfs::start_many(self, starts, scratch)
+    }
+
+    pub(super) fn validate_sources(&self, starts: &[NodeId<Tag>]) -> Result<(), TraversalError> {
+        if starts.iter().any(|&id| self.node(id).is_none()) {
+            return Err(TraversalError::InvalidStart);
+        }
+        Ok(())
+    }
+
     pub(super) fn slot_span(&self) -> usize {
         self.nodes.issued_slot_span()
     }
@@ -568,14 +709,22 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         }
     }
 
-    pub(super) fn neighbor_cursor(&self, node: NodeId<Tag>) -> Option<Cursor<Tag>> {
-        let sides = if D::DIRECTED { Sides::Out } else { Sides::Both };
-        Some(Cursor::new(node, self.nodes.get(node.key())?.head, sides))
+    pub(super) fn dfs_frame(&self, node: NodeId<Tag>) -> D::Frame<Tag> {
+        D::frame(
+            node,
+            self.nodes
+                .get(node.key())
+                .expect("discovered node is live")
+                .head,
+        )
     }
 
-    pub(super) fn next_neighbor(&self, cursor: &mut Cursor<Tag>) -> Option<NodeId<Tag>> {
-        let (_, record) = cursor.advance(&self.edges)?;
-        Some(record.other(cursor.start))
+    #[inline]
+    pub(super) fn dfs_step(&self, frame: &mut D::Frame<Tag>) -> Option<NodeId<Tag>> {
+        D::step(frame, |id, role| {
+            let edge = self.edges.get(id.key()).expect("adjacency key is live");
+            (edge.links[role].next, edge.nodes[1 - role])
+        })
     }
 }
 
@@ -599,24 +748,6 @@ impl<N, E, AN: Release, AE: Release, Tag> Graph<N, E, AN, AE, Directed, Tag> {
     pub fn incoming_count(&self, node: NodeId<Tag>) -> Option<usize> {
         Some(self.in_edges(node)?.count())
     }
-
-    /// Starts breadth-first traversal along outgoing edges; successful iteration does not allocate.
-    pub fn try_bfs_out<'a, V: Release, Q: Release>(
-        &'a self,
-        start: NodeId<Tag>,
-        scratch: &'a mut BfsScratch<V, Q, Tag>,
-    ) -> Result<Bfs<'a, Self, V, Q, Tag>, TraversalError> {
-        Bfs::start(self, start, scratch)
-    }
-
-    /// Starts preorder depth-first traversal along outgoing edges.
-    pub fn try_dfs_out<'a, V: Release, Q: Release>(
-        &'a self,
-        start: NodeId<Tag>,
-        scratch: &'a mut DfsScratch<V, Q, Tag>,
-    ) -> Result<Dfs<'a, Self, V, Q, Tag>, TraversalError> {
-        Dfs::start(self, start, scratch)
-    }
 }
 
 impl<N, E, AN: Release, AE: Release, Tag> Graph<N, E, AN, AE, Undirected, Tag> {
@@ -627,35 +758,25 @@ impl<N, E, AN: Release, AE: Release, Tag> Graph<N, E, AN, AE, Undirected, Tag> {
     ) -> Option<impl FusedIterator<Item = NodeId<Tag>> + '_> {
         Some(
             self.incident_edges(node)?
-                .filter_map(move |edge| edge.other(node)),
+                .map(move |edge| edge.incident_neighbor(node)),
         )
     }
 
     /// Counts endpoint incidences; each loop contributes two to the degree.
+    /// Uses u64 because up to two incidences per u32-indexed edge may exceed a
+    /// 32-bit usize. Runs in O(incident edges), without maintaining a counter.
     pub fn undirected_degree(&self, node: NodeId<Tag>) -> Option<u64> {
         Some(
             self.incident_edges(node)?
-                .map(|edge| if edge.nodes[0] == edge.nodes[1] { 2 } else { 1 })
+                .map(|edge| {
+                    if edge.endpoints()[0] == edge.endpoints()[1] {
+                        2
+                    } else {
+                        1
+                    }
+                })
                 .sum(),
         )
-    }
-
-    /// Begins a breadth-first traversal without a hidden global allocator.
-    pub fn try_bfs<'a, V: Release, Q: Release>(
-        &'a self,
-        start: NodeId<Tag>,
-        scratch: &'a mut BfsScratch<V, Q, Tag>,
-    ) -> Result<Bfs<'a, Self, V, Q, Tag>, TraversalError> {
-        Bfs::start(self, start, scratch)
-    }
-
-    /// Begins a preorder depth-first traversal without a hidden global allocator.
-    pub fn try_dfs<'a, V: Release, Q: Release>(
-        &'a self,
-        start: NodeId<Tag>,
-        scratch: &'a mut DfsScratch<V, Q, Tag>,
-    ) -> Result<Dfs<'a, Self, V, Q, Tag>, TraversalError> {
-        Dfs::start(self, start, scratch)
     }
 }
 
@@ -670,32 +791,30 @@ fn storage_stats<T, A: Release, Tag>(slots: &SlotMap<T, A, SlotKey<Tag>>) -> Sto
     }
 }
 
-impl<'a, E, Tag> EdgeRef<'a, E, Tag> {
-    /// Returns the edge's stable key.
-    pub const fn id(&self) -> EdgeId<Tag> {
-        self.id
-    }
-
-    /// Returns the stored endpoint pair.
-    pub const fn endpoints(&self) -> [NodeId<Tag>; 2] {
-        self.nodes
-    }
-
-    /// Borrows the edge weight.
-    pub const fn weight(&self) -> &'a E {
-        self.weight
-    }
-
-    /// Obtains the opposite endpoint, or None if neither matches.
-    /// A loop's opposite endpoint is the same node.
-    pub fn other(&self, node: NodeId<Tag>) -> Option<NodeId<Tag>> {
-        if self.nodes[0] == node {
-            Some(self.nodes[1])
-        } else if self.nodes[1] == node {
-            Some(self.nodes[0])
-        } else {
-            None
+impl<E, AE: Release, Tag> Clone for Edges<'_, E, AE, Tag> {
+    fn clone(&self) -> Self {
+        Self {
+            edges: self.edges,
+            cursor: self.cursor,
         }
+    }
+}
+
+impl<E, AE: Release, Tag> Debug for Edges<'_, E, AE, Tag> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Edges")
+            .field("start", &self.cursor.start)
+            .field("next", &self.cursor.next)
+            .field("skip_incoming_loop", &self.cursor.skip_incoming_loop)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<Tag> Copy for Cursor<Tag> {}
+
+impl<Tag> Clone for Cursor<Tag> {
+    fn clone(&self) -> Self {
+        *self
     }
 }
 
@@ -712,19 +831,7 @@ impl<E, AE: Release, Tag> FusedIterator for Edges<'_, E, AE, Tag> {}
 
 impl<E, Tag> EdgeRecord<E, Tag> {
     const fn view(&self, id: EdgeId<Tag>) -> EdgeRef<'_, E, Tag> {
-        EdgeRef {
-            id,
-            nodes: self.nodes,
-            weight: &self.weight,
-        }
-    }
-
-    fn other(&self, start: NodeId<Tag>) -> NodeId<Tag> {
-        if self.nodes[0] == start {
-            self.nodes[1]
-        } else {
-            self.nodes[0]
-        }
+        EdgeRef::new(id, self.nodes, &self.weight)
     }
 }
 

@@ -22,7 +22,7 @@
 | Rc / Arc 的 `as_serde_value()` | 只编码载荷；每次读取新建一个强所有者，不保持共享、Weak、计数或环。Arc 仍要求目标支持指针宽原子操作。 |
 | SlotMap 的 `values_snapshot_v1()` | `(1u8, seq<T>)`，目标重新签发键；不传槽、generation、空洞或内嵌于业务值的旧键。 |
 | Forest 的 `snapshot_v1()` | `(1u8, seq<(depth:u32,value)>)`，保留根与同胞顺序。首条深度为 0，每步最多增加 1；拒绝非法跳层。 |
-| Graph 的 `try_snapshot_in(scratch)` | `(1u8,directed:bool,seq<N>,seq<(src:u64,dst:u64,E)>)`。端点是本份文档的点序号。孤点、自环、平行边及端点角色保留；不保持遍历/邻接顺序。解码显式选择点、边与临时域；只接受目标方向与有效序号。 |
+| Graph 的 `try_snapshot_in / try_snapshot_with` | `(1u8,directed:bool,seq<N>,seq<(src:u64,dst:u64,E)>)`。端点是本份文档的点序号。孤点、自环、平行边及端点角色保留；不保持遍历/邻接顺序。解码显式选择点、边与临时域；只接受目标方向与有效序号。拒绝序列访问器可见的图或边尾项；整个字节流是否耗尽由外层格式决定。 |
 
 Forest 和 Graph 的节点身份只在各自实例中解释。不同实例即使碰巧生成数值相同的键，也
 不构成所有权转移；需要跨文档引用时，请在 payload 中提供自己的业务 ID 与映射协议。

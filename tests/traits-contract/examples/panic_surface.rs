@@ -120,7 +120,7 @@ fn indextree<A: kernel::Release>() {
 
 #[cfg(feature = "graph")]
 fn graph<A: kernel::Release>() {
-    let _ = <ax::graph::Graph<Token, Token, A, A>>::add_node;
+    let _ = <ax::graph::Graph<Token, Token, A, A>>::add_node_or_panic;
     let _ = <ax::graph::Graph<Token, Token, A, A>>::link_or_panic;
 }
 

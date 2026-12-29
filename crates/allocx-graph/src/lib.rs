@@ -21,7 +21,7 @@
 //! assert_eq!(graph.unlink(first), Some(1));
 //!
 //! let mut workspace = BfsScratch::with_allocators(HostSystem, HostSystem);
-//! assert_eq!(graph.try_bfs_out(a, &mut workspace).expect("scratch storage").last(), Some(b));
+//! assert_eq!(graph.try_bfs(a, &mut workspace).expect("scratch storage").last(), Some(b));
 //!
 //! let mut removed = RemovedEdges::new_in(HostSystem);
 //! assert_eq!(graph.try_extract_node_into(a, &mut removed).expect("output storage"), "A");
@@ -32,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 mod graph;
+mod graph_views;
 mod interface;
 #[cfg(feature = "serde")]
 mod snapshot;
@@ -46,10 +47,14 @@ pub use allocx_core::{
 pub use allocx_slotmap::DefaultTag;
 
 pub use graph::{
-    DiGraph, Directed, Direction, EdgeRef, Edges, Graph, RemovedEdges, StorageStats, UnGraph,
-    Undirected,
+    DiGraph, Directed, Direction, Edges, Graph, RemovedEdgeRecords, RemovedEdges, StorageStats,
+    UnGraph, Undirected,
 };
+pub use graph_views::{EdgeMut, EdgeRef, RemovedEdge};
 pub use interface::{
     EdgeId, ExtractNodeError, LinkError, LinkErrorKind, NodeId, TakeNodeError, TraversalError,
 };
-pub use traversal::{Bfs, BfsScratch, Dfs, DfsScratch, ScratchStats};
+pub use traversal::{
+    Bfs, BfsScratch, BfsWorkspace, Dfs, DfsScratch, DfsWorkspace, ScratchStats, SparseBfsScratch,
+    SparseDfsScratch, SparseVisits, VisitSet, WalkSession,
+};

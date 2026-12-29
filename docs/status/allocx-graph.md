@@ -7,14 +7,14 @@ Topo/SCC/Dijkstra；不提供跨实例保键 Clone、保键 Serde 或全局图�
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| graph.serde | `Graph::try_snapshot_in / GraphSeed` | feature = "serde" | 显式版本化快照使用本页序号保留方向、自环、平行边及端点角色；不承诺邻接顺序。点、边、临时索引的域都要指定。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
+| graph.serde | `Graph::try_snapshot_in / try_snapshot_with / GraphSnapshot::into_scratch / SnapshotScratch / GraphSeed` | feature = "serde" | 显式版本化快照使用本页序号保留方向、自环、平行边及端点角色；不承诺邻接顺序。点、边、临时索引的域都要指定；拒绝可见的多余字段，复用索引先重建。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
 | graph.keys | `DiGraph / UnGraph / Graph / NodeId / EdgeId / DefaultTag` | 基础 | 表内身份，不随无关编辑或缓冲区移动变化；删除换代，异图同标签仍可碰巧匹配。 | present | exported | experimental | SRC,RUN,MIRI | COLL-HANDLE | SAFE-GRAPH |
 | graph.storage | `with_allocators / with_tag_and_allocators / node_allocator / edge_allocator / node_storage / edge_storage / try_reserve_nodes_with / try_reserve_edges_with` | 基础 | 空图无申请；每次预留仅变一张表，独立按原请求归还。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,C5 | SAFE-GRAPH |
-| graph.edit | `try_add_node / try_link / *_with_policy / unlink / take_isolated_node / try_extract_node_into / RemovedEdges` | 基础 | 拒绝返输入；按 ID 摘边常数步；拆节点预付输出，不先删走客户边而后申请。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-GRAPH |
-| graph.panic-edit | `Graph::add_node / link_or_panic` | panic-api, 有向 / 无向 | 返回新 NodeId<Tag> / EdgeId<Tag>。节点预留失败转 panic；连边按无效源、无效目的、边预留拒绝分开报告。沿用两套分配端点和既有邻接顺序。 | present | exported | experimental | PAPI-ON,PAPI-RUN | COLL-ADAPTER,CORE-RECOVERY,COLL-UNWIND | SAFE-GRAPH |
-| graph.panic-additions-off | `Graph::add_node / link_or_panic` | 未启用 panic-api | try_add_node / try_link 仍可取回权重；拆点与带工作区的遍历不改错误协议。 | present | not-exported | experimental | PAPI-OFF | COLL-ADAPTER | SAFE-GRAPH |
-| graph.view | `node / edge / endpoints / node_weight_mut / edge_weight_mut / nodes / edges / EdgeRef / Edges / incident_edges / edges_between / neighbors / out_edges / in_edges / *_count / undirected_degree` | 按方向选择部分入口 | 唯一关联只产出一次自环；无向度数计两个端点。全表扫描扫历史槽，空洞不是活项。 | present | exported | experimental | SRC,RUN,MIRI | COLL-HANDLE | SAFE-GRAPH |
-| graph.walk | `BfsScratch / DfsScratch / ScratchStats / try_bfs[_out] / try_dfs[_out]` | 对应方向 | 调用方提供两个 scratch 端点；开始失败不改图，已预留后续步不申请。 | present | exported | experimental | SRC,RUN,MIRI,LINK,TARGET | CORE-RECOVERY,WS-PRODUCTION | SAFE-GRAPH |
+| graph.edit | `try_add_node / try_link / *_with_policy / unlink / take_isolated_node / remove_node / try_extract_node_into[_with_policy] / try_extract_node_records_into_with_policy / RemovedEdges / RemovedEdgeRecords / RemovedEdge / clear_edges / clear` | 基础 | 拒绝返输入；按 ID 摘边常数步；导出先预留后移动，保留已有前缀，可选择带端点。无输出删点或清空遇析构中断时只会在完整摘链后停下。 | present | exported | experimental | SRC,RUN,MIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-GRAPH |
+| graph.panic-edit | `Graph::add_node_or_panic / link_or_panic` | panic-api, 有向 / 无向 | 返回新 NodeId<Tag> / EdgeId<Tag>。节点预留失败转 panic；连边按无效源、无效目的、边预留拒绝分开报告。沿用两套分配端点和既有邻接顺序。 | present | exported | experimental | PAPI-ON,PAPI-RUN | COLL-ADAPTER,CORE-RECOVERY,COLL-UNWIND | SAFE-GRAPH |
+| graph.panic-additions-off | `Graph::add_node_or_panic / link_or_panic` | 未启用 panic-api | try_add_node / try_link 仍可取回权重；拆点与带工作区的遍历不改错误协议。 | present | not-exported | experimental | PAPI-OFF | COLL-ADAPTER | SAFE-GRAPH |
+| graph.view | `node / edge / endpoints / node_weight_mut / edge_weight_mut / nodes / edges / nodes_mut / edges_mut / EdgeRef / EdgeMut / Edges / incident_edges / edges_between / neighbors / out_edges / in_edges / *_count / undirected_degree` | 按方向选择部分入口 | 唯一关联只产出一次自环；无向度数计两个端点。全表扫描扫历史槽，空洞不是活项。 | present | exported | experimental | SRC,RUN,MIRI | COLL-HANDLE | SAFE-GRAPH |
+| graph.walk | `BfsScratch / DfsScratch / SparseBfsScratch / SparseDfsScratch / try_bfs[_many] / try_dfs[_many] / WalkSession` | 对应方向 | 调用方提供两个 scratch 端点；稀疏访问集按活点而非跨度付费。冻结会话可续跑；开始失败不改图，已预留后续步不申请。 | present | exported | experimental | SRC,RUN,MIRI,LINK,TARGET | CORE-RECOVERY,WS-PRODUCTION | SAFE-GRAPH |
 
 ## 运行证据
 
