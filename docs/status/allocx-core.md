@@ -104,7 +104,16 @@
 | K48 | `TryNewIn`、`BuildError`、`BuildParts` | A: Release | 单值构造失败可取回值、句柄和 ReserveError | present | exported | unspecified | K-ITER,K-BUILD | CORE-RECOVERY | SAFE-CORE |
 | K49 | `TryDowngrade`、`RefCountError` | 强句柄 | 弱计数溢出不增加票 | present | exported | unspecified | K-ITER,K-ITEM | CORE-RECOVERY | SAFE-CORE |
 | K50 | `TryUpgrade`、`RefCountError` | 弱句柄 | 过期 Ok(None)，强计数溢出 Err，均无新增 owner | present | exported | unspecified | K-ITER,K-ITEM | CORE-RECOVERY | SAFE-CORE |
-| K51 | `CloneBuildError<E>` | 基础 | Reserve 与 Element 分开；元素失败含从零开始的索引和 cause，目标已建前缀已清理 | present | exported | unspecified | K-ITEM | CORE-RECOVERY | SAFE-CORE |
+| K51 | `MapBuildError<E>` | 基础 | Reserve 与 Element 分开；源逻辑下标和 cause 保留，已建目标前缀按 owner 清理。 | present | exported | unspecified | CAPMAP,CAPMIRI | CORE-RECOVERY | SAFE-CORE |
+| K51-MAP | `TryMapIn::{try_map_in,try_map_with_policy_in}` | AllocatorAware，B: Release，无 Clone bound | 目标元素 U 与分配器 B 同时重绑定；known 默认，显式策略可选。先完成外层预留，逐项映射等长逻辑序列；不冒充 Clone。 | present | exported | unspecified | CAPMAP,CAPMIRI,CAPABI | CORE-RECOVERY | SAFE-CORE |
+| K51-DEFAULT | `TryDefaultIn / TryDefault` | NewIn blanket；单值 owner 明确实现；默认入口另需 DefaultAllocator: Default | 不要求 AllocatorAware；空构造 Infallible，单值失败交回已构造值、原句柄和原错误。不会替类型选择系统堆。 | present | exported | unspecified | CAPDEFAULT,CAPABI | CORE-RECOVERY | SAFE-CORE |
+
+能力覆盖：Vec/ThinVec/VecDeque 为等长映射；链表、堆、String、BitVec、键值及身份结构
+不强套映射 trait。NewIn 的已有集合（含显式 builder 类型的 IndexMap 与上述未计量 Hash）自动
+提供 TryDefaultIn；单值 Box/Rc/Arc 明确返 BuildError，Weak、Cow、Graph、Regex 不引入模糊
+默认内容。SlotMap 收集保留实际拒绝值和余流，Forest/Graph 无平坦值流收集；
+这不追加丢弃键的标准 Extend。早前回调复制名 `try_clone_by_in` / `CloneBuildError` 已移除，
+迁移为 `try_map_with_policy_in` / `MapBuildError`，普通 TryClone 和 TryCloneIn 不移除。
 
 ## 预算端口
 
@@ -162,6 +171,10 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| CAPMAP | `crates/allocx-vec/tests/vec.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --workspace --all-features` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPMIRI | `crates/allocx-vec/tests/vec.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-vec --all-features --test vec --test ranges` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPDEFAULT | `crates/allocx/tests/default_owners.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --features box,rc,arc,vec,indextree,indexmap --test default_owners` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPABI | `scripts/check-fallible-traits.sh` | compile | x86_64-unknown-linux-gnu | `sh scripts/check-compile-fail.sh` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
 | PREFIX-MIRI | `crates/allocx-core/tests/contracts.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-core --all-features --test contracts` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | PREFIX | `crates/allocx/tests/live_block_grant.rs`；`crates/allocx-core/tests/live_slot.rs`；`crates/allocx-vec/tests/ranges.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-core -p allocx-vec -p allocx --all-features --test typed --test live_slot --test live_block_grant --test ranges --test vec` | c632bed4be2274efd2b5d69d38daa4af606d1ad7 | pass |
 | GRANT | `crates/allocx/tests/live_block_grant.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --all-features --test live_block_grant` | a50471c91be0725590a4f9ca13dee8e4f411c461 | pass |
@@ -211,3 +224,23 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 | K-PKG | crates/allocx-core/src/lib.rs:3; crates/allocx-core/src/invariants.md:1 | packaged | x86_64-unknown-linux-gnu | cargo package --locked --offline -p allocx-core | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 
 本页安全列如列出 `SAFE-CORE`，指[组件论证与缺口](../safety/core.md#SAFE-CORE)，不是单项安全签收。
+
+
+## 集合能力的本轮验收
+
+生产与测试快照 `79ece54e220eabb845ed956b34fb6e850c2dc995`，home-7950x，
+Rust 1.100.1。原生工作区 default 996 / all-features 1,325 项（含 doc-test）全部通过；
+默认与全特性 Clippy、fmt、Rustdoc、独立 capability 正反编译、既有 panic/Serde 特性隔离、
+无隐式堆链接四组合均通过。cargo-cop 0.3.32 返回 0，0 errors、0 visible warnings，
+161 条规则配置下抑制的警告，报告为 partial，不能说每处语法都得到完整解析。
+
+严格来源 Miri：x86_64/i686 各 33 项 Vec（含 ranges）、8 项 default/collect、5 项 duplicate，
+以及 6 项 ThinVec/VecDeque 映射（x86_64 用各叶清单直接执行；i686 用同一测试源码及
+生产依赖的独立清单，避开与映射无关且不支持 i686 的现有 parking-mutex 开发依赖）；
+x86_64 另有 20 项真实 Buddy/Slab/Quota 票据集成用例。不是其他系统原生运行证据。
+thumbv6m、i686、aarch64 GNU/Android、x86_64 musl/Windows MSVC 只执行生产交叉 check；
+Arc 的无原子导出拒编由独立编译失败探针验证。SlotMap、ThinVec 与 Swiss 标量/SIMD/Chained
+既有 smoke verify 8 路结果通过协议核验；只验证运行/输出，没有作吞吐或性能达标宣称。
+
+具体日志可由上述命令复现。前述测试只验证既有容器和给出的自动化边界，不替代第三方安全
+trait 或 allocator 域承诺，也不为未知机器上的原生运行背书。

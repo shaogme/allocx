@@ -13,6 +13,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | box.serde | `Box::serialize / BoxDeserializeSeed` | feature = "serde" | 本体编码 Sized 载荷，seed 选择目标域；不传地址和授权票。 | present | exported | unspecified | SERDE | COLL-ADAPTER | n/a |
 | box.new | `Box::try_new_in, TryNewIn` | 基础 | 成功取得一个值；失败 BoxAllocError 同时保留 T 与 A。 | present | exported | unspecified | NEW,RUN | OWNER-BOX | SAFE-BOX |
+| box.default | `TryDefaultIn / TryDefault for Box` | T: Default；默认句柄另需 A: Default | 只构造一次默认载荷，普通构造失败保留该值与原句柄、原错误；无 Clone bound。 | present | exported | unspecified | CAPDEFAULT,CAPMIRI | CORE-RECOVERY,OWNER-BOX | SAFE-BOX |
 | box.panic-new | `Box::new_in` | panic-api | 以显式 A 独占一个 Sized 值；拒绝清理 T 与 A 后 panic，不要求它们实现 Debug、Clone 或 Default。 | present | exported | unspecified | PAPI-ON,PAPI-RUN | COLL-ADAPTER,OWNER-BOX | SAFE-BOX |
 | box.panic-additions-off | `Box::new_in` | 未启用 panic-api | try_new_in 仍返含值与分配器的 BoxAllocError；不增加 DST 或深拷贝 Clone。 | present | not-exported | unspecified | PAPI-OFF | COLL-ADAPTER | SAFE-BOX |
 | box.recover | `BoxAllocError, BoxAllocParts` | 基础 | Core BuildError/BuildParts 的再导出。error 只读原因，into_parts 移出 error、value、allocator。 | present | exported | unspecified | ERR | OWNER-BOX | SAFE-BOX |
@@ -35,6 +36,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| CAPDEFAULT | `crates/allocx/tests/default_owners.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx --features box,rc,arc,vec,indextree,indexmap --test default_owners` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPMIRI | `crates/allocx/tests/default_owners.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx --features box,rc,arc,vec,indextree,indexmap --test default_owners` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
 | PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 box + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 box，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-RUN | `crates/allocx-box/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-box --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |

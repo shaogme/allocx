@@ -30,6 +30,7 @@
 | hash.chain-off | `TphtChained, ChainedMap, ChainedSet` | 未启用 tpht-chained | 普通表仍使用 Swiss。 | present | not-exported | experimental | CHAIN | HASH-IDENTITY | SAFE-HASH |
 | hash.config-off | `ChainedConfig` | tpht-chained、diagnostics 至少缺一 | 不导出几何配置名。 | present | not-exported | experimental | CHAIN | HASH-IDENTITY | SAFE-HASH |
 | hash.new | `M/T::with_hasher_in` | 构, U | 持有给定 S 与 A，初始不申请。 | present | exported | unspecified | NEW | HASH-IDENTITY | SAFE-HASH |
+| hash.new-default | `NewIn / TryDefaultIn / TryDefault` | U, S: BuildHasher + Default；默认句柄另需 A: Default | S 只默认构造一次，不要求 K: Hash/Eq、V: Default；空表无存储签发。计量端口仍必须显式传入。 | present | exported | unspecified | CAPDEFAULT,CAPMIRI | CORE-RECOVERY,HASH-IDENTITY | SAFE-HASH |
 | hash.capacity | `M/T::try_with_capacity_and_hasher_in` | 构, U | 零请求无主块；失败 `BuildError<S,A>` 交回二者。 | present | exported | unspecified | NEW | HASH-CAPACITY | SAFE-HASH |
 | hash.meter | `M/T::with_budget_in` | 构 | 空表绑定 S、A、P，尚无控制区费用。 | present | exported | unspecified | METER | HASH-REBUILD | SAFE-HASH |
 | hash.meter-cap | `M/T::try_with_capacity_and_budget_in` | 构 | 初始只占控制区；失败 `BuildError<S,(A,P)>`，不是 RebuildError。 | present | exported | unspecified | METER,RUN | HASH-REBUILD | SAFE-HASH |
@@ -106,6 +107,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| CAPDEFAULT | `crates/allocx-hash/tests/default.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-hash --test default` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPMIRI | `crates/allocx-hash/tests/default.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-slotmap -p allocx-hash --test collect --test default` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
 | PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 hash + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 hash，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-RUN | `crates/allocx-hash/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-hash --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |

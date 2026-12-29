@@ -25,6 +25,7 @@
 | deque.linear | `D::make_contiguous` | 基础 | 原地合并活段，返回按逻辑顺序排列的独占切片。 | present | exported | unspecified | RING,RUN | SEQ-RING | SAFE-DEQUE |
 | deque.list-view | `L::front, front_mut, back, back_mut` | 基础 | 只借首尾载荷，空为 None。 | present | exported | unspecified | ENDS | LIST-NODE | SAFE-DEQUE |
 | deque.clone-in | `D/L::try_clone_in / TryCloneIn` | 基础 | T: Clone；在 B 中重建，链表逐节点复制，失败不返 B。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-DEQUE |
+| deque.map | `D::try_map_in / try_map_with_policy_in / TryMapIn / MapBuildError` | 基础，仅 VecDeque | 按绕回后的逻辑序读取；先完整预留目标，提交尾槽不再签发。普通 clone 保留 exact；新映射默认 known。 | present | exported | unspecified | CAPMAP,CAPMIRI | CORE-RECOVERY,COLL-UNWIND | SAFE-DEQUE |
 | deque.clone | `D/L::try_clone / TryClone` | 基础 | 再需 A: Clone，不承诺同域。 | present | exported | unspecified | COPY | COLL-HANDLE | SAFE-DEQUE |
 | deque.build | `D/L::try_from_iter_in / TryFromIterIn, VecDequeTryFromIterError, LinkedListTryFromIterError` | 基础 | 无下界预留，返回部分序列、已取失败项和尾流。 | present | exported | unspecified | STREAM,RUN | COLL-STREAM | SAFE-DEQUE |
 | deque.default | `TryFromIterIn::try_from_iter` | 基础 | 再需 A: Default；错误仍可恢复。 | present | exported | unspecified | STREAM | COLL-ADAPTER | SAFE-DEQUE |
@@ -65,6 +66,8 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
+| CAPMAP | `crates/allocx-deque/tests/map_in.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --workspace --all-features` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
+| CAPMIRI | `crates/allocx-deque/tests/map_in.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p allocx-thinvec -p allocx-deque --test map_in` | 79ece54e220eabb845ed956b34fb6e850c2dc995 | pass |
 | PAPI-ON | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 deque + panic-api 的独立调用） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-OFF | `tests/traits-contract/examples/panic_surface.rs`；`scripts/check-panic-surface.py` | compile-fail | x86_64-unknown-linux-gnu | `python3 scripts/check-panic-surface.py`（仅 deque，逐调用核对 E0599） | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
 | PAPI-RUN | `crates/allocx-deque/tests/panic_api.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline --all-features -p allocx-deque --test panic_api` | 0c1144969db0fb8a5b3da7dbac82a5cf4e50ac64 | pass |
