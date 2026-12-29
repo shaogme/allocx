@@ -46,7 +46,7 @@ schema = 1
 target = "graph_ops"
 variant = "adjacency"
 features = []
-parts = ["directed", "undirected", "audit"]
+parts = ["directed", "undirected", "audit", "visit-sets"]
 lanes = ["timing", "space", "failure"]
 policy = "graph-v1"
 placement = "single"
@@ -63,15 +63,24 @@ cases = [
     "graph.scan.sparse-wide",
     "graph.bfs.chain",
     "graph.bfs.star",
+    "graph.dfs.chain",
+    "graph.dfs.star",
+    "graph.dfs.ring",
     "graph.dense.insert-prefunded",
     "graph.dense.scan-full",
+    "graph.visits.1",
+    "graph.visits.8",
+    "graph.visits.64",
+    "graph.visits.1024",
+    "graph.visits.few-1024",
     "graph.layout.empty",
     "graph.layout.one",
     "graph.layout.sparse-wide",
     "graph.failure.edge-renewal",
 ]
-part_cases.directed = ["graph.churn.newest-1","graph.churn.newest-16","graph.churn.oldest-16","graph.churn.oldest-256","graph.churn.oldest-4096","graph.churn.oldest-wide","graph.insert.prefunded","graph.insert.grow","graph.scan.full","graph.scan.sparse-wide","graph.bfs.chain","graph.bfs.star","graph.dense.insert-prefunded","graph.dense.scan-full"]
-part_cases.undirected = ["graph.churn.newest-1","graph.churn.newest-16","graph.churn.oldest-16","graph.churn.oldest-256","graph.churn.oldest-4096","graph.churn.oldest-wide","graph.insert.prefunded","graph.insert.grow","graph.scan.full","graph.scan.sparse-wide","graph.bfs.chain","graph.bfs.star","graph.dense.insert-prefunded","graph.dense.scan-full"]
+part_cases.directed = ["graph.churn.newest-1","graph.churn.newest-16","graph.churn.oldest-16","graph.churn.oldest-256","graph.churn.oldest-4096","graph.churn.oldest-wide","graph.insert.prefunded","graph.insert.grow","graph.scan.full","graph.scan.sparse-wide","graph.bfs.chain","graph.bfs.star","graph.dfs.chain","graph.dfs.star","graph.dfs.ring","graph.dense.insert-prefunded","graph.dense.scan-full"]
+part_cases.undirected = ["graph.churn.newest-1","graph.churn.newest-16","graph.churn.oldest-16","graph.churn.oldest-256","graph.churn.oldest-4096","graph.churn.oldest-wide","graph.insert.prefunded","graph.insert.grow","graph.scan.full","graph.scan.sparse-wide","graph.bfs.chain","graph.bfs.star","graph.dfs.chain","graph.dfs.star","graph.dfs.ring","graph.dense.insert-prefunded","graph.dense.scan-full"]
+part_cases.visit-sets = ["graph.visits.1","graph.visits.8","graph.visits.64","graph.visits.1024","graph.visits.few-1024"]
 part_cases.audit = ["graph.layout.empty","graph.layout.one","graph.layout.sparse-wide","graph.failure.edge-renewal"]
 
 [package.metadata.allocx-bench.runs.case_lanes]
@@ -87,9 +96,17 @@ part_cases.audit = ["graph.layout.empty","graph.layout.one","graph.layout.sparse
 "graph.scan.sparse-wide" = ["timing"]
 "graph.bfs.chain" = ["timing"]
 "graph.bfs.star" = ["timing"]
+"graph.dfs.chain" = ["timing"]
+"graph.dfs.star" = ["timing"]
+"graph.dfs.ring" = ["timing"]
 "graph.dense.insert-prefunded" = ["timing"]
 "graph.dense.scan-full" = ["timing"]
 "graph.layout.empty" = ["space"]
 "graph.layout.one" = ["space"]
 "graph.layout.sparse-wide" = ["space"]
 "graph.failure.edge-renewal" = ["failure"]
+"graph.visits.1" = ["timing", "space"]
+"graph.visits.8" = ["timing", "space"]
+"graph.visits.64" = ["timing", "space"]
+"graph.visits.1024" = ["timing", "space"]
+"graph.visits.few-1024" = ["timing", "space"]

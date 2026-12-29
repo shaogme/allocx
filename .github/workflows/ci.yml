@@ -162,7 +162,7 @@ jobs:
           done
       - name: Check adjacency benchmark and audit plans
         run: |
-          for part in directed undirected audit; do
+          for part in directed undirected audit visit-sets; do
             python3 scripts/bench.py run -p allocx-graph --bench graph_ops --variant adjacency --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/graph-$part"
             python3 scripts/bench.py verify --input "$RUNNER_TEMP/graph-$part"
           done
