@@ -20,6 +20,7 @@
 | 重哈希时，第一次搬走旧值前还会不会调用用户代码？ | [Swiss 与 Chained](hash.md) |
 | 有序条目与目录两张票谁先准备、第二张拒绝时期待什么？ | [IndexMap 与 IndexSet](indexmap.md#SAFE-INDEXMAP) |
 | 拥有者的归还票与值放在同一块时，谁能安全续签？ | [ThinVec](thinvec.md#SAFE-THINVEC) |
+| 搜索途中预算耗尽是否泄漏部分捕获？| [Regex 的资源、优先级及提交边界](regex.md#SAFE-REGEX) |
 | 稠密位序列能使用余量中的哪些位、最终按什么归还？ | [BitVec 的整字授权与尾位](bitvec.md#SAFE-BITVEC) |
 | 槽位重用时旧键是否复活，容量是否改变还票请求？ | [直接 SlotMap](slotmap.md#SAFE-SLOTMAP) |
 | 有序森林的挂接、提升和析构如何保留结构一致性？ | [IndexTree](indextree.md#SAFE-INDEXTREE) |

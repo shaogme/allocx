@@ -117,6 +117,10 @@ jobs:
             python3 scripts/bench.py run -p allocx-bitvec --bench bitvec_ops --variant packed --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/bitvec-$part"
             python3 scripts/bench.py verify --input "$RUNNER_TEMP/bitvec-$part"
           done
+      - name: Verify ordered Regex benchmark
+        run: |
+          python3 scripts/bench.py run -p allocx-regex --bench regex_ops --variant ordered --part all --size smoke --lanes verify --out "$RUNNER_TEMP/regex-verify"
+          python3 scripts/bench.py verify --input "$RUNNER_TEMP/regex-verify"
       - name: Check direct SlotMap benchmark plans
         run: |
           for part in timing audit delete; do
@@ -333,6 +337,11 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-slotmap --lib --tests
+      - name: Check regex offsets, priority, bounded scratch and exact failure recovery under Miri
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p allocx-regex --test semantics --test resources
+
       - name: Verify IndexTree topology and exact tickets under strict provenance
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
