@@ -20,6 +20,7 @@ pub(crate) enum Inst {
     End,
     Save(u32),
     Split(u32, u32),
+    Branch(u32, u32),
     Jump(u32),
     Match,
 }

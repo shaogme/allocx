@@ -41,12 +41,12 @@ impl SearchPlan {
             len -= 1;
             let (pc, seen_start) = pending[len];
             match code[pc] {
-                Inst::Split(a, b) if len + 2 <= pending.len() => {
+                Inst::Split(a, b) | Inst::Branch(a, b) if len + 2 <= pending.len() => {
                     pending[len] = (b as usize, seen_start);
                     pending[len + 1] = (a as usize, seen_start);
                     len += 2;
                 }
-                Inst::Split(_, _) => {
+                Inst::Split(_, _) | Inst::Branch(_, _) => {
                     known = false;
                     anchored = false;
                     break;

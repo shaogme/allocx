@@ -199,3 +199,120 @@ fn scalar_escapes_and_empty_class_are_not_byte_or_epsilon_matches() {
     assert_eq!((re.stats().classes(), re.stats().ranges()), (1, 0));
     assert_eq!(re.stats().states(), 4);
 }
+
+#[test]
+fn consuming_leaf_repetition_preserves_order_and_capture_boundaries() {
+    use allocx_regex::{Mode, Scratch, SearchInput, Work};
+    use regex::Regex as Reference;
+
+    // Both greedinesses, all counted shapes and all three direct consumer kinds;
+    // nested captures, empty groups, assertions and alternatives must keep the
+    // general path and the exact same outer-group priority.
+    let fixtures = [
+        (r"([ab]{2,8})(b*)", "aabbaabbab!"),
+        (r"([ab]{2,8}?)(b*)", "aabbaabbab!"),
+        (r"^(.{2,}?)(.*)$", "éa🙂b"),
+        (r"(a{3,})(a*)", "aaaaaaaaaa"),
+        (r"(a{0,2}?)(a+)", "aaaa"),
+        (r"(é{0})(é{3})(é?)", "b éééé"),
+        (r"((?:[ab]{2})|ab){2,4}?", "abababba!"),
+        (r"((a?)*)(a{2,8})()", "aaaaaaaaa"),
+        (r"(^)*(?:[ab]{0})()", ""),
+    ];
+    for (p, t) in fixtures {
+        let oracle = Reference::new(p).expect("reference pattern");
+        let re = compile(p, Default::default()).expect("pattern");
+        let mut s = Scratch::try_new_in(
+            re.scratch_layout(Mode::Captures).expect("layout"),
+            &HostSystem,
+            usize::MAX,
+        )
+        .expect("scratch");
+        let mut got = vec![None; re.capture_count()];
+        for from in t.char_indices().map(|x| x.0).chain([t.len()]) {
+            let expected = oracle.captures_at(t, from);
+            assert_eq!(
+                re.try_captures_at(
+                    SearchInput::at(t, from),
+                    &mut s,
+                    &mut Work::new(usize::MAX),
+                    &mut got
+                )
+                .expect("captures"),
+                expected.is_some(),
+                "{p} {from}"
+            );
+            for (i, r) in got.iter().enumerate() {
+                assert_eq!(
+                    *r,
+                    expected.as_ref().and_then(|c| c.get(i)).map(|m| m.range()),
+                    "{p} {from} group {i}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_leaf_repetition_fails_closed_at_each_storage_request() {
+    use allocx_regex::StorageStage;
+    use allocx_testkit::{FaultInjectingAllocator, GrantRecorder};
+    use std::num::NonZeroUsize;
+
+    // The ordinary measured expression exercises direct finite class emission,
+    // trailing unbounded class, and the capture path that remains general.
+    let pattern = "(?P<key>[a-xα-ω]{2,8})[0-9]+";
+    for stage in [StorageStage::Program, StorageStage::Temporary] {
+        let mut boundary = false;
+        for i in 1..32 {
+            let p = GrantRecorder::<_, 64>::new(HostSystem);
+            let t = GrantRecorder::<_, 64>::new(HostSystem);
+            let index = NonZeroUsize::new(i);
+            let pa = FaultInjectingAllocator::new(
+                &p,
+                (stage == StorageStage::Program).then_some(index).flatten(),
+            );
+            let ta = FaultInjectingAllocator::new(
+                &t,
+                (stage == StorageStage::Temporary)
+                    .then_some(index)
+                    .flatten(),
+            );
+            match Regex::try_compile_in(pattern, &pa, &ta, Default::default()) {
+                Err(CompileError::Storage(found, _)) => assert_eq!(stage, found),
+                Ok(re) => {
+                    let n = if stage == StorageStage::Program {
+                        pa.requests_seen()
+                    } else {
+                        ta.requests_seen()
+                    };
+                    assert_eq!(i, n + 1);
+                    drop(re);
+                    boundary = true;
+                }
+                _ => panic!("wrong failure stage"),
+            }
+            assert_eq!((p.live(), p.mismatches()), (0, 0));
+            assert_eq!((t.live(), t.mismatches()), (0, 0));
+            if boundary {
+                break;
+            }
+        }
+        assert!(boundary);
+    }
+    for limit in [Limit::CompileWork, Limit::TemporaryBytes] {
+        let f = |n| compile(pattern, CompileLimits::default().with(limit, n));
+        let (mut lo, mut hi) = (0, 4096);
+        assert!(f(hi).is_ok());
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if f(mid).is_ok() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        assert!(matches!(f(hi-1),Err(CompileError::Limit(kind)) if kind==limit));
+        assert!(f(hi).is_ok() && f(hi + 1).is_ok());
+    }
+}

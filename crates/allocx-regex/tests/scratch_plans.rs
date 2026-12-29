@@ -1,6 +1,7 @@
 use allocx_bench::HostSystem;
 use allocx_regex::{Mode, PrepareLimits, Regex, Scratch, SearchError, SearchInput, Work};
 use core::mem::size_of;
+use regex::Regex as Reference;
 
 fn compile(pattern: &str) -> Regex<'static, HostSystem> {
     Regex::try_compile_in(pattern, &HostSystem, &HostSystem, Default::default())
@@ -180,4 +181,60 @@ fn prefilter_completion_checks_capacity_and_commits_output_only_after_payment() 
         empty.try_find("", &mut scratch, &mut Work::new(3)),
         Ok(Some(0..0))
     );
+}
+
+#[test]
+fn alternation_fallback_may_already_have_been_visited_by_an_older_repetition() {
+    // The a+ body can reach the right alternative again from an older
+    // frontier seed, before another seed reaches the outer alternation.
+    for (pattern, text) in [
+        ("((?:x|a+))*b", "aaab"),
+        ("((?:x|a+))*?b", "xaaab"),
+        ("(x|(?:a+)*b)+c", "aaabxc"),
+        ("((?:x|a+))*b|a", "aax"),
+    ] {
+        let re = compile(pattern);
+        let oracle = Reference::new(pattern).expect("reference pattern");
+        let mut scratch = Scratch::try_new_in(
+            re.scratch_layout(Mode::Captures).expect("layout"),
+            &HostSystem,
+            PrepareLimits::default(),
+        )
+        .expect("prepare");
+        let marker = Some(998..999);
+        let mut out = vec![marker.clone(); re.capture_count() + 1];
+        for start in 0..=text.len() {
+            out.fill(marker.clone());
+            let expected = oracle.captures_at(text, start);
+            for budget in 0..512 {
+                let result = re.try_captures_at(
+                    SearchInput::at(text, start),
+                    &mut scratch,
+                    &mut Work::new(budget),
+                    &mut out,
+                );
+                if let Ok(found) = result {
+                    assert_eq!(found, expected.is_some());
+                    break;
+                }
+                assert_eq!(result, Err(SearchError::WorkLimit));
+                assert!(out.iter().all(|item| *item == marker));
+            }
+            // Force completion as well; WorkLimit above must leave reusable scratch.
+            assert_eq!(
+                re.try_captures_at(
+                    SearchInput::at(text, start),
+                    &mut scratch,
+                    &mut Work::new(usize::MAX),
+                    &mut out,
+                ),
+                Ok(expected.is_some())
+            );
+            for (i, item) in out[..re.capture_count()].iter().enumerate() {
+                let wanted = expected.as_ref().and_then(|c| c.get(i)).map(|m| m.range());
+                assert_eq!(*item, wanted, "{pattern:?} {text:?} @{start} group={i}");
+            }
+            assert_eq!(out.last(), Some(&marker));
+        }
+    }
 }

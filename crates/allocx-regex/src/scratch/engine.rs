@@ -216,13 +216,19 @@ impl<'a> Engine<'a> {
                         dense[seen] = pc;
                         seen += 1;
                         match code[pc] {
-                            Inst::Split(first, other) => {
-                                // Read-only pruning. An enqueued-but-unvisited lower
-                                // priority edge must still wait for the preferred path.
-                                w.debit(1)?;
+                            op @ (Inst::Split(first, other) | Inst::Branch(first, other)) => {
+                                // Forward alternation tends to benefit less from a
+                                // speculative sparse-set probe. The regular pop still
+                                // performs the same definitive visited check.
                                 let other = other as usize;
-                                let ox = sparse[other];
-                                if ox >= seen || dense[ox] != other {
+                                let push = if matches!(op, Inst::Branch(_, _)) {
+                                    true
+                                } else {
+                                    w.debit(1)?;
+                                    let ox = sparse[other];
+                                    ox >= seen || dense[ox] != other
+                                };
+                                if push {
                                     stack[sp] = other;
                                     if MODE == 2 {
                                         w.debit(width)?;

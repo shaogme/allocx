@@ -118,7 +118,7 @@ impl Emitter {
                         tasks.push(m, (a, pc + 1))?;
                     } else {
                         let second = pc + 2 + first_size;
-                        code[pc] = split(true, pc + 1, second)?;
+                        code[pc] = Inst::Branch(narrow(pc + 1)?, narrow(second)?);
                         code[second - 1] = Inst::Jump(narrow(end)?);
                         tasks.push(m, (b, second))?;
                         tasks.push(m, (a, pc + 1))?;
@@ -127,6 +127,34 @@ impl Emitter {
                 Kind::Repeat(a, min, max, g) => {
                     let size = tree.size(a);
                     let mut at = pc;
+                    if let Kind::Leaf(op @ (Inst::Any | Inst::Char(_) | Inst::Class(_, _))) =
+                        tree.kind(a)
+                    {
+                        let copies = max.unwrap_or_else(|| min.max(1));
+                        // These writes replace one metered task push and one metered
+                        // visit for each copy. Debit both kinds of work before emitting.
+                        m.tick(copies)?;
+                        m.tick(copies)?;
+                        if max.is_some() {
+                            for j in 0..copies {
+                                if j >= min {
+                                    code[at] = split(g, at + 1, end)?;
+                                    at += 1;
+                                }
+                                code[at] = op;
+                                at += 1;
+                            }
+                        } else {
+                            if min == 0 {
+                                code[at] = split(g, at + 1, end)?;
+                                at += 1;
+                            }
+                            code[at..at + copies].fill(op);
+                            at += copies;
+                            code[at] = split(g, at - 1, end)?;
+                        }
+                        continue;
+                    }
                     if let Some(n) = max {
                         for j in 0..n {
                             if j >= min {
@@ -178,11 +206,15 @@ impl Emitter {
                     code[pc] = Inst::Jump(next);
                 }
                 Inst::Jump(_) | Inst::Match => return Err(CompileError::Size),
-                Inst::Split(a, b) => {
+                op @ (Inst::Split(a, b) | Inst::Branch(a, b)) => {
                     let (a, b) = (target(a)?, target(b)?);
                     tail_fallthrough_only &= a as usize != last && b as usize != last;
                     splits += 1;
-                    code[pc] = Inst::Split(a, b);
+                    code[pc] = if matches!(op, Inst::Branch(_, _)) {
+                        Inst::Branch(a, b)
+                    } else {
+                        Inst::Split(a, b)
+                    };
                 }
                 Inst::Class(a, b) if a > b || b as usize > tree.ranges().len() => {
                     return Err(CompileError::Size);
