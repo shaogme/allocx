@@ -14,7 +14,8 @@ use serde::{Serialize, Serializer};
 use core::ops::{Deref, DerefMut};
 
 use allocx_core::{
-    AllocatorAware, Release, ReserveError, TryClone, TryCloneIn, TryNewIn, typed::OwnedValue,
+    AllocatorAware, Release, ReserveError, TryClone, TryCloneIn, TryDefaultIn, TryNewIn,
+    typed::OwnedValue,
 };
 
 /// An exclusively owned value allocated in an explicit allocator domain.
@@ -43,6 +44,15 @@ impl<T: Clone, A: Release + Clone> TryClone for Box<T, A> {
 
     fn try_clone(&self) -> Result<Self, Self::Error> {
         <Self as TryCloneIn>::try_clone_in(self, self.allocator().clone())
+    }
+}
+
+impl<T: Default, A: Release> TryDefaultIn for Box<T, A> {
+    type DefaultAllocator = A;
+    type Error = BoxAllocError<T, A>;
+
+    fn try_default_in(allocator: A) -> Result<Self, Self::Error> {
+        <Self as TryNewIn<T, A>>::try_new_in(T::default(), allocator)
     }
 }
 

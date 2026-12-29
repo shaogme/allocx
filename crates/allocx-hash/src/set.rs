@@ -9,7 +9,7 @@ use core::{
 };
 
 use allocx_core::{
-    AllocatorAware, BudgetPort, BuildError, CollectError, PushError, Rebuild, Release,
+    AllocatorAware, BudgetPort, BuildError, CollectError, NewIn, PushError, Rebuild, Release,
     ReserveError, TryClone, TryCloneIn, TryExtend, TryFromIterIn, TryReserve, Unmetered,
 };
 
@@ -511,6 +511,12 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebu
     }
 }
 
+impl<K, A: Release, S: BuildHasher + Default, B: Backend<K>> NewIn for HashSet<K, A, S, B> {
+    fn new_in(allocator: A) -> Self {
+        Self::with_hasher_in(S::default(), allocator)
+    }
+}
+
 impl<K, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>> AllocatorAware
     for HashSet<K, A, S, B, P>
 {
@@ -559,7 +565,7 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher + Default, B: Backend<K>> TryFromI
         input: I,
         allocator: A,
     ) -> Result<Self, Self::Error<I::IntoIter>> {
-        let mut set = Self::with_hasher_in(S::default(), allocator);
+        let mut set = Self::new_in(allocator);
         let mut remaining = input.into_iter();
         for key in remaining.by_ref() {
             if let Err(e) = set.map.collect_pair(key, ()) {

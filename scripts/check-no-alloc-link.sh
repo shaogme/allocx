@@ -112,6 +112,11 @@ build_and_inspect() {
         exit 1
     fi
 
+    if [ -z "$target" ] && ! rg -q 'capability_roundtrip' "$symbol_file"; then
+        echo "no-alloc fixture did not retain the collection capability probe" >&2
+        exit 1
+    fi
+
     if [ -z "$target" ] && ! rg -q 'allocx_hash::' "$symbol_file"; then
         echo "no-alloc fixture did not link the hash collection probes" >&2
         exit 1

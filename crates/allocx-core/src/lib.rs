@@ -22,9 +22,9 @@ pub use budget::{
 };
 
 pub use capabilities::{
-    AllocatorAware, InspectableRelease, NewIn, TryClone, TryCloneIn, TryDowngrade, TryExtend,
-    TryFromBorrowedIn, TryFromIterIn, TryInsertAt, TryNewIn, TryPush, TryPushBack, TryPushFront,
-    TryReserve, TryUpgrade, TryWithCapacityIn, ViaClone,
+    AllocatorAware, InspectableRelease, NewIn, TryClone, TryCloneIn, TryDefault, TryDefaultIn,
+    TryDowngrade, TryExtend, TryFromBorrowedIn, TryFromIterIn, TryInsertAt, TryMapIn, TryNewIn,
+    TryPush, TryPushBack, TryPushFront, TryReserve, TryUpgrade, TryWithCapacityIn, ViaClone,
 };
 
 pub use contracts::{
@@ -45,8 +45,8 @@ pub use inspect::{
 pub use ownership::{BlockGuard, RawBuffer};
 
 pub use recovery::{
-    BuildError, BuildInError, BuildParts, CloneBuildError, CollectError, CollectParts, InsertError,
-    InsertErrorKind, PushError, RecoverBuild, RefCountError,
+    BuildError, BuildInError, BuildParts, CollectError, CollectParts, InsertError, InsertErrorKind,
+    MapBuildError, PushError, RecoverBuild, RefCountError,
 };
 
 pub use live::{

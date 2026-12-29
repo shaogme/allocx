@@ -9,7 +9,7 @@ mod storage;
 pub use serde_impl::ThinVecDeserializeSeed;
 
 pub use allocx_core::{
-    ExactOnly, PushError, ReserveError,
+    ExactOnly, MapBuildError, PushError, ReserveError,
     typed::{GrantPolicy, Growth, ReservePolicy},
 };
 
@@ -17,6 +17,7 @@ pub use allocx_core::{
 use serde::{Serialize, Serializer};
 
 use core::{
+    convert::Infallible,
     iter::FusedIterator,
     mem::size_of,
     ops::{Deref, DerefMut},
@@ -26,7 +27,7 @@ use core::{
 
 use allocx_core::{
     AllocRequest, AllocatorAware, CollectError, NewIn, Release, TryCloneIn, TryExtend,
-    TryFromIterIn, TryPush, TryReserve, TryWithCapacityIn,
+    TryFromIterIn, TryMapIn, TryPush, TryReserve, TryWithCapacityIn,
 };
 use storage::Storage;
 
@@ -365,16 +366,47 @@ impl<T, A: Release> ThinVec<T, A> {
         Ok(())
     }
 
+    /// Maps each logical item in order after reserving the destination using
+    /// [`ReservePolicy::known`]. Unlike cloning, the element type may change.
+    pub fn try_map_in<U, B, E, F>(
+        &self,
+        allocator: B,
+        map: F,
+    ) -> Result<ThinVec<U, B>, MapBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&T) -> Result<U, E>,
+    {
+        TryMapIn::try_map_in(self, allocator, map)
+    }
+
+    /// Like [`Self::try_map_in`], with explicit growth and byte authorization.
+    /// The policy covers the entire destination block, including the header.
+    pub fn try_map_with_policy_in<U, B, E, F>(
+        &self,
+        allocator: B,
+        policy: ReservePolicy,
+        map: F,
+    ) -> Result<ThinVec<U, B>, MapBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&T) -> Result<U, E>,
+    {
+        TryMapIn::try_map_with_policy_in(self, allocator, policy, map)
+    }
+
     /// Copies the initialized elements to an independently selected endpoint.
     pub fn try_clone_in<B: Release>(&self, allocator: B) -> Result<ThinVec<T, B>, ReserveError>
     where
         T: Clone,
     {
-        let mut other = ThinVec::try_with_capacity_in(self.len(), allocator)?;
-        for value in self.as_slice() {
-            other.commit_push(value.clone());
-        }
-        Ok(other)
+        self.try_map_with_policy_in(allocator, ReservePolicy::known(), |value| {
+            Ok::<_, Infallible>(value.clone())
+        })
+        .map_err(|error| match error {
+            MapBuildError::Reserve(error) => error,
+            MapBuildError::Element { cause, .. } => match cause {},
+        })
     }
 }
 
@@ -463,6 +495,30 @@ impl<T, A: Release> TryFromIterIn for ThinVec<T, A> {
                 iter,
             )),
         }
+    }
+}
+
+impl<T, A: Release> TryMapIn for ThinVec<T, A> {
+    type Item = T;
+    type Mapped<U, B: Release> = ThinVec<U, B>;
+
+    fn try_map_with_policy_in<U, B, E, F>(
+        &self,
+        allocator: B,
+        policy: ReservePolicy,
+        mut map: F,
+    ) -> Result<Self::Mapped<U, B>, MapBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&T) -> Result<U, E>,
+    {
+        let mut mapped = ThinVec::try_with_capacity_with_policy_in(self.len(), allocator, policy)
+            .map_err(MapBuildError::Reserve)?;
+        for (index, value) in self.iter().enumerate() {
+            let value = map(value).map_err(|cause| MapBuildError::Element { index, cause })?;
+            mapped.commit_push(value);
+        }
+        Ok(mapped)
     }
 }
 

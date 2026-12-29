@@ -15,7 +15,7 @@ use allocx::{
     boxed::Box,
     btree::{BTreeMap as OrderedMap, BTreeSet as OrderedSet, Classic},
     core::{
-        AllocError, AllocGoal, Allocate, AllocatorAware, CloneBuildError, LiveBlock, Release,
+        AllocError, AllocGoal, Allocate, AllocatorAware, LiveBlock, MapBuildError, Release,
         ReserveError, TryClone, TryCloneIn,
     },
     deque::{LinkedList, VecDeque},
@@ -385,21 +385,21 @@ fn nested_copy_preserves_outer_and_element_errors_and_drops_the_prefix() {
     }
     let calls = Cell::new(0);
     let fail_outer = FaultInjectingAllocator::new(&dst, NonZeroUsize::new(1));
-    let failed = outer.try_clone_by_in(&fail_outer, ReservePolicy::known(), |item| {
+    let failed = outer.try_map_with_policy_in(&fail_outer, ReservePolicy::known(), |item| {
         calls.set(calls.get() + 1);
         item.try_clone()
     });
     assert!(matches!(
         failed,
-        Err(CloneBuildError::Reserve(ReserveError::Alloc(_)))
+        Err(MapBuildError::Reserve(ReserveError::Alloc(_)))
     ));
     assert_eq!(calls.get(), 0);
-    let failed = outer.try_clone_by_in(&dst, ReservePolicy::known(), |item| {
+    let failed = outer.try_map_with_policy_in(&dst, ReservePolicy::known(), |item| {
         rebind(item, inner_handle)
     });
     assert!(matches!(
         failed,
-        Err(CloneBuildError::Element {
+        Err(MapBuildError::Element {
             index: 1,
             cause: ReserveError::Alloc(_),
         })

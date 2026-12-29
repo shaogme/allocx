@@ -40,3 +40,8 @@
 复核 [Arc 用例](../../crates/allocx-arc/tests/arc.rs) 和 [Loom 交错](../../crates/allocx-arc/src/lib.rs#L648-L680)。[Weak 读数](../../crates/allocx-arc/src/lib.rs#L433)也有析构窗口；并发时更不能将分次观测拼成独占证明。模型只验证指定交错，不能替代目标原子能力或真实析构链的检查。
 
 AX-1005 下，Rc、Arc 的控制块保留精确令牌，固定控制块类型提供布局证据。最后的强引用负责值，最后的弱引用才取走令牌和句柄；弱引用存在时禁止把单独的 payload 地址重新签发为票。
+
+默认值构造先执行 T::default()，随后调用既有 TryNewIn；值和句柄仍是普通拥有的输入，
+未拿到存储时随 BuildError 回到调用方，非资源 panic 不变成这个错误。
+Rc/Arc 无需公开控制块的句柄，不创建弱票。一份 ZST 默认载荷也不省略强／弱控制块。
+核查 [default_owners](../../crates/allocx/tests/default_owners.rs)。

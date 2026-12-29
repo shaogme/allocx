@@ -2,6 +2,7 @@
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 
 use core::{
+    convert::Infallible,
     iter::FusedIterator,
     marker::PhantomData,
     mem::{MaybeUninit, forget, size_of},
@@ -10,9 +11,10 @@ use core::{
 };
 
 use allocx_core::{
-    AllocRequest, AllocatorAware, CollectError, InsertError, InsertErrorKind, NewIn, PushError,
-    RawBuffer, Release, ReserveError, TryClone, TryCloneIn, TryExtend, TryFromIterIn, TryInsertAt,
-    TryPushBack, TryPushFront, TryReserve, TryWithCapacityIn, typed::ReservePolicy,
+    AllocRequest, AllocatorAware, CollectError, InsertError, InsertErrorKind, MapBuildError, NewIn,
+    PushError, RawBuffer, Release, ReserveError, TryClone, TryCloneIn, TryExtend, TryFromIterIn,
+    TryInsertAt, TryMapIn, TryPushBack, TryPushFront, TryReserve, TryWithCapacityIn,
+    typed::ReservePolicy,
 };
 
 #[cfg(test)]
@@ -48,6 +50,30 @@ impl<T, A: Release> AllocatorAware for VecDeque<T, A> {
 
     fn allocator(&self) -> &A {
         self.allocator()
+    }
+}
+
+impl<T, A: Release> TryMapIn for VecDeque<T, A> {
+    type Item = T;
+    type Mapped<U, B: Release> = VecDeque<U, B>;
+
+    fn try_map_with_policy_in<U, B, E, F>(
+        &self,
+        allocator: B,
+        policy: ReservePolicy,
+        mut map: F,
+    ) -> Result<Self::Mapped<U, B>, MapBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&T) -> Result<U, E>,
+    {
+        let mut mapped = VecDeque::try_with_capacity_with_policy_in(self.len(), allocator, policy)
+            .map_err(MapBuildError::Reserve)?;
+        for (index, value) in self.iter().enumerate() {
+            let value = map(value).map_err(|cause| MapBuildError::Element { index, cause })?;
+            mapped.commit_back(value);
+        }
+        Ok(mapped)
     }
 }
 
@@ -372,24 +398,29 @@ impl<T, A: Release> VecDeque<T, A> {
         value: T,
         policy: ReservePolicy,
     ) -> Result<(), PushError<T>> {
-        let Some(new_len) = self.len.checked_add(1) else {
-            return Err(PushError::new(ReserveError::CapacityOverflow, value));
-        };
-        if new_len > self.usable_capacity()
+        if self.len == self.usable_capacity()
             && let Err(error) = self.try_reserve_with(1, policy)
         {
             return Err(PushError::new(error, value));
         }
+        self.commit_back(value);
+        Ok(())
+    }
+
+    fn commit_back(&mut self, value: T) {
+        let capacity = self.usable_capacity();
+        assert!(
+            self.len < capacity,
+            "back insertion requires a reserved slot"
+        );
         if size_of::<T>() == 0 {
             forget(value);
-            self.len = new_len;
-            return Ok(());
+        } else {
+            let slot = slot_for(self.head, capacity, self.len);
+            // SAFETY: The checked vacant tail is within the live grant.
+            unsafe { self.buffer.as_mut_ptr().add(slot).write(value) };
         }
-        let slot = slot_for(self.head, self.usable_capacity(), self.len);
-        // SAFETY: Reserve guarantees `slot` is an uninitialized element slot in the live block.
-        unsafe { self.buffer.as_mut_ptr().add(slot).write(value) };
-        self.len = new_len;
-        Ok(())
+        self.len += 1;
     }
 
     /// Prepends `value` to the front, returning it if storage cannot grow.
@@ -666,6 +697,35 @@ impl<T, A: Release> VecDeque<T, A> {
         prefix
     }
 
+    /// Maps each logical item in order after reserving the destination using
+    /// [`ReservePolicy::known`]. Unlike cloning, the element type may change.
+    pub fn try_map_in<U, B, E, F>(
+        &self,
+        allocator: B,
+        map: F,
+    ) -> Result<VecDeque<U, B>, MapBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&T) -> Result<U, E>,
+    {
+        TryMapIn::try_map_in(self, allocator, map)
+    }
+
+    /// Like [`Self::try_map_in`], with explicit growth and byte authorization.
+    /// Callback error indices are logical positions even when the source wraps.
+    pub fn try_map_with_policy_in<U, B, E, F>(
+        &self,
+        allocator: B,
+        policy: ReservePolicy,
+        map: F,
+    ) -> Result<VecDeque<U, B>, MapBuildError<E>>
+    where
+        B: Release,
+        F: FnMut(&T) -> Result<U, E>,
+    {
+        TryMapIn::try_map_with_policy_in(self, allocator, policy, map)
+    }
+
     /// Clones elements in logical order into the supplied allocator domain.
     pub fn try_clone_in<B: Release>(&self, allocator: B) -> Result<VecDeque<T, B>, ReserveError>
     where
@@ -678,13 +738,13 @@ impl<T, A: Release> VecDeque<T, A> {
     where
         T: Clone,
     {
-        let mut clone = VecDeque::try_with_capacity_in(self.len, allocator)?;
-        for value in self.iter() {
-            if let Err(error) = clone.try_push_back(value.clone()) {
-                return Err(error.error());
-            }
-        }
-        Ok(clone)
+        self.try_map_with_policy_in(allocator, ReservePolicy::exact(), |value| {
+            Ok::<_, Infallible>(value.clone())
+        })
+        .map_err(|error| match error {
+            MapBuildError::Reserve(error) => error,
+            MapBuildError::Element { cause, .. } => match cause {},
+        })
     }
 
     /// Clones this deque into a cloned allocator handle's domain.

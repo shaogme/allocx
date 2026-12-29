@@ -1,7 +1,9 @@
 #![no_std]
 
-use ax::core::TryClone;
-use kernel::{RecoverBuild, Release, ReserveError, TryCloneIn, TryExtend, TryFromIterIn};
+use ax::core::{TryClone, TryDefault, TryDefaultIn, TryMapIn};
+use kernel::{
+    MapBuildError, RecoverBuild, Release, ReserveError, TryCloneIn, TryExtend, TryFromIterIn,
+};
 
 #[cfg(feature = "cow")]
 use ax::cow::{Cow, ToOwnedIn};
@@ -12,6 +14,24 @@ use kernel::{BuildInError, TryFromBorrowedIn};
 
 #[cfg(feature = "vec")]
 use ax::vec::Vec;
+
+#[cfg(feature = "thinvec")]
+use ax::thinvec::ThinVec;
+
+#[cfg(feature = "box")]
+use ax::boxed::Box;
+
+#[cfg(feature = "rc")]
+use ax::rc::Rc;
+
+#[cfg(all(feature = "arc", target_has_atomic = "ptr"))]
+use ax::arc::Arc;
+
+#[cfg(feature = "slotmap")]
+use ax::slotmap::{MapKey, SlotMap};
+
+#[cfg(feature = "indextree")]
+use ax::indextree::Forest;
 
 #[cfg(all(feature = "string", feature = "panic-api"))]
 use ax::string::String;
@@ -59,6 +79,86 @@ pub fn rebind<'a, C: TryCloneIn>(
     handle: &'a dyn Release,
 ) -> Result<C::Cloned<&'a dyn Release>, ReserveError> {
     <C as TryCloneIn>::try_clone_in(source, handle)
+}
+
+pub fn mapped<'a, C, U, E, F>(
+    source: &C,
+    target: &'a mut dyn Release,
+    transform: F,
+) -> Result<C::Mapped<U, &'a mut dyn Release>, MapBuildError<E>>
+where
+    C: TryMapIn,
+    F: FnMut(&C::Item) -> Result<U, E>,
+{
+    <C as TryMapIn>::try_map_in(source, target, transform)
+}
+
+pub fn explicit_default<C: TryDefaultIn>(allocator: C::DefaultAllocator) -> Result<C, C::Error> {
+    C::try_default_in(allocator)
+}
+
+pub fn selected_default<C: TryDefault>() -> Result<C, C::Error> {
+    C::try_default()
+}
+
+#[cfg(feature = "vec")]
+pub fn vec_map<'a, A: Release>(
+    source: &Vec<Local, A>,
+    target: &'a mut dyn Release,
+) -> Result<Vec<u64, &'a mut dyn Release>, MapBuildError<Failure>> {
+    mapped(source, target, |value| Ok(u64::from(value.0)))
+}
+
+#[cfg(feature = "thinvec")]
+pub fn thin_map<'a, A: Release>(
+    source: &ThinVec<Local, A>,
+    target: &'a mut dyn Release,
+) -> Result<ThinVec<u64, &'a mut dyn Release>, MapBuildError<Failure>> {
+    mapped(source, target, |value| Ok(u64::from(value.0)))
+}
+
+#[cfg(feature = "deque")]
+pub fn deque_map<'a, A: Release>(
+    source: &VecDeque<Local, A>,
+    target: &'a mut dyn Release,
+) -> Result<VecDeque<u64, &'a mut dyn Release>, MapBuildError<Failure>> {
+    mapped(source, target, |value| Ok(u64::from(value.0)))
+}
+
+#[cfg(feature = "box")]
+pub fn box_default<A: Release>(a: A) -> Result<Box<u32, A>, kernel::BuildError<u32, A>> {
+    explicit_default(a)
+}
+
+#[cfg(feature = "rc")]
+pub fn rc_default<A: Release>(a: A) -> Result<Rc<u32, A>, kernel::BuildError<u32, A>> {
+    explicit_default(a)
+}
+
+#[cfg(all(feature = "arc", target_has_atomic = "ptr"))]
+pub fn arc_default<A: Release>(a: A) -> Result<Arc<u32, A>, kernel::BuildError<u32, A>> {
+    explicit_default(a)
+}
+
+#[cfg(feature = "indextree")]
+pub fn forest_default<A: Release>(a: A) -> Result<Forest<Local, A>, core::convert::Infallible> {
+    explicit_default(a)
+}
+
+#[cfg(feature = "hash")]
+pub fn hash_default<A: Release, S: BuildHasher + Default>(
+    a: A,
+) -> Result<HashMap<Local, Local, A, S>, core::convert::Infallible> {
+    explicit_default(a)
+}
+
+#[cfg(feature = "slotmap")]
+pub fn slotmap_collect<A: Release, K: MapKey>(
+    a: A,
+    value: Local,
+) -> Result<SlotMap<Local, A, K>, ReserveError> {
+    <SlotMap<Local, A, K> as TryFromIterIn>::try_from_iter_in([value], a)
+        .map_err(|e| e.into_parts().error)
 }
 
 #[cfg(feature = "panic-api")]

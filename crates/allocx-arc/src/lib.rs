@@ -24,7 +24,8 @@ use core::{
 };
 
 use allocx_core::{
-    AllocRequest, ExactBase, Release, ReserveError, TryClone, TryDowngrade, TryNewIn, TryUpgrade,
+    AllocRequest, ExactBase, Release, ReserveError, TryClone, TryDefaultIn, TryDowngrade, TryNewIn,
+    TryUpgrade,
 };
 
 #[cfg(not(test))]
@@ -174,6 +175,15 @@ impl<T, A: Release> Pending<T, A> {
             pointer,
             marker: PhantomData,
         }
+    }
+}
+
+impl<T: Default, A: Release> TryDefaultIn for Arc<T, A> {
+    type DefaultAllocator = A;
+    type Error = SharedAllocError<T, A>;
+
+    fn try_default_in(allocator: A) -> Result<Self, Self::Error> {
+        <Self as TryNewIn<T, A>>::try_new_in(T::default(), allocator)
     }
 }
 
