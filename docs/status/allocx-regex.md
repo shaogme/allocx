@@ -20,6 +20,6 @@
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
-| SRC | crates/allocx-regex/src/program.rs；crates/allocx-regex/src/scratch.rs | source-only | 源码 | n/a | de7a22fb7c4e3a46c828274872473bdb21649308 | unknown |
+| SRC | crates/allocx-regex/src/program.rs；crates/allocx-regex/src/scratch.rs | source-only | 源码 | n/a | 73b3d907963b4786931b978ce2dfce0f7b88a337 | unknown |
 
-具体计时（含稠密未命中的四臂归因）、空间与预算拒绝，见[首版验收与复测](../../crates/allocx-regex/benches/README.md)。
+本轮对旧版的逐项配对计时、首版与参考引擎的四臂归因、精确请求空间与预算拒绝，见[基准与复测边界](../../crates/allocx-regex/benches/README.md)。
