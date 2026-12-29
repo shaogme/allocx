@@ -5,7 +5,7 @@ use allocx_regex::{
     SearchInput, StorageStage, Work,
 };
 use allocx_testkit::{FaultInjectingAllocator, GrantRecorder, ModelAllocator, ModelConfig};
-use std::{num::NonZeroUsize, thread};
+use std::{mem::size_of, num::NonZeroUsize, thread};
 
 #[test]
 fn each_compile_request_fails_closed_and_returns_both_domains() {
@@ -235,4 +235,54 @@ fn explicit_stacks_bound_deep_nesting_and_counted_overflow() {
         .expect("fixture must satisfy its documented resource and syntax limits")
         .join()
         .expect("fixture must satisfy its documented resource and syntax limits");
+}
+
+#[test]
+fn capture_matrix_rejects_before_scanning_and_can_be_reprepared() {
+    let re = Regex::try_compile_in(
+        "((((((((a)))))))){16}",
+        &HostSystem,
+        &HostSystem,
+        CompileLimits::default(),
+    )
+    .expect("valid counted group");
+    let capture = re
+        .scratch_layout(Mode::Captures)
+        .expect("capture matrix fits usize");
+    let ceiling = 8192 * size_of::<usize>();
+    assert!(capture.requested_bytes() > ceiling);
+    assert!(matches!(
+        Scratch::try_new_in(capture, &HostSystem, ceiling),
+        Err(PrepareError::Limit)
+    ));
+    let mut old = Scratch::try_new_in(
+        re.scratch_layout(Mode::Span).expect("span layout"),
+        &HostSystem,
+        ceiling,
+    )
+    .expect("span fits");
+    let sentinels = vec![Some(19..23); re.capture_count() + 1];
+    let mut out = sentinels.clone();
+    let mut w = Work::new(usize::MAX);
+    let text = "a".repeat(16);
+    assert_eq!(
+        re.try_captures_at(SearchInput::at(&text, 0), &mut old, &mut w, &mut out),
+        Err(SearchError::ScratchTooSmall)
+    );
+    assert_eq!(w.remaining(), usize::MAX);
+    assert_eq!(out, sentinels);
+    assert_eq!(re.try_find_at(&text, 0, &mut old, &mut w), Ok(Some(0..16)));
+    let mut grown = Scratch::try_new_in(capture, &HostSystem, capture.requested_bytes() + 1)
+        .expect("independent replacement");
+    assert_eq!(
+        re.try_captures_at(SearchInput::at("🙂", 2), &mut grown, &mut w, &mut out),
+        Err(SearchError::InvalidStart)
+    );
+    assert_eq!(out, sentinels);
+    assert_eq!(
+        re.try_captures_at(SearchInput::at(&text, 0), &mut grown, &mut w, &mut out),
+        Ok(true)
+    );
+    assert_eq!(out[1], Some(15..16));
+    assert_eq!(out.last(), sentinels.last());
 }

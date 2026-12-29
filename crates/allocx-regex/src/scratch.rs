@@ -9,13 +9,18 @@ use core::{
     ops::Range,
 };
 
+/// How much information the caller needs the workspace to retain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mode {
+    /// Only existence, with no capture registers.
     Exists,
+    /// One start register per thread.
     Span,
+    /// Capture registers for all explicit groups and group zero.
     Captures,
 }
 
+/// Opaque, checked program geometry for preparing a reusable workspace.
 #[derive(Clone, Copy, Debug)]
 pub struct ScratchLayout {
     states: usize,
@@ -25,6 +30,7 @@ pub struct ScratchLayout {
 }
 
 impl ScratchLayout {
+    /// Exact payload requested for the complete workspace, not OS residency.
     pub const fn requested_bytes(self) -> usize {
         self.bytes
     }
@@ -87,6 +93,7 @@ pub struct Scratch<'a, A: Release + ?Sized> {
 }
 
 impl<'a, A: Release + ?Sized> Scratch<'a, A> {
+    /// Prepare every scratch word before searching. Reject an excessive layout before allocating.
     pub fn try_new_in(
         layout: ScratchLayout,
         a: &'a A,
@@ -104,6 +111,7 @@ impl<'a, A: Release + ?Sized> Scratch<'a, A> {
         Ok(Self { layout, words })
     }
 
+    /// Return the geometry and mode prepared at issuance.
     pub const fn layout(&self) -> ScratchLayout {
         self.layout
     }

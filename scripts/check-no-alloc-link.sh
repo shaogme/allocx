@@ -98,6 +98,15 @@ build_and_inspect() {
         done
     fi
 
+    if [ -z "$target" ]; then
+        for probe in 'regex_paths::exercise' 'allocx_regex::.*try_compile_in' 'allocx_regex::.*try_captures_at'; do
+            if ! rg -q "$probe" "$symbol_file"; then
+                echo "no-alloc fixture did not retain the Regex path: $probe" >&2
+                exit 1
+            fi
+        done
+    fi
+
     if [ -z "$target" ] && ! rg -q 'allocx_graph::' "$symbol_file"; then
         echo "no-alloc fixture did not link the graph edit or traversal probe" >&2
         exit 1

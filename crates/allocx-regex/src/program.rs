@@ -32,18 +32,22 @@ pub struct ProgramStats {
 }
 
 impl ProgramStats {
+    /// Number of expanded instructions including the terminal match.
     pub const fn states(&self) -> usize {
         self.states
     }
 
+    /// Number of physical syntax-class entries; repetitions reuse the same ranges.
     pub const fn classes(&self) -> usize {
         self.classes
     }
 
+    /// Number of normalized, stored scalar intervals.
     pub const fn ranges(&self) -> usize {
         self.ranges
     }
 
+    /// Total payload in the issued program requests; excludes allocator metadata.
     pub const fn requested_bytes(&self) -> usize {
         self.bytes
     }
@@ -60,6 +64,7 @@ pub struct Regex<'a, A: Release + ?Sized> {
 }
 
 impl<'a, A: Release + ?Sized> Regex<'a, A> {
+    /// Compile borrowed UTF-8 into the program domain, returning all temporary owners before return.
     pub fn try_compile_in<S: Release + ?Sized>(
         pattern: &str,
         allocator: &'a A,
@@ -87,12 +92,14 @@ impl<'a, A: Release + ?Sized> Regex<'a, A> {
         self.groups + 1
     }
 
+    /// Look up a named group by exact, case-sensitive ASCII bytes.
     pub fn capture_index(&self, name: &str) -> Option<usize> {
         self.table.iter().find_map(|&((start, end), index)| {
             (&self.names[start..end] == name.as_bytes()).then_some(index)
         })
     }
 
+    /// Inspect the geometry of this published program.
     pub fn stats(&self) -> ProgramStats {
         ProgramStats {
             states: self.code.len(),
@@ -115,6 +122,7 @@ impl<'a, A: Release + ?Sized> Regex<'a, A> {
 }
 
 impl<A: Release + ?Sized> Regex<'_, A> {
+    /// Compute checked working storage for one concurrent search.
     pub fn scratch_layout(&self, mode: Mode) -> Result<ScratchLayout, PrepareError> {
         ScratchLayout::new(self.code().len(), self.capture_count(), mode)
     }
@@ -128,14 +136,17 @@ pub struct SearchInput<'a> {
 }
 
 impl<'a> SearchInput<'a> {
+    /// Set an absolute byte start without rebasing text anchors; validation happens on search.
     pub const fn at(text: &'a str, start: usize) -> Self {
         Self { text, start }
     }
 
+    /// Return the complete original text.
     pub const fn text(self) -> &'a str {
         self.text
     }
 
+    /// Return the requested byte boundary.
     pub const fn start(self) -> usize {
         self.start
     }
@@ -151,6 +162,7 @@ pub struct FindIter<'q, 'p, 's, P: Release + ?Sized, S: Release + ?Sized> {
 }
 
 impl<'p, P: Release + ?Sized> Regex<'p, P> {
+    /// Test existence; a successful predicate need not locate the winning span.
     pub fn try_is_match<S: Release + ?Sized>(
         &self,
         text: &str,
@@ -162,6 +174,7 @@ impl<'p, P: Release + ?Sized> Regex<'p, P> {
             .is_some())
     }
 
+    /// Find the leftmost-first match at or after an absolute UTF-8 boundary.
     pub fn try_find_at<S: Release + ?Sized>(
         &self,
         text: &str,
@@ -172,6 +185,7 @@ impl<'p, P: Release + ?Sized> Regex<'p, P> {
         scratch.run(self, SearchInput::at(text, start), work, Goal::Span)
     }
 
+    /// Commit capture_count slots on success or clear them on a miss; errors leave all slots intact.
     pub fn try_captures_at<S: Release + ?Sized>(
         &self,
         input: SearchInput<'_>,
@@ -184,6 +198,7 @@ impl<'p, P: Release + ?Sized> Regex<'p, P> {
             .is_some())
     }
 
+    /// Iterate non-overlapping matches with one shared work budget, including a possible final empty match.
     pub fn try_find_iter<'q, 's, S: Release + ?Sized>(
         &'q self,
         text: &'q str,
