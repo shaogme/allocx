@@ -183,6 +183,14 @@ impl<'a, A: Release + ?Sized> Scratch<'a, A> {
         if matches!(&goal, Goal::Captures(out) if out.len() < re.capture_count()) {
             return Err(SearchError::OutputTooSmall);
         }
+        let Some(input) = Engine::prefilter(plan, input, work)? else {
+            if let Goal::Captures(out) = goal {
+                let count = re.capture_count();
+                work.debit(count)?;
+                out[..count].fill(None);
+            }
+            return Ok(None);
+        };
         let engine = Engine::new(
             self.words.as_mut_slice(),
             states,

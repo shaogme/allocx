@@ -202,14 +202,14 @@ impl Input<'_> {
             Some('{') => {
                 self.take();
                 let m = self.decimal(start)?;
-                let n = if self.eat(b',') {
-                    if self.peek() == Some('}') {
-                        None
-                    } else {
-                        Some(self.decimal(start)?)
-                    }
+                // An exact counted form has one textual bound. Validate its syntax,
+                // then convert that one value exactly once, avoiding a duplicate
+                // lexical ordering comparison and decimal conversion.
+                let exact = !self.eat(b',');
+                let n = if exact || self.byte() == Some(b'}') {
+                    None
                 } else {
-                    Some(m.clone())
+                    Some(self.decimal(start)?)
                 };
                 if !self.eat(b'}')
                     || n.as_ref().is_some_and(|v| {
@@ -229,7 +229,15 @@ impl Input<'_> {
                         .filter(|v| *v <= limit)
                         .ok_or(CompileError::Limit(Limit::Repeat))
                 };
-                Some((read(m)?, n.map(read).transpose()?))
+                let low = read(m)?;
+                Some((
+                    low,
+                    if exact {
+                        Some(low)
+                    } else {
+                        n.map(read).transpose()?
+                    },
+                ))
             }
             _ => None,
         })

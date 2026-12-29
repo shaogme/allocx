@@ -126,3 +126,58 @@ fn exhausting_an_absolute_seed_does_not_examine_the_remaining_haystack() {
         );
     }
 }
+
+#[test]
+fn prefilter_completion_checks_capacity_and_commits_output_only_after_payment() {
+    let re = compile("(a?)z");
+    let text = "x".repeat(300);
+    let mut scratch = Scratch::try_new_in(
+        re.scratch_layout(Mode::Captures).expect("layout"),
+        &HostSystem,
+        PrepareLimits::default(),
+    )
+    .expect("prepare");
+    let mut exists = Scratch::try_new_in(
+        re.scratch_layout(Mode::Exists).expect("layout"),
+        &HostSystem,
+        PrepareLimits::default(),
+    )
+    .expect("prepare");
+    let mut w = Work::new(0);
+    let sentinel = Some(98..99);
+    let mut out = [sentinel.clone(), sentinel.clone(), sentinel.clone()];
+    assert_eq!(
+        re.try_captures_at(SearchInput::at("é", 1), &mut exists, &mut w, &mut out),
+        Err(SearchError::InvalidStart)
+    );
+    assert_eq!(
+        re.try_captures(&text, &mut exists, &mut w, &mut out),
+        Err(SearchError::ScratchTooSmall)
+    );
+    assert_eq!(
+        re.try_captures(&text, &mut scratch, &mut w, &mut out[..1]),
+        Err(SearchError::OutputTooSmall)
+    );
+    // The input proves a miss, but the capture prefix itself still costs work.
+    assert_eq!(
+        re.try_captures(&text, &mut scratch, &mut Work::new(301), &mut out),
+        Err(SearchError::WorkLimit)
+    );
+    assert_eq!(out, [sentinel.clone(), sentinel.clone(), sentinel.clone()]);
+    assert_eq!(
+        re.try_captures(&text, &mut scratch, &mut Work::new(302), &mut out),
+        Ok(false)
+    );
+    assert_eq!(out, [None, None, sentinel]);
+
+    // No general hard refusal at low balances: a paid minimal match remains valid.
+    let empty = compile("");
+    assert_eq!(
+        empty.try_find("", &mut scratch, &mut Work::new(2)),
+        Err(SearchError::WorkLimit)
+    );
+    assert_eq!(
+        empty.try_find("", &mut scratch, &mut Work::new(3)),
+        Ok(Some(0..0))
+    );
+}

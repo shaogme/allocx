@@ -1,6 +1,7 @@
 use crate::{
     limits::{SearchError, Work},
     program::{Inst, Regex, SearchInput},
+    search_plan::SearchPlan,
 };
 use allocx_core::Release;
 use core::{mem::swap, ops::Range};
@@ -94,32 +95,14 @@ impl<'a> Engine<'a> {
         }
     }
 
-    pub(super) fn execute<const MODE: u8, P: Release + ?Sized>(
-        self,
-        re: &Regex<'_, P>,
-        input: SearchInput<'_>,
+    #[inline]
+    pub(super) fn prefilter<'t>(
+        plan: SearchPlan,
+        input: SearchInput<'t>,
         w: &mut Work,
-        out: Option<&mut [Option<Range<usize>>]>,
-    ) -> Result<Option<Range<usize>>, SearchError> {
-        let Self {
-            mut curr,
-            mut next,
-            stack,
-            sparse,
-            dense,
-            rows,
-            width,
-        } = self;
-        let plan = re.search_plan();
+    ) -> Result<Option<SearchInput<'t>>, SearchError> {
         let text = input.text();
         let mut pos = input.start();
-        let mut curr_base = 0;
-        let mut next_base = curr.len();
-        let stack_base = 2 * curr.len();
-        let winner = (stack_base + stack.len() + 1) * width;
-        let mut curr_len = 0;
-        let mut best = None;
-        let code = re.code();
         // A necessary final character is a separate certificate from a possible
         // first byte. Never scan short inputs just to check this negative filter.
         let tail = &text.as_bytes()[pos..];
@@ -146,10 +129,36 @@ impl<'a> Engine<'a> {
         } else {
             false
         };
+        Ok((!reject).then(|| SearchInput::at(text, pos)))
+    }
+
+    pub(super) fn execute<const MODE: u8, P: Release + ?Sized>(
+        self,
+        re: &Regex<'_, P>,
+        input: SearchInput<'_>,
+        w: &mut Work,
+        out: Option<&mut [Option<Range<usize>>]>,
+    ) -> Result<Option<Range<usize>>, SearchError> {
+        let Self {
+            mut curr,
+            mut next,
+            stack,
+            sparse,
+            dense,
+            rows,
+            width,
+        } = self;
+        let plan = re.search_plan();
+        let text = input.text();
+        let mut pos = input.start();
+        let mut curr_base = 0;
+        let mut next_base = curr.len();
+        let stack_base = 2 * curr.len();
+        let winner = (stack_base + stack.len() + 1) * width;
+        let mut curr_len = 0;
+        let mut best = None;
+        let code = re.code();
         loop {
-            if reject {
-                break;
-            }
             w.debit(1)?;
             let anchored_off = pos != 0 && plan.anchored();
             if anchored_off && curr_len == 0 {

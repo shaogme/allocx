@@ -15,6 +15,27 @@ fn assert_syntax(p: &str, fault: Fault, span: Range<usize>) {
 
 #[test]
 fn decimal_syntax_is_checked_before_numeric_limits() {
+    // Exact and range spellings agree at the inclusive limit, but a trailing
+    // comma (unbounded) is not an alias for exact. A reversed range is bad
+    // syntax even when its lower bound also exceeds this user's cap.
+    let limit = CompileLimits::default().with(Limit::Repeat, 3);
+    for (p, states) in [("x{003}", 4), ("x{03,0003}", 4), ("x{003,}", 5)] {
+        assert_eq!(
+            compile(p, limit)
+                .expect("legal counted form")
+                .stats()
+                .states(),
+            states
+        );
+    }
+    assert!(matches!(
+        compile("x{0004}", limit),
+        Err(CompileError::Limit(Limit::Repeat))
+    ));
+    assert!(matches!(
+        compile("x{0004,03}", limit),
+        Err(CompileError::Syntax(Fault::BadRepeat, _))
+    ));
     let huge = "9".repeat(30);
     for p in [
         "a{5000000000}".to_owned(),
