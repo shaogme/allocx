@@ -85,7 +85,7 @@ impl<A: Release + Copy> Network<A> {
         };
         for id in self
             .graph
-            .try_bfs_out(start, &mut visited)
+            .try_bfs(start, &mut visited)
             .map_err(|_| io::Error::other("BFS scratch exhausted"))?
         {
             let dest = summary

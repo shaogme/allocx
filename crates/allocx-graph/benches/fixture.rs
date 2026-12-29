@@ -2,13 +2,13 @@ use std::io::{Error, Result};
 
 use allocx_bench::{Datum, HostSystem};
 use allocx_graph::{
-    BfsScratch, Directed, Direction, EdgeId, Graph, NodeId, ReservePolicy, Undirected,
+    BfsScratch, DefaultTag, DfsScratch, Direction, EdgeId, Graph, NodeId, ReservePolicy,
 };
 use petgraph::{
     Directed as UpDirected, EdgeType,
     graph::{EdgeIndex, Graph as DenseGraph, NodeIndex},
     stable_graph::StableGraph,
-    visit::{Bfs, VisitMap, Visitable},
+    visit::{Bfs, Dfs, VisitMap, Visitable},
 };
 
 pub struct Weight<const WORDS: usize> {
@@ -40,15 +40,7 @@ pub trait Fixture<const WORDS: usize>: Sized {
 
 pub type Direct<D, const WORDS: usize> = Graph<u64, Weight<WORDS>, HostSystem, HostSystem, D>;
 
-pub trait Walk: Direction {
-    fn bfs<const WORDS: usize>(
-        graph: &Direct<Self, WORDS>,
-        start: NodeId,
-        scratch: &mut BfsScratch<HostSystem, HostSystem>,
-    ) -> Result<Datum>
-    where
-        Self: Sized;
-}
+pub struct DirectWalk;
 
 impl<const WORDS: usize> Clone for Weight<WORDS> {
     fn clone(&self) -> Self {
@@ -185,21 +177,17 @@ impl<P: EdgeType, const WORDS: usize> Fixture<WORDS> for DenseGraph<u64, Weight<
     }
 }
 
-impl Walk for Directed {
-    fn bfs<const WORDS: usize>(
-        graph: &Direct<Self, WORDS>,
-        start: NodeId,
-        scratch: &mut BfsScratch<HostSystem, HostSystem>,
+impl DirectWalk {
+    fn digest<D: Direction, const WORDS: usize>(
+        graph: &Direct<D, WORDS>,
+        walk: impl Iterator<Item = NodeId>,
     ) -> Result<Datum> {
-        let walk = graph
-            .try_bfs_out(start, scratch)
-            .map_err(|e| Error::other(format!("{e:?}")))?;
-        let mut units_per_iter = 0_u64;
+        let mut units_per_iter = 0;
         let mut digest = 0_u64;
         for key in walk {
             let value = graph
                 .node(key)
-                .ok_or_else(|| Error::other("BFS returned a dead node"))?;
+                .ok_or_else(|| Error::other("walk returned a dead node"))?;
             digest = digest.wrapping_add(*value);
             units_per_iter += 1;
         }
@@ -208,36 +196,46 @@ impl Walk for Directed {
             digest,
         })
     }
-}
 
-impl Walk for Undirected {
-    fn bfs<const WORDS: usize>(
-        graph: &Direct<Self, WORDS>,
+    pub fn bfs<D: Direction, const WORDS: usize>(
+        graph: &Direct<D, WORDS>,
         start: NodeId,
         scratch: &mut BfsScratch<HostSystem, HostSystem>,
     ) -> Result<Datum> {
-        let walk = graph
-            .try_bfs(start, scratch)
-            .map_err(|e| Error::other(format!("{e:?}")))?;
-        let mut units_per_iter = 0_u64;
-        let mut digest = 0_u64;
-        for key in walk {
-            let value = graph
-                .node(key)
-                .ok_or_else(|| Error::other("BFS returned a dead node"))?;
-            digest = digest.wrapping_add(*value);
-            units_per_iter += 1;
-        }
-        Ok(Datum {
-            units_per_iter,
-            digest,
-        })
+        Self::digest(graph, graph.try_bfs(start, scratch).map_err(Error::other)?)
+    }
+
+    pub fn dfs<D: Direction, const WORDS: usize>(
+        graph: &Direct<D, WORDS>,
+        start: NodeId,
+        scratch: &mut DfsScratch<HostSystem, HostSystem, DefaultTag, D>,
+    ) -> Result<Datum> {
+        Self::digest(graph, graph.try_dfs(start, scratch).map_err(Error::other)?)
     }
 }
 
 pub struct StableWalk;
 
 impl StableWalk {
+    pub fn dfs<P: EdgeType, const WORDS: usize>(
+        graph: &StableGraph<u64, Weight<WORDS>, P>,
+        start: NodeIndex,
+        dfs: &mut Dfs<NodeIndex, <StableGraph<u64, Weight<WORDS>, UpDirected> as Visitable>::Map>,
+    ) -> Datum {
+        dfs.reset(graph);
+        dfs.move_to(start);
+        let mut digest = 0_u64;
+        let mut units_per_iter = 0;
+        while let Some(key) = dfs.next(graph) {
+            digest = digest.wrapping_add(graph[key]);
+            units_per_iter += 1;
+        }
+        Datum {
+            digest,
+            units_per_iter,
+        }
+    }
+
     pub fn bfs<P: EdgeType, const WORDS: usize>(
         graph: &StableGraph<u64, Weight<WORDS>, P>,
         start: NodeIndex,

@@ -162,7 +162,7 @@ jobs:
           done
       - name: Check adjacency benchmark and audit plans
         run: |
-          for part in directed undirected audit; do
+          for part in directed undirected audit visit-sets; do
             python3 scripts/bench.py run -p allocx-graph --bench graph_ops --variant adjacency --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/graph-$part"
             python3 scripts/bench.py verify --input "$RUNNER_TEMP/graph-$part"
           done
@@ -380,10 +380,10 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-indextree --lib --tests
-      - name: Stable graph topology and explicit scratch
+      - name: Check graph topology, frozen traversal, snapshot bounds and exact scratch repayment
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
-        run: cargo miri test --locked -p allocx-graph --lib --tests
+        run: cargo miri test --locked -p allocx-graph --all-features --lib --tests
       - name: ThinVec in-block ticket, rollback and drop under both borrow models
         run: |
           for flags in '-Zmiri-strict-provenance' '-Zmiri-strict-provenance -Zmiri-tree-borrows'; do

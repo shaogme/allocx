@@ -40,21 +40,21 @@ fn bfs_visits_layers_and_dfs_descends_before_visiting_pending_siblings() {
     let mut dfs = DfsScratch::with_allocators(HostSystem, HostSystem);
     assert_eq!(
         graph
-            .try_bfs_out(a, &mut bfs)
+            .try_bfs(a, &mut bfs)
             .expect("working space")
             .collect::<Vec<_>>(),
         [a, b, c, d, e]
     );
     assert_eq!(
         graph
-            .try_dfs_out(a, &mut dfs)
+            .try_dfs(a, &mut dfs)
             .expect("working space")
             .collect::<Vec<_>>(),
         [a, b, d, c, e]
     );
     assert_eq!(
         graph
-            .try_bfs_out(outside, &mut bfs)
+            .try_bfs(outside, &mut bfs)
             .expect("working space")
             .count(),
         6
@@ -154,28 +154,25 @@ fn failed_second_scratch_issuance_changes_no_graph_state_and_allows_retry() {
 
     visited.inject(GrantFault::Refuse(AllocError::exhausted()));
     assert!(matches!(
-        graph.try_bfs_out(dead, &mut bfs),
+        graph.try_bfs(dead, &mut bfs),
         Err(TraversalError::InvalidStart)
     ));
     assert_eq!(visited.generation(), 0);
     assert!(
-        matches!(graph.try_bfs_out(a, &mut bfs), Err(TraversalError::Visited(err)) if err == AllocError::exhausted().into())
+        matches!(graph.try_bfs(a, &mut bfs), Err(TraversalError::Visited(err)) if err == AllocError::exhausted().into())
     );
     assert_eq!(queue.generation(), 0);
 
     queue.inject(GrantFault::Refuse(AllocError::quota_exceeded()));
     assert!(
-        matches!(graph.try_bfs_out(a, &mut bfs), Err(TraversalError::Frontier(err)) if err == AllocError::quota_exceeded().into())
+        matches!(graph.try_bfs(a, &mut bfs), Err(TraversalError::Frontier(err)) if err == AllocError::quota_exceeded().into())
     );
     assert_eq!((visited.generation(), queue.generation()), (1, 0));
     assert!(bfs.storage().visited_granted_bytes > 0);
     assert_eq!(bfs.storage().frontier_granted_bytes, 0);
     assert_eq!(before, (graph.node_storage(), graph.edge_storage()));
     assert_eq!(graph.endpoints(e), Some([a, b]));
-    let walked: HashSet<_> = graph
-        .try_bfs_out(a, &mut bfs)
-        .expect("scratch retry")
-        .collect();
+    let walked: HashSet<_> = graph.try_bfs(a, &mut bfs).expect("scratch retry").collect();
     assert_eq!(walked, [a, b].into());
     assert_eq!((visited.generation(), queue.generation()), (1, 1));
     drop(bfs);

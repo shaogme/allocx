@@ -5,10 +5,15 @@ use std::{
 };
 
 use allocx_bench::{BenchConfig, Comparison, Datum, HostSystem, Output, Stage, Workload};
-use allocx_graph::BfsScratch;
-use petgraph::{EdgeType, graph::Graph as DenseGraph, stable_graph::StableGraph, visit::Bfs};
+use allocx_graph::{BfsScratch, DfsScratch, Direction};
+use petgraph::{
+    EdgeType,
+    graph::Graph as DenseGraph,
+    stable_graph::StableGraph,
+    visit::{Bfs, Dfs},
+};
 
-use super::fixture::{Direct, Fixture, StableWalk, Walk, Weight};
+use super::fixture::{Direct, DirectWalk, Fixture, StableWalk, Weight};
 
 type Check = Result<(Datum, Duration)>;
 
@@ -16,6 +21,9 @@ type Check = Result<(Datum, Duration)>;
 enum Work {
     ChainBfs,
     StarBfs,
+    ChainDfs,
+    StarDfs,
+    RingDfs,
     ChurnNewest,
     ChurnOldest,
     PrefundedInsert,
@@ -48,7 +56,7 @@ where
     edges: Vec<F::Edge>,
 }
 
-const CASES: [Case; 14] = [
+const CASES: [Case; 17] = [
     Case::new("graph.churn.newest-1", Work::ChurnNewest, 1),
     Case::new("graph.churn.newest-16", Work::ChurnNewest, 16),
     Case::new("graph.churn.oldest-16", Work::ChurnOldest, 16),
@@ -61,6 +69,9 @@ const CASES: [Case; 14] = [
     Case::new("graph.scan.sparse-wide", Work::ScanSparse, 0).wide(),
     Case::new("graph.bfs.chain", Work::ChainBfs, 0),
     Case::new("graph.bfs.star", Work::StarBfs, 0),
+    Case::new("graph.dfs.chain", Work::ChainDfs, 0),
+    Case::new("graph.dfs.star", Work::StarDfs, 0),
+    Case::new("graph.dfs.ring", Work::RingDfs, 0),
     Case::new("graph.dense.insert-prefunded", Work::PrefundedInsert, 0).dense(),
     Case::new("graph.dense.scan-full", Work::ScanAll, 0).dense(),
 ];
@@ -103,6 +114,9 @@ impl Case {
             Work::ChainBfs => {
                 "chain; reused bitmap and queue; includes reset and visited-weight sum"
             }
+            Work::ChainDfs => "chain; walk and sum with reused depth-first stack",
+            Work::StarDfs => "star; walk and sum with reused depth-first stack",
+            Work::RingDfs => "cycle; walk and sum with reused depth-first stack",
             Work::StarBfs => "star; reused bitmap and queue; includes reset and visited-weight sum",
         }
     }
@@ -112,7 +126,9 @@ impl Case {
             Work::ChurnNewest | Work::ChurnOldest => "unlink+link",
             Work::PrefundedInsert | Work::Grow => "node-or-edge-insertion",
             Work::ScanAll | Work::ScanSparse => "live-edge-scanned",
-            Work::ChainBfs | Work::StarBfs => "live-node-visited",
+            Work::ChainBfs | Work::StarBfs | Work::ChainDfs | Work::StarDfs | Work::RingDfs => {
+                "live-node-visited"
+            }
         }
     }
 }
@@ -152,7 +168,7 @@ impl<const WORDS: usize> Trace<WORDS> {
                 .copied()
                 .map(Weight::digest)
                 .fold(0_u64, u64::wrapping_add),
-            Work::ChainBfs | Work::StarBfs => {
+            Work::ChainBfs | Work::StarBfs | Work::ChainDfs | Work::StarDfs | Work::RingDfs => {
                 (0..=n as u64).fold(0, |sum: u64, v| sum.wrapping_add(v ^ self.seed))
             }
             _ => sum(&self.weights),
@@ -160,7 +176,9 @@ impl<const WORDS: usize> Trace<WORDS> {
         let units = match self.case.work {
             Work::ScanSparse => n.div_ceil(8),
             Work::PrefundedInsert | Work::Grow => 2 * n + 1,
-            Work::ChainBfs | Work::StarBfs => n + 1,
+            Work::ChainBfs | Work::StarBfs | Work::ChainDfs | Work::StarDfs | Work::RingDfs => {
+                n + 1
+            }
             _ => n,
         };
         Datum {
@@ -172,7 +190,10 @@ impl<const WORDS: usize> Trace<WORDS> {
     fn prepared<F: Fixture<WORDS>>(&self, reserved: bool) -> Result<Prepared<F, WORDS>> {
         let degree = self.weights.len();
         let graph = if reserved {
-            F::with_capacity(degree + 1, degree)?
+            F::with_capacity(
+                degree + 1,
+                degree + usize::from(matches!(self.case.work, Work::RingDfs)),
+            )?
         } else {
             F::with_capacity(0, 0)?
         };
@@ -192,7 +213,10 @@ impl<const WORDS: usize> Trace<WORDS> {
             );
         }
         for (index, &weight) in self.weights.iter().enumerate() {
-            let a = if matches!(self.case.work, Work::ChainBfs) {
+            let a = if matches!(
+                self.case.work,
+                Work::ChainBfs | Work::ChainDfs | Work::RingDfs
+            ) {
                 index
             } else {
                 0
@@ -202,6 +226,15 @@ impl<const WORDS: usize> Trace<WORDS> {
                 prepared.nodes[index + 1],
                 black_box(weight),
             )?);
+        }
+        if matches!(self.case.work, Work::RingDfs) {
+            let end = prepared.nodes[self.weights.len()];
+            let root = prepared.nodes[0];
+            prepared.edges.push(
+                prepared
+                    .graph
+                    .add_edge(end, root, Weight::seeded(self.seed))?,
+            );
         }
         Ok(())
     }
@@ -305,16 +338,37 @@ impl<const WORDS: usize> Trace<WORDS> {
         }
     }
 
-    fn walk_direct<D: Walk>(&self, n: usize) -> Check {
+    fn walk_direct<D: Direction>(&self, n: usize) -> Check {
         let mut trial = self.prepared::<Direct<D, WORDS>>(true)?;
         self.fill(&mut trial)?;
+        if matches!(
+            self.case.work,
+            Work::ChainDfs | Work::RingDfs | Work::StarDfs
+        ) {
+            let root = trial.nodes[0];
+            let mut scratch = DfsScratch::with_allocators(HostSystem, HostSystem);
+            let mut datum = DirectWalk::dfs(&trial.graph, root, &mut scratch)?;
+            let start = Instant::now();
+            for _ in 0..n {
+                datum = black_box(DirectWalk::dfs(
+                    black_box(&trial.graph),
+                    root,
+                    &mut scratch,
+                )?);
+            }
+            return Ok((datum, start.elapsed()));
+        }
         let mut scratch = BfsScratch::with_allocators(HostSystem, HostSystem);
         let root = trial.nodes[0];
-        let _ = D::bfs(&trial.graph, root, &mut scratch)?;
+        let _ = DirectWalk::bfs(&trial.graph, root, &mut scratch)?;
         let mut datum = self.expected();
         let start = Instant::now();
         for _ in 0..n {
-            datum = black_box(D::bfs(black_box(&trial.graph), root, &mut scratch)?);
+            datum = black_box(DirectWalk::bfs(
+                black_box(&trial.graph),
+                root,
+                &mut scratch,
+            )?);
         }
         Ok((datum, start.elapsed()))
     }
@@ -323,6 +377,22 @@ impl<const WORDS: usize> Trace<WORDS> {
         let mut trial = self.prepared::<StableGraph<u64, Weight<WORDS>, P>>(true)?;
         self.fill(&mut trial)?;
         let start_node = trial.nodes[0];
+        if matches!(
+            self.case.work,
+            Work::ChainDfs | Work::RingDfs | Work::StarDfs
+        ) {
+            let mut workspace = Dfs::new(&trial.graph, start_node);
+            let mut datum = StableWalk::dfs(&trial.graph, start_node, &mut workspace);
+            let start = Instant::now();
+            for _ in 0..n {
+                datum = black_box(StableWalk::dfs(
+                    black_box(&trial.graph),
+                    start_node,
+                    &mut workspace,
+                ));
+            }
+            return Ok((datum, start.elapsed()));
+        }
         let mut workspace = Bfs::new(&trial.graph, start_node);
         let _ = StableWalk::bfs(&trial.graph, start_node, &mut workspace);
         let mut datum = self.expected();
@@ -337,7 +407,11 @@ impl<const WORDS: usize> Trace<WORDS> {
         Ok((datum, start.elapsed()))
     }
 
-    fn time<D: Walk, P: EdgeType>(&self, config: &BenchConfig, output: &mut Output) -> Result<()> {
+    fn time<D: Direction, P: EdgeType>(
+        &self,
+        config: &BenchConfig,
+        output: &mut Output,
+    ) -> Result<()> {
         let expected = self.expected();
         let work = Workload {
             id: self.case.id,
@@ -355,7 +429,10 @@ impl<const WORDS: usize> Trace<WORDS> {
                 "petgraph-0.8.3-StableGraph"
             }),
         };
-        let walking = matches!(self.case.work, Work::ChainBfs | Work::StarBfs);
+        let walking = matches!(
+            self.case.work,
+            Work::ChainBfs | Work::StarBfs | Work::ChainDfs | Work::StarDfs | Work::RingDfs
+        );
         let reference = |n| {
             if walking {
                 self.walk_stable::<P>(n)
@@ -394,7 +471,7 @@ impl<const WORDS: usize> Trace<WORDS> {
 pub struct Timing;
 
 impl Timing {
-    pub fn run<D: Walk, P: EdgeType>(config: &BenchConfig, output: &mut Output) -> Result<()> {
+    pub fn run<D: Direction, P: EdgeType>(config: &BenchConfig, output: &mut Output) -> Result<()> {
         let input = config.inputs();
         let size = match (input.size.as_str(), input.items) {
             ("smoke", None) => 64,

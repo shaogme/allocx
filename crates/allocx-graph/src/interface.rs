@@ -1,6 +1,7 @@
 use core::{
     convert::Infallible,
-    fmt::{self, Debug, Formatter},
+    error::Error,
+    fmt::{self, Debug, Display, Formatter},
     hash::{Hash, Hasher},
 };
 
@@ -98,7 +99,6 @@ pub enum LinkErrorKind {
 }
 
 /// A rejected edge preserves its original weight.
-#[derive(Debug)]
 pub struct LinkError<E> {
     kind: LinkErrorKind,
     weight: E,
@@ -127,7 +127,9 @@ pub enum ExtractNodeError {
 pub enum TraversalError {
     /// The start key does not name a live node.
     InvalidStart,
-    /// The visited bitmap could not cover the graph's slot span.
+    /// A continuation must first exhaust the active walk segment.
+    SegmentActive,
+    /// The selected visited storage could not prepare for this graph.
     Visited(ReserveError),
     /// The queue or stack could not cover the graph's live nodes.
     Frontier(ReserveError),
@@ -143,8 +145,101 @@ impl<E> LinkError<E> {
         self.kind
     }
 
+    /// Borrows the rejected weight, without consuming the error.
+    pub const fn as_value(&self) -> &E {
+        &self.weight
+    }
+
     /// Recovers the original edge weight.
     pub fn into_value(self) -> E {
         self.weight
+    }
+}
+
+impl Display for LinkErrorKind {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSource => f.write_str("source node is not live"),
+            Self::InvalidTarget => f.write_str("target node is not live"),
+            Self::Reserve(error) => write!(f, "could not reserve edge slot: {error}"),
+        }
+    }
+}
+
+impl Error for LinkErrorKind {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Reserve(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl<E> Debug for LinkError<E> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkError")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<E> Display for LinkError<E> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.kind, f)
+    }
+}
+
+impl<E> Error for LinkError<E> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.kind.source()
+    }
+}
+
+impl Display for TakeNodeError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidNode => "node is not live",
+            Self::HasEdges => "node still has incident edges",
+        })
+    }
+}
+
+impl Error for TakeNodeError {}
+
+impl Display for ExtractNodeError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidNode => f.write_str("node is not live"),
+            Self::Reserve(error) => write!(f, "could not reserve edge output: {error}"),
+        }
+    }
+}
+
+impl Error for ExtractNodeError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Reserve(error) => Some(error),
+            Self::InvalidNode => None,
+        }
+    }
+}
+
+impl Display for TraversalError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidStart => f.write_str("traversal start is not live"),
+            Self::SegmentActive => f.write_str("traversal segment is still active"),
+            Self::Visited(error) => write!(f, "could not reserve visited storage: {error}"),
+            Self::Frontier(error) => write!(f, "could not reserve traversal frontier: {error}"),
+        }
+    }
+}
+
+impl Error for TraversalError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Visited(error) | Self::Frontier(error) => Some(error),
+            Self::InvalidStart | Self::SegmentActive => None,
+        }
     }
 }

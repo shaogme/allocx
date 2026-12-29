@@ -2,6 +2,7 @@
 mod audit;
 mod fixture;
 mod timing;
+mod visit_sets;
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -15,6 +16,7 @@ use petgraph::{Directed as UpDirected, Undirected as UpUndirected};
 
 use audit::Audit;
 use timing::Timing;
+use visit_sets::VisitSets;
 
 struct CopySystem;
 
@@ -53,6 +55,7 @@ fn main() -> Result<()> {
     match input.part.as_str() {
         "directed" => Timing::run::<Directed, UpDirected>(&config, &mut output),
         "undirected" => Timing::run::<Undirected, UpUndirected>(&config, &mut output),
+        "visit-sets" => VisitSets::run(&config, &mut output),
         "audit" => Audit::run(&config, &mut output),
         _ => Err(Error::other("unknown graph benchmark part")),
     }
