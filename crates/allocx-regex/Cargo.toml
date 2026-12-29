@@ -41,7 +41,7 @@ parts = ["all"]
 lanes = ["timing", "space", "failure"]
 placement = "single"
 policy = "ordered-text-v1"
-cases = ["regex.compile", "regex.prepare", "regex.short", "regex.miss", "regex.dense", "regex.class", "regex.capture", "regex.empty", "regex.geometry", "regex.budget"]
+cases = ["regex.compile", "regex.prepare", "regex.short", "regex.miss", "regex.dense", "regex.class", "regex.capture", "regex.empty", "regex.anchor-miss", "regex.literal-late", "regex.literal-miss", "regex.capture-branches", "regex.geometry", "regex.budget"]
 
 [package.metadata.allocx-bench.runs.case_lanes]
 "regex.compile" = ["timing"]
@@ -52,5 +52,9 @@ cases = ["regex.compile", "regex.prepare", "regex.short", "regex.miss", "regex.d
 "regex.class" = ["timing"]
 "regex.capture" = ["timing"]
 "regex.empty" = ["timing"]
+"regex.anchor-miss" = ["timing"]
+"regex.literal-late" = ["timing"]
+"regex.literal-miss" = ["timing"]
+"regex.capture-branches" = ["timing"]
 "regex.geometry" = ["space"]
 "regex.budget" = ["failure"]

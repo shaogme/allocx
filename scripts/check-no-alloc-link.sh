@@ -99,7 +99,7 @@ build_and_inspect() {
     fi
 
     if [ -z "$target" ]; then
-        for probe in 'regex_paths::exercise' 'allocx_regex::.*try_compile_in' 'allocx_regex::.*try_captures_at'; do
+        for probe in 'regex_paths::exercise' 'allocx_regex::.*try_compile_in' 'allocx_regex::.*try_captures_at' 'allocx_regex::.*FindCursor.*next_into'; do
             if ! rg -q "$probe" "$symbol_file"; then
                 echo "no-alloc fixture did not retain the Regex path: $probe" >&2
                 exit 1

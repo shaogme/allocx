@@ -1,3 +1,5 @@
+mod sort;
+
 use crate::{
     limits::{CompileError, Fault, Limit},
     program::Inst,
@@ -5,7 +7,12 @@ use crate::{
 };
 use allocx_core::Release;
 use allocx_vec::Vec;
-use core::ops::Range;
+use core::{
+    mem::swap,
+    ops::Range,
+    slice::{from_mut, from_ref},
+};
+use sort::Sort;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -25,20 +32,93 @@ struct Node {
 
 #[derive(Clone, Copy, Default)]
 struct Frame {
-    alt: Option<usize>,
+    alternatives: usize,
+    last_bar: usize,
+    class_mark: (usize, usize),
     seq: Option<usize>,
     group: Option<usize>,
     opening: usize,
 }
 
+#[derive(Clone, Copy)]
+struct Definition {
+    start: usize,
+    end: usize,
+    group: u32,
+}
+
+type PairIndex = (usize, usize);
+type Pair = (u32, u32);
+
+struct ClassBuilder<'t, S: Release + ?Sized> {
+    raw: Vec<Pair, &'t S>,
+    normal: Vec<Pair, &'t S>,
+    recent: [Option<PairIndex>; 4],
+    short: [Option<Inst>; 6],
+}
+
+impl<'t, S: Release + ?Sized> ClassBuilder<'t, S> {
+    fn new(a: &'t S) -> Self {
+        Self {
+            raw: Vec::new_in(a),
+            normal: Vec::new_in(a),
+            recent: [None; 4],
+            short: [None; 6],
+        }
+    }
+}
+
+struct Definitions<'t, S: Release + ?Sized> {
+    first: Option<Definition>,
+    many: Vec<Definition, &'t S>,
+    bytes: usize,
+}
+
+impl<'t, S: Release + ?Sized> Definitions<'t, S> {
+    fn new(a: &'t S) -> Self {
+        Self {
+            first: None,
+            many: Vec::new_in(a),
+            bytes: 0,
+        }
+    }
+
+    fn push(&mut self, def: Definition, m: &mut Meter) -> Result<(), CompileError> {
+        self.bytes = self
+            .bytes
+            .checked_add(def.end - def.start)
+            .ok_or(CompileError::Size)?;
+        m.limits().check(Limit::NameBytes, self.bytes)?;
+        if self.many.is_empty() && self.first.is_none() {
+            m.tick(1)?;
+            self.first = Some(def);
+        } else {
+            if let Some(first) = self.first.take() {
+                m.push(&mut self.many, first)?;
+            }
+            m.push(&mut self.many, def)?;
+        }
+        Ok(())
+    }
+
+    fn records(&mut self) -> &mut [Definition] {
+        if let Some(ref mut first) = self.first {
+            from_mut(first)
+        } else {
+            &mut self.many
+        }
+    }
+}
+
+type PublishedNames<'a, A> = (Vec<u8, &'a A>, Vec<(u32, u32), &'a A>);
+
 pub(crate) struct Tree<'t, S: Release + ?Sized> {
     nodes: Vec<Node, &'t S>,
     ranges: Vec<(u32, u32), &'t S>,
-    names: Vec<u8, &'t S>,
-    table: Vec<((usize, usize), usize), &'t S>,
-    raw: Vec<(u32, u32), &'t S>,
+    defs: Definitions<'t, S>,
     groups: usize,
     classes: usize,
+    source_classes: usize,
 }
 
 struct Input<'p> {
@@ -47,19 +127,33 @@ struct Input<'p> {
 }
 
 impl Input<'_> {
-    fn peek(&self) -> Option<char> {
-        self.text[self.pos..].chars().next()
+    #[inline]
+    fn byte(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.pos).copied()
     }
 
+    #[inline]
+    fn peek(&self) -> Option<char> {
+        let b = self.byte()?;
+        if b.is_ascii() {
+            Some(char::from(b))
+        } else {
+            self.text[self.pos..].chars().next()
+        }
+    }
+
+    #[inline]
     fn take(&mut self) -> Option<char> {
         let c = self.peek()?;
         self.pos += c.len_utf8();
         Some(c)
     }
 
-    fn eat(&mut self, c: char) -> bool {
-        if self.peek() == Some(c) {
-            self.take();
+    #[inline]
+    fn eat(&mut self, ascii: u8) -> bool {
+        debug_assert!(ascii.is_ascii());
+        if self.byte() == Some(ascii) {
+            self.pos += 1;
             true
         } else {
             false
@@ -70,24 +164,28 @@ impl Input<'_> {
         CompileError::Syntax(fault, start..self.pos)
     }
 
-    fn number(&mut self, start: usize) -> Result<usize, CompileError> {
+    fn digits(&mut self, start: usize) -> Result<&str, CompileError> {
         let before = self.pos;
-        let mut n = 0usize;
-        while let Some(c @ '0'..='9') = self.peek() {
-            self.take();
-            n = n
-                .checked_mul(10)
-                .and_then(|v| v.checked_add(c as usize - '0' as usize))
-                .ok_or(CompileError::Size)?;
+        while self.byte().is_some_and(|c| c.is_ascii_digit()) {
+            self.pos += 1;
         }
         if before == self.pos {
             Err(self.err(Fault::BadRepeat, start))
         } else {
-            Ok(n)
+            Ok(self.text[before..self.pos].trim_start_matches('0'))
         }
     }
 
-    fn bounds(&mut self, start: usize) -> Result<Option<(usize, Option<usize>)>, CompileError> {
+    fn decimal(&mut self, start: usize) -> Result<Range<usize>, CompileError> {
+        let len = self.digits(start)?.len();
+        Ok(self.pos - len..self.pos)
+    }
+
+    fn bounds(
+        &mut self,
+        start: usize,
+        limit: usize,
+    ) -> Result<Option<(usize, Option<usize>)>, CompileError> {
         Ok(match self.peek() {
             Some('*') => {
                 self.take();
@@ -103,20 +201,35 @@ impl Input<'_> {
             }
             Some('{') => {
                 self.take();
-                let m = self.number(start)?;
-                let n = if self.eat(',') {
+                let m = self.decimal(start)?;
+                let n = if self.eat(b',') {
                     if self.peek() == Some('}') {
                         None
                     } else {
-                        Some(self.number(start)?)
+                        Some(self.decimal(start)?)
                     }
                 } else {
-                    Some(m)
+                    Some(m.clone())
                 };
-                if !self.eat('}') || n.is_some_and(|v| v < m) {
+                if !self.eat(b'}')
+                    || n.as_ref().is_some_and(|v| {
+                        v.len() < m.len()
+                            || (v.len() == m.len() && self.text[v.clone()] < self.text[m.clone()])
+                    })
+                {
                     return Err(self.err(Fault::BadRepeat, start));
                 }
-                Some((m, n))
+                let read = |r: Range<usize>| {
+                    if r.is_empty() {
+                        return Ok(0);
+                    }
+                    self.text[r]
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|v| *v <= limit)
+                        .ok_or(CompileError::Limit(Limit::Repeat))
+                };
+                Some((read(m)?, n.map(read).transpose()?))
             }
             _ => None,
         })
@@ -132,21 +245,22 @@ impl<'t, S: Release + ?Sized> Tree<'t, S> {
         let mut t = Self {
             nodes: Vec::new_in(a),
             ranges: Vec::new_in(a),
-            names: Vec::new_in(a),
-            table: Vec::new_in(a),
-            raw: Vec::new_in(a),
+            defs: Definitions::new(a),
             groups: 0,
             classes: 0,
+            source_classes: 0,
         };
         let mut stack = Vec::new_in(a);
+        let mut alts = Vec::new_in(a);
+        let mut cache = ClassBuilder::new(a);
         let mut frame = Frame::default();
         let mut p = Input {
             text: pattern,
             pos: 0,
         };
-        while let Some(c) = p.peek() {
-            let start = p.pos;
-            p.take();
+        while let Some(c) = p.take() {
+            let start = p.pos - c.len_utf8();
+            let mark = (t.ranges.len(), t.classes);
             let kind = match c {
                 '(' => {
                     let group = t.open_group(&mut p, start, m)?;
@@ -155,6 +269,8 @@ impl<'t, S: Release + ?Sized> Tree<'t, S> {
                     frame = Frame {
                         group,
                         opening: start,
+                        class_mark: mark,
+                        alternatives: alts.len(),
                         ..Frame::default()
                     };
                     continue;
@@ -163,74 +279,88 @@ impl<'t, S: Release + ?Sized> Tree<'t, S> {
                     let outer = stack
                         .pop()
                         .ok_or_else(|| p.err(Fault::UnmatchedGroup, start))?;
-                    let child = t.finish(frame, &p, m)?;
+                    let child = t.finish(frame, &mut alts, m)?;
                     let group = frame.group;
+                    let mark = frame.class_mark;
                     frame = outer;
                     let atom = if let Some(g) = group {
                         t.node(Kind::Group(child, g), m)?
                     } else {
                         child
                     };
-                    t.attach(&mut frame, (atom, false), &mut p, m)?;
+                    if t.attach(&mut frame, (atom, false), &mut p, m)? {
+                        t.rollback_classes(mark, &mut cache);
+                    }
                     continue;
                 }
                 '|' => {
-                    if frame.seq.is_none() {
-                        return Err(p.err(Fault::EmptyBranch, start));
-                    }
-                    frame.alt = Some(t.finish(frame, &p, m)?);
-                    frame.seq = None;
+                    let branch = frame
+                        .seq
+                        .take()
+                        .ok_or_else(|| p.err(Fault::EmptyBranch, start))?;
+                    m.push(&mut alts, branch)?;
+                    frame.last_bar = start;
                     continue;
                 }
                 '.' => Kind::Leaf(Inst::Any),
                 '^' => Kind::Leaf(Inst::Start),
                 '$' => Kind::Leaf(Inst::End),
                 '[' => {
-                    let (lo, hi) = read_class(&mut p, start, &mut t.raw, &mut t.ranges, m)?;
-                    t.classes += 1;
-                    Kind::Leaf(Inst::Class(lo, hi))
+                    t.source_classes += 1;
+                    read_class(&mut p, start, &mut cache.raw, &mut cache.normal, m)?;
+                    Kind::Leaf(t.store_class(&mut cache, m)?)
                 }
                 '\\' => {
                     let e = p.take().ok_or_else(|| p.err(Fault::BadEscape, start))?;
-                    if let Some((lo, hi)) = shorthand(e, &mut t.ranges, m)? {
-                        t.classes += 1;
-                        Kind::Leaf(Inst::Class(lo, hi))
+                    if let Some(slot) = short_slot(e) {
+                        t.source_classes += 1;
+                        if let Some(op) = cache.short[slot] {
+                            Kind::Leaf(op)
+                        } else {
+                            cache.normal.clear();
+                            shorthand(e, &mut cache.normal, m)?;
+                            let op = t.store_class(&mut cache, m)?;
+                            cache.short[slot] = Some(op);
+                            Kind::Leaf(op)
+                        }
                     } else {
-                        Kind::Leaf(Inst::Char(escape(e, start..p.pos)?))
+                        Kind::Leaf(Inst::Char(escape(&mut p, e, start)?))
                     }
                 }
                 '*' | '+' | '?' | '{' => return Err(p.err(Fault::MissingOperand, start)),
+                '}' => return Err(p.err(Fault::BadRepeat, start)),
                 other => Kind::Leaf(Inst::Char(other)),
             };
             let atom = t.node(kind, m)?;
-            t.attach(&mut frame, (atom, matches!(c, '^' | '$')), &mut p, m)?;
+            if t.attach(&mut frame, (atom, matches!(c, '^' | '$')), &mut p, m)? {
+                t.rollback_classes(mark, &mut cache);
+            }
         }
         if !stack.is_empty() {
             return Err(p.err(Fault::UnclosedGroup, frame.opening));
         }
-        let root = t.finish(frame, &p, m)?;
+        let root = t.finish(frame, &mut alts, m)?;
+        drop(cache);
+        t.validate_names(pattern, m)?;
         Ok((t, root))
     }
 
     fn node(&mut self, k: Kind, m: &mut Meter) -> Result<usize, CompileError> {
         let s = |i| self.size(i);
         let size = match k {
-            Kind::Leaf(_) | Kind::Empty => Some(1),
-            Kind::Cat(a, b) => s(a).checked_add(s(b)),
-            Kind::Alt(a, b) => s(a).checked_add(s(b)).and_then(|v| v.checked_add(2)),
-            Kind::Group(a, _) => s(a).checked_add(2),
-            Kind::Repeat(a, min, max, _) => {
-                if let Some(n) = max {
-                    s(a).checked_mul(n)
-                        .and_then(|v| v.checked_add(n - min))
-                        .map(|v| v.max(1))
-                } else {
-                    s(a).checked_mul(min.max(1))
-                        .and_then(|v| v.checked_add(if min == 0 { 2 } else { 1 }))
-                }
-            }
-        }
-        .ok_or(CompileError::Size)?;
+            Kind::Empty => 0,
+            Kind::Leaf(_) => 1,
+            Kind::Cat(a, b) => s(a).saturating_add(s(b)),
+            Kind::Alt(a, b) => s(a)
+                .saturating_add(s(b))
+                .saturating_add(usize::from(s(a) != 0) + usize::from(s(b) != 0)),
+            Kind::Group(a, _) => s(a).saturating_add(2),
+            Kind::Repeat(a, _, _, _) if s(a) == 0 => 0,
+            Kind::Repeat(a, min, Some(n), _) => s(a).saturating_mul(n).saturating_add(n - min),
+            Kind::Repeat(a, min, None, _) => s(a)
+                .saturating_mul(min.max(1))
+                .saturating_add(if min == 0 { 2 } else { 1 }),
+        };
         let i = self.nodes.len();
         m.limits().check(Limit::Nodes, i + 1)?;
         m.push(&mut self.nodes, Node { kind: k, size })?;
@@ -243,15 +373,19 @@ impl<'t, S: Release + ?Sized> Tree<'t, S> {
         token: (usize, bool),
         p: &mut Input<'_>,
         m: &mut Meter,
-    ) -> Result<(), CompileError> {
+    ) -> Result<bool, CompileError> {
+        let mut dead = false;
         let (mut atom, assertion) = token;
         let start = p.pos;
-        if let Some((min, max)) = p.bounds(start)? {
+        if matches!(p.byte(), Some(b'*' | b'+' | b'?' | b'{'))
+            && let Some((min, max)) = p.bounds(start, m.limits().get(Limit::Repeat))?
+        {
             if assertion {
                 return Err(p.err(Fault::QuantifiedAssertion, start));
             }
             m.limits().check(Limit::Repeat, max.unwrap_or(min))?;
-            let greedy = !p.eat('?');
+            let greedy = !p.eat(b'?');
+            dead = max == Some(0);
             atom = self.node(Kind::Repeat(atom, min, max, greedy), m)?;
         }
         f.seq = Some(if let Some(prev) = f.seq {
@@ -259,16 +393,30 @@ impl<'t, S: Release + ?Sized> Tree<'t, S> {
         } else {
             atom
         });
-        Ok(())
+        Ok(dead)
     }
 
-    fn finish(&mut self, f: Frame, p: &Input<'_>, m: &mut Meter) -> Result<usize, CompileError> {
-        match (f.alt, f.seq) {
-            (Some(a), Some(b)) => self.node(Kind::Alt(a, b), m),
-            (Some(_), None) => Err(p.err(Fault::EmptyBranch, p.pos)),
-            (None, Some(a)) => Ok(a),
-            (None, None) => self.node(Kind::Empty, m),
+    fn finish(
+        &mut self,
+        f: Frame,
+        alts: &mut Vec<usize, &'t S>,
+        m: &mut Meter,
+    ) -> Result<usize, CompileError> {
+        let mut branch = match f.seq {
+            Some(v) => v,
+            None if f.alternatives == alts.len() => return self.node(Kind::Empty, m),
+            None => {
+                return Err(CompileError::Syntax(
+                    Fault::EmptyBranch,
+                    f.last_bar..f.last_bar + 1,
+                ));
+            }
+        };
+        while alts.len() > f.alternatives {
+            let prev = alts.pop().ok_or(CompileError::Size)?;
+            branch = self.node(Kind::Alt(prev, branch), m)?;
         }
+        Ok(branch)
     }
 
     fn open_group(
@@ -277,48 +425,116 @@ impl<'t, S: Release + ?Sized> Tree<'t, S> {
         start: usize,
         m: &mut Meter,
     ) -> Result<Option<usize>, CompileError> {
-        let name = if p.eat('?') {
-            if p.eat(':') {
+        let name = if p.eat(b'?') {
+            if p.eat(b':') {
                 return Ok(None);
             }
-            if !(p.eat('P') && p.eat('<')) {
+            let legacy = p.eat(b'P');
+            if !p.eat(b'<') {
+                return Err(CompileError::Unsupported(start..p.pos));
+            }
+            if !legacy && matches!(p.byte(), Some(b'=' | b'!')) {
+                p.pos += 1;
                 return Err(CompileError::Unsupported(start..p.pos));
             }
             let b = p.pos;
             while p
-                .peek()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                .byte()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_')
             {
-                p.take();
+                p.pos += 1;
             }
             let n = &p.text.as_bytes()[b..p.pos];
-            if n.is_empty() || n[0].is_ascii_digit() || !p.eat('>') {
+            if n.is_empty() || n[0].is_ascii_digit() || !p.eat(b'>') {
                 return Err(p.err(Fault::InvalidName, start));
             }
-            Some(n)
+            Some(b..b + n.len())
         } else {
             None
         };
         self.groups += 1;
         m.limits().check(Limit::Groups, self.groups)?;
         if let Some(n) = name {
-            for &((a, b), _) in self.table.iter() {
-                m.tick(1 + n.len().min(b - a))?;
-                if &self.names[a..b] == n {
-                    return Err(p.err(Fault::DuplicateName, start));
-                }
-            }
-            let a = self.names.len();
-            m.limits().check(
-                Limit::NameBytes,
-                a.checked_add(n.len()).ok_or(CompileError::Size)?,
+            self.defs.push(
+                Definition {
+                    start: n.start,
+                    end: n.end,
+                    group: narrow(self.groups)?,
+                },
+                m,
             )?;
-            for &c in n {
-                m.push(&mut self.names, c)?;
-            }
-            m.push(&mut self.table, ((a, self.names.len()), self.groups))?;
         }
         Ok(Some(self.groups))
+    }
+
+    fn validate_names(&mut self, pattern: &str, m: &mut Meter) -> Result<(), CompileError> {
+        let bytes = pattern.as_bytes();
+        let defs = self.defs.records();
+        Sort::run(
+            defs,
+            |a, b, work| {
+                work.tick(1 + (a.end - a.start).min(b.end - b.start))?;
+                Ok(bytes[a.start..a.end]
+                    .cmp(&bytes[b.start..b.end])
+                    .then(a.group.cmp(&b.group)))
+            },
+            m,
+        )?;
+        let mut previous = None;
+        for def in defs {
+            let name = &bytes[def.start..def.end];
+            if let Some(prev) = previous {
+                m.tick(1 + name.len())?;
+                if prev == name {
+                    return Err(CompileError::Syntax(
+                        Fault::DuplicateName,
+                        def.start..def.end,
+                    ));
+                }
+            }
+            previous = Some(name);
+        }
+        Ok(())
+    }
+
+    fn rollback_classes(&mut self, mark: (usize, usize), cache: &mut ClassBuilder<'t, S>) {
+        if self.classes != mark.1 {
+            self.ranges.truncate(mark.0);
+            cache.short = [None; 6];
+            cache.recent = [None; 4];
+        }
+        self.classes = mark.1;
+    }
+
+    fn store_class(
+        &mut self,
+        cache: &mut ClassBuilder<'t, S>,
+        m: &mut Meter,
+    ) -> Result<Inst, CompileError> {
+        for &(a, b) in cache.recent.iter().flatten() {
+            if b - a == cache.normal.len() {
+                m.tick(1 + (b - a))?;
+                if self.ranges[a..b] == *cache.normal {
+                    return Ok(Inst::Class(narrow(a)?, narrow(b)?));
+                }
+            }
+        }
+        let a = self.ranges.len();
+        if a == 0 && self.ranges.usable_capacity() == 0 {
+            // The first normalized class is already in the temporary domain of the
+            // IR. Transfer its owner; retaining this buffer is the published tree's
+            // responsibility, not another allocation and copy during parsing.
+            swap(&mut self.ranges, &mut cache.normal);
+        } else {
+            for &range in cache.normal.iter() {
+                append(&mut self.ranges, range, m)?;
+            }
+        }
+        let b = self.ranges.len();
+        cache.recent.rotate_right(1);
+        cache.recent[0] = Some((a, b));
+        self.classes += 1;
+        Ok(Inst::Class(narrow(a)?, narrow(b)?))
     }
 
     pub(crate) fn size(&self, i: usize) -> usize {
@@ -333,16 +549,41 @@ impl<'t, S: Release + ?Sized> Tree<'t, S> {
         &self.ranges
     }
 
-    pub(crate) fn names(&self) -> &[u8] {
-        &self.names
-    }
-
-    pub(crate) fn table(&self) -> &[((usize, usize), usize)] {
-        &self.table
+    pub(crate) fn publish_names<'a, A: Release + ?Sized>(
+        &self,
+        pattern: &str,
+        allocator: &'a A,
+        m: &mut Meter,
+    ) -> Result<PublishedNames<'a, A>, CompileError> {
+        let defs = if let Some(ref one) = self.defs.first {
+            from_ref(one)
+        } else {
+            &self.defs.many
+        };
+        let bytes = self.defs.bytes;
+        narrow(bytes)?;
+        m.tick(bytes)?;
+        m.tick(defs.len())?;
+        let mut names = Meter::array(bytes, allocator)?;
+        let mut table = Meter::array(defs.len(), allocator)?;
+        for d in defs {
+            let name = &pattern.as_bytes()[d.start..d.end];
+            for &b in name {
+                names.try_push_reserved(b).map_err(|_| CompileError::Size)?;
+            }
+            table
+                .try_push_reserved((narrow(names.len())?, d.group))
+                .map_err(|_| CompileError::Size)?;
+        }
+        Ok((names, table))
     }
 
     pub(crate) const fn groups(&self) -> usize {
         self.groups
+    }
+
+    pub(crate) const fn source_classes(&self) -> usize {
+        self.source_classes
     }
 
     pub(crate) const fn classes(&self) -> usize {
@@ -350,8 +591,21 @@ impl<'t, S: Release + ?Sized> Tree<'t, S> {
     }
 }
 
-type PairIndex = (usize, usize);
-type Pair = (u32, u32);
+fn narrow(n: usize) -> Result<u32, CompileError> {
+    u32::try_from(n).map_err(|_| CompileError::Size)
+}
+
+const fn short_slot(c: char) -> Option<usize> {
+    match c {
+        'd' => Some(0),
+        'D' => Some(1),
+        's' => Some(2),
+        'S' => Some(3),
+        'w' => Some(4),
+        'W' => Some(5),
+        _ => None,
+    }
+}
 
 const fn ascii(c: char) -> Option<&'static [Pair]> {
     match c {
@@ -362,14 +616,39 @@ const fn ascii(c: char) -> Option<&'static [Pair]> {
     }
 }
 
-fn escape(c: char, span: Range<usize>) -> Result<char, CompileError> {
+fn escape(p: &mut Input<'_>, c: char, start: usize) -> Result<char, CompileError> {
     match c {
         'n' => Ok('\n'),
         'r' => Ok('\r'),
         't' => Ok('\t'),
         '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '$' | '^' | '-'
         | '\\' => Ok(c),
-        _ => Err(CompileError::Unsupported(span)),
+        'x' => {
+            let mut value = 0;
+            for _ in 0..2 {
+                value = value * 16
+                    + p.take()
+                        .and_then(|c| c.to_digit(16))
+                        .ok_or_else(|| p.err(Fault::BadEscape, start))?;
+            }
+            char::from_u32(value).ok_or_else(|| p.err(Fault::BadEscape, start))
+        }
+        'u' => {
+            if !p.eat(b'{') {
+                return Err(p.err(Fault::BadEscape, start));
+            }
+            let mut value = 0u32;
+            let digits = p.pos;
+            while let Some(d) = p.peek().and_then(|c| c.to_digit(16)) {
+                p.take();
+                value = value.saturating_mul(16).saturating_add(d);
+            }
+            if p.pos == digits || !p.eat(b'}') {
+                return Err(p.err(Fault::BadEscape, start));
+            }
+            char::from_u32(value).ok_or_else(|| p.err(Fault::BadEscape, start))
+        }
+        _ => Err(CompileError::Unsupported(start..p.pos)),
     }
 }
 
@@ -378,39 +657,64 @@ fn append<S: Release>(dst: &mut Vec<Pair, S>, r: Pair, m: &mut Meter) -> Result<
     m.push(dst, r)
 }
 
+fn scalars<S: Release>(
+    a: u32,
+    b: u32,
+    dst: &mut Vec<Pair, S>,
+    m: &mut Meter,
+) -> Result<(), CompileError> {
+    if a <= b {
+        if a <= 0xd7ff {
+            append(dst, (a, b.min(0xd7ff)), m)?;
+        }
+        if b >= 0xe000 {
+            append(dst, (a.max(0xe000), b), m)?;
+        }
+    }
+    Ok(())
+}
+
 fn normalized<S: Release>(
     src: &[Pair],
     neg: bool,
     dst: &mut Vec<Pair, S>,
     m: &mut Meter,
 ) -> Result<(), CompileError> {
-    for (first, last) in [(0, 0xd7ff), (0xe000, 0x10ffff)] {
-        let mut at = first;
-        let mut open = None;
-        for &(a, b) in src {
-            m.tick(1)?;
-            let a = a.max(first);
-            let b = b.min(last);
-            if a > b {
+    // Merge on numeric code points first. Clip either the union or its complement
+    // against valid scalars only when emitting a range: no crossing interval is lost.
+    let mut merged: Option<Pair> = None;
+    let mut cursor = 0;
+    for &(a, b) in src {
+        m.tick(1)?;
+        if let Some((lo, hi)) = merged {
+            if a <= hi + 1 {
+                let end = hi.max(b);
+                merged = Some((lo, end));
+                cursor = end + 1;
                 continue;
             }
-            if a > at {
-                if neg {
-                    append(dst, (at, a - 1), m)?;
-                } else if let Some(v) = open.take() {
-                    append(dst, (v, at - 1), m)?;
-                }
+            if !neg {
+                scalars(lo, hi, dst, m)?;
             }
-            if !neg && open.is_none() {
-                open = Some(a);
-            }
-            at = at.max(b + 1);
         }
-        if neg && at <= last {
-            append(dst, (at, last), m)?;
-        } else if let Some(v) = open {
-            append(dst, (v, at - 1), m)?;
+        if neg && cursor < a {
+            scalars(cursor, a - 1, dst, m)?;
         }
+        merged = Some((a, b));
+        // For complements, calculate the next gap from the merged end, not from a
+        // nested interval with a smaller high endpoint.
+        if neg {
+            cursor = b + 1;
+        }
+    }
+    if let Some((a, b)) = merged {
+        if !neg {
+            scalars(a, b, dst, m)?;
+        }
+        cursor = b + 1;
+    }
+    if neg {
+        scalars(cursor, 0x10ffff, dst, m)?;
     }
     Ok(())
 }
@@ -435,6 +739,7 @@ enum Atom {
 }
 
 fn atom(p: &mut Input<'_>, start: usize) -> Result<Atom, CompileError> {
+    let token = p.pos;
     let Some(c) = p.take() else {
         return Err(p.err(Fault::UnclosedClass, start));
     };
@@ -443,16 +748,19 @@ fn atom(p: &mut Input<'_>, start: usize) -> Result<Atom, CompileError> {
         || (c == '~' && p.peek() == Some('~'))
         || (c == '-' && p.peek() == Some('-'))
     {
-        return Err(CompileError::Unsupported(start..p.pos));
+        if c != '[' {
+            p.take();
+        }
+        return Err(CompileError::Unsupported(token..p.pos));
     }
     if c != '\\' {
         return Ok(Atom::Char(c));
     }
-    let c = p.take().ok_or_else(|| p.err(Fault::BadEscape, start))?;
+    let c = p.take().ok_or_else(|| p.err(Fault::BadEscape, token))?;
     if ascii(c).is_some() {
         Ok(Atom::Set(c))
     } else {
-        Ok(Atom::Char(escape(c, start..p.pos)?))
+        Ok(Atom::Char(escape(p, c, token)?))
     }
 }
 
@@ -463,15 +771,26 @@ fn read_class<S: Release>(
     dst: &mut Vec<Pair, S>,
     m: &mut Meter,
 ) -> Result<PairIndex, CompileError> {
-    let neg = p.eat('^');
+    let neg = p.eat(b'^');
     raw.clear();
-    while p.peek().is_some() && p.peek() != Some(']') {
+    dst.clear();
+    let mut seen = 0u8;
+    let mut items = 0usize;
+    while p.byte().is_some_and(|c| c != b']') {
+        items += 1;
+        m.limits().check(Limit::Ranges, items)?;
         let first = atom(p, start)?;
-        if p.text[p.pos..].starts_with("--") {
+        let dash = p.byte() == Some(b'-');
+        let next = if dash {
+            p.text.as_bytes().get(p.pos + 1).copied()
+        } else {
+            None
+        };
+        if next == Some(b'-') {
             return Err(CompileError::Unsupported(p.pos..p.pos + 2));
         }
-        if p.peek() == Some('-') && !p.text[p.pos..].starts_with("-]") {
-            p.take();
+        if dash && next != Some(b']') {
+            p.pos += 1;
             let last = atom(p, start)?;
             match (first, last) {
                 (Atom::Char(a), Atom::Char(b)) if a <= b => append(raw, (a as u32, b as u32), m)?,
@@ -481,30 +800,44 @@ fn read_class<S: Release>(
             match first {
                 Atom::Char(c) => append(raw, (c as u32, c as u32), m)?,
                 Atom::Set(c) => {
-                    shorthand(c, raw, m)?;
+                    let bit = 1 << short_slot(c).ok_or(CompileError::Size)?;
+                    if seen & bit == 0 {
+                        shorthand(c, raw, m)?;
+                        seen |= bit;
+                    }
                 }
             }
         }
     }
-    if !p.eat(']') {
+    if !p.eat(b']') {
         return Err(p.err(Fault::UnclosedClass, start));
     }
     if raw.is_empty() {
         return Err(p.err(Fault::EmptyClass, start));
     }
-    // Insertion sort is interruptible. Charge a comparison before every comparison/move.
-    for i in 1..raw.len() {
-        let mut j = i;
-        while j > 0 {
-            m.tick(1)?;
-            if raw[j - 1] <= raw[j] {
-                break;
-            }
-            raw.swap(j - 1, j);
-            j -= 1;
+    Sort::run(
+        raw,
+        |a, b, work| {
+            work.tick(1)?;
+            Ok(a.cmp(b))
+        },
+        m,
+    )?;
+    if !neg {
+        // After sorting, many classes already are canonical. Reuse their materialized
+        // storage as-is unless a surrogate split or a union really changes the shape.
+        m.tick(raw.len())?;
+        let mut prev = None;
+        let canonical = raw.iter().all(|&(lo, hi)| {
+            let valid = (hi <= 0xd7ff || lo >= 0xe000) && prev.is_none_or(|p| lo > p + 1);
+            prev = Some(hi);
+            valid
+        });
+        if canonical {
+            swap(raw, dst);
+            return Ok((0, dst.len()));
         }
     }
-    let b = dst.len();
     normalized(raw, neg, dst, m)?;
-    Ok((b, dst.len()))
+    Ok((0, dst.len()))
 }

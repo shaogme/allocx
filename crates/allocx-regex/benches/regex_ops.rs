@@ -49,7 +49,7 @@ impl Case {
     }
 }
 
-fn cases() -> [Case; 10] {
+fn cases() -> [Case; 14] {
     [
         Case::new(
             "regex.compile",
@@ -69,6 +69,15 @@ fn cases() -> [Case; 10] {
         Case::new("regex.class", "[a-cg-kp-tα-ω🙂-🙃]{16}", "gα", Op::Span),
         Case::new("regex.capture", "(?P<a>α+)(🙂)?", "zαα🙂", Op::Capture),
         Case::new("regex.empty", "(x?)*?", "α", Op::Span),
+        Case::new("regex.anchor-miss", "^(alpha|alps)+z", "α", Op::Span),
+        Case::new("regex.literal-late", "xyz", "α", Op::Span),
+        Case::new("regex.literal-miss", "xyz", "α", Op::Span),
+        Case::new(
+            "regex.capture-branches",
+            "(?P<choice>(a)|(aa)|(aaa)|(aaaa))+z",
+            "a",
+            Op::Capture,
+        ),
         Case::new("regex.geometry", "(?P<r>[a-dα-ω]{16})", "", Op::Space),
         Case::new("regex.budget", "a+", "aaaa", Op::Failure),
     ]
@@ -158,7 +167,7 @@ impl Direct {
             Op::Span => digest(
                 [self
                     .program
-                    .try_find_at(text, 0, &mut self.scratch, &mut w)
+                    .try_find_at(SearchInput::at(text, 0), &mut self.scratch, &mut w)
                     .expect("fixture must satisfy its documented resource and syntax limits")]
                 .into_iter(),
             ),
@@ -177,12 +186,14 @@ impl Direct {
             Op::Failure => {
                 let expected = self
                     .program
-                    .try_find_at(text, 0, &mut self.scratch, &mut w)
+                    .try_find_at(SearchInput::at(text, 0), &mut self.scratch, &mut w)
                     .expect("fixture must satisfy its documented resource and syntax limits");
                 let used = usize::MAX - w.remaining();
-                let result =
-                    self.program
-                        .try_find_at(text, 0, &mut self.scratch, &mut Work::new(used - 1));
+                let result = self.program.try_find_at(
+                    SearchInput::at(text, 0),
+                    &mut self.scratch,
+                    &mut Work::new(used - 1),
+                );
                 assert_eq!(result, Err(SearchError::WorkLimit));
                 assert!(expected.is_some());
                 used as u64
@@ -218,13 +229,24 @@ impl Oracle {
 }
 
 // A separate fixed model counts *simultaneously live requests*, not RSS.
-fn phase_peaks(c: &Case) -> (usize, usize) {
-    let domain = ModelAllocator::new(ModelConfig {
+fn audit_domain() -> ModelAllocator {
+    ModelAllocator::new(ModelConfig {
         region_bytes: 1 << 20,
         max_alignment: 64,
         max_metadata_records: 96,
     })
-    .expect("fixed audit model");
+    .expect("fixed audit model")
+}
+
+struct PhasePeaks {
+    compile: usize,
+    lifecycle: usize,
+    temporary: usize,
+    program: usize,
+}
+
+fn phase_peaks(c: &Case) -> PhasePeaks {
+    let domain = audit_domain();
     let re = Regex::try_compile_in(c.pattern, &domain, &domain, Default::default())
         .expect("audited fixture");
     let compile = domain.inspect_stats().peak_live_bytes().expect("tracked");
@@ -236,7 +258,24 @@ fn phase_peaks(c: &Case) -> (usize, usize) {
     .expect("prepared");
     let total = domain.inspect_stats().peak_live_bytes().expect("tracked");
     black_box((&re, &scratch));
-    (compile, total)
+    // A second run separates simultaneous live requests by owner. Per-domain
+    // peaks occur at different times and must not be added to infer the total.
+    let program = audit_domain();
+    let temp = audit_domain();
+    let separate = Regex::try_compile_in(c.pattern, &program, &temp, Default::default())
+        .expect("audited fixture");
+    assert_eq!(temp.inspect_stats().live_requested_bytes(), Some(0));
+    let retained = program
+        .inspect_stats()
+        .live_requested_bytes()
+        .expect("tracked");
+    assert_eq!(retained, separate.stats().requested_bytes());
+    PhasePeaks {
+        compile,
+        lifecycle: total,
+        temporary: temp.inspect_stats().peak_live_bytes().expect("tracked"),
+        program: retained,
+    }
 }
 
 fn sample(n: usize, mut op: impl FnMut() -> u64) -> Result<Datum> {
@@ -249,15 +288,27 @@ fn sample(n: usize, mut op: impl FnMut() -> u64) -> Result<Datum> {
 
 fn run(c: &Case, seed: u64, config: &BenchConfig, out: &mut Output) -> Result<()> {
     let input = config.inputs();
-    let repeats = if matches!(c.id, "regex.miss" | "regex.dense") {
+    let repeats = if matches!(
+        c.id,
+        "regex.miss"
+            | "regex.dense"
+            | "regex.anchor-miss"
+            | "regex.literal-late"
+            | "regex.literal-miss"
+    ) {
         if input.size == "small" { 256 } else { 16 }
-    } else if c.id == "regex.class" {
+    } else if matches!(c.id, "regex.class" | "regex.capture-branches") {
         16
     } else {
         1
     };
+    let suffix = match c.id {
+        "regex.literal-late" => "xyz",
+        "regex.capture-branches" => "z",
+        _ => "",
+    };
     let text = format!(
-        "{}{}",
+        "{}{}{suffix}",
         ".".repeat((seed % 5) as usize),
         c.body.repeat(repeats)
     );
@@ -299,11 +350,13 @@ fn run(c: &Case, seed: u64, config: &BenchConfig, out: &mut Output) -> Result<()
         ),
         Stage::Space if c.lane() == Stage::Space => {
             let s = d.program.stats();
-            let (compile_peak, combined_peak) = phase_peaks(c);
+            let peaks = phase_peaks(c);
             for (name, value) in [
                 ("program_bytes", s.requested_bytes()),
-                ("compile_peak_bytes", compile_peak),
-                ("lifecycle_peak_bytes", combined_peak),
+                ("compile_peak_bytes", peaks.compile),
+                ("compile_temp_domain_peak_bytes", peaks.temporary),
+                ("program_domain_live_bytes", peaks.program),
+                ("lifecycle_peak_bytes", peaks.lifecycle),
                 ("states", s.states()),
                 ("classes", s.classes()),
                 ("ranges", s.ranges()),

@@ -1,32 +1,34 @@
 use crate::{
     compile::Emitter,
+    cursor::{FindCursor, FindIter},
     limits::{CompileError, CompileLimits, Limit, PrepareError, SearchError, Work},
-    scratch::{Goal, Mode, Scratch, ScratchLayout},
+    scratch::{Goal, Mode, Scratch, ScratchLayout, search_plan::SearchPlan},
     storage::Meter,
     syntax::Tree,
 };
 use allocx_core::Release;
 use allocx_vec::Vec;
-use core::{iter::FusedIterator, mem::size_of, ops::Range};
+use core::{cmp::Ordering, ops::Range, str::from_utf8};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Inst {
     Char(char),
-    Class(usize, usize),
+    Class(u32, u32),
     Any,
     Start,
     End,
-    Save(usize),
-    Split(usize, usize),
-    Jump(usize),
+    Save(u32),
+    Split(u32, u32),
+    Jump(u32),
     Match,
 }
 
-/// Counts refer to published instructions and *physical* normalized scalar ranges.
-#[derive(Clone, Copy, Debug)]
+/// Geometry of the parsed pattern and the published program; payload sizes are exact requests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProgramStats {
     states: usize,
     classes: usize,
+    source_classes: usize,
     ranges: usize,
     bytes: usize,
 }
@@ -35,6 +37,13 @@ impl ProgramStats {
     /// Number of expanded instructions including the terminal match.
     pub const fn states(&self) -> usize {
         self.states
+    }
+
+    /// Number of bracket classes and standalone shorthand atoms in the source.
+    /// Includes classes inside `{0}`; quantifier expansion and bracket contents
+    /// never multiply this count. This is separate from interned, live payloads.
+    pub const fn source_classes(&self) -> usize {
+        self.source_classes
     }
 
     /// Number of physical syntax-class entries; repetitions reuse the same ranges.
@@ -58,9 +67,10 @@ pub struct Regex<'a, A: Release + ?Sized> {
     code: Vec<Inst, &'a A>,
     ranges: Vec<(u32, u32), &'a A>,
     names: Vec<u8, &'a A>,
-    table: Vec<((usize, usize), usize), &'a A>,
-    groups: usize,
-    classes: usize,
+    table: Vec<(u32, u32), &'a A>,
+    captures: usize,
+    stats: ProgramStats,
+    search_plan: SearchPlan,
 }
 
 impl<'a, A: Release + ?Sized> Regex<'a, A> {
@@ -75,41 +85,102 @@ impl<'a, A: Release + ?Sized> Regex<'a, A> {
         let mut meter = Meter::new(limits);
         meter.tick(pattern.len())?;
         let (tree, root) = Tree::parse(pattern, temporary, &mut meter)?;
-        let code = Emitter::emit(&tree, root, allocator, temporary, &mut meter)?;
-        meter.tick(tree.ranges().len() + tree.names().len() + tree.table().len())?;
+        let (code, search_plan) = Emitter::emit(&tree, root, allocator, temporary, &mut meter)?;
+        let captures = tree.groups().checked_add(1).ok_or(CompileError::Size)?;
+        if let Some((mode, max_bytes)) = limits.required_scratch() {
+            let requested_bytes = ScratchLayout::new(
+                code.len(),
+                search_plan.consumers(),
+                search_plan.splits(),
+                captures,
+                mode,
+            )
+            .map_err(|_| CompileError::Size)?
+            .requested_bytes();
+            if requested_bytes > max_bytes {
+                return Err(CompileError::ScratchLimit {
+                    mode,
+                    requested_bytes,
+                    max_bytes,
+                });
+            }
+        }
+        meter.tick(tree.ranges().len())?;
+        let ranges = Meter::exact_copy(tree.ranges(), allocator)?;
+        let (names, table) = tree.publish_names(pattern, allocator, &mut meter)?;
+        let bytes = code
+            .requested_bytes()
+            .checked_add(ranges.requested_bytes())
+            .and_then(|n| n.checked_add(names.requested_bytes()))
+            .and_then(|n| n.checked_add(table.requested_bytes()))
+            .ok_or(CompileError::Size)?;
+        let stats = ProgramStats {
+            states: code.len(),
+            classes: tree.classes(),
+            source_classes: tree.source_classes(),
+            ranges: ranges.len(),
+            bytes,
+        };
         Ok(Self {
             code,
-            ranges: Meter::exact_copy(tree.ranges(), allocator)?,
-            names: Meter::exact_copy(tree.names(), allocator)?,
-            table: Meter::exact_copy(tree.table(), allocator)?,
-            groups: tree.groups(),
-            classes: tree.classes(),
+            ranges,
+            names,
+            table,
+            captures,
+            stats,
+            search_plan,
         })
     }
 
     /// Includes group zero (the entire match).
     pub const fn capture_count(&self) -> usize {
-        self.groups + 1
+        self.captures
     }
 
     /// Look up a named group by exact, case-sensitive ASCII bytes.
     pub fn capture_index(&self, name: &str) -> Option<usize> {
-        self.table.iter().find_map(|&((start, end), index)| {
-            (&self.names[start..end] == name.as_bytes()).then_some(index)
-        })
+        let mut lo = 0;
+        let mut hi = self.table.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.name_bytes(mid).cmp(name.as_bytes()) {
+                Ordering::Less => lo = mid + 1,
+                Ordering::Greater => hi = mid,
+                Ordering::Equal => return Some(self.table[mid].1 as usize),
+            }
+        }
+        None
+    }
+
+    fn name_bytes(&self, row: usize) -> &[u8] {
+        let start = row.checked_sub(1).map_or(0, |i| self.table[i].0);
+        &self.names[start as usize..self.table[row].0 as usize]
+    }
+
+    /// Return the name of a group by source-order index, or None for anonymous/out-of-range groups.
+    /// This reverse lookup is linear in the number of named groups.
+    pub fn group_name(&self, group: usize) -> Option<&str> {
+        let row = self
+            .table
+            .iter()
+            .position(|&(_, id)| id as usize == group)?;
+        from_utf8(self.name_bytes(row)).ok()
+    }
+
+    /// Names in capture group order (group zero is unnamed), without allocating.
+    pub fn capture_names(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Option<&str>> + ExactSizeIterator {
+        (0..self.capture_count()).map(|i| self.group_name(i))
     }
 
     /// Inspect the geometry of this published program.
-    pub fn stats(&self) -> ProgramStats {
-        ProgramStats {
-            states: self.code.len(),
-            classes: self.classes,
-            ranges: self.ranges.len(),
-            bytes: self.code.len() * size_of::<Inst>()
-                + self.ranges.len() * size_of::<(u32, u32)>()
-                + self.names.len()
-                + self.table.len() * size_of::<((usize, usize), usize)>(),
-        }
+    pub const fn stats(&self) -> ProgramStats {
+        self.stats
+    }
+
+    pub(crate) const fn search_plan(&self) -> SearchPlan {
+        self.search_plan
     }
 
     pub(crate) fn code(&self) -> &[Inst] {
@@ -124,7 +195,13 @@ impl<'a, A: Release + ?Sized> Regex<'a, A> {
 impl<A: Release + ?Sized> Regex<'_, A> {
     /// Compute checked working storage for one concurrent search.
     pub fn scratch_layout(&self, mode: Mode) -> Result<ScratchLayout, PrepareError> {
-        ScratchLayout::new(self.code().len(), self.capture_count(), mode)
+        ScratchLayout::new(
+            self.code().len(),
+            self.search_plan.consumers(),
+            self.search_plan.splits(),
+            self.capture_count(),
+            mode,
+        )
     }
 }
 
@@ -152,15 +229,6 @@ impl<'a> SearchInput<'a> {
     }
 }
 
-/// Non-overlapping matches. Adjacent trailing empty matches are retained.
-pub struct FindIter<'q, 'p, 's, P: Release + ?Sized, S: Release + ?Sized> {
-    re: &'q Regex<'p, P>,
-    text: &'q str,
-    scratch: &'q mut Scratch<'s, S>,
-    work: &'q mut Work,
-    from: Option<usize>,
-}
-
 impl<'p, P: Release + ?Sized> Regex<'p, P> {
     /// Test existence; a successful predicate need not locate the winning span.
     pub fn try_is_match<S: Release + ?Sized>(
@@ -169,20 +237,48 @@ impl<'p, P: Release + ?Sized> Regex<'p, P> {
         scratch: &mut Scratch<'_, S>,
         work: &mut Work,
     ) -> Result<bool, SearchError> {
-        Ok(scratch
-            .run(self, SearchInput::at(text, 0), work, Goal::Exists)?
-            .is_some())
+        self.try_is_match_at(SearchInput::at(text, 0), scratch, work)
+    }
+
+    /// Test existence from the specified absolute boundary of the original text.
+    pub fn try_is_match_at<S: Release + ?Sized>(
+        &self,
+        input: SearchInput<'_>,
+        scratch: &mut Scratch<'_, S>,
+        work: &mut Work,
+    ) -> Result<bool, SearchError> {
+        Ok(scratch.run(self, input, work, Goal::Exists)?.is_some())
+    }
+
+    /// Find the leftmost-first match in the text.
+    pub fn try_find<S: Release + ?Sized>(
+        &self,
+        text: &str,
+        scratch: &mut Scratch<'_, S>,
+        work: &mut Work,
+    ) -> Result<Option<Range<usize>>, SearchError> {
+        self.try_find_at(SearchInput::at(text, 0), scratch, work)
     }
 
     /// Find the leftmost-first match at or after an absolute UTF-8 boundary.
     pub fn try_find_at<S: Release + ?Sized>(
         &self,
-        text: &str,
-        start: usize,
+        input: SearchInput<'_>,
         scratch: &mut Scratch<'_, S>,
         work: &mut Work,
     ) -> Result<Option<Range<usize>>, SearchError> {
-        scratch.run(self, SearchInput::at(text, start), work, Goal::Span)
+        scratch.run(self, input, work, Goal::Span)
+    }
+
+    /// Write captures from the leftmost-first search of the whole text.
+    pub fn try_captures<S: Release + ?Sized>(
+        &self,
+        text: &str,
+        scratch: &mut Scratch<'_, S>,
+        work: &mut Work,
+        out: &mut [Option<Range<usize>>],
+    ) -> Result<bool, SearchError> {
+        self.try_captures_at(SearchInput::at(text, 0), scratch, work, out)
     }
 
     /// Commit capture_count slots on success or clear them on a miss; errors leave all slots intact.
@@ -198,6 +294,14 @@ impl<'p, P: Release + ?Sized> Regex<'p, P> {
             .is_some())
     }
 
+    /// Start a restartable enumeration, binding the program and the whole input.
+    pub fn find_cursor<'q>(
+        &'q self,
+        input: SearchInput<'q>,
+    ) -> Result<FindCursor<'q, 'p, P>, SearchError> {
+        FindCursor::new(self, input)
+    }
+
     /// Iterate non-overlapping matches with one shared work budget, including a possible final empty match.
     pub fn try_find_iter<'q, 's, S: Release + ?Sized>(
         &'q self,
@@ -205,40 +309,6 @@ impl<'p, P: Release + ?Sized> Regex<'p, P> {
         scratch: &'q mut Scratch<'s, S>,
         work: &'q mut Work,
     ) -> FindIter<'q, 'p, 's, P, S> {
-        FindIter {
-            re: self,
-            text,
-            scratch,
-            work,
-            from: Some(0),
-        }
+        FindIter::new(self, text, scratch, work)
     }
 }
-
-impl<P: Release + ?Sized, S: Release + ?Sized> Iterator for FindIter<'_, '_, '_, P, S> {
-    type Item = Result<Range<usize>, SearchError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let from = self.from.take()?;
-        match self
-            .re
-            .try_find_at(self.text, from, self.scratch, self.work)
-        {
-            Ok(None) => None,
-            Err(e) => Some(Err(e)),
-            Ok(Some(r)) => {
-                self.from = if r.start != r.end {
-                    Some(r.end)
-                } else {
-                    self.text[r.end..]
-                        .chars()
-                        .next()
-                        .map(|c| r.end + c.len_utf8())
-                };
-                Some(Ok(r))
-            }
-        }
-    }
-}
-
-impl<P: Release + ?Sized, S: Release + ?Sized> FusedIterator for FindIter<'_, '_, '_, P, S> {}

@@ -374,7 +374,9 @@ jobs:
       - name: Check regex offsets, priority, bounded scratch and exact failure recovery under Miri
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
-        run: cargo miri test --locked -p allocx-regex --test semantics --test resources
+        run: |
+          cargo miri test --locked -p allocx-regex --lib --test semantics --test resources --test query_api --test scratch_plans --test compiler_limits
+          cargo miri test --locked -p allocx-regex --target i686-unknown-linux-gnu --lib --test semantics --test resources --test query_api --test scratch_plans --test compiler_limits
 
       - name: Verify IndexTree topology and exact tickets under strict provenance
         env:

@@ -5,7 +5,7 @@ use allocx_regex::{
     SearchInput, StorageStage, Work,
 };
 use allocx_testkit::{FaultInjectingAllocator, GrantRecorder, ModelAllocator, ModelConfig};
-use std::{mem::size_of, num::NonZeroUsize, thread};
+use std::{num::NonZeroUsize, thread};
 
 #[test]
 fn each_compile_request_fails_closed_and_returns_both_domains() {
@@ -154,7 +154,7 @@ fn oversized_scratch_does_not_add_work_and_failed_prepare_preserves_old() {
     let mut l = make(&big);
     let mut w = Work::new(usize::MAX);
     assert_eq!(
-        big.try_find_at("", 0, &mut s, &mut w),
+        big.try_find_at(SearchInput::at("", 0), &mut s, &mut w),
         Err(SearchError::ScratchTooSmall)
     );
     assert_eq!(w.remaining(), usize::MAX);
@@ -162,7 +162,7 @@ fn oversized_scratch_does_not_add_work_and_failed_prepare_preserves_old() {
         let mut w = Work::new(usize::MAX);
         assert_eq!(
             small
-                .try_find_at(t, 0, s, &mut w)
+                .try_find_at(SearchInput::at(t, 0), s, &mut w)
                 .expect("fixture must satisfy its documented resource and syntax limits"),
             None
         );
@@ -229,7 +229,7 @@ fn explicit_stacks_bound_deep_nesting_and_counted_overflow() {
                     &HostSystem,
                     options.with(Limit::Repeat, usize::MAX)
                 ),
-                Err(CompileError::Size)
+                Err(CompileError::Limit(Limit::States))
             ));
         })
         .expect("fixture must satisfy its documented resource and syntax limits")
@@ -249,7 +249,10 @@ fn capture_matrix_rejects_before_scanning_and_can_be_reprepared() {
     let capture = re
         .scratch_layout(Mode::Captures)
         .expect("capture matrix fits usize");
-    let ceiling = 8192 * size_of::<usize>();
+    let ceiling = re
+        .scratch_layout(Mode::Span)
+        .expect("span layout")
+        .requested_bytes();
     assert!(capture.requested_bytes() > ceiling);
     assert!(matches!(
         Scratch::try_new_in(capture, &HostSystem, ceiling),
@@ -271,7 +274,10 @@ fn capture_matrix_rejects_before_scanning_and_can_be_reprepared() {
     );
     assert_eq!(w.remaining(), usize::MAX);
     assert_eq!(out, sentinels);
-    assert_eq!(re.try_find_at(&text, 0, &mut old, &mut w), Ok(Some(0..16)));
+    assert_eq!(
+        re.try_find_at(SearchInput::at(&text, 0), &mut old, &mut w),
+        Ok(Some(0..16))
+    );
     let mut grown = Scratch::try_new_in(capture, &HostSystem, capture.requested_bytes() + 1)
         .expect("independent replacement");
     assert_eq!(
