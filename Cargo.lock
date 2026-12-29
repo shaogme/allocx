@@ -51,6 +51,7 @@ dependencies = [
  "allocx-quota",
  "allocx-rangemap",
  "allocx-rc",
+ "allocx-regex",
  "allocx-route",
  "allocx-shard",
  "allocx-slab",
@@ -395,6 +396,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-regex"
+version = "0.3.0"
+dependencies = [
+ "allocx-bench",
+ "allocx-core",
+ "allocx-testkit",
+ "allocx-vec",
+ "regex",
+ "typol-core",
+ "typol-regex",
+]
+
+[[package]]
 name = "allocx-route"
 version = "0.3.0"
 dependencies = [
@@ -717,6 +731,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "opeo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3dfac4ec07ea3d11421383ddf8737bda9b2dafccd18ded0f7bf60f1fb4385b52"
+
+[[package]]
 name = "petgraph"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -763,6 +783,18 @@ name = "rangemap"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
 
 [[package]]
 name = "regex-automata"
@@ -961,10 +993,122 @@ dependencies = [
 ]
 
 [[package]]
+name = "typol-core"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6ef86d8d0398dda4922fc65379fa2989b6441222bef30b222442ccdad32e69e"
+dependencies = [
+ "opeo",
+ "typol-i18n",
+ "u18n",
+]
+
+[[package]]
+name = "typol-i18n"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da46a6a5aca6280d893403ea9da01885f72ad7b07fdccf31e3d12a6a2b48cb2c"
+dependencies = [
+ "u18n",
+ "u18n-compiler",
+]
+
+[[package]]
+name = "typol-policy"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baf724836a432fd034a24d3468aafcf26a7805345ec0e6a7945440bc26bb1359"
+dependencies = [
+ "typol-core",
+]
+
+[[package]]
+name = "typol-regex"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "224f47547787fb60cbb77e36d8bcbe916a0e7358f3154659cee581988b7af9c1"
+dependencies = [
+ "opeo",
+ "typol-core",
+ "typol-policy",
+]
+
+[[package]]
+name = "u18n"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41c9071cfaa8839fcaef5fa84b4cd18697da15beb42a0300d5e639a4db6b08a1"
+dependencies = [
+ "u18n-locale-tag",
+ "u18n-macros",
+]
+
+[[package]]
+name = "u18n-ast"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "396787ab119fe361efcab03480c5e44818e39e6d33ae27a1c8ab782bac29535b"
+
+[[package]]
+name = "u18n-compiler"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "616145d3e78c6fbb069c9452ea46b0c0b948ec36d7530bc6fe280261c459823a"
+dependencies = [
+ "u18n-ast",
+ "u18n-locale",
+ "u18n-locale-tag",
+ "u18n-schema",
+ "unicode-width",
+]
+
+[[package]]
+name = "u18n-locale"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "439dd984bc7fc8094741d0a42a35c84bd7f8b456b67589b5e379bfc138315077"
+dependencies = [
+ "u18n-ast",
+ "u18n-locale-tag",
+]
+
+[[package]]
+name = "u18n-locale-tag"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69a67b660063e26b53756885c0f38eedee88cb0b661acfcd7237f815bc77fc84"
+
+[[package]]
+name = "u18n-macros"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "977af570278bd801157d74a81d1cd7f5913bba02cdac360d79290ebdd5871406"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "u18n-schema"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0f77aaf24d4b1e5bde10542a2b13245f4dca57ba338414e9bc1b9503a9ecbb2"
+dependencies = [
+ "u18n-ast",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "valuable"

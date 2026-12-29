@@ -4,6 +4,7 @@
 
 mod graph_paths;
 mod indextree_paths;
+mod regex_paths;
 
 #[cfg(feature = "serde")]
 mod serde_coverage;
@@ -1160,7 +1161,7 @@ pub extern "C" fn main() -> i32 {
     if !interop_roundtrip() {
         return -109;
     }
-    if !graph_paths::exercise(&CACHE_UPSTREAM) {
+    if !regex_paths::exercise(&CACHE_UPSTREAM) || !graph_paths::exercise(&CACHE_UPSTREAM) {
         return -110;
     }
     if !linked_algorithms(&CACHE_UPSTREAM) {

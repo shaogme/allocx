@@ -89,6 +89,9 @@ pub use allocx_box as boxed;
 #[cfg(feature = "btree")]
 pub use allocx_btree as btree;
 
+#[cfg(feature = "regex")]
+pub use allocx_regex as regex;
+
 #[cfg(feature = "rangemap")]
 pub use allocx_rangemap as rangemap;
 

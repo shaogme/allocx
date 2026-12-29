@@ -29,6 +29,7 @@ dependencies = [
  "allocx-quota",
  "allocx-rangemap",
  "allocx-rc",
+ "allocx-regex",
  "allocx-route",
  "allocx-shard",
  "allocx-slab",
@@ -256,6 +257,14 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "serde",
+]
+
+[[package]]
+name = "allocx-regex"
+version = "0.3.0"
+dependencies = [
+ "allocx-core",
+ "allocx-vec",
 ]
 
 [[package]]

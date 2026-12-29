@@ -27,6 +27,7 @@
 - [allocx-numa](allocx-numa.md)
 - [allocx-observe](allocx-observe.md)
 - [allocx-quota](allocx-quota.md)
+- [allocx-regex](allocx-regex.md)
 - [allocx-rangemap](allocx-rangemap.md)
 - [allocx-rc](allocx-rc.md)
 - [allocx-route](allocx-route.md)

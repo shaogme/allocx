@@ -59,6 +59,17 @@ for serde_leaf in allocx-box allocx-thinvec allocx-bitvec allocx-indexmap allocx
     done
 done
 
+regex_tree=$(cargo tree --locked --all-features --target all -e normal,build --prefix none -p allocx-regex)
+if printf '%s\n' "$regex_tree" | rg -qv '^allocx-(regex|vec|core) v'; then
+    echo "unexpected Regex production dependency: $regex_tree" >&2
+    exit 1
+fi
+if cargo tree --locked --no-default-features -e normal --prefix none -p allocx | rg -q '^allocx-regex v'; then
+    echo "Regex must be opt-in" >&2
+    exit 1
+fi
+cargo check --locked -p allocx --no-default-features --features regex --target thumbv6m-none-eabi
+
 # BitVec must not give the hosted comparator or allocator a production edge.
 bitvec_tree=$(cargo tree --all-features --target all -e normal,build --prefix none --prune serde -p allocx-bitvec)
 if printf '%s\n' "$bitvec_tree" | rg -qv '^(allocx-(bitvec|core|vec)|serde(_core)?) v'; then

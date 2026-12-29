@@ -1,0 +1,18 @@
+//! Bounded, UTF-8, leftmost-first regular expressions. All storage is explicit.
+//! Source, compiler temporaries, program and search scratch have independent lifetimes.
+#![doc = include_str!("../README.md")]
+#![no_std]
+#![forbid(unsafe_code)]
+
+mod compile;
+mod limits;
+mod program;
+mod scratch;
+mod storage;
+mod syntax;
+
+pub use limits::{
+    CompileError, CompileLimits, Fault, Limit, PrepareError, SearchError, StorageStage, Work,
+};
+pub use program::{FindIter, ProgramStats, Regex, SearchInput};
+pub use scratch::{Mode, Scratch, ScratchLayout};

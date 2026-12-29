@@ -1,0 +1,56 @@
+[package]
+name = "allocx-regex"
+description = "Fallible, explicitly allocated UTF-8 regular expressions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autobenches = false
+exclude = ["/benches/**"]
+
+[lints]
+workspace = true
+
+[dependencies]
+allocx-core.workspace = true
+allocx-vec.workspace = true
+
+[dev-dependencies]
+allocx-bench = { workspace = true, features = ["host-allocator"] }
+allocx-testkit.workspace = true
+regex = "=1.13.2"
+typol-regex = "=0.1.4"
+typol-core = "=0.1.4"
+
+[features]
+default = []
+
+[[bench]]
+name = "regex_ops"
+path = "benches/regex_ops.rs"
+harness = false
+
+[package.metadata.allocx-bench]
+schema = 1
+
+[[package.metadata.allocx-bench.runs]]
+target = "regex_ops"
+variant = "ordered"
+features = []
+parts = ["all"]
+lanes = ["timing", "space", "failure"]
+placement = "single"
+policy = "ordered-text-v1"
+cases = ["regex.compile", "regex.prepare", "regex.short", "regex.miss", "regex.dense", "regex.class", "regex.capture", "regex.empty", "regex.geometry", "regex.budget"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"regex.compile" = ["timing"]
+"regex.prepare" = ["timing"]
+"regex.short" = ["timing"]
+"regex.miss" = ["timing"]
+"regex.dense" = ["timing"]
+"regex.class" = ["timing"]
+"regex.capture" = ["timing"]
+"regex.empty" = ["timing"]
+"regex.geometry" = ["space"]
+"regex.budget" = ["failure"]
