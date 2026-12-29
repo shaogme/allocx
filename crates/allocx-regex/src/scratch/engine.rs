@@ -47,6 +47,18 @@ fn consume<P: Release + ?Sized>(
     })
 }
 
+#[inline]
+fn copy_to_later(rows: &mut [usize], from: usize, to: usize, width: usize) {
+    let (before, after) = rows.split_at_mut(to);
+    after[..width].copy_from_slice(&before[from..from + width]);
+}
+
+#[inline]
+fn copy_to_earlier(rows: &mut [usize], from: usize, to: usize, width: usize) {
+    let (before, after) = rows.split_at_mut(from);
+    before[to..to + width].copy_from_slice(&after[..width]);
+}
+
 fn seek(bytes: &[u8], (a, b): (u8, u8), w: &mut Work) -> Result<usize, SearchError> {
     // Debit each bounded chunk before inspecting it. If the remaining budget
     // only covers a prefix, search that prefix; never inspect an unpaid byte.
@@ -204,7 +216,7 @@ impl<'a> Engine<'a> {
                         row[0] = pos;
                     } else {
                         let from = (curr_base + i) * width;
-                        rows.copy_within(from..from + width, base);
+                        copy_to_later(rows, from, base, width);
                     }
                 }
                 let mut sp = 0;
@@ -233,7 +245,7 @@ impl<'a> Engine<'a> {
                                     if MODE == 2 {
                                         w.debit(width)?;
                                         let from = (stack_base + sp) * width;
-                                        rows.copy_within(from..from + width, from + width);
+                                        copy_to_later(rows, from, from + width, width);
                                     }
                                     sp += 1;
                                 }
@@ -270,7 +282,7 @@ impl<'a> Engine<'a> {
                                     let from = (stack_base + sp) * width;
                                     at = rows[from];
                                     rows[from + 1] = pos;
-                                    rows.copy_within(from..from + width, winner);
+                                    copy_to_later(rows, from, winner, width);
                                 }
                                 best = Some(at..pos);
                                 break 'seeds;
@@ -283,9 +295,11 @@ impl<'a> Engine<'a> {
                                     } else if MODE == 2 {
                                         w.debit(width)?;
                                         let from = (stack_base + sp) * width;
-                                        rows.copy_within(
-                                            from..from + width,
+                                        copy_to_earlier(
+                                            rows,
+                                            from,
                                             (next_base + next_len) * width,
+                                            width,
                                         );
                                     }
                                     next_len += 1;
