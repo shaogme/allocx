@@ -32,6 +32,9 @@ pub type BfsScratch<V, Q, Tag = DefaultTag> = BfsWorkspace<BitVec<V>, Q, Tag>;
 /// Sparse visits hold one sorted key/mark entry per live node, regardless of span.
 pub type SparseBfsScratch<V, Q, Tag = DefaultTag> = BfsWorkspace<SparseVisits<V, Tag>, Q, Tag>;
 /// Dense visits and a stack of direction-specific resumable frames.
+/// An explicitly annotated undirected scratch uses
+/// `DfsScratch<V, Q, Tag, Undirected>`; construction in an inferred context
+/// picks the graph's direction. Scratch contents never bind a graph until a walk starts.
 pub type DfsScratch<V, Q, Tag = DefaultTag, D = Directed> = DfsWorkspace<BitVec<V>, Q, Tag, D>;
 /// Sparse visits and a stack of direction-specific resumable frames.
 pub type SparseDfsScratch<V, Q, Tag = DefaultTag, D = Directed> =

@@ -87,6 +87,11 @@ impl<A: Release, Tag> Access<Tag> for BitVec<A> {
         span: usize,
         _: impl ExactSizeIterator<Item = NodeId<Tag>>,
     ) -> Result<(), ReserveError> {
+        // Same-sized rounds keep initialized words and zero them in bulk.
+        if self.len() == span {
+            self.fill(false);
+            return Ok(());
+        }
         // Clear also drops the logical word count, so resize writes every word.
         self.clear();
         self.try_resize_bits(span, false, ReservePolicy::known())
