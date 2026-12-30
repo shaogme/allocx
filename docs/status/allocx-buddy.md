@@ -20,7 +20,7 @@
 | B07 | `BudgetedDirectory::new / into_parts` | Metadata 端口 | 按实际表预留量准入；首根失败可撤销绑定，清退至零不退表费。 | present | exported | unspecified | ST,META | BUDDY-DIRECTORY | SAFE-BUDDY |
 | B08 | `Buddy<S,M>::try_new_in` | S: ExtentSource；M: Metadata | 参数为来源、几何、策略。先表后首根；发布拒绝归还原租约并解绑。 | present | exported | unspecified | BIND,META | BUDDY-DIRECTORY | SAFE-BUDDY |
 | B09 | `BuddyInitError::{alloc_error,stage,budget,into_parts}; Budget, InitStage, StorageKind` | 默认 | 区分布局、根数、图、头、长度、对齐、表申请、取根和发布；保留后端域及可选差额，两输入均可取回。 | present | exported | unspecified | ST,BIND,META | BUDDY-DIRECTORY | SAFE-BUDDY |
-| B10 | `Buddy: Allocate / Zeroed` | 默认 | 超根 UnsupportedLayout；有效请求递归忙 WouldBlock；无可用块且根数达限 Exhausted，否则尝试增长并保留来源错误。 | present | exported | unspecified | GROW,OPS,META | BUDDY-ALLOCATE | SAFE-BUDDY |
+| B10 | `Buddy: Allocate` | 默认 | 超根 UnsupportedLayout；有效请求递归忙 WouldBlock；无可用块且根数达限 Exhausted，否则尝试增长并保留来源错误。 | present | exported | unspecified | GROW,OPS,META | BUDDY-ALLOCATE | SAFE-BUDDY |
 | B11 | `Buddy: Release::release` | 默认 | unsafe，按当前精确请求恢复阶；成员位确认后摘链，只在同根内合并，不回调来源。 | present | exported | unspecified | FREE,OPS,JOINT | C5,BUDDY-COALESCE | SAFE-BUDDY |
 | B12 | `Buddy: Release::try_resize / InspectableRelease` | 默认 | unsafe。当前实现可在同阶活块上保留原偏移；跨阶或重排用分离复制。成功只认返回指针与新请求，失败保留原块。 | present | exported | unspecified | CORE,RESIZE,REUSE,PROVENANCE | C5,C8,C11,BUDDY-ALLOCATE | SAFE-BUDDY |
 | B13 | `Buddy: Trim` | 默认 | 无活块的完整根摘出后才归还。报告按原长度，错误保留已完成部分。 | present | exported | unspecified | EXIT,OPS,JOINT | C9,BUDDY-RETIRE | SAFE-BUDDY |

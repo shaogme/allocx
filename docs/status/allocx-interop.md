@@ -6,9 +6,9 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| in-ax | `FromAllocator::allocate_only / with_release` | Rust Allocator；Release 需 C6 认证 | 按实际返回长度和 ceiling 发放、精确请求归还；默认映射复制改容。 | present | exported | experimental | INPUT,NATIVE | CORE-CAPABILITY,C6,CORE-RESIZE | SAFE-INTEROP |
-| in-ga | `FromGlobalAlloc::allocate_only / with_release` | 明确静态实例；Release 需 C6 认证 | 只发 exact；直接同一实例归还；不等价于全局函数。 | present | exported | experimental | INPUT,NATIVE | C1,C5,C6 | SAFE-INTEROP |
-| out | `StdOps / LocalStdBridge / StdView` | 完整端点不展开；局部固定槽 | exact 或 bounded；保原票、接收 fitting、成功复用原槽；普通失败保旧，按 layout 处理零。 | present | exported | experimental | OUTPUT,TICKETS,NATIVE,MIRI,CROSS,EMU | CORE-RESIZE,C4,C5,C8,DOMAIN-ENDPOINT | SAFE-INTEROP |
+| in-ax | `FromAllocator::allocate_only / with_release` | Rust Allocator；Release 需 C6 认证 | 普通/零分别调用所选实例的对应入口，按实际返回长度和 ceiling 发放、精确请求归还；默认映射复制改容。 | present | exported | experimental | INPUT,NATIVE | CORE-CAPABILITY,C6,CORE-RESIZE | SAFE-INTEROP |
+| in-ga | `FromGlobalAlloc::allocate_only / with_release` | 明确静态实例；Release 需 C6 认证 | 只发 exact；同一实例 alloc/alloc_zeroed 签发、dealloc 归还；不等价于全局函数。 | present | exported | experimental | INPUT,NATIVE | C1,C5,C6 | SAFE-INTEROP |
+| out | `StdOps / LocalStdBridge / StdView` | 完整端点不展开；局部固定槽 | exact 或 bounded；保原票、接收 fitting、成功复用原槽；零签发直调端点，grow_zeroed 单独清旧 fitting 之后的授权后缀；普通失败保旧，按 layout 处理零。 | present | exported | experimental | OUTPUT,TICKETS,NATIVE,MIRI,CROSS,EMU | CORE-RESIZE,C4,C5,C8,DOMAIN-ENDPOINT | SAFE-INTEROP |
 | noheap | `allocx::interop` | 显式 feature | 原类型重导出；不增加 heap、std、alloc 正常边。 | present | exported | experimental | MANIFEST,LINK,ARCHIVE | WS-FACADE,WS-PRODUCTION | SAFE-INTEROP |
 | future | 全局注册、共享、无表恢复、原生前缀 resize | 无 | 不提供；局部试验、域正确性不延伸到这些能力。 | absent | not-exported | n/a | OUTPUT | n/a | SAFE-INTEROP |
 

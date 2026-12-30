@@ -29,7 +29,6 @@ mod routing;
 use allocx::{
     core::{
         AllocError, Allocate, InPlaceResize, LiveSlot, Release, ReserveError, Trim, TrimReport,
-        Zeroed,
     },
     quota::{Quota, QuotaLimits, ShardedQuota, Watermarks},
     slab::{Inline, Slab},
@@ -392,9 +391,7 @@ fn zeroed_grant_and_trim_share_no_authority_over_a_live_tail() {
     let slab = Slab::try_indexed_in(store.buddy(), Fixture::slot_size(), Inline::<1>::new())
         .expect("slab");
     let mut q = Fixture::root(slab, QuotaLimits::new(64, 2), 31);
-    let exact = q
-        .try_allocate_zeroed(Fixture::goal(17, 17).request())
-        .expect("exact");
+    let exact = q.try_allocate_zeroed(Fixture::goal(17, 17)).expect("exact");
     assert_eq!(exact.granted_len(), 17);
     // SAFETY: Sole current exact allocation.
     unsafe { q.release(exact) };
@@ -411,10 +408,16 @@ fn zeroed_grant_and_trim_share_no_authority_over_a_live_tail() {
     let b = q
         .lane(1)
         .expect("lane")
-        .try_allocate_zeroed_goal(Fixture::goal(17, 31))
+        .try_allocate_zeroed(Fixture::goal(17, 31))
         .expect("slot");
     assert_eq!(b.granted_len(), 25);
     assert_eq!(b.pointer(), old); // The cleared bytes are from that dirty slot.
+    assert_eq!(
+        q.try_allocate_zeroed(Fixture::goal(17, 31))
+            .expect_err("only six accessible bytes remain"),
+        AllocError::quota_exceeded()
+    );
+    Fixture::balances(&q, 17, 25, 1);
     for i in 0..25 {
         // SAFETY: The whole authorized extent has just been zeroed.
         assert_eq!(unsafe { b.pointer().as_ptr().add(i).read() }, 0);

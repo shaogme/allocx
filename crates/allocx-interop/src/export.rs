@@ -45,7 +45,7 @@ impl<E: Release> StdOps<E> {
     /// allocator calls.
     ///
     /// # Safety
-    /// The endpoint's `try_allocate`, `try_resize`, and valid `release`
+    /// The endpoint's `try_allocate`, `try_allocate_zeroed`, `try_resize`, and valid `release`
     /// must not unwind for any request or in any supported call context,
     /// including fault paths, forwarding code and all callbacks. The
     /// bridge itself never assumes `UnwindSafe` implies this guarantee.
@@ -139,26 +139,19 @@ impl<E: Release, const N: usize> StdView<'_, E, N> {
         }
         let goal = self.root.exposure.goal(layout)?;
         let reservation = self.root.tickets.reserve()?;
-        let current = self.root.endpoint.endpoint.try_allocate(goal)?;
-        Ok(Self::publish(reservation, current, zeroed.then_some(0)))
+        let endpoint = &self.root.endpoint.endpoint;
+        let current = if zeroed {
+            endpoint.try_allocate_zeroed(goal)?
+        } else {
+            endpoint.try_allocate(goal)?
+        };
+        Ok(Self::publish(reservation, current))
     }
 
-    fn publish(
-        reservation: Reservation<'_>,
-        record: LiveBlock,
-        zero_from: Option<usize>,
-    ) -> NonNull<[u8]> {
-        let pointer = record.pointer();
-        let bytes = record.granted_len();
-        if let Some(start) = zero_from
-            && start < bytes
-        {
-            // SAFETY: The caller passes only the new/current private receipt
-            // before publication; the suffix is entirely inside its grant.
-            unsafe { pointer.as_ptr().add(start).write_bytes(0, bytes - start) };
-        }
+    fn publish(reservation: Reservation<'_>, record: LiveBlock) -> NonNull<[u8]> {
+        let memory = NonNull::slice_from_raw_parts(record.pointer(), record.granted_len());
         reservation.publish(record);
-        NonNull::slice_from_raw_parts(pointer, bytes)
+        memory
     }
 
     unsafe fn resize(
@@ -199,11 +192,18 @@ impl<E: Release, const N: usize> StdView<'_, E, N> {
             reservation.publish(current);
             return Err(AllocError);
         }
-        Ok(Self::publish(
-            reservation,
-            current,
-            zeroed.then_some(old.size()),
-        ))
+        if zeroed && old.size() < current.granted_len() {
+            // SAFETY: The new private record is not yet published. grow_zeroed
+            // preserves the old fitting layout and initializes the full new suffix.
+            unsafe {
+                current
+                    .pointer()
+                    .as_ptr()
+                    .add(old.size())
+                    .write_bytes(0, current.granted_len() - old.size())
+            };
+        }
+        Ok(Self::publish(reservation, current))
     }
 }
 

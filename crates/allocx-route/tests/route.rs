@@ -118,10 +118,16 @@ fn by_layout_resizes_across_routes_and_rejects_cross_route_in_place_changes() {
     let old = request(8, 8);
     let crossing = request(24, 8);
     let mut pointer = allocator
-        .try_allocate(old.exact())
+        .try_allocate_zeroed(old.exact())
         .unwrap_or_else(|error| panic!("primary allocation failed: {error}"));
-    // SAFETY: The live request covers the initialized prefix used below.
+    assert_eq!(nested_live_blocks(&allocator, 2), Some(1));
+    assert_eq!(nested_live_blocks(&allocator, 4), Some(0));
+    // SAFETY: Zeroed issuance initialized the entire private grant.
     unsafe {
+        assert_eq!(
+            from_raw_parts(pointer.pointer().as_ptr(), pointer.granted_len()),
+            &[0; 8]
+        );
         pointer
             .pointer()
             .as_ptr()

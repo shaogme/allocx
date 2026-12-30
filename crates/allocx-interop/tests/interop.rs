@@ -5,13 +5,13 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::{NonNull, null_mut},
     slice::from_raw_parts,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use allocx_buddy::{Buddy, BuddyOptions, Geometry, Inline4K};
 use allocx_buffer::BufferSource;
 use allocx_core::{
-    AllocError, AllocErrorKind, AllocRequest, Allocate, Domain, Release, ResizeRange, Zeroed,
+    AllocError, AllocErrorKind, AllocRequest, Allocate, Domain, Release, ResizeRange,
 };
 use allocx_interop::{FromAllocator, FromGlobalAlloc, LocalStdBridge, StdOps};
 use allocx_quota::{Quota, QuotaLimits, QuotaStats};
@@ -31,6 +31,7 @@ struct Surplus<'a> {
     last_allocation: Cell<Option<Layout>>,
     last_release: Cell<Option<Layout>>,
     calls: Cell<usize>,
+    zeroed_calls: Cell<usize>,
     releases: Cell<usize>,
 }
 
@@ -40,6 +41,8 @@ struct LegacyChunk([MaybeUninit<u8>; 4096]);
 struct LegacyStorage {
     storage: UnsafeCell<[LegacyChunk; SLOTS]>,
     in_use: [AtomicBool; SLOTS],
+    ordinary: AtomicUsize,
+    zeroed: AtomicUsize,
 }
 
 struct RejectLegacy;
@@ -62,6 +65,7 @@ thread_local! {
 
 static LEGACY: LegacyStorage = LegacyStorage::new();
 static REJECT: RejectLegacy = RejectLegacy;
+static ZERO_LEGACY: LegacyStorage = LegacyStorage::new();
 
 impl StandardStorage {
     fn new() -> Self {
@@ -80,17 +84,12 @@ impl<'a> Surplus<'a> {
             last_allocation: Cell::new(None),
             last_release: Cell::new(None),
             calls: Cell::new(0),
+            zeroed_calls: Cell::new(0),
             releases: Cell::new(0),
         }
     }
-}
 
-// SAFETY: Exclusive storage stays borrowed even if the allocator is moved.
-// Each slot is disjoint and kept occupied until valid retirement. A fitting
-// layout does not change the address-based identification of the owned slot.
-unsafe impl Allocator for Surplus<'_> {
-    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, StdError> {
-        self.calls.set(self.calls.get().saturating_add(1));
+    fn claim(&self, layout: Layout) -> Result<NonNull<[u8]>, StdError> {
         self.last_allocation.set(Some(layout));
         if self.reject.get() || layout.size() > 128 || layout.align() > 64 {
             return Err(StdError);
@@ -108,6 +107,25 @@ unsafe impl Allocator for Surplus<'_> {
         *slot = true;
         self.in_use.set(used);
         Ok(NonNull::slice_from_raw_parts(block, 128))
+    }
+}
+
+// SAFETY: Exclusive storage stays borrowed even if the allocator is moved.
+// Each slot is disjoint and kept occupied until valid retirement. A fitting
+// layout does not change the address-based identification of the owned slot.
+unsafe impl Allocator for Surplus<'_> {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, StdError> {
+        self.calls.set(self.calls.get().saturating_add(1));
+        self.claim(layout)
+    }
+
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, StdError> {
+        self.zeroed_calls
+            .set(self.zeroed_calls.get().saturating_add(1));
+        let memory = self.claim(layout)?;
+        // SAFETY: The entire claimed slice, including excess, is now private.
+        unsafe { memory.cast::<u8>().as_ptr().write_bytes(0, memory.len()) };
+        Ok(memory)
     }
 
     unsafe fn deallocate(&self, pointer: NonNull<u8>, layout: Layout) {
@@ -131,18 +149,12 @@ impl LegacyStorage {
         Self {
             storage: UnsafeCell::new([const { LegacyChunk([MaybeUninit::uninit(); 4096]) }; SLOTS]),
             in_use: [const { AtomicBool::new(false) }; SLOTS],
+            ordinary: AtomicUsize::new(0),
+            zeroed: AtomicUsize::new(0),
         }
     }
-}
 
-// SAFETY: Each slot is handed out through an exclusive atomic claim and
-// retirement publishes availability. Calls never touch allocated payloads.
-unsafe impl Sync for LegacyStorage {}
-
-// SAFETY: The static backing covers all supported layouts. The original
-// base identifies a unique slot claimed until valid retirement.
-unsafe impl GlobalAlloc for LegacyStorage {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+    fn claim(&self, layout: Layout) -> *mut u8 {
         if layout.size() > 4096 || layout.align() > 4096 {
             return null_mut();
         }
@@ -156,6 +168,29 @@ unsafe impl GlobalAlloc for LegacyStorage {
             }
         }
         null_mut()
+    }
+}
+
+// SAFETY: Each slot is handed out through an exclusive atomic claim and
+// retirement publishes availability. Calls never touch allocated payloads.
+unsafe impl Sync for LegacyStorage {}
+
+// SAFETY: The static backing covers all supported layouts. The original
+// base identifies a unique slot claimed until valid retirement.
+unsafe impl GlobalAlloc for LegacyStorage {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        self.ordinary.fetch_add(1, Ordering::Relaxed);
+        self.claim(layout)
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        self.zeroed.fetch_add(1, Ordering::Relaxed);
+        let pointer = self.claim(layout);
+        if !pointer.is_null() {
+            // SAFETY: Exactly this nonzero layout is private until deallocation.
+            unsafe { pointer.write_bytes(0, layout.size()) };
+        }
+        pointer
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, _: Layout) {
@@ -213,7 +248,7 @@ fn check_declined(e: AllocError) {
 }
 
 #[test]
-fn std_import_clamps_excess_zeroes_only_grant_and_retires_exact() {
+fn std_import_clamps_external_zeroed_slice_and_retires_exact() {
     let mut storage = StandardStorage::new();
     let standard = Surplus::new(&mut storage);
     let erased: &dyn Allocator = &standard;
@@ -221,9 +256,10 @@ fn std_import_clamps_excess_zeroes_only_grant_and_retires_exact() {
     let ax = unsafe { FromAllocator::with_release(erased) };
     let exact = ax.try_allocate(request(17, 8).exact()).expect("exact");
     let bounded = ax
-        .try_allocate_zeroed_goal(request(17, 8).with_ceiling(25).expect("ceiling"))
+        .try_allocate_zeroed(request(17, 8).with_ceiling(25).expect("ceiling"))
         .expect("bounded zeroed");
     assert_eq!((exact.granted_len(), bounded.granted_len()), (17, 25));
+    assert_eq!((standard.calls.get(), standard.zeroed_calls.get()), (1, 1));
     assert_eq!(standard.last_allocation.get(), Some(layout(17, 8)));
     // SAFETY: Only the confirmed zeroed grant is read; both live records
     // and the original exact layout are returned to their issuing adapter.
@@ -244,7 +280,41 @@ fn std_import_clamps_excess_zeroes_only_grant_and_retires_exact() {
         ax.try_allocate(request(17, 8).exact())
             .expect_err("refusal"),
     );
+    check_declined(
+        ax.try_allocate_zeroed(request(17, 8).exact())
+            .expect_err("zeroed refusal"),
+    );
+    assert_eq!((standard.calls.get(), standard.zeroed_calls.get()), (3, 2));
+    assert_eq!(standard.in_use.get(), [false; SLOTS]);
     assert_eq!(standard.releases.get(), 3);
+}
+
+#[test]
+fn legacy_zeroed_import_uses_only_the_configured_instance_and_exact_layout() {
+    let instance: &dyn GlobalAlloc = &ZERO_LEGACY;
+    // SAFETY: Static fixed slots, atomic-only retirement through this instance.
+    let ax = unsafe { FromGlobalAlloc::with_release(instance) };
+    let goal = request(17, 8).with_ceiling(32).expect("ceiling");
+    let block = ax.try_allocate_zeroed(goal).expect("zeroed");
+    assert_eq!(block.granted_len(), 17);
+    assert_eq!(block.request(), goal.request());
+    // SAFETY: The full grant was initialized; return its one live receipt.
+    unsafe {
+        assert_eq!(from_raw_parts(block.pointer().as_ptr(), 17), &[0; 17]);
+        ax.release(block);
+    }
+    check_declined(
+        ax.try_allocate_zeroed(request(4100, 8).exact())
+            .expect_err("oversize"),
+    );
+    assert_eq!(ZERO_LEGACY.ordinary.load(Ordering::Relaxed), 0);
+    assert_eq!(ZERO_LEGACY.zeroed.load(Ordering::Relaxed), 2);
+    assert!(
+        ZERO_LEGACY
+            .in_use
+            .iter()
+            .all(|slot| !slot.load(Ordering::Relaxed))
+    );
 }
 
 #[test]
@@ -339,6 +409,8 @@ fn bounded_fitting_is_not_a_quota_request() {
     let view = bridge.allocator();
     let block = view.allocate_zeroed(layout(17, 8)).expect("zeroed");
     assert_eq!(block.len(), 24);
+    // Quota uses the default hook on its own admission path, never bypassing it.
+    assert_eq!((standard.calls.get(), standard.zeroed_calls.get()), (1, 0));
     let first = quota.stats();
     assert_eq!(first.live_requested_bytes(), 17);
     assert_eq!(first.live_accessible_bytes(), 24);
@@ -443,16 +515,18 @@ fn cap_table_and_unbind_keep_the_original_live_slot() {
     standard.reject.set(false);
     let live = bridge
         .allocator()
-        .allocate(layout(17, 8))
+        .allocate_zeroed(layout(17, 8))
         .expect("vacancy returned");
-    let calls = standard.calls.get();
-    assert!(bridge.allocator().allocate(layout(1, 1)).is_err());
-    assert_eq!(standard.calls.get(), calls);
+    // Only one zeroed issuance succeeds; refusal on a full table never touches the endpoint.
+    assert_eq!((standard.calls.get(), standard.zeroed_calls.get()), (1, 1));
+    assert!(bridge.allocator().allocate_zeroed(layout(1, 1)).is_err());
+    assert_eq!((standard.calls.get(), standard.zeroed_calls.get()), (1, 1));
     let bridge = bridge.try_unbind().err().expect("live bridge returned");
     // SAFETY: Only the bridge root moved, preserving all records. Pass the
     // maximal fitting layout through a newly obtained equivalent view.
     unsafe { bridge.allocator().deallocate(live.cast(), layout(31, 8)) };
     assert_eq!(standard.last_release.get(), Some(layout(17, 8)));
+    assert_eq!(standard.releases.get(), 1);
     assert!(bridge.try_unbind().is_ok());
 }
 
@@ -490,7 +564,7 @@ fn zero_length_transitions_and_alignment_do_not_use_a_slot() {
             .expect("release");
         a.deallocate(res.cast(), layout(0, 8));
     }
-    assert_eq!(standard.calls.get(), 2);
+    assert_eq!((standard.calls.get(), standard.zeroed_calls.get()), (1, 1));
     assert_eq!(standard.releases.get(), 2);
     assert!(bridge.try_unbind().is_ok());
 }

@@ -21,7 +21,7 @@ use allocx::{
     buffer::BufferSource,
     core::{
         AllocError, AllocGoal, AllocRequest, Allocate, Domain, Endpoint, LiveBlock, LiveSlot,
-        OwnedBlock, RawBuffer, Release, ReserveError, ResizeRange, Trim, TrimReport, Zeroed,
+        OwnedBlock, RawBuffer, Release, ReserveError, ResizeRange, Trim, TrimReport,
         validate_resize_ranges,
     },
     quota::{Book, BudgetLimits, Overlap, Quota, QuotaLimits, QuotaStats},
@@ -948,7 +948,7 @@ fn dyn_endpoints_issue_one_record_and_zero_all_authorized_bytes() {
     let issue: &dyn Allocate = &buddy;
     let retire: &dyn Release = &buddy;
     let minimum = request(17);
-    let mut exact = issue.try_allocate_zeroed(minimum).expect("exact");
+    let mut exact = issue.try_allocate_zeroed(minimum.exact()).expect("exact");
     assert_eq!(exact.granted_len(), 17);
     // SAFETY: These bytes were initialized; the current owner uniquely holds
     // the receipt and requests no value transfer.
@@ -966,7 +966,7 @@ fn dyn_endpoints_issue_one_record_and_zero_all_authorized_bytes() {
     // SAFETY: The same issuer, without a concurrent view or live value.
     unsafe { retire.release(expanded) };
     let max = minimum.with_ceiling(isize::MAX as usize).expect("maximum");
-    let mut full = retire.try_allocate_zeroed_goal(max).expect("full");
+    let mut full = retire.try_allocate_zeroed(max).expect("full");
     assert_eq!(full.granted_len(), 32);
     // SAFETY: The authorized tail was zeroed as well. Renewing discards it.
     unsafe {

@@ -51,10 +51,11 @@ Forgetting an owner is not release and cannot justify a reset.
 
 ## Moving initialized values
 
-[`Allocate`] provides storage, not initialized values. [`Zeroed`] writes zero to
-every authorized byte (exactly the request in its default form), but zero
-need not be a valid representation of a given
-Rust type.
+[`Allocate::try_allocate`] provides storage, not initialized values.
+[`Allocate::try_allocate_zeroed`] initializes every byte of the **actual
+grant**, including authorized excess. Its default writes only that prefix;
+the receipt authorizes no other byte. Never clear neighbouring live data or
+allocator metadata with the receipt. Zero bytes need not be a valid Rust value.
 
 For [`Release::try_resize`], describe the complete representation of each value
 to keep with [`ResizeRange`], including padding as opaque bytes. Each destination

@@ -37,7 +37,10 @@
 
 `Allocate` 允许安全发出请求，成功只得到原始存储，见 [C2](../../crates/allocx-core/src/invariants.md#C2)、
 [C3](../../crates/allocx-core/src/invariants.md#C3) 和 [C7](../../crates/allocx-core/src/invariants.md#C7)。
-`Zeroed` 只保证请求内的零字节。需要逐块归还或通用改容才要求 `Release`；
+`Allocate::try_allocate_zeroed(goal)` 保证实际授权的每个字节都已清零。精确请求大小为 r、
+上限为 c，返回 g 满足 r ≤ g ≤ c；清零范围包括 r 到 g 的授权余量，票不授权访问 g 以外。
+默认实现走当前端点的普通签发一次，仅写这 g 字节；覆盖实现须维持同一域、原请求和失败义务。
+零比特不保证任意 T 有效。需要逐块归还或通用改容才要求 `Release`；
 它不隐含原地改容、独占维护、可观测性、并发或全域重置。
 
 `Allocate` 和 `Release` 不要求 `Clone`、`Default`、`Send` 或 `Sync`。

@@ -30,7 +30,7 @@ pub use capabilities::{
 pub use contracts::{
     AllocError, AllocErrorKind, AllocRequest, AllocRequestError, Allocate, BackendDomain,
     BackendError, ErrorCause, ErrorFlags, InPlaceResize, MemoryStats, MemoryStatsParts, Release,
-    ReserveError, ResizeRange, Trim, TrimError, TrimReport, Zeroed,
+    ReserveError, ResizeRange, Trim, TrimError, TrimReport,
 };
 
 pub use reserve::ExactOnly;

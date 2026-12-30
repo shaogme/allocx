@@ -35,7 +35,7 @@
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | K06 | `Allocate::try_allocate` | 基础 | unsafe trait，安全调用；接受 AllocGoal，返回 LiveBlock 或错误。exact 是默认，ceiling 只允许余量而不保证。共享和可变引用均转发 | present | exported | unspecified | K-BASE,K-TEST | CORE-CAPABILITY,C2,C3,C4 | SAFE-CORE |
-| K07 | `Zeroed::{try_allocate_zeroed,try_allocate_zeroed_goal}` | `A: Allocate + ?Sized` | blanket，精确入口只申请并清零请求，带上限入口清零整个实际 g，失败原样转交，零比特未必是合法 T | present | exported | unspecified | K-BASE,K-TEST | CORE-CAPABILITY,C7 | SAFE-CORE |
+| K07 | `Allocate::try_allocate_zeroed` | `A: Allocate + ?Sized` | 端点可覆盖；成功实际 g 全零，默认签发一次再清零，失败原样转交；零比特未必是合法 T | present | exported | unspecified | K-BASE,K-TEST | CORE-CAPABILITY,C7 | SAFE-CORE |
 | K08 | `Release::release` | 基础，Release: Allocate | unsafe trait 和方法；原端点消费当前唯一记录，仍按精确请求归还；不分配、不展开、无 Result | present | exported | unspecified | K-REL,K-TEST | CORE-CAPABILITY,C5,C6 | SAFE-CORE |
 | K09 | `Release::try_resize`、`ResizeRange` | 基础，Release | unsafe 操作；通过唯一可变借用换代，返回 Result<(),AllocError>；完整同时映射，源按旧 g，目标按新 r；Err 保留原记录、内容和 owner。`&A`、`&mut A` 转发覆盖实现 | present | exported | unspecified | K-REL,K-OWNTEST,K-DOMTEST | CORE-RESIZE,C8 | SAFE-CORE |
 | K10 | `replace_via_copy` | 基础，Release | unsafe；仅端点实现者使用，先验范围，通过本层申请、复制、归还，不递归调 try_resize；申请失败原样返回 | present | exported | unspecified | K-REL,K-OWNTEST | CORE-RESIZE,C5,C8 | SAFE-CORE |
@@ -44,6 +44,19 @@
 | K13 | `Trim::try_trim`、`TrimReport`、`TrimError` | `A: Trim` 或 `&mut A` | unsafe trait，安全独占调用；零目标无操作，按实际归还的字节和块数报告，Err 带 completed 与 cause | present | exported | unspecified | K-OPT,K-TEST | CORE-TRIM,C9 | SAFE-CORE |
 | K14 | `Trim for &A`、`Trim for DomainRef` | 共享借用 | 无通用转发；共享不授予独占维护权 | absent | not-exported | n/a | K-OPT,K-DOMAIN | CORE-TRIM | n/a |
 | K15 | `Reset` | 基础 | 无通用重置 trait；具体区域须自行证明生命周期边界 | absent | not-exported | n/a | K-ROOT | CORE-CAPABILITY | n/a |
+
+### 零签发迁移
+
+移除 `Zeroed` trait 和 blanket 实现；原导入、泛型约束改为 `Allocate`。
+原 `a.try_allocate_zeroed(request)` 改为 `a.try_allocate_zeroed(request.exact())`；
+原 `a.try_allocate_zeroed_goal(goal)` 改为 `a.try_allocate_zeroed(goal)`。
+普通申请、直接槽签发和改容协议不变，无须给端点添加 `Release`。
+
+- 共享/可变引用、同域句柄保留内层覆盖；`ExactOnly` 转发前将上限收为原请求。
+- [标准桥](allocx-interop.md) 显式导入时调用所选实例的原生零签发；导出时先占槽、再调用完整端点。
+- Quota（含 sharded/lane）、Overlap、Stats（含 atomic/lane）、testkit 使用默认实现，保持计量、拒绝和注错。
+  路由、尺寸类、分片、锁、缓存与 Arena/Buddy/Slab 同样先走外层普通事务一次，再清实际授权。
+  命中缓存、重用空闲槽或取得新 extent 本身均不是零字节证明。这些层不声称透传内层零签发快路。
 
 ## 存储和值
 

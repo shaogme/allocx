@@ -57,6 +57,18 @@ pub unsafe trait Allocate {
     /// Allocates uninitialized storage; keep the record with its issuing domain.
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError>;
 
+    /// Issues one block with every byte of its actual grant initialized to zero.
+    /// The exact request, ceiling, domain, failure and commitment rules are
+    /// the same as for ordinary allocation. This record never authorizes a
+    /// write beyond the grant. Zero bits need not be a valid Rust value.
+    #[inline]
+    fn try_allocate_zeroed(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let block = self.try_allocate(goal)?;
+        // SAFETY: The newly issued record exclusively authorizes this entire prefix.
+        unsafe { block.pointer().as_ptr().write_bytes(0, block.granted_len()) };
+        Ok(block)
+    }
+
     /// Issues the same allocation record directly into reusable slot storage.
     ///
     /// The defaults adapt the by-value protocol. A direct implementation can
@@ -81,25 +93,6 @@ pub unsafe trait Allocate {
         Ok(())
     }
 }
-
-/// Provides zero initialization of the entire returned prefix. Zero bits
-/// need not be a valid representation of any particular Rust type.
-pub trait Zeroed: Allocate {
-    /// Allocates and clears exactly the request.
-    fn try_allocate_zeroed(&self, request: AllocRequest) -> Result<LiveBlock, AllocError> {
-        self.try_allocate_zeroed_goal(request.exact())
-    }
-
-    /// Allocates and clears every authorized byte, not only the minimum.
-    fn try_allocate_zeroed_goal(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
-        let block = self.try_allocate(goal)?;
-        // SAFETY: C2 and C3 cover all bytes up to granted_len.
-        unsafe { block.pointer().as_ptr().write_bytes(0, block.granted_len()) };
-        Ok(block)
-    }
-}
-
-impl<T: Allocate + ?Sized> Zeroed for T {}
 
 /// A byte range to preserve when an allocation is resized.
 ///
@@ -195,6 +188,11 @@ macro_rules! forward {
             #[inline]
             fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
                 (**self).try_allocate(goal)
+            }
+
+            #[inline]
+            fn try_allocate_zeroed(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+                (**self).try_allocate_zeroed(goal)
             }
 
             #[inline]

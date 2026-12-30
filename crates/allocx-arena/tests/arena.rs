@@ -9,7 +9,7 @@ use allocx_arena::{Arena, ArenaResetError, Bump, ScopeOutcome, TailReclaim, Tail
 use allocx_buffer::BufferSource;
 use allocx_core::{
     AllocError, AllocErrorKind, AllocRequest, Allocate, BackendDomain, InspectOutput, Release,
-    ResizeRange, Trim, TrimReport, Zeroed,
+    ResizeRange, Trim, TrimReport,
 };
 use allocx_source::{Extent, ExtentSource, SourceError};
 
@@ -427,7 +427,9 @@ fn a_one_step_reclaim_never_resurrects_the_preceding_block() {
                 arena.release(a.take().expect("first owner"));
             }
             assert_eq!(arena.used(), 3);
-            let reused = arena.try_allocate_zeroed(request(20, 16)).expect("reused");
+            let reused = arena
+                .try_allocate_zeroed(request(20, 16).exact())
+                .expect("reused");
             assert_eq!(reused.pointer(), before);
             assert_eq!(reused.pointer().cast::<[u8; 20]>().read(), [0; 20]);
             arena.release(reused);

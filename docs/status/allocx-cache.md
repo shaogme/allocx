@@ -51,7 +51,7 @@
 | V02 | 实例 `Inspect` | F，A: Inspect | 固定缓冲写本层及上游树，截断不触发回收 | present | exported | unspecified | traits,counters,cross | CACHE-OBSERVE | SAFE-CACHE |
 | V03 | `ClassInstrumentation<C>`、`NoClassEvents` | F | 密封；默认无各类事件存储，非外部回调 | present | exported | unspecified | events | CACHE-OBSERVE | SAFE-CACHE |
 | V04 | `ClassEvents<C>`、`diag` | X | 显式选择 E 才采七类事件；仅开 X 不改变默认 E。指标描述符与计数策略分开 | present | exported | experimental | events,cross | CACHE-OBSERVE | SAFE-CACHE |
-| B01 | `Zeroed`、引用转发、`InspectableRelease` | 两种缓存满足相应能力 | 由 Core 提供；共享引用不提升为独占维护，也不授予跨域转接 | present | exported | unspecified | core,blanket | CACHE-RETURN,C5 | SAFE-CACHE |
+| B01 | `Allocate::try_allocate_zeroed`、引用转发、`InspectableRelease` | 两种缓存满足相应能力 | 由 Core 提供；共享引用不提升为独占维护，也不授予跨域转接 | present | exported | unspecified | core,blanket | CACHE-RETURN,C5 | SAFE-CACHE |
 | N01 | 线程缓存类型 | 未启用 thread-local | 普通缓存仍可用，inspect-ext 不补 F | present | not-exported | n/a | root,thumb | CACHE-INIT | SAFE-CACHE |
 | N02 | `allocx_cache` | 启用 thread-local 但不满足目标限制 | 明确拒绝，非无声退回普通缓存 | present | compile-error | n/a | root,reject | CACHE-INIT | SAFE-CACHE |
 | N03 | 托管方法、策略开关、`ReapBudget/ReapScan/RetiredWork` | F 无 managed-retire | 未导出或未编入，不等同 Disabled | present | not-exported | n/a | root,managed,policy,thread | CACHE-HANDOFF | SAFE-CACHE |
