@@ -14,11 +14,9 @@ use allocx_core::{
 };
 
 use crate::{
+    access::{Drain, Entry, Equivalent, OccupiedEntry, RangeError, Ranked, VacantEntry},
     directory::Search,
-    drain::Drain,
-    entry::{Entry, OccupiedEntry, VacantEntry},
     iter::{IntoIter, Iter, IterMut, Keys, Values, ValuesMut},
-    query::{Equivalent, RangeError, Ranked},
     store::{Entry as Record, Store},
 };
 

@@ -45,12 +45,10 @@
 #[cfg(test)]
 extern crate std;
 
+mod access;
 mod directory;
-mod drain;
-mod entry;
 mod iter;
 mod map;
-mod query;
 #[cfg(feature = "serde")]
 mod serde_impl;
 mod set;
@@ -65,10 +63,8 @@ pub use allocx_core::{
 };
 
 pub use self::{
-    drain::Drain,
-    entry::{Entry, OccupiedEntry, VacantEntry},
+    access::{Drain, Entry, Equivalent, OccupiedEntry, RangeError, Ranked, VacantEntry},
     iter::{IntoIter, Iter, IterMut, Keys, Values, ValuesMut},
     map::{IndexMap, InsertOutcome, MapBuildError, RankError, StorageStats},
-    query::{Equivalent, RangeError, Ranked},
     set::{IndexSet, SetBuildError, SetInsertOutcome, SetIntoIter, SetIter},
 };

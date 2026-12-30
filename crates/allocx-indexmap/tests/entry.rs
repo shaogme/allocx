@@ -30,10 +30,12 @@ impl Equivalent<Person> for View<'_> {
 fn local_composite_view_projects_and_removes_without_building_a_key() {
     let mut table = IndexMap::with_hasher_in(Builder::default(), HostSystem);
     for (name, n) in [("green", 3), ("red", 2), ("blue", 1)] {
-        table.try_insert(Person(name.into(), n), n + 7).unwrap();
+        table
+            .try_insert(Person(name.into(), n), n + 7)
+            .expect("initial composite key");
     }
     let q = View("red", 2);
-    let matched = table.get_full_mut(&q).unwrap();
+    let matched = table.get_full_mut(&q).expect("borrowed composite view");
     assert_eq!((matched.rank, matched.item.0.0.as_str()), (1, "red"));
     *matched.item.1 = 17;
     assert_eq!(table.get(&q), Some(&17));
@@ -44,24 +46,51 @@ fn local_composite_view_projects_and_removes_without_building_a_key() {
             item: (Person("red".into(), 2), 17)
         })
     );
-    let blue = table.shift_remove_full(&View("blue", 1)).unwrap();
+    let blue = table
+        .shift_remove_full(&View("blue", 1))
+        .expect("remove blue");
     assert_eq!(blue.rank, 1);
-    assert_eq!(table.get_full(&View("green", 3)).unwrap().item.1, &10);
+    assert_eq!(
+        table
+            .get_full(&View("green", 3))
+            .expect("remaining green")
+            .item
+            .1,
+        &10
+    );
     let len = table.len();
-    assert_eq!(table.swap_ranks(len + 1, len).unwrap_err().rank, len + 1);
-    assert_eq!(table.swap_ranks(len, len).unwrap_err().rank, len);
+    assert_eq!(
+        table
+            .swap_ranks(len + 1, len)
+            .expect_err("out-of-bounds rank")
+            .rank,
+        len + 1
+    );
+    assert_eq!(
+        table
+            .swap_ranks(len, len)
+            .expect_err("out-of-bounds rank")
+            .rank,
+        len
+    );
 }
 
 #[test]
 fn a_prepared_entry_keeps_the_representative_and_never_retries_a_refusal() {
     let a = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(2));
     let mut m = IndexMap::with_hasher_in(Builder::default(), &a);
-    let fail = m.try_entry(String::from("next")).err().unwrap();
+    let fail = m
+        .try_entry(String::from("next"))
+        .err()
+        .expect("rejected input");
     assert_eq!(fail.error(), AllocError::exhausted().into());
     assert_eq!(fail.into_value(), "next");
     assert_eq!(a.requests_seen(), 2);
     assert!(m.is_empty());
-    let vacancy = match m.try_entry(String::from("next")).unwrap() {
+    let vacancy = match m
+        .try_entry(String::from("next"))
+        .expect("retry prepares storage")
+    {
         Entry::Vacant(v) => v,
         Entry::Occupied(_) => panic!("empty map"),
     };
@@ -71,11 +100,14 @@ fn a_prepared_entry_keeps_the_representative_and_never_retries_a_refusal() {
     let calls = a.requests_seen();
     let key = String::from("next");
     let input_address = key.as_ptr();
-    if let Entry::Vacant(v) = m.try_entry(key).unwrap() {
+    if let Entry::Vacant(v) = m.try_entry(key).expect("prepare reused vacancy") {
         *v.insert(13) += 1;
     }
     assert_eq!(a.requests_seen(), calls);
-    let occupied = match m.try_entry(String::from("next")).unwrap() {
+    let occupied = match m
+        .try_entry(String::from("next"))
+        .expect("lookup installed key")
+    {
         Entry::Occupied(o) => o,
         Entry::Vacant(_) => panic!("already installed"),
     };
@@ -84,13 +116,17 @@ fn a_prepared_entry_keeps_the_representative_and_never_retries_a_refusal() {
     assert_eq!(occupied.get(), &14);
     let unused = occupied.into_input_key();
     assert_ne!(unused.as_ptr(), input_address);
-    assert_eq!(m.get_at(0).unwrap().0.as_ptr(), input_address);
+    assert_eq!(
+        m.get_at(0).expect("original rank").0.as_ptr(),
+        input_address
+    );
 }
 
 struct Seed(u64);
 
 impl BuildHasher for Seed {
     type Hasher = DefaultHasher;
+
     fn build_hasher(&self) -> Self::Hasher {
         let mut h = DefaultHasher::new();
         h.write_u64(self.0);
@@ -132,7 +168,7 @@ fn new_builder_rehashes_and_failed_clone_cleans_just_the_built_prefix() {
                 fail: rank == 2,
             },
         )
-        .unwrap();
+        .expect("initialize clone source");
     }
     let a = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(1));
     assert!(m.try_clone_with_hasher_in(Seed(2), &a).is_err());
@@ -144,12 +180,12 @@ fn new_builder_rehashes_and_failed_clone_cleans_just_the_built_prefix() {
         .is_err()
     );
     assert_eq!((clones.get(), drops.get()), (2, 2));
-    assert_eq!(m.get_full(&2).unwrap().rank, 2);
-    m.get_mut(&2).unwrap().fail = false;
+    assert_eq!(m.get_full(&2).expect("source preserved").rank, 2);
+    m.get_mut(&2).expect("third source value").fail = false;
     let second = m
         .try_clone_with_hasher_in(Seed(999), HostSystem)
         .expect("clone across seeds");
-    assert_eq!(second.get_full(&3).unwrap().rank, 3);
+    assert_eq!(second.get_full(&3).expect("clone recomputed hash").rank, 3);
     drop(second);
     drop(m);
     assert_eq!((clones.get(), drops.get()), (6, 10));
