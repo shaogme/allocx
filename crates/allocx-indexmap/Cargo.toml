@@ -17,6 +17,7 @@ allocx-core.workspace = true
 allocx-hash.workspace = true
 
 [dev-dependencies]
+allocx-simd.workspace = true
 serde_json = "1"
 serde_test.workspace = true
 allocx-bench = { workspace = true, features = ["host-allocator"] }
@@ -47,8 +48,8 @@ variant = "ordered"
 features = []
 forbidden_features = ["panic-api", "simd"]
 identity_capability = "none"
-parts = ["timing", "audit"]
-lanes = ["timing", "space", "failure"]
+parts = ["timing", "audit", "maintenance"]
+lanes = ["timing", "space", "failure", "structure"]
 policy = "ordered-index-v1"
 placement = "single"
 cases = [
@@ -58,6 +59,7 @@ cases = [
     "set.hit", "set.scan", "set.swap.churn", "set.shift.middle", "map.boundary.1", "map.boundary.8",
     "map.boundary.14", "map.boundary.15", "map.boundary.28", "map.boundary.29",
     "indexmap.peak", "indexmap.grant", "indexmap.refuse",
+    "indexmap.cleanup.48", "indexmap.cleanup.111", "indexmap.cleanup.895", "indexmap.cleanup.renew",
 ]
 part_cases.timing = [
     "map.hit", "map.miss", "map.rank", "map.scan", "map.scan.reverse", "map.append.reserved",
@@ -66,6 +68,7 @@ part_cases.timing = [
     "set.hit", "set.scan", "set.swap.churn", "set.shift.middle", "map.boundary.1", "map.boundary.8",
     "map.boundary.14", "map.boundary.15", "map.boundary.28", "map.boundary.29",
 ]
+part_cases.maintenance = ["indexmap.cleanup.48", "indexmap.cleanup.111", "indexmap.cleanup.895", "indexmap.cleanup.renew"]
 part_cases.audit = ["indexmap.peak", "indexmap.grant", "indexmap.refuse"]
 
 [package.metadata.allocx-bench.runs.case_lanes]
@@ -98,3 +101,71 @@ part_cases.audit = ["indexmap.peak", "indexmap.grant", "indexmap.refuse"]
 "indexmap.peak" = ["space"]
 "indexmap.grant" = ["space"]
 "indexmap.refuse" = ["failure"]
+"indexmap.cleanup.48" = ["structure"]
+"indexmap.cleanup.111" = ["structure"]
+"indexmap.cleanup.895" = ["structure"]
+"indexmap.cleanup.renew" = ["structure"]
+
+[[package.metadata.allocx-bench.runs]]
+target = "indexmap_ops"
+variant = "ordered-sse2"
+features = ["simd"]
+forbidden_features = ["panic-api"]
+identity_capability = "swiss-sse2"
+parts = ["timing", "audit", "maintenance"]
+lanes = ["timing", "space", "failure", "structure"]
+policy = "ordered-index-v1"
+placement = "single"
+cases = [
+    "map.hit", "map.miss", "map.rank", "map.scan", "map.scan.reverse", "map.append.reserved",
+    "map.append.grow", "map.overwrite", "map.swap.middle", "map.shift.front", "map.shift.middle",
+    "map.shift.last", "map.churn", "map.clear-refill", "map.wide.shift.front", "map.wide.churn",
+    "set.hit", "set.scan", "set.swap.churn", "set.shift.middle", "map.boundary.1", "map.boundary.8",
+    "map.boundary.14", "map.boundary.15", "map.boundary.28", "map.boundary.29",
+    "indexmap.peak", "indexmap.grant", "indexmap.refuse",
+    "indexmap.cleanup.48", "indexmap.cleanup.111", "indexmap.cleanup.895", "indexmap.cleanup.renew",
+]
+part_cases.timing = [
+    "map.hit", "map.miss", "map.rank", "map.scan", "map.scan.reverse", "map.append.reserved",
+    "map.append.grow", "map.overwrite", "map.swap.middle", "map.shift.front", "map.shift.middle",
+    "map.shift.last", "map.churn", "map.clear-refill", "map.wide.shift.front", "map.wide.churn",
+    "set.hit", "set.scan", "set.swap.churn", "set.shift.middle", "map.boundary.1", "map.boundary.8",
+    "map.boundary.14", "map.boundary.15", "map.boundary.28", "map.boundary.29",
+]
+part_cases.maintenance = ["indexmap.cleanup.48", "indexmap.cleanup.111", "indexmap.cleanup.895", "indexmap.cleanup.renew"]
+part_cases.audit = ["indexmap.peak", "indexmap.grant", "indexmap.refuse"]
+
+[package.metadata.allocx-bench.runs.case_lanes]
+"map.hit" = ["timing"]
+"map.miss" = ["timing"]
+"map.rank" = ["timing"]
+"map.scan" = ["timing"]
+"map.scan.reverse" = ["timing"]
+"map.append.reserved" = ["timing"]
+"map.append.grow" = ["timing"]
+"map.overwrite" = ["timing"]
+"map.swap.middle" = ["timing"]
+"map.shift.front" = ["timing"]
+"map.shift.middle" = ["timing"]
+"map.shift.last" = ["timing"]
+"map.churn" = ["timing"]
+"map.clear-refill" = ["timing"]
+"map.wide.shift.front" = ["timing"]
+"map.wide.churn" = ["timing"]
+"set.hit" = ["timing"]
+"set.scan" = ["timing"]
+"set.swap.churn" = ["timing"]
+"set.shift.middle" = ["timing"]
+"map.boundary.1" = ["timing"]
+"map.boundary.8" = ["timing"]
+"map.boundary.14" = ["timing"]
+"map.boundary.15" = ["timing"]
+"map.boundary.28" = ["timing"]
+"map.boundary.29" = ["timing"]
+"indexmap.peak" = ["space"]
+"indexmap.grant" = ["space"]
+"indexmap.refuse" = ["failure"]
+"indexmap.cleanup.48" = ["structure"]
+"indexmap.cleanup.111" = ["structure"]
+"indexmap.cleanup.895" = ["structure"]
+"indexmap.cleanup.renew" = ["structure"]

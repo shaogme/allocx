@@ -294,6 +294,7 @@ dependencies = [
  "allocx-core",
  "allocx-hash",
  "allocx-quota",
+ "allocx-simd",
  "allocx-slab",
  "allocx-testkit",
  "indexmap",
