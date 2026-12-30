@@ -41,14 +41,16 @@ impl Meter {
             let element_size = size_of::<T>();
             // Reserve only complete elements; the cumulative limit is in request bytes.
             let next = old.max(2).checked_mul(2).ok_or(CompileError::Size)?;
-            let extra = (next - old)
+            let issued = v.requested_bytes();
+            let requested = next
                 .checked_mul(element_size)
+                .filter(|&bytes| bytes <= isize::MAX as usize)
                 .ok_or(CompileError::Size)?;
+            let extra = requested.checked_sub(issued).ok_or(CompileError::Size)?;
             let total = self.temp.checked_add(extra).ok_or(CompileError::Size)?;
             // The endpoint may allocate a replacement before releasing the old request.
             // Retired temporary vectors remain conservatively charged for this compilation.
-            let overlapping = old.checked_mul(element_size).ok_or(CompileError::Size)?;
-            let peak = total.checked_add(overlapping).ok_or(CompileError::Size)?;
+            let peak = total.checked_add(issued).ok_or(CompileError::Size)?;
             self.limits.check(Limit::TemporaryBytes, peak)?;
             self.tick(old)?;
             v.try_reserve_with(next - old, ReservePolicy::exact())

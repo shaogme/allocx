@@ -74,7 +74,7 @@ fn pinned_rust_regex_capture_and_span_differential() {
                     assert_eq!(r, &want, "{p:?} {t:?} @{start} group {i}");
                 }
                 assert_eq!(
-                    re.try_find_at(t, start, &mut s, &mut w)
+                    re.try_find_at(SearchInput::at(t, start), &mut s, &mut w)
                         .expect("fixture must satisfy its documented resource and syntax limits"),
                     got[0],
                     "{p} {t} @{start}"
@@ -148,10 +148,14 @@ fn independent_exhaustive_literal_branch_oracle() {
                             }
                         }
                         assert_eq!(
-                            re.try_find_at(&t, 0, &mut s, &mut Work::new(usize::MAX))
-                                .expect(
-                                    "fixture must satisfy its documented resource and syntax limits"
-                                ),
+                            re.try_find_at(
+                                SearchInput::at(&t, 0),
+                                &mut s,
+                                &mut Work::new(usize::MAX)
+                            )
+                            .expect(
+                                "fixture must satisfy its documented resource and syntax limits"
+                            ),
                             expected,
                             "{p} {t}"
                         );

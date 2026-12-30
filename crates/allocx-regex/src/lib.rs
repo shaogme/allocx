@@ -5,14 +5,18 @@
 #![forbid(unsafe_code)]
 
 mod compile;
+mod cursor;
 mod limits;
 mod program;
 mod scratch;
+mod search_plan;
 mod storage;
 mod syntax;
 
+pub use cursor::{FindCursor, FindIter};
 pub use limits::{
-    CompileError, CompileLimits, Fault, Limit, PrepareError, SearchError, StorageStage, Work,
+    CompileError, CompileLimits, Fault, Limit, PrepareError, PrepareLimits, SearchError,
+    StorageStage, Work,
 };
-pub use program::{FindIter, ProgramStats, Regex, SearchInput};
+pub use program::{ProgramStats, Regex, SearchInput};
 pub use scratch::{Mode, Scratch, ScratchLayout};

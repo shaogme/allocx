@@ -22,7 +22,7 @@ fn captures(p: &str, t: &str, start: usize) -> Vec<Option<Range<usize>>> {
     assert_eq!(yes, out[0].is_some());
     assert_eq!(
         out[0],
-        re.try_find_at(t, start, &mut s, &mut work)
+        re.try_find_at(SearchInput::at(t, start), &mut s, &mut work)
             .expect("fixture must satisfy its documented resource and syntax limits")
     );
     if start == 0 {
@@ -129,7 +129,7 @@ fn iterator_progress_and_reusable_errors() {
     assert_eq!(it.next(), None);
     for i in [1, 5, usize::MAX] {
         assert_eq!(
-            re.try_find_at("🙂", i, &mut s, &mut work),
+            re.try_find_at(SearchInput::at("🙂", i), &mut s, &mut work),
             Err(SearchError::InvalidStart)
         );
     }
