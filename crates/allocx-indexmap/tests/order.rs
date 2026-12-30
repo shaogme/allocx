@@ -332,3 +332,89 @@ fn bulk_repair_and_fallible_entry_match_an_ordered_sequence() {
         }
     }
 }
+
+#[test]
+fn vacant_probe_finds_late_matches_before_reusing_tombstones_or_early_empty_lanes() {
+    let (slots, filled) = if cfg!(miri) { (64, 48) } else { (1024, 880) };
+    let builder = BuildHasherDefault::<ConstantHasher>::default();
+    let mut map = IndexMap::try_with_capacity_and_hasher_in(slots - slots / 8, builder, HostSystem)
+        .expect("enough room for two fresh entries after restoring both tombstones");
+    let mut model: Vec<_> = (0..filled).map(|key| (key, key + 1)).collect();
+    for (rank, &(key, value)) in model.iter().enumerate() {
+        assert_eq!(
+            map.try_insert(key, value).expect("reserved"),
+            InsertOutcome::Inserted { rank }
+        );
+    }
+    assert_eq!(map.storage_stats().directory_slots, slots);
+    // Both erased lanes were in the first full group. A later probe may
+    // remember a reusable tombstone, but must still search subsequent groups.
+    for key in [0, 1] {
+        assert_eq!(map.swap_remove_key(&key), Some(model.swap_remove(key)));
+    }
+    assert_eq!(map.storage_stats().tombstones, 2);
+    let late = filled - 3;
+    let rank = model
+        .iter()
+        .position(|&(key, _)| key == late)
+        .expect("late key");
+    let previous_value = model[rank].1;
+    model[rank].1 = filled + 4;
+    assert_eq!(
+        map.try_insert(late, filled + 4).expect("replace"),
+        InsertOutcome::Replaced {
+            rank,
+            unused_key: late,
+            previous_value
+        }
+    );
+    assert_eq!(map.storage_stats().tombstones, 2);
+    for offset in 0..2 {
+        let key = filled + offset;
+        assert_eq!(
+            map.try_insert(key, key + 1).expect("reuse"),
+            InsertOutcome::Inserted { rank: model.len() }
+        );
+        model.push((key, key + 1));
+        assert_eq!(map.storage_stats().tombstones, 1 - offset);
+    }
+    for key in filled + 2..filled + 4 {
+        assert_eq!(
+            map.try_insert(key, key + 1).expect("append"),
+            InsertOutcome::Inserted { rank: model.len() }
+        );
+        model.push((key, key + 1));
+    }
+    // The first of those two entries occupied the first lane of the final,
+    // partially occupied group. Its deletion leaves EMPTY before the live tag.
+    let first = filled + 2;
+    let rank = model
+        .iter()
+        .position(|&(key, _)| key == first)
+        .expect("new group");
+    assert_eq!(map.shift_remove_key(&first), Some(model.remove(rank)));
+    assert_eq!(map.storage_stats().tombstones, 0);
+    let last = filled + 3;
+    let rank = model.len() - 1;
+    assert_eq!(map.rank_of(&last), Some(rank));
+    assert_eq!(
+        map.try_insert(last, filled + 5).expect("replace"),
+        InsertOutcome::Replaced {
+            rank,
+            unused_key: last,
+            previous_value: model[rank].1
+        }
+    );
+    model[rank].1 = filled + 5;
+    assert_eq!(map.storage_stats().directory_slots, slots);
+    assert!(map.iter().map(|(&k, &v)| (k, v)).eq(model.iter().copied()));
+    for (rank, (key, value)) in model.iter().enumerate() {
+        assert_eq!(map.rank_of(key), Some(rank));
+        assert_eq!(map.get(key), Some(value));
+        assert_eq!(map.get_at(rank), Some((key, value)));
+    }
+    for key in [0, 1, first] {
+        assert_eq!(map.get(&key), None);
+        assert_eq!(map.rank_of(&key), None);
+    }
+}

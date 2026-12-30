@@ -198,12 +198,28 @@ impl Directory {
     pub(crate) fn search<const VACANCY: bool>(
         &self,
         hash: u64,
+        same: impl FnMut(usize) -> bool,
+    ) -> Search {
+        // The count is exact and cannot change while this directory is
+        // shared. A clean directory needs only tag and EMPTY masks even
+        // when the caller wants an insertion slot.
+        if VACANCY && self.deleted != 0 {
+            self.probe::<VACANCY, true>(hash, same)
+        } else {
+            self.probe::<VACANCY, false>(hash, same)
+        }
+    }
+
+    #[inline]
+    fn probe<const VACANCY: bool, const REUSE_DELETED: bool>(
+        &self,
+        hash: u64,
         mut same: impl FnMut(usize) -> bool,
     ) -> Search {
         let (ctrl, ranks) = self.view();
         let mut first_deleted = None;
         for (base, group) in Group::walk(ctrl, hash) {
-            let [mut hits, empty, deleted] = if VACANCY {
+            let [mut hits, empty, deleted] = if REUSE_DELETED {
                 Group::write_masks(group, hash)
             } else {
                 let [hits, empty] = Group::read_masks(group, hash);
@@ -220,7 +236,7 @@ impl Directory {
                 }
                 hits &= hits - 1;
             }
-            if VACANCY && deleted != 0 && first_deleted.is_none() {
+            if REUSE_DELETED && deleted != 0 && first_deleted.is_none() {
                 first_deleted = Some(base + deleted.trailing_zeros() as usize);
             }
             if empty != 0 {
@@ -241,6 +257,16 @@ impl Directory {
                 (bits != 0).then_some(base + bits.trailing_zeros() as usize)
             })
             .expect("reserved fresh directory must have an empty slot")
+    }
+
+    // Only used to refill a directory which has been reset or freshly issued.
+    // Every chosen slot is EMPTY, never DELETED: publish the initialized rank
+    // without inspecting or decrementing the global tombstone count.
+    pub(crate) fn place_fresh(&mut self, slot: usize, rank: usize, hash: u64) {
+        let (ctrl, ranks) = self.ranks_mut();
+        debug_assert_eq!(ctrl[slot], EMPTY);
+        ranks[slot].write(rank);
+        self.controls_mut()[slot] = Group::tag(hash);
     }
 
     pub(crate) fn place(&mut self, slot: usize, rank: usize, hash: u64) {

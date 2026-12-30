@@ -382,7 +382,7 @@ fn refill<K, V>(directory: &mut Directory, entries: &[Entry<K, V>]) {
     REFILLED.update(|total| total + entries.len());
     for (rank, entry) in entries.iter().enumerate() {
         let slot = directory.fresh_vacancy(entry.hash);
-        directory.place(slot, rank, entry.hash);
+        directory.place_fresh(slot, rank, entry.hash);
     }
 }
 
