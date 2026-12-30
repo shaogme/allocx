@@ -14,3 +14,4 @@
 - [AX-1010：panic 适配器先清理，再报告可公开的失败原因](AX-1010-panic-reports.md)
 
 - [AX-1011：将操作系统调用与资源解释分开](AX-1011-platform-boundary.md)
+- [AX-1012：BitVec 逐项恢复与显式线形](AX-1012-bitvec-stream-wire.md)

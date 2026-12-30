@@ -150,9 +150,13 @@ impl<'a, 'buf> Serializer for &'a mut Writer<'buf> {
     }
 
     fn serialize_str(self, value: &str) -> Result<(), Error> {
+        self.serialize_bytes(value.as_bytes())
+    }
+
+    fn serialize_bytes(self, value: &[u8]) -> Result<(), Error> {
         let len = u8::try_from(value.len()).map_err(|_| Error::ItemCount)?;
         self.serialize_u8(len)?;
-        self.put(value.as_bytes())
+        self.put(value)
     }
 
     fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Error> {
@@ -183,7 +187,6 @@ impl<'a, 'buf> Serializer for &'a mut Writer<'buf> {
         serialize_f32(f32) -> ();
         serialize_f64(f64) -> ();
         serialize_char(char) -> ();
-        serialize_bytes(&[u8]) -> ();
         serialize_none() -> ();
         serialize_unit() -> ();
         serialize_unit_struct(&'static str) -> ();

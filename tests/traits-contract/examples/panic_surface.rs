@@ -102,6 +102,9 @@ fn bitvec<A: kernel::Release>() {
     let _ = <ax::bitvec::BitVec<A>>::reserve_bits;
     let _ = <ax::bitvec::BitVec<A>>::push;
     let _ = <ax::bitvec::BitVec<A>>::resize_bits;
+    let _ = <ax::bitvec::BitVec<A>>::from_elem_in;
+    let _ = <ax::bitvec::BitVec<A>>::extend_bits_from::<A>;
+    let _ = <ax::bitvec::BitVec<A>>::from_lsb0_bytes_in;
 }
 
 #[cfg(feature = "slotmap")]

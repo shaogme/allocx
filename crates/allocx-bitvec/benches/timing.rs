@@ -1,5 +1,6 @@
 use allocx_bench::{BenchConfig, Comparison, Datum, HostSystem, Output, Stage, Workload};
 use allocx_bitvec::{BitVec, ReservePolicy};
+use allocx_core::TryExtend;
 use bit_vec::{BitBlock, BitVec as Upstream};
 use std::{
     hint::black_box,
@@ -21,6 +22,14 @@ trait Bits: Sized {
     fn get(&self, i: usize) -> bool;
 
     fn set(&mut self, i: usize, v: bool);
+
+    fn all(&self) -> bool;
+
+    fn fold(&self) -> u64;
+
+    fn last_one(&self) -> u64;
+
+    fn extend(&mut self, input: &[bool]) -> Result<()>;
 
     fn count(&self) -> u64;
 
@@ -60,6 +69,26 @@ impl Bits for Local {
 
     fn set(&mut self, i: usize, b: bool) {
         self.0.replace_bit(i, b).expect("validated index");
+    }
+
+    fn all(&self) -> bool {
+        self.0.all()
+    }
+
+    fn fold(&self) -> u64 {
+        self.0
+            .iter()
+            .fold(0u64, |a, b| a.rotate_left(5) ^ u64::from(b))
+    }
+
+    fn last_one(&self) -> u64 {
+        self.0.ones().next_back().map_or(0, |i| i as u64 + 1)
+    }
+
+    fn extend(&mut self, input: &[bool]) -> Result<()> {
+        self.0
+            .try_extend(&mut input.iter().copied())
+            .map_err(|e| Error::other(e.error()))
     }
 
     fn count(&self) -> u64 {
@@ -114,6 +143,25 @@ impl<B: BitBlock> Bits for Ref<B> {
         self.0.set(i, b);
     }
 
+    fn all(&self) -> bool {
+        self.0.all()
+    }
+
+    fn fold(&self) -> u64 {
+        self.0
+            .iter()
+            .fold(0u64, |a, b| a.rotate_left(5) ^ u64::from(b))
+    }
+
+    fn last_one(&self) -> u64 {
+        self.0.iter().rposition(|b| b).map_or(0, |i| i as u64 + 1)
+    }
+
+    fn extend(&mut self, input: &[bool]) -> Result<()> {
+        self.0.extend(input.iter().copied());
+        Ok(())
+    }
+
     fn count(&self) -> u64 {
         self.0.count_ones()
     }
@@ -149,6 +197,11 @@ impl<B: BitBlock> Bits for Ref<B> {
 
 #[derive(Clone, Copy)]
 enum Op {
+    AllFirst,
+    AllFull,
+    Fold,
+    LastOne,
+    Stream,
     Growth,
     Reserved,
     Reuse,
@@ -171,6 +224,11 @@ struct Case {
 
 const W: usize = usize::BITS as usize;
 const CASES: &[Case] = &[
+    Case::new("all-first", Op::AllFirst, 100, None),
+    Case::new("all-full", Op::AllFull, 100, None),
+    Case::new("iter-fold", Op::Fold, 50, None),
+    Case::new("ones-last", Op::LastOne, 1, None),
+    Case::new("stream-reserved", Op::Stream, 50, None),
     Case::new("growth", Op::Growth, 50, None),
     Case::new("tiny-growth", Op::Growth, 50, Some(1)),
     Case::new("reserved", Op::Reserved, 50, None),
@@ -222,9 +280,12 @@ impl Trace {
             x ^= x << 17;
             x
         };
-        let values = (0..n)
+        let mut values: Vec<_> = (0..n)
             .map(|_| next() % 100 < u64::from(case.density))
             .collect();
+        if matches!(case.op, Op::AllFirst) {
+            values[0] = false;
+        }
         let mut index: Vec<_> = (0..n).collect();
         for i in (1..n).rev() {
             index.swap(i, (next() as usize) % (i + 1));
@@ -236,10 +297,27 @@ impl Trace {
         }
     }
 
+    fn units(&self) -> u64 {
+        match self.case.op {
+            Op::AllFirst | Op::AllFull | Op::LastOne => 1,
+            _ => self.values.len() as u64,
+        }
+    }
+
     fn expected(&self) -> Datum {
         let count = self.values.iter().filter(|b| **b).count() as u64;
         let n = self.values.len();
         let digest = match self.case.op {
+            Op::AllFirst | Op::AllFull => u64::from(self.values.iter().all(|&b| b)),
+            Op::Fold => self
+                .values
+                .iter()
+                .fold(0u64, |a, &b| a.rotate_left(5) ^ u64::from(b)),
+            Op::LastOne => self
+                .values
+                .iter()
+                .rposition(|&b| b)
+                .map_or(0, |i| i as u64 + 1),
             Op::Ones => self
                 .values
                 .iter()
@@ -264,7 +342,7 @@ impl Trace {
             _ => count,
         };
         Datum {
-            units_per_iter: n as u64,
+            units_per_iter: self.units(),
             digest,
         }
     }
@@ -282,7 +360,14 @@ impl Trace {
         let mut elapsed = Duration::ZERO;
         let mut digest = 0u64;
         match self.case.op {
-            Op::Lookup | Op::Count | Op::Ones | Op::Bytes => {
+            Op::AllFirst
+            | Op::AllFull
+            | Op::Fold
+            | Op::LastOne
+            | Op::Lookup
+            | Op::Count
+            | Op::Ones
+            | Op::Bytes => {
                 let t = self.filled::<T>()?;
                 let start = Instant::now();
                 for _ in 0..reps {
@@ -292,6 +377,9 @@ impl Trace {
                             .index
                             .iter()
                             .fold(0u64, |h, &i| h.rotate_left(1) ^ u64::from(t.get(i))),
+                        Op::AllFirst | Op::AllFull => u64::from(t.all()),
+                        Op::Fold => t.fold(),
+                        Op::LastOne => t.last_one(),
                         Op::Count => t.count(),
                         Op::Ones => t.ones_sum(),
                         _ => sig(&t.bytes(n)),
@@ -357,6 +445,7 @@ impl Trace {
                     let start = Instant::now();
                     let t = black_box(&mut t);
                     match self.case.op {
+                        Op::Stream => t.extend(&self.values)?,
                         Op::Set => {
                             for &i in &self.index {
                                 t.set(i, self.values[i]);
@@ -391,7 +480,7 @@ impl Trace {
         }
         Ok((
             Datum {
-                units_per_iter: n as u64,
+                units_per_iter: self.units(),
                 digest,
             },
             elapsed,
@@ -446,6 +535,14 @@ impl Timing {
                 ] {
                     let id = format!("bitvec.{}.{suffix}", case.id);
                     let setup = match case.op {
+                        Op::AllFirst | Op::AllFull => {
+                            "all query, full or first bit cleared; per logical query"
+                        }
+                        Op::Fold => "ordered fold of every bit, same mixing function",
+                        Op::LastOne => "last set bit, reverse traversal; per logical query",
+                        Op::Stream => {
+                            "extend from identical bool iterator, preallocated before timing"
+                        }
                         Op::Bytes => {
                             "materialize LSB0 bytes incl output allocation; upstream reverses each MSB0 byte"
                         }
@@ -463,7 +560,11 @@ impl Timing {
                         lane: Stage::Timing,
                         seed,
                         items: n as u64,
-                        unit: "input-bit",
+                        unit: if matches!(case.op, Op::AllFirst | Op::AllFull | Op::LastOne) {
+                            "query"
+                        } else {
+                            "input-bit"
+                        },
                         setup,
                         allocator: "HostSystem vs upstream global System; upstream may realloc",
                         trace_digest: trace.index.iter().fold(seed, |s, &i| {

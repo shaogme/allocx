@@ -22,18 +22,25 @@ use schema::Reader;
 use writer::{Error as WriteError, Writer};
 
 fn bitvec_roundtrip<A: Release>(a: &A) -> bool {
-    const WIRE: &[u8] = &[1, 9, 0, 0, 0, 0, 0, 0, 0, 2, 129, 1];
-    Reader::decode(BitVecDeserializeSeed::new(a), WIRE).is_ok_and(|bits| {
-        let mut output = [0; 16];
-        bits.len() == 9
-            && bits.get(0) == Some(true)
-            && bits.get(7) == Some(true)
-            && bits.get(8) == Some(true)
-            && Writer::encode(&bits, &mut output).is_ok_and(|bytes| bytes == WIRE)
-            && matches!(
-                Writer::encode(&bits, &mut output[..1]),
-                Err(WriteError::OutputFull)
-            )
+    const V1: &[u8] = &[1, 9, 0, 0, 0, 0, 0, 0, 0, 2, 129, 1];
+    const V2: &[u8] = &[2, 9, 0, 0, 0, 0, 0, 0, 0, 2, 129, 1];
+    [V1, V2].into_iter().all(|input| {
+        Reader::decode(BitVecDeserializeSeed::bounded(a, 9), input).is_ok_and(|bits| {
+            let mut output = [0; 16];
+            let mut scratch = [0; 2];
+            bits.len() == 9
+                && bits.get(0) == Some(true)
+                && bits.get(7) == Some(true)
+                && bits.get(8) == Some(true)
+                && Writer::encode(&bits, &mut output).is_ok_and(|bytes| bytes == V1)
+                && bits
+                    .wire_v2_into(&mut scratch)
+                    .is_ok_and(|v2| Writer::encode(&v2, &mut output).is_ok_and(|bytes| bytes == V2))
+                && matches!(
+                    Writer::encode(&bits, &mut output[..1]),
+                    Err(WriteError::OutputFull)
+                )
+        })
     })
 }
 

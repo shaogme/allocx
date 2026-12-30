@@ -21,6 +21,7 @@
 | --- | --- |
 | Box、ThinVec、Cow | Box 透明地传 Sized 载荷（编码可以变长）；ThinVec 传和 Vec 相同的元素序列。Cow 传借用视图，不传状态位，字符串/切片的 seed 总是在指定域新建 Owned。 |
 | BitVec v1 | 三元组 `(1u8, bit_len:u64, seq<u8>)`。每字节低位在前；必须恰有 `bit_len.div_ceil(8)` 字节，末字节无效高位为零。与本机字长、字节序和多授权容量无关。 |
+| BitVec 显式 v2 视图（[AX-1012 候选](../decisions/AX-1012-bitvec-stream-wire.md)） | 由调用方的恰长 scratch 生成 `(2u8, bit_len:u64, bytes)`；只在视图上选择此线形，不修改上行 v1 默认。新版受限 seed 读取两者；检查外层流结尾不是元组的职责。 |
 | IndexMap / IndexSet | 按当前 rank 顺序传键值二元组序列 / 键序列。等价键占原 rank，Map 取后值；解码重选 builder。不是依赖字段顺序的 map 对象。 |
 | RangeMap / RangeSet | 按起点升序传 `(start,end_exclusive,value)` / `(start,end_exclusive)`。不接受空、逆序、交叠或未经合并的相邻等值段；合法间隙保留，不做端点算术。 |
 | Rc / Arc 的 `as_serde_value()` | 只编码载荷；每次读取新建一个强所有者，不保持共享、Weak、计数或环。Arc 仍要求目标支持指针宽原子操作。 |

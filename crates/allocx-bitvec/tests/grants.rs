@@ -5,7 +5,10 @@ use allocx_core::{AllocError, TryFromIterIn};
 use allocx_quota::{Quota, QuotaLimits};
 use allocx_slab::{Inline, Slab, SlabOptions};
 use allocx_testkit::{GrantFault, GrantRecorder};
-use core::mem::{MaybeUninit, align_of, size_of};
+use core::{
+    mem::{MaybeUninit, align_of, size_of},
+    ptr::NonNull,
+};
 
 #[cfg(all(
     target_has_atomic = "ptr",
@@ -136,6 +139,45 @@ fn buddy_relocation_preserves_words_above_exact_request() {
     );
 }
 
+#[test]
+fn self_copy_after_buddy_refusal_and_movement_reads_above_original_request() {
+    let mut store = Store::new();
+    // The first left-hand split of this one-root, root-aligned fixture starts here.
+    let base = NonNull::from(&mut store.0[0]).cast::<u8>();
+    let buddy = store.buddy();
+    let endpoint = GrantRecorder::<_, 1>::new(&buddy);
+    let mut bits = BitVec::try_with_capacity_bits_in(3 * W, &endpoint).expect("buddy slack");
+    let cap = bits.usable_capacity_bits();
+    let n = cap - 1;
+    bits.try_resize_bits(n, false, ReservePolicy::exact())
+        .expect("initialize granted prefix");
+    bits.replace_bit(n - 1, true).expect("beyond request");
+    let request = bits.allocation_request().expect("original ticket");
+    let grant = bits.granted_bytes();
+    assert!(endpoint.recognizes(base, request, grant));
+    endpoint.inject(GrantFault::Refuse(AllocError::exhausted()));
+    assert!(
+        bits.try_extend_from_within(n - W..n, ReservePolicy::known())
+            .is_err()
+    );
+    assert!(endpoint.recognizes(base, request, grant));
+    assert_eq!(bits.ones().collect::<Vec<_>>(), [n - 1]);
+    bits.try_extend_from_within(n - W..n, ReservePolicy::known())
+        .expect("moving renewal");
+    assert_eq!(endpoint.generation(), 2);
+    assert!(!endpoint.recognizes(
+        base,
+        bits.allocation_request().expect("new ticket"),
+        bits.granted_bytes()
+    ));
+    assert_eq!(bits.ones().collect::<Vec<_>>(), [n - 1, n + W - 1]);
+    drop(bits);
+    assert_eq!(
+        [endpoint.live(), endpoint.mismatches(), buddy.live_blocks()],
+        [0, 0, 0]
+    );
+}
+
 #[cfg(all(
     target_has_atomic = "ptr",
     any(
@@ -161,8 +203,10 @@ fn sharded_quota_keeps_independent_request_and_access_counts() {
     let mut bits = BitVec::try_with_capacity_bits_in(3 * W, &quota).expect("issue");
     let cap = bits.usable_capacity_bits();
     assert_eq!(cap, 4 * W);
-    bits.try_resize_bits(cap, true, ReservePolicy::grow())
-        .expect("uses grant");
+    bits.try_resize_bits(3 * W, true, ReservePolicy::grow())
+        .expect("initial request");
+    bits.try_extend_from_within(W..2 * W, ReservePolicy::exact())
+        .expect("uses only the existing grant");
     let snap = quota.try_access_snapshot().expect("quiescent");
     assert_eq!(
         (
@@ -172,6 +216,10 @@ fn sharded_quota_keeps_independent_request_and_access_counts() {
         (3 * S, 4 * S)
     );
     assert!(bits.try_shrink_to_exact_words().is_err());
+    assert!(
+        bits.try_extend_from_within(0..1, ReservePolicy::exact())
+            .is_err()
+    );
     assert_eq!(
         bits.try_push(true).expect_err("quota").error(),
         AllocError::quota_exceeded().into()
@@ -200,13 +248,15 @@ fn recover_build_distinguishes_preflight_from_partial_and_leaves_tail() {
     let buddy = store.buddy();
     let endpoint = GrantRecorder::<_, 1>::new(&buddy);
     endpoint.inject(GrantFault::Refuse(AllocError::exhausted()));
-    let e = BitVec::try_from_iter_in([true, false], &endpoint).expect_err("preflight");
+    let e =
+        BitVec::try_from_iter_with_reserve_in([true, false], 2, ReservePolicy::exact(), &endpoint)
+            .expect_err("explicit preflight");
     let parts = e.into_parts();
     assert_eq!(parts.failed, None);
     assert_eq!(parts.remaining.collect::<Vec<_>>(), [true, false]);
     assert!(parts.partial.is_empty());
     let limited = Quota::new(&buddy, QuotaLimits::new(4 * S, 1));
-    let seq = (0..4 * W + 3).map(|i| i % 2 == 0).filter(|_| true);
+    let seq = (0..4 * W + 3).map(|i| i % 2 == 0);
     let e = BitVec::try_from_iter_in(seq, &limited)
         .expect_err("next issuance denied")
         .into_parts();
@@ -236,10 +286,10 @@ fn decode_uses_the_target_grant_and_a_short_sink_does_not_change_the_source() {
     .expect("slab");
     let a = GrantRecorder::<_, 2>::new(&slab);
     let raw = b"[1,9,[165,1]]";
-    let v = BitVecDeserializeSeed::new(&a)
+    let v = BitVecDeserializeSeed::bounded(&a, 9)
         .deserialize(&mut Deserializer::from_slice(raw))
         .expect("granted");
-    let exact = BitVecDeserializeSeed::new(ExactOnly::new(&a))
+    let exact = BitVecDeserializeSeed::bounded(ExactOnly::new(&a), 9)
         .deserialize(&mut Deserializer::from_slice(raw))
         .expect("exact");
     assert_eq!(v.requested_bytes(), exact.requested_bytes());

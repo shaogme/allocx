@@ -26,6 +26,7 @@ allocx-buffer.workspace = true
 allocx-slab.workspace = true
 allocx-quota = { workspace = true, features = ["sharded"] }
 bit-vec = { version = "=0.10.1", default-features = false }
+serde_cbor = "0.11.2"
 
 [features]
 serde = ["dep:serde"]
@@ -49,6 +50,16 @@ lanes = ["timing", "space", "failure"]
 placement = "single"
 policy = "packed-v1"
 cases = [
+    "bitvec.all-first.u32",
+    "bitvec.all-first.native",
+    "bitvec.all-full.u32",
+    "bitvec.all-full.native",
+    "bitvec.iter-fold.u32",
+    "bitvec.iter-fold.native",
+    "bitvec.ones-last.u32",
+    "bitvec.ones-last.native",
+    "bitvec.stream-reserved.u32",
+    "bitvec.stream-reserved.native",
     "bitvec.growth.u32",
     "bitvec.growth.native",
     "bitvec.tiny-growth.u32",
@@ -89,6 +100,16 @@ cases = [
     "bitvec.refuse"
 ]
 part_cases.timing = [
+    "bitvec.all-first.u32",
+    "bitvec.all-first.native",
+    "bitvec.all-full.u32",
+    "bitvec.all-full.native",
+    "bitvec.iter-fold.u32",
+    "bitvec.iter-fold.native",
+    "bitvec.ones-last.u32",
+    "bitvec.ones-last.native",
+    "bitvec.stream-reserved.u32",
+    "bitvec.stream-reserved.native",
     "bitvec.growth.u32",
     "bitvec.growth.native",
     "bitvec.tiny-growth.u32",
@@ -132,6 +153,16 @@ part_cases.audit = [
 ]
 
 [package.metadata.allocx-bench.runs.case_lanes]
+"bitvec.all-first.u32" = ["timing"]
+"bitvec.all-first.native" = ["timing"]
+"bitvec.all-full.u32" = ["timing"]
+"bitvec.all-full.native" = ["timing"]
+"bitvec.iter-fold.u32" = ["timing"]
+"bitvec.iter-fold.native" = ["timing"]
+"bitvec.ones-last.u32" = ["timing"]
+"bitvec.ones-last.native" = ["timing"]
+"bitvec.stream-reserved.u32" = ["timing"]
+"bitvec.stream-reserved.native" = ["timing"]
 "bitvec.growth.u32" = ["timing"]
 "bitvec.growth.native" = ["timing"]
 "bitvec.tiny-growth.u32" = ["timing"]

@@ -41,3 +41,37 @@ fn bit_resize_reports_the_underlying_ceiling_in_bytes_not_bits() {
     assert!(msg.contains("max_bytes=1"));
     assert!(bits.is_empty());
 }
+
+#[test]
+fn panic_adapters_report_real_failures_and_do_not_expose_the_payload() {
+    let allocator = GrantRecorder::<_, 2>::new(HostSystem);
+    let mut left = BitVec::from_elem_in(usize::BITS as usize, false, &allocator);
+    let right = BitVec::from_lsb0_bytes_in(&[1], 1, &allocator);
+    allocator.inject(GrantFault::Refuse(AllocError::exhausted()));
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        left.extend_bits_from(&right, ReservePolicy::exact());
+    }))
+    .expect_err("renewal is refused");
+    assert!(
+        panic
+            .downcast_ref::<String>()
+            .expect("formatted panic")
+            .contains("BitVec::extend_bits_from")
+    );
+    assert_eq!(left.count_ones(), 0);
+    assert_eq!(right.len(), 1);
+    for ((bytes, bits), cause) in [
+        ((&[15][..], 0), "byte-length-mismatch expected=0 actual=1"),
+        ((&[253][..], 1), "nonzero-padding"),
+    ] {
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            BitVec::from_lsb0_bytes_in(bytes, bits, &allocator);
+        }))
+        .expect_err("invalid portable representation");
+        let msg = panic.downcast_ref::<String>().expect("formatted panic");
+        assert!(msg.contains("BitVec::from_lsb0_bytes_in"));
+        assert!(msg.contains(cause), "{msg}");
+    }
+    drop((left, right));
+    assert_eq!((allocator.live(), allocator.mismatches()), (0, 0));
+}
