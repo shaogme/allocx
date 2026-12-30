@@ -78,10 +78,7 @@ fn buddy_vec_distinguishes_default_exact_explicit_and_local_authorization() {
     rows(&mut v, 170);
     assert_eq!(trace.resizes(), 0);
     assert_eq!((v.requested_capacity(), v.usable_capacity()), (128, 170));
-    assert_eq!(
-        v.allocation_request(),
-        Some(Fixture::goal(3072, 3072).request())
-    );
+    assert_eq!(v.allocation_request(), Some(Fixture::row_request(128)));
     Fixture::balances(&q, 3072, 4096, 1);
     let e = v
         .try_push([170; 3])
@@ -91,10 +88,7 @@ fn buddy_vec_distinguishes_default_exact_explicit_and_local_authorization() {
     assert_eq!(v.as_ptr(), p);
     assert!(v.iter().copied().eq((0..170).map(|i| [i; 3])));
     assert_eq!(trace.resizes(), 0);
-    assert_eq!(
-        v.allocation_request(),
-        Some(Fixture::goal(3072, 3072).request())
-    );
+    assert_eq!(v.allocation_request(), Some(Fixture::row_request(128)));
     assert_eq!(v.granted_bytes(), 4096);
     Fixture::balances(&q, 3072, 4096, 1);
     drop(v);
@@ -123,10 +117,7 @@ fn last_physical_buddy_block_rejects_only_after_all_4080_value_bytes() {
         assert_eq!(e.into_value(), [170; 3]);
         assert_eq!((trace.resizes(), trace.generation()), (1, 1));
         assert_eq!(p, v.as_ptr());
-        assert_eq!(
-            v.allocation_request(),
-            Some(Fixture::goal(3072, 3072).request())
-        );
+        assert_eq!(v.allocation_request(), Some(Fixture::row_request(128)));
         assert!(v.iter().copied().eq((0..170).map(|i| [i; 3])));
         Fixture::balances(&q, 3072, 4096, 1);
         drop(v);
@@ -157,7 +148,10 @@ fn two_cross_order_policies_move_the_authorized_tail_not_just_the_request() {
         v.try_push([170; 3]).expect("one new order");
         assert_ne!(v.as_ptr(), p);
         let (r, g) = if exact { (4104, 4104) } else { (6144, 8192) };
-        assert_eq!(v.allocation_request(), Some(Fixture::goal(r, r).request()));
+        assert_eq!(
+            v.allocation_request(),
+            Some(Fixture::row_request(if exact { 171 } else { 256 }))
+        );
         assert_eq!(v.granted_bytes(), g);
         assert!(v.iter().copied().eq((0..171).map(|i| [i; 3])));
         assert_eq!(trace.resizes(), 1);

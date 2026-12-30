@@ -103,6 +103,10 @@ fn request(n: usize) -> AllocRequest {
     AllocRequest::try_new(Layout::from_size_align(n, 8).expect("layout")).expect("nonempty")
 }
 
+fn row_request(count: usize) -> AllocRequest {
+    AllocRequest::try_new(Layout::array::<[u64; 3]>(count).expect("rows")).expect("nonempty")
+}
+
 fn goal(n: usize, limit: usize) -> AllocGoal {
     AllocGoal::try_new(request(n), limit).expect("ceiling")
 }
@@ -209,7 +213,7 @@ fn full_root_fits_170_values_without_a_resize_then_refuses_without_truncation() 
     let trace = GrantRecorder::<_, 2>::new(&buddy);
     let mut v = Vec::try_with_capacity_in(128, &trace).expect("last block");
     assert_eq!(v.requested_capacity(), 128);
-    assert_eq!(v.allocation_request(), Some(request(3072)));
+    assert_eq!(v.allocation_request(), Some(row_request(128)));
     assert_eq!((v.granted_bytes(), v.usable_capacity()), (4096, 170));
     for n in 0..170u64 {
         v.try_push([n; 3]).expect("fits");
@@ -221,7 +225,7 @@ fn full_root_fits_170_values_without_a_resize_then_refuses_without_truncation() 
     assert_eq!(e.into_value(), [170; 3]);
     assert_eq!(trace.resizes(), 1);
     assert_eq!(address, v.as_ptr());
-    assert_eq!(v.allocation_request(), Some(request(3072)));
+    assert_eq!(v.allocation_request(), Some(row_request(128)));
     assert!(v.iter().copied().eq((0..170u64).map(|n| [n; 3])));
     v[169] = [999; 3];
     drop(v);
@@ -1210,11 +1214,14 @@ fn smaller_request_keeps_excess_capped_and_empty_shrink_retires_it() {
     assert_eq!((v.requested_bytes(), v.granted_bytes()), (3072, 3851));
     v.try_shrink_request()
         .expect("smaller request with the original ceiling");
-    assert_eq!(trace.last_goal(), Some(goal(2400, 3851)));
+    assert_eq!(
+        trace.last_goal(),
+        Some(AllocGoal::try_new(row_request(100), 3851).expect("ceiling"))
+    );
     assert_eq!((v.requested_bytes(), v.granted_bytes()), (2400, 3851));
     assert_eq!(v.as_slice(), &[[41; 3]; 100]);
     v.clear();
-    assert_eq!(v.allocation_request(), Some(request(2400)));
+    assert_eq!(v.allocation_request(), Some(row_request(100)));
     v.try_shrink_request()
         .expect("retire original request and grant");
     assert_eq!(v.allocation_request(), None);
