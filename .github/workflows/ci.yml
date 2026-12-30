@@ -407,6 +407,16 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-interop --test interop
+      - name: Zero issuance, single-use budget settlements, and domain tags
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: |
+          for target in x86_64-unknown-linux-gnu i686-unknown-linux-gnu; do
+            cargo miri test --locked --target "$target" -p allocx-core --test contracts --test live_slot
+            cargo miri test --locked --target "$target" -p allocx-testkit --test domain
+            cargo miri test --locked --target "$target" -p allocx-deque --test transfer
+            cargo miri test --locked --target "$target" -p allocx --features interop,slab,quota --test core_pipeline
+          done
       - name: Live grants across request, owner and budget boundaries
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
