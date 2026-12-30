@@ -10,3 +10,4 @@
 - [AX-1006：标准分配器互操作保留完整活块记录](AX-1006-allocator-interop.md)
 - [AX-1007：统一有序集合门面](AX-1007-ordered-facade.md)
 - [AX-1008：SlotMap 表内世代与完整槽授权](AX-1008-slotmap.md)
+- [AX-1009：端点零签发、预算原票与同域标签](AX-1009-core-issuance.md)

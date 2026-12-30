@@ -6,6 +6,8 @@
 
 > 迁移提示：[AX-1004](../decisions/AX-1004-typed-prefix.md) 尚未采用。此分支已用 `typed::Prefix` 取代下文所述的独立 `InitGuard`，调用前请核对[实现状态](../status/allocx-core.md)。[AX-1005 候选](../decisions/AX-1005-live-grants.md) 增加显式授权、单票 RawBuffer，以及布局有效但超过调用方上限的独立错误；它们不表示下列条款已获修订。
 
+> **本分支实现，不是规范切换：** 历史条款中的 `Zeroed` 是原接口名称；该 trait 已移除。本分支在 `Allocate::try_allocate_zeroed(goal)` 上保证整段实际授权为零，现行条款描述的请求内保证是其子集。 详见 [AX-1009](../decisions/AX-1009-core-issuance.md) 和[组件状态](../status/allocx-core.md)。
+
 <a id="CORE-REQUEST"></a>
 ## 请求以字节为单位
 
@@ -37,10 +39,7 @@
 
 `Allocate` 允许安全发出请求，成功只得到原始存储，见 [C2](../../crates/allocx-core/src/invariants.md#C2)、
 [C3](../../crates/allocx-core/src/invariants.md#C3) 和 [C7](../../crates/allocx-core/src/invariants.md#C7)。
-`Allocate::try_allocate_zeroed(goal)` 保证实际授权的每个字节都已清零。精确请求大小为 r、
-上限为 c，返回 g 满足 r ≤ g ≤ c；清零范围包括 r 到 g 的授权余量，票不授权访问 g 以外。
-默认实现走当前端点的普通签发一次，仅写这 g 字节；覆盖实现须维持同一域、原请求和失败义务。
-零比特不保证任意 T 有效。需要逐块归还或通用改容才要求 `Release`；
+`Zeroed` 只保证请求内的零字节。需要逐块归还或通用改容才要求 `Release`；
 它不隐含原地改容、独占维护、可观测性、并发或全域重置。
 
 `Allocate` 和 `Release` 不要求 `Clone`、`Default`、`Send` 或 `Sync`。
