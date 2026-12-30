@@ -1,3 +1,6 @@
+#[cfg(feature = "panic-report")]
+use crate::panic_report::{DescribePanic, PanicCause, Unit};
+
 use crate::ReserveError;
 
 /// A reference count could not be increased. No new handle was produced.
@@ -238,5 +241,52 @@ impl<C, F, I> RecoverBuild for CollectError<C, F, I> {
 
     fn into_parts(self) -> CollectParts<C, F, I> {
         self.parts
+    }
+}
+
+#[cfg(feature = "panic-report")]
+impl DescribePanic for RefCountError {
+    fn panic_cause(&self) -> PanicCause {
+        PanicCause::ref_count(*self)
+    }
+}
+
+#[cfg(feature = "panic-report")]
+impl<T> DescribePanic for PushError<T> {
+    fn panic_cause(&self) -> PanicCause {
+        self.error().panic_cause()
+    }
+}
+
+#[cfg(feature = "panic-report")]
+impl<T> DescribePanic for InsertError<T> {
+    fn panic_cause(&self) -> PanicCause {
+        match self.error() {
+            InsertErrorKind::OutOfBounds { index, len } => {
+                PanicCause::bounds(index, len, Unit::Elements)
+            }
+            InsertErrorKind::Reserve(error) => error.panic_cause(),
+        }
+    }
+}
+
+#[cfg(feature = "panic-report")]
+impl<T, A> DescribePanic for BuildError<T, A> {
+    fn panic_cause(&self) -> PanicCause {
+        self.error().panic_cause()
+    }
+}
+
+#[cfg(feature = "panic-report")]
+impl<A> DescribePanic for BuildInError<A> {
+    fn panic_cause(&self) -> PanicCause {
+        self.error().panic_cause()
+    }
+}
+
+#[cfg(feature = "panic-report")]
+impl<C, F, I> DescribePanic for CollectError<C, F, I> {
+    fn panic_cause(&self) -> PanicCause {
+        self.error().panic_cause()
     }
 }

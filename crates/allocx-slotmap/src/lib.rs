@@ -46,6 +46,9 @@ use allocx_testkit::{ModelAllocator, ModelConfig};
 #[cfg(test)]
 use std::{vec, vec::Vec as StdVec};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{PanicReport, Site};
+
 const NO_SLOT: u32 = u32::MAX;
 const FIRST: NonZeroU32 = NonZeroU32::MIN;
 
@@ -277,10 +280,10 @@ impl<T, A: Release> SlotMap<T, A> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn with_capacity_in(count: usize, allocator: A) -> Self {
-        if let Ok(value) = Self::try_with_capacity_in(count, allocator) {
-            return value;
-        }
-        panic!("SlotMap construction failed")
+        PanicReport::or_raise(
+            Self::try_with_capacity_in(count, allocator),
+            const { Site::new("SlotMap::with_capacity_in") },
+        )
     }
 }
 
@@ -321,10 +324,10 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn with_capacity_and_key_in(count: usize, allocator: A) -> Self {
-        if let Ok(value) = Self::try_with_capacity_and_key_in(count, allocator) {
-            return value;
-        }
-        panic!("SlotMap construction failed")
+        PanicReport::or_raise(
+            Self::try_with_capacity_and_key_in(count, allocator),
+            const { Site::new("SlotMap::with_capacity_and_key_in") },
+        )
     }
 
     /// Returns the number of live values, not the number of slots ever assigned.
@@ -399,9 +402,10 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
-        if self.try_reserve(additional).is_err() {
-            panic!("SlotMap reservation failed");
-        }
+        PanicReport::or_raise(
+            self.try_reserve(additional),
+            const { Site::new("SlotMap::reserve") },
+        )
     }
 
     /// Reserves for this call, independently choosing request growth and grant.
@@ -463,10 +467,10 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn insert(&mut self, value: T) -> K {
-        if let Ok(value) = self.try_insert(value) {
-            return value;
-        }
-        panic!("SlotMap insertion failed")
+        PanicReport::or_raise(
+            self.try_insert(value),
+            const { Site::new("SlotMap::insert") },
+        )
     }
 
     /// Inserts a value using the selected policy if new storage is needed.

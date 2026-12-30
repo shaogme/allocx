@@ -4,7 +4,11 @@ use allocx_bench::HostSystem;
 use allocx_core::AllocError;
 use allocx_testkit::{GrantFault, GrantRecorder};
 use allocx_vec::Vec;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use core::{cell::Cell, ops::Range};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    thread::panicking,
+};
 
 #[test]
 fn reserve_and_shrink_match_fallible_calls_and_renew_exactly() {
@@ -38,4 +42,67 @@ fn reserve_and_shrink_match_fallible_calls_and_renew_exactly() {
         [pa.live(), fa.live(), pa.mismatches(), fa.mismatches()],
         [0, 0, 0, 0]
     );
+}
+
+struct CountedTail<'a> {
+    range: Range<usize>,
+    next_called: &'a Cell<bool>,
+    dropped_outside_panic: &'a Cell<bool>,
+}
+
+impl Iterator for CountedTail<'_> {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_called.set(true);
+        self.range.next().map(|_| 0)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.range.size_hint()
+    }
+}
+
+impl Drop for CountedTail<'_> {
+    fn drop(&mut self) {
+        self.dropped_outside_panic.set(!panicking());
+    }
+}
+
+#[test]
+fn initial_reservation_failure_drops_owned_iterator_before_reporting() {
+    let next = Cell::new(false);
+    let dropped = Cell::new(false);
+    let err = catch_unwind(AssertUnwindSafe(|| {
+        let _: Vec<_, HostSystem> = CountedTail {
+            range: 0..usize::MAX,
+            next_called: &next,
+            dropped_outside_panic: &dropped,
+        }
+        .collect();
+    }))
+    .expect_err("reservation should overflow");
+    let message = err.downcast_ref::<String>().expect("formatted panic");
+    assert!(message.contains("Vec::from_iter"));
+    assert!(message.contains("capacity-overflow"));
+    assert!(!next.get());
+    assert!(dropped.get());
+}
+
+#[test]
+fn invalid_positions_distinguish_insert_from_drain_without_displaying_input() {
+    let mut v = Vec::<u8, _>::new_in(HostSystem);
+    let error = catch_unwind(AssertUnwindSafe(|| v.insert(9, 123))).expect_err("position");
+    let text = error.downcast_ref::<String>().expect("report");
+    for part in ["Vec::insert", "index=9", "len=0", "unit=elements"] {
+        assert!(text.contains(part));
+    }
+    let error = catch_unwind(AssertUnwindSafe(|| {
+        drop(v.drain(0..1));
+    }))
+    .expect_err("range");
+    let text = error.downcast_ref::<String>().expect("report");
+    assert!(text.contains("Vec::drain"));
+    assert!(text.contains("invalid-bounds"));
+    assert!(v.is_empty());
 }

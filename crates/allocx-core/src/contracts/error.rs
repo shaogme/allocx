@@ -1,3 +1,6 @@
+#[cfg(feature = "panic-report")]
+use crate::panic_report::{DescribePanic, PanicCause};
+
 use core::{
     error::Error,
     fmt::{self, Display, Formatter},
@@ -113,7 +116,7 @@ impl ErrorFlags {
 }
 
 impl AllocErrorKind {
-    const fn flag(self) -> ErrorFlags {
+    pub(crate) const fn flag(self) -> ErrorFlags {
         match self {
             Self::Exhausted => ErrorFlags::exhausted(),
             Self::UnsupportedLayout => ErrorFlags::unsupported_layout(),
@@ -407,4 +410,18 @@ fn failure_count_saturation_marks_the_context_truncated() {
     let summary = AllocError::unsupported_layout().with_prior(earlier);
     assert_eq!(summary.failure_count(), u16::MAX);
     assert!(summary.context_truncated());
+}
+
+#[cfg(feature = "panic-report")]
+impl DescribePanic for ReserveError {
+    fn panic_cause(&self) -> PanicCause {
+        PanicCause::reserve(*self)
+    }
+}
+
+#[cfg(feature = "panic-report")]
+impl DescribePanic for AllocError {
+    fn panic_cause(&self) -> PanicCause {
+        PanicCause::reserve(ReserveError::Alloc(*self))
+    }
 }

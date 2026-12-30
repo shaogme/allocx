@@ -1,5 +1,7 @@
 #[cfg(feature = "panic-api")]
 use allocx_string::format as checked_format;
+#[cfg(feature = "panic-api")]
+use std::thread::panicking;
 
 use core::{
     cell::Cell,
@@ -103,4 +105,72 @@ fn panicking_formatter_is_not_converted_into_a_recoverable_failure() {
         assert!(out.is_err());
         assert_eq!(count.get(), 2);
     }
+}
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn reported_format_failure_keeps_byte_progress_not_text_and_never_replays() {
+    let a = allocator();
+    let count = Cell::new(0);
+    for refuse in [false, true] {
+        let err = catch_unwind(AssertUnwindSafe(|| {
+            let _ = checked_format!(in &a; "{}", Writer { count: &count, write: &|f| {
+                f.write_str("界SECRET")?;
+                if refuse {
+                    a.inject(GrantFault::Refuse(AllocError::quota_exceeded()));
+                    let _ = f.write_str("long fragment that requires a larger buffer");
+                    Ok(())
+                } else {
+                    Err(fmt::Error)
+                }
+            }});
+        }))
+        .expect_err("formatter or latched sink failure");
+        let msg = err.downcast_ref::<String>().expect("formatted report");
+        for part in ["format!", "original_bytes=0", "appended_bytes=9"] {
+            assert!(msg.contains(part));
+        }
+        if refuse {
+            assert!(msg.contains("format-reserve"));
+            assert!(msg.contains("quota-exceeded"));
+        } else {
+            assert!(msg.contains("formatter-error"));
+        }
+        assert!(!msg.contains("SECRET"));
+        assert_eq!(a.live(), 0);
+    }
+    assert_eq!(count.get(), 2);
+}
+
+#[cfg(feature = "panic-api")]
+struct TemporaryFormatter<'a>(&'a Cell<Option<bool>>);
+
+#[cfg(feature = "panic-api")]
+impl Display for TemporaryFormatter<'_> {
+    fn fmt(&self, _f: &mut Formatter<'_>) -> fmt::Result {
+        Err(fmt::Error)
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl Drop for TemporaryFormatter<'_> {
+    fn drop(&mut self) {
+        self.0.set(Some(panicking()));
+    }
+}
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn a_temporary_formatter_retires_before_panic_but_a_borrowed_domain_outlives_the_expression() {
+    assert_eq!(
+        checked_format!(in &allocator(); "{}", "literal").as_str(),
+        "literal"
+    );
+    let state = Cell::new(None);
+    let a = allocator();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let _ = checked_format!(in &a; "{}", TemporaryFormatter(&state));
+    }));
+    assert!(result.is_err());
+    assert_eq!(state.get(), Some(false));
 }

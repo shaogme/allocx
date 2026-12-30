@@ -21,15 +21,18 @@ fn roles<D: Direction>() {
     let a = g.add_node_or_panic(1);
     let stale = g.add_node_or_panic(2);
     assert_eq!(g.take_isolated_node(stale), Ok(2));
-    for ([src, dst], attempts) in [([stale, a], 0), ([a, stale], 0), ([a, a], 1)] {
-        assert!(
-            catch_unwind(AssertUnwindSafe(|| g.link_or_panic(
-                src,
-                dst,
-                Weight(&drops)
-            )))
-            .is_err()
-        );
+    for ([src, dst], (attempts, reason)) in [
+        ([stale, a], (0, "missing-source")),
+        ([a, stale], (0, "missing-target")),
+        ([a, a], (1, "first=exhausted")),
+    ] {
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            g.link_or_panic(src, dst, Weight(&drops))
+        }))
+        .expect_err("an invalid endpoint or refused slot cannot publish an edge");
+        let message = failure.downcast_ref::<String>().expect("diagnostic text");
+        assert!(message.contains("Graph::link_or_panic"));
+        assert!(message.contains(reason));
         assert_eq!(edges.requests_seen(), attempts);
         assert_eq!(g.edge_count(), 0);
         assert_eq!(g.incident_edges(a).expect("live").count(), 0);

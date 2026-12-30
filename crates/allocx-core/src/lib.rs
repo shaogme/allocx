@@ -13,6 +13,8 @@ mod metrics;
 mod ownership;
 mod prefix;
 mod recovery;
+#[cfg(feature = "panic-report")]
+mod report;
 mod reserve;
 mod value;
 
@@ -59,6 +61,18 @@ use core::{
     mem::{MaybeUninit, replace},
     ptr::copy_nonoverlapping,
 };
+
+/// Bounded failure diagnostics for adapters that choose to panic.
+///
+/// A report owns only copied facts and a static operation label. Formatting writes
+/// directly to the supplied sink without allocating or formatting a recovered
+/// input. This is not a guarantee about user projections, destructors, sinks,
+/// panic hooks, the panic runtime, or how the host displays messages. Use the
+/// fallible operation, not the diagnostic text, for recovery or program logic.
+#[cfg(feature = "panic-report")]
+pub mod panic_report {
+    pub use crate::report::{DescribePanic, PanicCause, PanicReport, Role, Site, Unit};
+}
 
 /// Owners of a contiguous initialized prefix and its detached ranges.
 pub mod typed {

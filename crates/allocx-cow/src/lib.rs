@@ -18,6 +18,9 @@ use allocx_vec::Vec;
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{PanicReport, Site};
+
 /// Selects the owned representation of a borrowed view for an allocator handle.
 pub trait ToOwnedIn<A: Release> {
     /// The owner supplies the construction algorithm and both borrowed views.
@@ -82,10 +85,7 @@ where
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn to_mut(&mut self) -> &mut <B as ToOwnedIn<&'a A>>::Owned {
-        match self.try_to_mut() {
-            Ok(value) => value,
-            Err(_) => panic!("allocx: to_mut failed"),
-        }
+        PanicReport::or_raise(self.try_to_mut(), const { Site::new("Cow::to_mut") })
     }
 
     /// Returns mutable access, owning the value first if it is currently borrowed.

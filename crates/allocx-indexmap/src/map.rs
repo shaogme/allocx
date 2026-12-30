@@ -20,6 +20,9 @@ use crate::{
     store::{Entry as Record, Store},
 };
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicReport, Site};
+
 /// A dictionary that iterates in its current dense order with O(1) rank access.
 ///
 /// Even exclusive iteration does not hand out writable keys.
@@ -118,10 +121,10 @@ impl<K, V, A: Release, S> IndexMap<K, V, A, S> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn with_capacity_and_hasher_in(capacity: usize, builder: S, allocator: A) -> Self {
-        match Self::try_with_capacity_and_hasher_in(capacity, builder, allocator) {
-            Ok(value) => value,
-            Err(error) => panic!("IndexMap construction failed: {error}"),
-        }
+        PanicReport::or_raise(
+            Self::try_with_capacity_and_hasher_in(capacity, builder, allocator),
+            const { Site::new("IndexMap::with_capacity_and_hasher_in") },
+        )
     }
 
     /// Borrows the complete issuing endpoint.
@@ -181,9 +184,10 @@ impl<K, V, A: Release, S> IndexMap<K, V, A, S> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
-        if let Err(error) = self.try_reserve(additional) {
-            panic!("IndexMap reservation failed: {error}");
-        }
+        PanicReport::or_raise(
+            self.try_reserve(additional),
+            const { Site::new("IndexMap::reserve") },
+        )
     }
 
     /// Selects growth and byte authority for a new entry block. The directory
@@ -606,14 +610,10 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher> IndexMap<K, V, A, S> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn insert(&mut self, key: K, value: V) -> InsertOutcome<K, V> {
-        match self.try_insert(key, value) {
-            Ok(outcome) => outcome,
-            Err(rejected) => {
-                let error = rejected.error();
-                drop(rejected);
-                panic!("allocx: IndexMap insertion failed: {error}")
-            }
-        }
+        PanicReport::or_raise(
+            self.try_insert(key, value),
+            const { Site::new("IndexMap::insert") },
+        )
     }
 }
 
@@ -743,13 +743,15 @@ impl<K, V, A: Release, S> IntoIterator for IndexMap<K, V, A, S> {
 
 #[cfg(feature = "panic-api")]
 impl<K: Hash + Eq, V, A: Release, S: BuildHasher> Extend<(K, V)> for IndexMap<K, V, A, S> {
+    #[track_caller]
     fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, input: I) {
         let mut iter = input.into_iter();
-        if let Err(rejected) = self.try_extend(&mut iter) {
-            let error = rejected.error();
-            drop(rejected);
+        if let Err(error) = self.try_extend(&mut iter) {
+            let report =
+                PanicReport::new(const { Site::new("IndexMap::extend") }, error.panic_cause());
+            drop(error);
             drop(iter);
-            panic!("allocx: IndexMap extension failed: {error}");
+            report.raise();
         }
     }
 }
@@ -758,15 +760,12 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher> Extend<(K, V)> for IndexMap<K,
 impl<K: Hash + Eq, V, A: Release + Default, S: BuildHasher + Default> FromIterator<(K, V)>
     for IndexMap<K, V, A, S>
 {
+    #[track_caller]
     fn from_iter<I: IntoIterator<Item = (K, V)>>(input: I) -> Self {
-        match Self::try_from_iter_in(input, A::default()) {
-            Ok(map) => map,
-            Err(rejected) => {
-                let error = rejected.error();
-                drop(rejected);
-                panic!("allocx: IndexMap construction failed: {error}")
-            }
-        }
+        PanicReport::or_raise(
+            Self::try_from_iter_in(input, A::default()),
+            const { Site::new("IndexMap::from_iter") },
+        )
     }
 }
 

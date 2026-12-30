@@ -34,6 +34,9 @@ pub use allocx_core::{
 };
 pub use traversal::{Iter, Ones};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicReport, Site};
+
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
 #[cfg(feature = "serde")]
@@ -133,8 +136,15 @@ impl BitLengthMismatch {
 impl<A: Release> Extend<bool> for BitVec<A> {
     #[track_caller]
     fn extend<I: IntoIterator<Item = bool>>(&mut self, input: I) {
-        let completed = TryExtend::try_extend(self, &mut input.into_iter()).is_ok();
-        assert!(completed, "allocx: BitVec::extend failed");
+        let mut tail = input.into_iter();
+        let result = TryExtend::try_extend(self, &mut tail).map_err(|error| error.panic_cause());
+        if let Err(cause) = result {
+            drop(tail);
+            PanicReport::raise(PanicReport::new(
+                const { Site::new("BitVec::extend") },
+                cause,
+            ));
+        }
     }
 }
 
@@ -142,10 +152,10 @@ impl<A: Release> Extend<bool> for BitVec<A> {
 impl<A: Release + Default> FromIterator<bool> for BitVec<A> {
     #[track_caller]
     fn from_iter<I: IntoIterator<Item = bool>>(input: I) -> Self {
-        match <Self as TryFromIterIn>::try_from_iter(input).map_err(drop) {
-            Ok(collection) => collection,
-            Err(()) => panic!("allocx: BitVec::from_iter failed"),
-        }
+        PanicReport::or_raise(
+            <Self as TryFromIterIn>::try_from_iter(input),
+            const { Site::new("BitVec::from_iter") },
+        )
     }
 }
 
@@ -154,33 +164,33 @@ impl<A: Release> BitVec<A> {
     /// Like [`Self::try_with_capacity_bits_in`], but panics if storage for the requested number of bits cannot be reserved.
     #[track_caller]
     pub fn with_capacity_bits_in(bits: usize, allocator: A) -> Self {
-        match Self::try_with_capacity_bits_in(bits, allocator) {
-            Ok(value) => value,
-            Err(_) => panic!("allocx: with_capacity_bits_in failed"),
-        }
+        PanicReport::or_raise(
+            Self::try_with_capacity_bits_in(bits, allocator),
+            const { Site::new("BitVec::with_capacity_bits_in") },
+        )
     }
 
     /// Like [`Self::try_reserve_bits`], but panics if additional bits cannot be reserved.
     #[track_caller]
     pub fn reserve_bits(&mut self, additional: usize) {
-        assert!(
-            self.try_reserve_bits(additional).is_ok(),
-            "allocx: reserve_bits failed"
+        PanicReport::or_raise(
+            self.try_reserve_bits(additional),
+            const { Site::new("BitVec::reserve_bits") },
         );
     }
 
     /// Like [`Self::try_push`], but panics if growth fails.
     #[track_caller]
     pub fn push(&mut self, bit: bool) {
-        assert!(self.try_push(bit).is_ok(), "allocx: push failed");
+        PanicReport::or_raise(self.try_push(bit), const { Site::new("BitVec::push") });
     }
 
     /// Like [`Self::try_resize_bits`], but panics if storage for the new bit length cannot be reserved.
     #[track_caller]
     pub fn resize_bits(&mut self, n: usize, fill: bool, policy: ReservePolicy) {
-        assert!(
-            self.try_resize_bits(n, fill, policy).is_ok(),
-            "allocx: resize_bits failed"
+        PanicReport::or_raise(
+            self.try_resize_bits(n, fill, policy),
+            const { Site::new("BitVec::resize_bits") },
         );
     }
 }

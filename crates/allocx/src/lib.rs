@@ -117,7 +117,10 @@ pub use allocx_rc as rc;
 pub use allocx_arc as arc;
 
 #[cfg(feature = "panic-api")]
-use allocx_core::TryClone;
+use allocx_core::{
+    TryClone,
+    panic_report::{DescribePanic, PanicReport, Site},
+};
 
 #[cfg(all(feature = "arena", feature = "vec"))]
 use ::core::marker::PhantomData;
@@ -132,7 +135,10 @@ use allocx_vec::Vec;
 
 /// Opts a single wrapped value into panic-on-failure cloning.
 ///
-/// Only the facade's `panic-api` feature provides [`Clone`] for this wrapper.
+/// Only the facade's `panic-api` feature provides [`Clone`] for this wrapper,
+/// when the source's error can project a bounded cause. Custom errors can
+/// implement `allocx_core::panic_report::DescribePanic` without implementing
+/// `Debug` or `Display`. Fallible cloning requires no such projection.
 /// The underlying type never acquires new implementations or an implicit allocator.
 pub struct PanicClone<T> {
     value: T,
@@ -156,12 +162,17 @@ impl<T> PanicClone<T> {
 }
 
 #[cfg(feature = "panic-api")]
-impl<T: TryClone> Clone for PanicClone<T> {
+impl<T: TryClone> Clone for PanicClone<T>
+where
+    T::Error: DescribePanic,
+{
+    #[track_caller]
     fn clone(&self) -> Self {
-        match <T as TryClone>::try_clone(&self.value) {
-            Ok(value) => Self::new(value),
-            Err(_) => panic!("allocx: fallible clone failed"),
-        }
+        let value = PanicReport::or_raise(
+            self.value.try_clone(),
+            const { Site::new("PanicClone::clone") },
+        );
+        Self::new(value)
     }
 }
 
@@ -213,9 +224,9 @@ impl<T, S: ExtentSource, P: TailPolicy, const N: usize> ScratchVec<'_, '_, T, S,
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
-        assert!(
-            self.try_reserve(additional).is_ok(),
-            "ScratchVec::reserve failed"
+        PanicReport::or_raise(
+            self.try_reserve(additional),
+            const { Site::new("ScratchVec::reserve") },
         );
     }
 
@@ -226,7 +237,10 @@ impl<T, S: ExtentSource, P: TailPolicy, const N: usize> ScratchVec<'_, '_, T, S,
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn push(&mut self, value: T) {
-        assert!(self.try_push(value).is_ok(), "ScratchVec::push failed");
+        PanicReport::or_raise(
+            self.try_push(value),
+            const { Site::new("ScratchVec::push") },
+        );
     }
 
     /// Transfers the last element to the caller.

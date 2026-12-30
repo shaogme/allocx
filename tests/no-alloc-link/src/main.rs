@@ -4,6 +4,8 @@
 
 mod graph_paths;
 mod indextree_paths;
+#[cfg(feature = "panic-api")]
+mod panic_paths;
 mod regex_paths;
 
 #[cfg(feature = "serde")]
@@ -575,6 +577,10 @@ fn linked_transfer<A: Release>(endpoint: A) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> i32 {
+    #[cfg(feature = "panic-api")]
+    if !panic_paths::exercise() {
+        return -119;
+    }
     if Engine::current().count_byte(&[0x80; 129], 0x80) != 129 {
         return -109;
     }
@@ -1338,6 +1344,10 @@ pub unsafe extern "C" fn memcmp(left: *const c_void, right: *const c_void, count
 pub extern "C" fn rust_eh_personality() {}
 
 #[panic_handler]
-fn panic_handler(_: &PanicInfo<'_>) -> ! {
+fn panic_handler(info: &PanicInfo<'_>) -> ! {
+    #[cfg(feature = "panic-api")]
+    panic_paths::record(info);
+    #[cfg(not(feature = "panic-api"))]
+    let _ = info;
     loop {}
 }

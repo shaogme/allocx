@@ -1,3 +1,6 @@
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicReport, Site};
+
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 
@@ -161,10 +164,10 @@ impl<T, A: Release> TryFromIterIn for VecDeque<T, A> {
 impl<T, A: Release + Default> FromIterator<T> for VecDeque<T, A> {
     #[track_caller]
     fn from_iter<I: IntoIterator<Item = T>>(input: I) -> Self {
-        match <Self as TryFromIterIn>::try_from_iter(input).map_err(drop) {
-            Ok(collection) => collection,
-            Err(()) => panic!("allocx: VecDeque::from_iter failed"),
-        }
+        PanicReport::or_raise(
+            <Self as TryFromIterIn>::try_from_iter(input),
+            const { Site::new("VecDeque::from_iter") },
+        )
     }
 }
 
@@ -172,8 +175,15 @@ impl<T, A: Release + Default> FromIterator<T> for VecDeque<T, A> {
 impl<T, A: Release> Extend<T> for VecDeque<T, A> {
     #[track_caller]
     fn extend<I: IntoIterator<Item = T>>(&mut self, input: I) {
-        let completed = TryExtend::try_extend(self, &mut input.into_iter()).is_ok();
-        assert!(completed, "allocx: VecDeque::extend failed");
+        let mut tail = input.into_iter();
+        let result = TryExtend::try_extend(self, &mut tail).map_err(|error| error.panic_cause());
+        if let Err(cause) = result {
+            drop(tail);
+            PanicReport::raise(PanicReport::new(
+                const { Site::new("VecDeque::extend") },
+                cause,
+            ));
+        }
     }
 }
 
@@ -182,31 +192,28 @@ impl<T, A: Release> VecDeque<T, A> {
     /// Like [`Self::try_with_capacity_in`], but panics if the requested capacity cannot be reserved.
     #[track_caller]
     pub fn with_capacity_in(capacity: usize, allocator: A) -> Self {
-        match Self::try_with_capacity_in(capacity, allocator) {
-            Ok(value) => value,
-            Err(_) => panic!("allocx: with_capacity_in failed"),
-        }
+        PanicReport::or_raise(
+            Self::try_with_capacity_in(capacity, allocator),
+            const { Site::new("VecDeque::with_capacity_in") },
+        )
     }
 
     /// Like [`Self::try_reserve`], but panics if growth fails.
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
-        assert!(
-            self.try_reserve(additional).is_ok(),
-            "allocx: reserve failed"
+        PanicReport::or_raise(
+            self.try_reserve(additional),
+            const { Site::new("VecDeque::reserve") },
         );
     }
 
     /// Like [`Self::try_insert`], but panics if the index exceeds the length or reservation fails.
     #[track_caller]
     pub fn insert(&mut self, index: usize, value: T) {
-        match self.try_insert(index, value).map_err(|error| error.error()) {
-            Ok(()) => {}
-            Err(InsertErrorKind::OutOfBounds { .. }) => {
-                panic!("allocx: VecDeque::insert index out of bounds")
-            }
-            Err(_) => panic!("allocx: VecDeque::insert failed"),
-        }
+        PanicReport::or_raise(
+            self.try_insert(index, value),
+            const { Site::new("VecDeque::insert") },
+        );
     }
 }
 
@@ -767,16 +774,20 @@ impl<T, A: Release> VecDeque<T, A> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn push_back(&mut self, value: T) {
-        let completed = self.try_push_back(value).is_ok();
-        assert!(completed, "allocx: VecDeque::push_back failed");
+        PanicReport::or_raise(
+            self.try_push_back(value),
+            const { Site::new("VecDeque::push_back") },
+        );
     }
 
     /// Prepends `value` and panics if storage cannot grow.
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn push_front(&mut self, value: T) {
-        let completed = self.try_push_front(value).is_ok();
-        assert!(completed, "allocx: VecDeque::push_front failed");
+        PanicReport::or_raise(
+            self.try_push_front(value),
+            const { Site::new("VecDeque::push_front") },
+        );
     }
 }
 

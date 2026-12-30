@@ -11,7 +11,10 @@ fn rejected_reserve_keeps_heap_and_success_uses_specified_endpoint() {
     let endpoint = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(2));
     let mut heap = BinaryHeap::with_capacity_in(3, &endpoint);
     heap.extend([2, 7, 1]);
-    assert!(catch_unwind(AssertUnwindSafe(|| heap.reserve(4))).is_err());
+    let error = catch_unwind(AssertUnwindSafe(|| heap.reserve(4))).expect_err("injected refusal");
+    let msg = error.downcast_ref::<String>().expect("formatted panic");
+    assert!(msg.contains("BinaryHeap::reserve"));
+    assert!(msg.contains("exhausted"));
     assert_eq!(endpoint.requests_seen(), 2);
     heap.reserve(4);
     assert_eq!(endpoint.requests_seen(), 3);

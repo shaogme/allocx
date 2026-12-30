@@ -87,7 +87,7 @@ fn set_panics_preserve_reason_call_site_and_preunwind_ownership() {
     assert!(
         message
             .downcast_ref::<String>()
-            .is_some_and(|s| s.contains("extension failed: "))
+            .is_some_and(|s| s.contains("IndexSet::extend: allocation") && s.contains("flags="))
     );
     assert_eq!(drops.get(), 2);
     assert!(refused.is_empty());

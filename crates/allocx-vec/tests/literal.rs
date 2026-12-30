@@ -1,3 +1,6 @@
+#[cfg(feature = "panic-api")]
+use allocx_vec::vec as checked_vec;
+
 use core::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -112,4 +115,29 @@ fn empty_and_zero_sized_lists_issue_no_ticket() {
     assert!(empty.is_empty());
     assert_eq!(zst.len(), 23);
     assert_eq!(a.generation(), 0);
+}
+
+#[cfg(feature = "panic-api")]
+#[test]
+fn report_wrapper_preserves_literal_evaluation_and_reports_operation() {
+    assert_eq!(checked_vec![in &alloc(); 8u8; 2].as_slice(), &[8, 8]);
+    let a = alloc();
+    let seen = Cell::new(0);
+    a.inject(GrantFault::Refuse(AllocError::quota_exceeded()));
+    let err = catch_unwind(AssertUnwindSafe(|| {
+        let _ = checked_vec![in &a; { seen.set(1); 3u32 }, { seen.set(2); 7 }];
+    }))
+    .expect_err("refused before first element");
+    let message = err.downcast_ref::<String>().expect("formatted panic");
+    assert!(message.contains("vec!"));
+    assert!(message.contains("quota-exceeded"));
+    assert_eq!(seen.get(), 0);
+    let clones = Cell::new(0);
+    let drops = Cell::new(0);
+    for n in [0, 4] {
+        let out =
+            checked_vec![in &a; Count { clones: &clones, drops: &drops, stop: usize::MAX }; n];
+        assert_eq!(out.len(), n);
+    }
+    assert_eq!([clones.get(), drops.get(), a.live()], [3, 5, 0]);
 }

@@ -34,7 +34,7 @@ default = []
 tpht-chained = []
 simd = ["dep:allocx-simd", "allocx-simd/runtime-dispatch"]
 diagnostics = []
-panic-api = []
+panic-api = ["allocx-core/panic-report"]
 
 [[example]]
 name = "replay"

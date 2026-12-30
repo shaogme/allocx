@@ -2,6 +2,9 @@ use allocx_core::{Release, ReserveError};
 
 use crate::{BPlus, backend::Backend, map::TreeInsertError};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicCause, PanicReport, Site};
+
 /// An entry lookup failure that retains the input key.
 #[derive(Debug)]
 pub struct TryEntryError<K> {
@@ -51,6 +54,13 @@ pub trait VacantSlot<'a, K, V> {
     fn try_insert(self, value: V) -> Result<&'a mut V, TreeInsertError<K, V>>;
 }
 
+#[cfg(feature = "panic-api")]
+impl<K> DescribePanic for TryEntryError<K> {
+    fn panic_cause(&self) -> PanicCause {
+        PanicCause::reserve(self.error())
+    }
+}
+
 impl<K> TryEntryError<K> {
     pub(crate) fn new(error: ReserveError, key: K) -> Self {
         Self { error, key }
@@ -96,29 +106,44 @@ impl<'a, K, V, A: Release, B: Backend> Entry<'a, K, V, A, B> {
 
     /// Returns the value, inserting `default` when vacant.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn or_insert(self, default: V) -> &'a mut V {
-        match self {
-            Self::Occupied(entry) => entry.into_mut(),
-            Self::Vacant(entry) => entry.insert(default),
-        }
+        self.or_insert_with_at(
+            || default,
+            const { Site::new("BTreeMap::Entry::or_insert") },
+        )
     }
 
     /// Returns the value, calling `default` only when vacant.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn or_insert_with(self, default: impl FnOnce() -> V) -> &'a mut V {
-        match self {
-            Self::Occupied(entry) => entry.into_mut(),
-            Self::Vacant(entry) => entry.insert(default()),
-        }
+        self.or_insert_with_at(
+            default,
+            const { Site::new("BTreeMap::Entry::or_insert_with") },
+        )
     }
 
     /// Returns the value, inserting its default only when vacant.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn or_default(self) -> &'a mut V
     where
         V: Default,
     {
-        self.or_insert_with(V::default)
+        self.or_insert_with_at(
+            V::default,
+            const { Site::new("BTreeMap::Entry::or_default") },
+        )
+    }
+
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    fn or_insert_with_at(self, default: impl FnOnce() -> V, site: Site) -> &'a mut V {
+        match self {
+            Self::Occupied(entry) => entry.into_mut(),
+            Self::Vacant(entry) => PanicReport::or_raise(entry.try_insert(default()), site),
+        }
     }
 }
 
@@ -179,13 +204,11 @@ impl<'a, K, V, A: Release, B: Backend> VacantEntry<'a, K, V, A, B> {
 
     /// Inserts and borrows the value, panicking on reservation failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn insert(self, value: V) -> &'a mut V {
-        match self.try_insert(value) {
-            Ok(value) => value,
-            Err(error) => {
-                drop(error);
-                panic!("ordered tree vacant entry insertion failed to allocate a node");
-            }
-        }
+        PanicReport::or_raise(
+            self.try_insert(value),
+            const { Site::new("BTreeMap::VacantEntry::insert") },
+        )
     }
 }

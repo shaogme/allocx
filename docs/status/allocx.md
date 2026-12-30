@@ -29,8 +29,8 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | flat | `allocx::{raw,RawBuffer,TryClone}` | 门面根 | 不平铺。TryClone 在 panic-api 下是私有导入，公共 trait 走 core::TryClone | absent | not-exported | n/a | lib,Hn | WS-FACADE | n/a |
 | via | `allocx::ViaClone、allocx::core::ViaClone` | 默认；实现 TryClone 需 T: Clone | 同一类型。new 移入、get 借用、into_inner 取回；转换的错误为 Infallible，不捕获用户 panic | present | exported | unspecified | via,H,tests | WS-FACADE | SAFE-FACADE |
 | panic-value | `allocx::PanicClone<T>` | 默认 | new 移入、get 借用、into_inner 消耗取回，无隐式复制 | present | exported | unspecified | lib,H,tests | WS-FACADE | SAFE-FACADE |
-| panic-clone | `PanicClone<T>: Clone` | panic-api、T: TryClone | 只对包装值调用一次 TryClone，Err 转 panic，不回传错误 | present | exported | unspecified | lib,tests | WS-FACADE | SAFE-FACADE |
-| no-clone | `PanicClone<T>: Clone` | 未开 panic-api 或缺 T: TryClone | 没有该实现；未给所有可失败复制的类型自动添加 Clone | present | not-exported | unspecified | lib | WS-FACADE | SAFE-FACADE |
+| panic-clone | `PanicClone<T>: Clone` | panic-api、T: TryClone、T::Error: DescribePanic | 只调用一次 TryClone；复制固定大小的失败原因，销毁恢复值，再报告 panic | present | exported | unspecified | lib,tests | WS-FACADE | SAFE-FACADE |
+| no-clone | `PanicClone<T>: Clone` | 未开 panic-api 或缺 TryClone / 错误投影 | 没有该实现；未给所有可失败复制的类型自动添加 Clone | present | not-exported | unspecified | lib | WS-FACADE | SAFE-FACADE |
 | default-off | `下表可选模块` | 默认 | 每个根模块独立导入均失败。index、observe、lock 即使被间接选入也没有独立门面模块 | present | not-exported | unspecified | manifest,lib,Hn | WS-FEATURES | SAFE-FACADE |
 
 ## 直接组件
@@ -112,7 +112,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | vm.diag | `vm-diagnostics` | 弱：vm/diagnostics | 单开不选 vm。与 vm 共选且满足 V 才有 PageIndexStats、VmActivity | present | exported | unspecified | manifest,edges,vm,Hn | WS-FEATURES | SAFE-FACADE |
 | engine.diag | `engine-diagnostics` | 弱：buddy/diagnostics、slab/diagnostics | 不选引擎，不含 arena | present | exported | unspecified | manifest,edges | WS-FEATURES | SAFE-FACADE |
 | serde | `serde` | 弱：vec、string、deque、binary-heap、btree、hash、box、thinvec、bitvec、indexmap、rangemap、cow、rc、arc、slotmap、indextree、graph | 同名转发到已选叶包。借用序列化，反序列化走显式 seed，不选默认分配器 | present | exported | unspecified | ADAPTER | WS-FEATURES | SAFE-FACADE |
-| panic | `panic-api` | 弱：vec、string、deque、binary-heap、btree、hash、indexmap、rc、arc、box、cow、thinvec、bitvec、slotmap、indextree、graph、rangemap | 仅增强已选择的叶包；Arc 另需 ptr 原子。另启用门面 PanicClone；不增加新分配域。 | present | exported | unspecified | manifest,PANGATE,tests | WS-FEATURES | SAFE-FACADE |
+| panic | `panic-api` | 弱：vec、string、deque、binary-heap、btree、hash、indexmap、rc、arc、box、cow、thinvec、bitvec、slotmap、indextree、graph、rangemap | 另启用 Core 的 panic-report；仅增强已选择的叶包；Arc 另需 ptr 原子。启用门面 PanicClone；不增加新分配域。 | present | exported | unspecified | manifest,PANGATE,tests | WS-FEATURES | SAFE-FACADE |
 
 实际隔离消费图：`string,panic-api,serde` 只给 String 增强，内部 Vec 不带这两个开关。
 `sharded-pools,engine-diagnostics` 下仅 Slab 得到 diagnostics；改用
@@ -278,3 +278,13 @@ scratch 和转发组合。共 162 次：H 77 正、39 负；I 15 正、8 负；U
 | REGEX | crates/allocx/src/lib.rs；crates/allocx/Cargo.toml | source-only | 源码 | n/a | de7a22fb7c4e3a46c828274872473bdb21649308 | unknown |
 
 本页安全列如列出 `SAFE-FACADE`，指[组件论证与缺口](../safety/core.md#SAFE-FACADE)，不是单项安全签收。
+
+## AX-1010 的诊断边界和验证
+
+启用 `panic-api` 后，直接调用 `Vec::push` 等包装器时，诊断包含实际的操作名与原因。调用者不应解析文本；需要原错误或被拒值时，继续使用对应的可恢复 API。`PanicClone` 是有意的源不兼容点，见[迁移和第三方错误投影](../decisions/AX-1010-panic-reports.md)。
+
+- `cargo test --locked -p allocx-core --features panic-report --test panic_report` 用固定长度 sink 检查完整报告、缓冲区不足、源错误中的首末原因和中间类别。x86_64/i686 下报告占 72/56 字节，原因占 56/48 字节；这些数字不是 ABI 承诺。
+- `sh scripts/check-fallible-traits.sh` 检查 62 个入口的 feature 有/无、18 组消费者选择、已映射/未映射错误以及真正的 abort 子进程。既有 Drop 先 panic 时仅观察到用户错误；正常拒绝则包含库原因和直接调用位置。
+- `sh scripts/check-no-alloc-link.sh` 在无全局分配器的可执行文件中保留真实拒绝和固定缓冲格式化路径；其余三种模式不链接报告实现。它不保证用户错误投影、析构函数、panic hook 或宿主的 panic 实现不分配。
+
+同机固定基线 `daf8089` 的一次成功路径保护：Rust 1.100.1，x86_64 Linux、release、ThinLTO、单 codegen unit。外部调用者对预留好的 `Vec<u8, &dyn Release>` 连续 push 4096 次；CPU14，五个种子各十二对，随机交叉，20 ms 预热、每臂至少 60 ms。候选/基线中位数 1.00001，按种子和配对重抽样的 95% 区间 [0.99984, 1.00016]；同版 A/A [0.99970, 1.00027]、B/B [0.99950, 1.00005]。未触发扩容的分支指令相同。代价主要在拒绝侧：包含该调用者的整个探针二进制 .text 265862 → 268614 B、.rodata 26141 → 26845 B，增加了原因/类别格式化代码及静态文本。该数据只保护这一种已预留的调用形态，不代表所有容器等速或所有程序体积增量相同。

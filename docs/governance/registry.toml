@@ -257,3 +257,13 @@ replace = ["BUDGET-HOLD"]
 scope = "domain"
 amends = "carried:domain"
 replace = ["DOMAIN-PROOF"]
+
+[[rfc]]
+id = "AX-1010"
+state = "proposed"
+decision = "decisions/AX-1010-panic-reports.md"
+
+[[rfc.change]]
+scope = "collection.common"
+amends = "carried:collection.common"
+replace = ["COLL-ADAPTER"]

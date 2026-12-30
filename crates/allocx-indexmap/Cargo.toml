@@ -31,7 +31,7 @@ indexmap = { version = "=2.15.0", default-features = false }
 [features]
 serde = ["dep:serde"]
 default = []
-panic-api = []
+panic-api = ["allocx-core/panic-report"]
 simd = ["allocx-hash/simd"]
 
 [[bench]]

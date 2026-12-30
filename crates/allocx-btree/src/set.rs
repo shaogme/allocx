@@ -31,9 +31,11 @@ use crate::{
 use crate::backend::TreeStructure;
 
 #[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicCause, PanicReport, Site};
+#[cfg(feature = "panic-api")]
 use core::iter::{Extend, FromIterator};
 
-/// The result of inserting a value into a A2-tree set.
+/// The result of inserting a value into an ordered set.
 #[derive(Debug)]
 pub enum SetInsertOutcome<K> {
     /// The value was absent and was inserted.
@@ -42,11 +44,18 @@ pub enum SetInsertOutcome<K> {
     AlreadyPresent(K),
 }
 
-/// A failed A2-tree set insertion that retains the input value.
+/// A failed ordered set insertion that retains the input value.
 #[derive(Debug)]
 pub struct SetInsertError<K> {
     error: ReserveError,
     value: K,
+}
+
+#[cfg(feature = "panic-api")]
+impl<K> DescribePanic for SetInsertError<K> {
+    fn panic_cause(&self) -> PanicCause {
+        PanicCause::reserve(self.error())
+    }
 }
 
 impl<K> SetInsertError<K> {
@@ -65,7 +74,7 @@ impl<K> SetInsertError<K> {
     }
 }
 
-/// An ordered set that reuses A2-tree map nodes for its values.
+/// An ordered set that reuses ordered map nodes for its values.
 pub struct BTreeSet<K, A: Release, B: Backend = BPlus> {
     map: BTreeMap<K, (), A, B>,
 }
@@ -270,10 +279,10 @@ impl<K, A: Release, B: Backend> BTreeSet<K, A, B> {
     where
         K: Ord,
     {
-        if let Ok(value) = self.try_insert(value) {
-            return value;
-        }
-        panic!("BTreeSet insertion failed")
+        PanicReport::or_raise(
+            self.try_insert(value),
+            const { Site::new("BTreeSet::insert") },
+        )
     }
 
     /// Returns the stored value equal to value, if present.
@@ -356,10 +365,10 @@ impl<K, A: Release, B: Backend> BTreeSet<K, A, B> {
         Q: Ord + ?Sized,
         R: RangeBounds<Q>,
     {
-        if let Ok(value) = self.try_range(bounds) {
-            return value;
-        }
-        panic!("BTreeSet range bounds invalid")
+        PanicReport::or_raise(
+            self.try_range(bounds),
+            const { Site::new("BTreeSet::range") },
+        )
     }
 
     /// Clones the set into a new explicitly supplied allocator domain.
@@ -450,23 +459,29 @@ impl<K, A: Release, B: Backend> BTreeSet<K, A, B> {
 
     /// As try_split_off, but panics on reservation failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn split_off<Q: Ord + ?Sized>(&mut self, pivot: &Q) -> Self
     where
         K: Borrow<Q>,
         A: Clone,
     {
-        self.try_split_off(pivot)
-            .expect("set split allocation failed")
+        PanicReport::or_raise(
+            self.try_split_off(pivot),
+            const { Site::new("BTreeSet::split_off") },
+        )
     }
 
     /// As try_append, but panics on reservation failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn append<A2: Release>(&mut self, other: &mut BTreeSet<K, A2, B>)
     where
         K: Ord,
     {
-        self.try_append(other)
-            .expect("set append allocation failed")
+        PanicReport::or_raise(
+            self.try_append(other),
+            const { Site::new("BTreeSet::append") },
+        )
     }
 
     /// Removes all values while retaining the allocator handle.
@@ -621,11 +636,15 @@ where
 
 #[cfg(feature = "panic-api")]
 impl<K: Ord, A: Release, B: Backend> Extend<K> for BTreeSet<K, A, B> {
+    #[track_caller]
     fn extend<I: IntoIterator<Item = K>>(&mut self, iter: I) {
-        let mut input = iter.into_iter();
-        if let Err(error) = self.try_extend(&mut input) {
+        let mut iter = iter.into_iter();
+        if let Err(error) = self.try_extend(&mut iter) {
+            let report =
+                PanicReport::new(const { Site::new("BTreeSet::extend") }, error.panic_cause());
             drop(error);
-            panic!("A2-tree set extension failed to allocate a node");
+            drop(iter);
+            report.raise();
         }
     }
 }
@@ -636,14 +655,12 @@ where
     K: Ord,
     A: Default,
 {
+    #[track_caller]
     fn from_iter<I: IntoIterator<Item = K>>(iter: I) -> Self {
-        match Self::try_from_iter_with_backend_in(iter, A::default()) {
-            Ok(set) => set,
-            Err(error) => {
-                drop(error);
-                panic!("A2-tree set construction failed to allocate a node");
-            }
-        }
+        PanicReport::or_raise(
+            Self::try_from_iter_with_backend_in(iter, A::default()),
+            const { Site::new("BTreeSet::from_iter") },
+        )
     }
 }
 

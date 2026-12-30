@@ -159,6 +159,16 @@ build_and_inspect() {
         done
     fi
 
+    if [ -z "$target" ]; then
+        if [ "$mode" = panic-api ]; then
+            for probe in 'panic_paths::exercise' 'panic_paths::record' 'allocx_core::.*PanicReport>?::raise'; do
+                rg -q "$probe" "$symbol_file" || { echo "missing panic report: $probe" >&2; exit 1; }
+            done
+        elif rg -q 'allocx_core::.*PanicReport>?::' "$symbol_file"; then
+            echo "unexpected panic report in $mode" >&2; exit 1
+        fi
+    fi
+
     if [ -z "$target" ] && [ "$mode" = serde ]; then
         for probe in "serde_paths::exercise" "serde_coverage::exercise" "allocx_graph::snapshot" "allocx_indextree::snapshot" "allocx_btree::serde_impl" "allocx_hash::serde_impl" "allocx_deque::serde_impl" "allocx_binary_heap::serde_impl"; do
             rg -q "$probe" "$symbol_file" || { echo "missing real no-alloc serde path: $probe" >&2; exit 1; };

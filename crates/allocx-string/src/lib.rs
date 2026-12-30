@@ -8,6 +8,9 @@ mod write_fmt;
 
 pub use write_fmt::{WriteFmtCause, WriteFmtError};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicCause, PanicReport, Site, Unit};
+
 use core::{
     borrow::{Borrow, BorrowMut},
     error::Error,
@@ -56,6 +59,21 @@ pub enum StringEditError {
     Index(StringIndexError),
     /// The byte buffer could not grow.
     Reserve(ReserveError),
+}
+
+#[cfg(feature = "panic-api")]
+impl DescribePanic for StringEditError {
+    fn panic_cause(&self) -> PanicCause {
+        match *self {
+            Self::Index(StringIndexError::OutOfBounds { index, len }) => {
+                PanicCause::bounds(index, len, Unit::Bytes)
+            }
+            Self::Index(StringIndexError::NotCharBoundary { index }) => {
+                PanicCause::not_char_boundary(index)
+            }
+            Self::Reserve(error) => PanicCause::reserve(error),
+        }
+    }
 }
 
 /// An invalid UTF-8 conversion that retains the original bytes and validation error.
@@ -196,10 +214,10 @@ impl<A: Release> TryExtend<char> for String<A> {
 impl<A: Release + Default> FromIterator<char> for String<A> {
     #[track_caller]
     fn from_iter<I: IntoIterator<Item = char>>(input: I) -> Self {
-        match <Self as TryFromIterIn>::try_from_iter(input).map_err(drop) {
-            Ok(collection) => collection,
-            Err(()) => panic!("allocx: String::from_iter failed"),
-        }
+        PanicReport::or_raise(
+            <Self as TryFromIterIn>::try_from_iter(input),
+            const { Site::new("String::from_iter") },
+        )
     }
 }
 
@@ -207,8 +225,15 @@ impl<A: Release + Default> FromIterator<char> for String<A> {
 impl<A: Release> Extend<char> for String<A> {
     #[track_caller]
     fn extend<I: IntoIterator<Item = char>>(&mut self, input: I) {
-        let completed = TryExtend::try_extend(self, &mut input.into_iter()).is_ok();
-        assert!(completed, "allocx: String::extend failed");
+        let mut tail = input.into_iter();
+        let result = TryExtend::try_extend(self, &mut tail).map_err(|error| error.panic_cause());
+        if let Err(cause) = result {
+            drop(tail);
+            PanicReport::raise(PanicReport::new(
+                const { Site::new("String::extend") },
+                cause,
+            ));
+        }
     }
 }
 
@@ -228,51 +253,53 @@ impl<A: Release> String<A> {
     /// Like [`Self::try_with_capacity_in`], but panics if the requested capacity cannot be reserved.
     #[track_caller]
     pub fn with_capacity_in(capacity: usize, allocator: A) -> Self {
-        match Self::try_with_capacity_in(capacity, allocator) {
-            Ok(value) => value,
-            Err(_) => panic!("allocx: with_capacity_in failed"),
-        }
+        PanicReport::or_raise(
+            Self::try_with_capacity_in(capacity, allocator),
+            const { Site::new("String::with_capacity_in") },
+        )
     }
 
     /// Like [`Self::try_from_str_in`], but panics if the UTF-8 bytes cannot be copied.
     #[track_caller]
     pub fn from_str_in(text: &str, allocator: A) -> Self {
-        match Self::try_from_str_in(text, allocator) {
-            Ok(value) => value,
-            Err(_) => panic!("allocx: from_str_in failed"),
-        }
+        PanicReport::or_raise(
+            Self::try_from_str_in(text, allocator),
+            const { Site::new("String::from_str_in") },
+        )
     }
 
     /// Like [`Self::try_reserve`], but panics if growth fails.
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
-        assert!(
-            self.try_reserve(additional).is_ok(),
-            "allocx: reserve failed"
+        PanicReport::or_raise(
+            self.try_reserve(additional),
+            const { Site::new("String::reserve") },
         );
     }
 
     /// Like [`Self::try_push`], but panics if growth fails.
     #[track_caller]
     pub fn push(&mut self, ch: char) {
-        assert!(self.try_push(ch).is_ok(), "allocx: push failed");
+        PanicReport::or_raise(self.try_push(ch), const { Site::new("String::push") });
     }
 
     /// Like [`Self::try_push_str`], but panics if growth fails.
     #[track_caller]
     pub fn push_str(&mut self, text: &str) {
-        assert!(self.try_push_str(text).is_ok(), "allocx: push_str failed");
+        PanicReport::or_raise(
+            self.try_push_str(text),
+            const { Site::new("String::push_str") },
+        );
     }
 
     /// Like [`Self::try_insert_str`], but panics if the byte index is not a character
     /// boundary within this string or if growth fails.
     #[track_caller]
     pub fn insert_str(&mut self, byte_index: usize, text: &str) {
-        match self.try_insert_str(byte_index, text) {
-            Ok(()) => {}
-            Err(StringEditError::Index(_)) => panic!("allocx: insert_str invalid byte index"),
-            Err(StringEditError::Reserve(_)) => panic!("allocx: insert_str reserve failed"),
-        }
+        PanicReport::or_raise(
+            self.try_insert_str(byte_index, text),
+            const { Site::new("String::insert_str") },
+        );
     }
 }
 
@@ -757,11 +784,43 @@ macro_rules! try_format {
     };
 }
 
+#[cfg(feature = "panic-api")]
+impl<A: Release> DescribePanic for FormatBuildError<A> {
+    fn panic_cause(&self) -> PanicCause {
+        let error = self.error();
+        let reserve = match error.cause() {
+            WriteFmtCause::Format => None,
+            WriteFmtCause::Reserve(cause) => Some(cause),
+        };
+        PanicCause::format(error.original_len(), error.appended_bytes(), reserve)
+    }
+}
+
+/// Completes a formatted string, dropping its partial output before raising.
+#[doc(hidden)]
+#[cfg(feature = "panic-api")]
+#[track_caller]
+pub fn finish_format<A: Release>(result: Result<String<A>, FormatBuildError<A>>) -> String<A> {
+    PanicReport::or_raise(result, const { Site::new("format!") })
+}
+
 /// Panic-on-error counterpart of [`try_format!`]; it never replays a formatter.
 #[cfg(feature = "panic-api")]
 #[macro_export]
 macro_rules! format {
-    ($($args:tt)+) => { $crate::try_format!($($args)+).expect("allocx formatted string construction failed") };
+    (in $allocator:expr; $($args:tt)+) => {
+        // Keep an explicitly borrowed temporary domain alive for the call expression,
+        // but end formatter argument temporaries before the library raises its panic.
+        match $allocator {
+            domain => {
+                let result = $crate::try_format!(in domain; $($args)+);
+                $crate::finish_format(result)
+            }
+        }
+    };
+    ($($args:tt)+) => {
+        $crate::format!(in $crate::__format::Default::default(); $($args)+)
+    };
 }
 
 #[doc(hidden)]

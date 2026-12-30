@@ -11,3 +11,4 @@
 - [AX-1007：统一有序集合门面](AX-1007-ordered-facade.md)
 - [AX-1008：SlotMap 表内世代与完整槽授权](AX-1008-slotmap.md)
 - [AX-1009：端点零签发、预算原票与同域标签](AX-1009-core-issuance.md)
+- [AX-1010：panic 适配器先清理，再报告可公开的失败原因](AX-1010-panic-reports.md)

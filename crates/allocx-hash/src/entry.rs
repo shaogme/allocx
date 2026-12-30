@@ -11,6 +11,9 @@ use crate::{
     storage::Table,
 };
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicCause, PanicReport, Site};
+
 /// A lookup whose vacant state could not be represented.
 #[derive(Debug)]
 pub struct TryEntryError<K> {
@@ -56,6 +59,13 @@ pub enum Entry<'a, K, V, A: Release, S, B: Backend<K> = Swiss, P: BudgetPort<Reb
     Occupied(OccupiedEntry<'a, K, V, A, S, B, P>),
     /// A key not yet present.
     Vacant(VacantEntry<'a, K, V, A, S, B, P>),
+}
+
+#[cfg(feature = "panic-api")]
+impl<K> DescribePanic for TryEntryError<K> {
+    fn panic_cause(&self) -> PanicCause {
+        PanicCause::reserve(self.error())
+    }
 }
 
 impl<K> TryEntryError<K> {
@@ -120,38 +130,52 @@ impl<'a, K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>> Entry<'a, K
 
     /// Inserts the given default if missing, panicking on resource failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn or_insert(self, value: V) -> &'a mut V
     where
         K: Hash,
         S: BuildHasher,
     {
-        self.or_insert_with(|| value)
+        self.or_insert_with_at(|| value, const { Site::new("HashMap::Entry::or_insert") })
     }
 
     /// Computes a missing value lazily. Panics on resource failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn or_insert_with(self, f: impl FnOnce() -> V) -> &'a mut V
     where
         K: Hash,
         S: BuildHasher,
     {
-        match self {
-            Self::Occupied(e) => e.into_mut(),
-            Self::Vacant(e) => e
-                .try_insert(f())
-                .unwrap_or_else(|_| panic!("hash entry insertion failed")),
-        }
+        self.or_insert_with_at(f, const { Site::new("HashMap::Entry::or_insert_with") })
     }
 
     /// Inserts the default value on miss, panicking on resource failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn or_default(self) -> &'a mut V
     where
         K: Hash,
         S: BuildHasher,
         V: Default,
     {
-        self.or_insert_with(V::default)
+        self.or_insert_with_at(
+            V::default,
+            const { Site::new("HashMap::Entry::or_default") },
+        )
+    }
+
+    #[cfg(feature = "panic-api")]
+    #[track_caller]
+    fn or_insert_with_at(self, default: impl FnOnce() -> V, site: Site) -> &'a mut V
+    where
+        K: Hash,
+        S: BuildHasher,
+    {
+        match self {
+            Self::Occupied(entry) => entry.into_mut(),
+            Self::Vacant(entry) => PanicReport::or_raise(entry.try_insert(default()), site),
+        }
     }
 }
 
@@ -240,9 +264,9 @@ impl<'a, K, V, A: Release, S, B: Backend<K>, P: BudgetPort<Rebuild>>
         K: Hash,
         S: BuildHasher,
     {
-        if let Ok(value) = self.try_insert(value) {
-            return value;
-        }
-        panic!("HashMap vacant insertion failed")
+        PanicReport::or_raise(
+            self.try_insert(value),
+            const { Site::new("HashMap::VacantEntry::insert") },
+        )
     }
 }

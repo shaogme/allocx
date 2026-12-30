@@ -13,6 +13,9 @@ pub use allocx_core::{
     typed::{GrantPolicy, Growth, ReservePolicy},
 };
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicReport, Site};
+
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
 
@@ -84,8 +87,15 @@ unsafe impl<T: Sync, A: Release + Sync> Sync for ThinVec<T, A> {}
 impl<T, A: Release> Extend<T> for ThinVec<T, A> {
     #[track_caller]
     fn extend<I: IntoIterator<Item = T>>(&mut self, input: I) {
-        let completed = TryExtend::try_extend(self, &mut input.into_iter()).is_ok();
-        assert!(completed, "allocx: ThinVec::extend failed");
+        let mut tail = input.into_iter();
+        let result = TryExtend::try_extend(self, &mut tail).map_err(|error| error.panic_cause());
+        if let Err(cause) = result {
+            drop(tail);
+            PanicReport::raise(PanicReport::new(
+                const { Site::new("ThinVec::extend") },
+                cause,
+            ));
+        }
     }
 }
 
@@ -93,10 +103,10 @@ impl<T, A: Release> Extend<T> for ThinVec<T, A> {
 impl<T, A: Release + Default> FromIterator<T> for ThinVec<T, A> {
     #[track_caller]
     fn from_iter<I: IntoIterator<Item = T>>(input: I) -> Self {
-        match <Self as TryFromIterIn>::try_from_iter(input).map_err(drop) {
-            Ok(collection) => collection,
-            Err(()) => panic!("allocx: ThinVec::from_iter failed"),
-        }
+        PanicReport::or_raise(
+            <Self as TryFromIterIn>::try_from_iter(input),
+            const { Site::new("ThinVec::from_iter") },
+        )
     }
 }
 
@@ -105,25 +115,25 @@ impl<T, A: Release> ThinVec<T, A> {
     /// Like [`Self::try_with_capacity_in`], but panics if the requested capacity cannot be reserved.
     #[track_caller]
     pub fn with_capacity_in(capacity: usize, allocator: A) -> Self {
-        match Self::try_with_capacity_in(capacity, allocator) {
-            Ok(value) => value,
-            Err(_) => panic!("allocx: with_capacity_in failed"),
-        }
+        PanicReport::or_raise(
+            Self::try_with_capacity_in(capacity, allocator),
+            const { Site::new("ThinVec::with_capacity_in") },
+        )
     }
 
     /// Like [`Self::try_reserve`], but panics if growth fails.
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
-        assert!(
-            self.try_reserve(additional).is_ok(),
-            "allocx: reserve failed"
+        PanicReport::or_raise(
+            self.try_reserve(additional),
+            const { Site::new("ThinVec::reserve") },
         );
     }
 
     /// Like [`Self::try_push`], but panics if growth fails.
     #[track_caller]
     pub fn push(&mut self, value: T) {
-        assert!(self.try_push(value).is_ok(), "allocx: push failed");
+        PanicReport::or_raise(self.try_push(value), const { Site::new("ThinVec::push") });
     }
 }
 

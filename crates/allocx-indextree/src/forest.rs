@@ -14,6 +14,9 @@ use allocx_core::{
 };
 use allocx_slotmap::{SlotKey, SlotMap};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicCause, PanicReport, Role, Site};
+
 /// Default tag for an application that need not distinguish types of node ID.
 pub struct DefaultTag;
 
@@ -128,6 +131,20 @@ pub enum InsertErrorKind {
 pub struct InsertError<T> {
     kind: InsertErrorKind,
     value: T,
+}
+
+#[cfg(feature = "panic-api")]
+impl<T> DescribePanic for InsertError<T> {
+    fn panic_cause(&self) -> PanicCause {
+        match self.kind {
+            InsertErrorKind::Missing(node) => PanicCause::missing(match node.role() {
+                NodeRole::Subject => Role::Subject,
+                NodeRole::Parent => Role::Parent,
+                NodeRole::Anchor => Role::Anchor,
+            }),
+            InsertErrorKind::Reserve(error) => PanicCause::reserve(error),
+        }
+    }
 }
 
 impl<T> InsertError<T> {
@@ -583,9 +600,10 @@ impl<T, A: Release, Tag> Forest<T, A, Tag> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn reserve_nodes(&mut self, additional: usize) {
-        if self.try_reserve_nodes(additional).is_err() {
-            panic!("Forest reservation failed");
-        }
+        PanicReport::or_raise(
+            self.try_reserve_nodes(additional),
+            const { Site::new("Forest::reserve_nodes") },
+        )
     }
 
     /// Prepares for the next `additional` insertions under this growth and grant
@@ -652,17 +670,10 @@ impl<T, A: Release, Tag> Forest<T, A, Tag> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn insert_at_or_panic(&mut self, position: Position<NodeId<Tag>>, value: T) -> NodeId<Tag> {
-        match self.try_insert_at(position, value) {
-            Ok(value) => value,
-            Err(error) => {
-                let cause = error.kind();
-                drop(error);
-                match cause {
-                    InsertErrorKind::Missing(_) => panic!("Forest insertion position is not live"),
-                    InsertErrorKind::Reserve(_) => panic!("Forest insertion reservation failed"),
-                }
-            }
-        }
+        PanicReport::or_raise(
+            self.try_insert_at(position, value),
+            const { Site::new("Forest::insert_at_or_panic") },
+        )
     }
 
     /// Inserts a fresh leaf with the requested allocation policy.

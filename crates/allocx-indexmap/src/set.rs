@@ -19,6 +19,9 @@ use crate::{
     map::{IndexMap, InsertOutcome, RankError, StorageStats},
 };
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicReport, Site};
+
 /// A set whose shared iteration follows the current dense order.
 ///
 /// With `serde`, the wire form is a rank-ordered sequence, not a hash directory.
@@ -82,10 +85,10 @@ impl<K, A: Release, S> IndexSet<K, A, S> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn with_capacity_and_hasher_in(capacity: usize, builder: S, allocator: A) -> Self {
-        match Self::try_with_capacity_and_hasher_in(capacity, builder, allocator) {
-            Ok(value) => value,
-            Err(error) => panic!("IndexSet construction failed: {error}"),
-        }
+        PanicReport::or_raise(
+            Self::try_with_capacity_and_hasher_in(capacity, builder, allocator),
+            const { Site::new("IndexSet::with_capacity_and_hasher_in") },
+        )
     }
 
     /// Returns the complete issuing endpoint.
@@ -136,9 +139,10 @@ impl<K, A: Release, S> IndexSet<K, A, S> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
-        if let Err(error) = self.try_reserve(additional) {
-            panic!("IndexSet reservation failed: {error}");
-        }
+        PanicReport::or_raise(
+            self.try_reserve(additional),
+            const { Site::new("IndexSet::reserve") },
+        )
     }
 
     /// Chooses entry growth and authorization on the next issuance.
@@ -403,14 +407,10 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher> IndexSet<K, A, S> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn insert(&mut self, key: K) -> SetInsertOutcome<K> {
-        match self.try_insert(key) {
-            Ok(outcome) => outcome,
-            Err(rejected) => {
-                let cause = rejected.error();
-                drop(rejected);
-                panic!("IndexSet insertion failed: {cause}")
-            }
-        }
+        PanicReport::or_raise(
+            self.try_insert(key),
+            const { Site::new("IndexSet::insert") },
+        )
     }
 }
 
@@ -563,12 +563,13 @@ impl<K, A: Release, S> IntoIterator for IndexSet<K, A, S> {
 impl<K: Hash + Eq, A: Release, S: BuildHasher> Extend<K> for IndexSet<K, A, S> {
     #[track_caller]
     fn extend<I: IntoIterator<Item = K>>(&mut self, input: I) {
-        let mut input = input.into_iter();
-        if let Err(rejected) = self.try_extend(&mut input) {
-            let cause = rejected.error();
-            drop(rejected);
-            drop(input);
-            panic!("IndexSet extension failed: {cause}");
+        let mut iter = input.into_iter();
+        if let Err(error) = self.try_extend(&mut iter) {
+            let report =
+                PanicReport::new(const { Site::new("IndexSet::extend") }, error.panic_cause());
+            drop(error);
+            drop(iter);
+            report.raise();
         }
     }
 }
@@ -579,14 +580,10 @@ impl<K: Hash + Eq, A: Release + Default, S: BuildHasher + Default> FromIterator<
 {
     #[track_caller]
     fn from_iter<I: IntoIterator<Item = K>>(input: I) -> Self {
-        match Self::try_from_iter_in(input, A::default()) {
-            Ok(set) => set,
-            Err(partial) => {
-                let cause = partial.error();
-                drop(partial);
-                panic!("IndexSet construction failed: {cause}")
-            }
-        }
+        PanicReport::or_raise(
+            Self::try_from_iter_in(input, A::default()),
+            const { Site::new("IndexSet::from_iter") },
+        )
     }
 }
 

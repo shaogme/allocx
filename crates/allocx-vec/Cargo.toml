@@ -23,7 +23,7 @@ serde_test.workspace = true
 
 [features]
 default = []
-panic-api = []
+panic-api = ["allocx-core/panic-report"]
 serde = ["dep:serde"]
 
 [[bench]]

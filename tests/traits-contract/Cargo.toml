@@ -45,4 +45,4 @@ required-features = ["arc"]
 
 [[example]]
 name = "panic_abort"
-required-features = ["vec", "panic-api"]
+required-features = ["vec", "box", "panic-api"]

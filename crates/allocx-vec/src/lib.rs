@@ -13,6 +13,9 @@ pub use allocx_core::{
 };
 pub use range::{Drain, ExchangeError, ExchangeSide, IntoIter, RangeError};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicCause, PanicReport, Site};
+
 use core::{
     borrow::{Borrow, BorrowMut},
     convert::Infallible,
@@ -177,10 +180,10 @@ impl<T, A: Release> TryExtend<T> for Vec<T, A> {
 impl<T, A: Release + Default> FromIterator<T> for Vec<T, A> {
     #[track_caller]
     fn from_iter<I: IntoIterator<Item = T>>(input: I) -> Self {
-        match <Self as TryFromIterIn>::try_from_iter(input).map_err(drop) {
-            Ok(collection) => collection,
-            Err(()) => panic!("allocx: Vec::from_iter failed"),
-        }
+        PanicReport::or_raise(
+            <Self as TryFromIterIn>::try_from_iter(input),
+            const { Site::new("Vec::from_iter") },
+        )
     }
 }
 
@@ -188,8 +191,12 @@ impl<T, A: Release + Default> FromIterator<T> for Vec<T, A> {
 impl<T, A: Release> Extend<T> for Vec<T, A> {
     #[track_caller]
     fn extend<I: IntoIterator<Item = T>>(&mut self, input: I) {
-        let completed = TryExtend::try_extend(self, &mut input.into_iter()).is_ok();
-        assert!(completed, "allocx: Vec::extend failed");
+        let mut tail = input.into_iter();
+        let result = TryExtend::try_extend(self, &mut tail).map_err(|error| error.panic_cause());
+        if let Err(cause) = result {
+            drop(tail);
+            PanicReport::raise(PanicReport::new(const { Site::new("Vec::extend") }, cause));
+        }
     }
 }
 
@@ -212,18 +219,18 @@ impl<T, A: Release> Vec<T, A> {
     /// Like [`Self::try_with_capacity_in`], but panics if the requested capacity cannot be reserved.
     #[track_caller]
     pub fn with_capacity_in(capacity: usize, allocator: A) -> Self {
-        match Self::try_with_capacity_in(capacity, allocator) {
-            Ok(value) => value,
-            Err(_) => panic!("allocx: with_capacity_in failed"),
-        }
+        PanicReport::or_raise(
+            Self::try_with_capacity_in(capacity, allocator),
+            const { Site::new("Vec::with_capacity_in") },
+        )
     }
 
     /// Like [`Self::try_reserve`], but panics if growth fails.
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
-        assert!(
-            self.try_reserve(additional).is_ok(),
-            "allocx: reserve failed"
+        PanicReport::or_raise(
+            self.try_reserve(additional),
+            const { Site::new("Vec::reserve") },
         );
     }
 
@@ -233,9 +240,9 @@ impl<T, A: Release> Vec<T, A> {
     where
         T: Copy,
     {
-        assert!(
-            self.try_extend_from_slice(values).is_ok(),
-            "allocx: extend_from_slice failed"
+        PanicReport::or_raise(
+            self.try_extend_from_slice(values),
+            const { Site::new("Vec::extend_from_slice") },
         );
     }
 
@@ -243,9 +250,9 @@ impl<T, A: Release> Vec<T, A> {
     /// The allocator may still authorize capacity beyond the request.
     #[track_caller]
     pub fn shrink_request(&mut self) {
-        assert!(
-            self.try_shrink_request().is_ok(),
-            "allocx: shrink_request failed"
+        PanicReport::or_raise(
+            self.try_shrink_request(),
+            const { Site::new("Vec::shrink_request") },
         );
     }
 
@@ -253,9 +260,9 @@ impl<T, A: Release> Vec<T, A> {
     /// If live values occupy authorized excess, the exact request may grow.
     #[track_caller]
     pub fn shrink_exact(&mut self) {
-        assert!(
-            self.try_shrink_exact().is_ok(),
-            "allocx: shrink_exact failed"
+        PanicReport::or_raise(
+            self.try_shrink_exact(),
+            const { Site::new("Vec::shrink_exact") },
         );
     }
 }
@@ -558,10 +565,14 @@ impl<T, A: Release> Vec<T, A> {
 
     /// Drains a half-open range, panicking on invalid bounds.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn drain(&mut self, range: Range<usize>) -> Drain<'_, T, A> {
         match self.try_drain(range) {
             Ok(drain) => drain,
-            Err(_) => panic!("allocx: Vec::drain invalid bounds"),
+            Err(RangeError::InvalidBounds) => PanicReport::raise(PanicReport::new(
+                const { Site::new("Vec::drain") },
+                PanicCause::invalid_bounds(),
+            )),
         }
     }
 
@@ -759,16 +770,17 @@ impl<T, A: Release> Vec<T, A> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn push(&mut self, value: T) {
-        let completed = self.try_push(value).is_ok();
-        assert!(completed, "allocx: Vec::push failed");
+        PanicReport::or_raise(self.try_push(value), const { Site::new("Vec::push") });
     }
 
     /// Inserts an element and panics if the index is invalid or storage cannot be reserved.
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn insert(&mut self, index: usize, value: T) {
-        let completed = self.try_insert(index, value).is_ok();
-        assert!(completed, "allocx: Vec::insert failed");
+        PanicReport::or_raise(
+            self.try_insert(index, value),
+            const { Site::new("Vec::insert") },
+        );
     }
 }
 
@@ -977,11 +989,19 @@ macro_rules! try_vec {
     ($($item:expr),+ $(,)?) => { $crate::try_vec![in $crate::__literal::Default::default(); $($item),+] };
 }
 
+/// Completes the allocator-aware literal without imposing bounds on its elements.
+#[doc(hidden)]
+#[cfg(feature = "panic-api")]
+#[track_caller]
+pub fn finish_literal<T, A: Release>(result: Result<Vec<T, A>, ReserveError>) -> Vec<T, A> {
+    PanicReport::or_raise(result, const { Site::new("vec!") })
+}
+
 /// Panic-on-reservation-failure counterpart of [`try_vec!`]; same evaluation order.
 #[cfg(feature = "panic-api")]
 #[macro_export]
 macro_rules! vec {
-    ($($items:tt)*) => { $crate::try_vec![$($items)*].expect("allocx vector literal could not reserve storage") };
+    ($($items:tt)*) => { $crate::finish_literal($crate::try_vec![$($items)*]) };
 }
 
 #[doc(hidden)]
