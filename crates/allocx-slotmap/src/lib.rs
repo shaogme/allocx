@@ -285,9 +285,9 @@ impl<T, A: Release> SlotMap<T, A> {
 }
 
 impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
-    #[cfg(feature = "serde")]
     /// Encodes `(1u8, [live values])`. Slots, generations, holes and tags are not serialized.
     /// Payload references to old keys are not remapped. Requires no scratch allocation.
+    #[cfg(feature = "serde")]
     pub fn values_snapshot_v1(&self) -> SlotMapValuesSnapshot<'_, T, A, K> {
         SlotMapValuesSnapshot::new(self)
     }

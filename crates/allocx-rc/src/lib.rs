@@ -245,9 +245,9 @@ impl<T, A: Release> TryUpgrade for Weak<T, A> {
 }
 
 impl<T, A: Release> Rc<T, A> {
-    #[cfg(feature = "panic-api")]
     /// Like [`Self::try_new_in`], but panics if storage cannot be acquired.
     /// To recover the value and allocator on refusal, use the fallible constructor.
+    #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn new_in(value: T, allocator: A) -> Self {
         match Self::try_new_in(value, allocator).map_err(drop) {
