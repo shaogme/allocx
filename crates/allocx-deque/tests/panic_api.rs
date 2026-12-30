@@ -13,7 +13,10 @@ fn list_cursor_refusal_preserves_gap_and_order() {
     list.push_back(2);
     list.push_front(0);
     let mut gap = list.cursor_at_mut(1).expect("interior position");
-    assert!(catch_unwind(AssertUnwindSafe(|| gap.insert(99))).is_err());
+    let err = catch_unwind(AssertUnwindSafe(|| gap.insert(99))).expect_err("node reservation");
+    let msg = err.downcast_ref::<String>().expect("formatted panic");
+    assert!(msg.contains("CursorMut::insert"));
+    assert!(msg.contains("exhausted"));
     assert_eq!(gap.index(), 1);
     gap.insert(1);
     assert_eq!(endpoint.requests_seen(), 4);
@@ -27,7 +30,10 @@ fn wrapped_deque_moves_only_on_valid_growth() {
     q.extend([1, 2, 3]);
     assert_eq!(q.pop_front(), Some(1));
     q.push_back(4);
-    assert!(catch_unwind(AssertUnwindSafe(|| q.insert(4, 99))).is_err());
+    let err = catch_unwind(AssertUnwindSafe(|| q.insert(4, 99))).expect_err("logical position");
+    let msg = err.downcast_ref::<String>().expect("formatted panic");
+    assert!(msg.contains("VecDeque::insert"));
+    assert!(msg.contains("index=4 len=3 unit=elements"));
     assert_eq!(endpoint.requests_seen(), 1);
     assert!(catch_unwind(AssertUnwindSafe(|| q.reserve(3))).is_err());
     assert!(q.iter().copied().eq([2, 3, 4]));

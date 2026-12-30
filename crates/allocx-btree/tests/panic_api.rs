@@ -25,12 +25,17 @@ fn ordering<B: Backend>() {
         *n += 1;
     }
     assert!(m.range::<str, _>(..).map(|(_, &n)| n).eq([5, 3]));
-    assert!(
-        catch_unwind(AssertUnwindSafe(|| {
-            let _ = m.range::<str, _>((Excluded("beta"), Excluded("beta")));
-        }))
-        .is_err()
-    );
+    let error = catch_unwind(AssertUnwindSafe(|| {
+        let _ = m.range::<str, _>((Excluded("beta"), Excluded("beta")));
+    }))
+    .expect_err("invalid bounds");
+    let message = error.downcast_ref::<String>().expect("formatted report");
+    assert!(message.contains("BTreeMap::range: invalid-bounds"));
+    assert!(!message.contains("beta"));
+    let error = catch_unwind(AssertUnwindSafe(|| m["secret-missing-key"])).expect_err("absent key");
+    let message = error.downcast_ref::<String>().expect("formatted report");
+    assert!(message.contains("BTreeMap::index: missing-key"));
+    assert!(!message.contains("secret-missing-key"));
     let mut s = BTreeSet::<_, _, B>::with_backend_in(HostSystem);
     assert!(matches!(s.insert(9), SetInsertOutcome::Inserted));
     assert!(matches!(s.insert(9), SetInsertOutcome::AlreadyPresent(9)));

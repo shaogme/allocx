@@ -46,7 +46,10 @@ use ax::btree::{BTreeMap, BTreeSet, Classic};
 use ax::deque::{IntoIter, LinkedList, LinkedListIntoIter, VecDeque};
 
 #[cfg(feature = "panic-api")]
-use ax::PanicClone;
+use ax::{
+    PanicClone,
+    core::panic_report::{DescribePanic, PanicCause},
+};
 
 #[cfg(feature = "hash")]
 use ax::hash::{HashMap, HashSet};
@@ -61,6 +64,13 @@ use ax::hash::ChainedMap;
 pub struct Local(u8);
 
 pub struct Failure;
+
+#[cfg(feature = "panic-api")]
+impl DescribePanic for Failure {
+    fn panic_cause(&self) -> PanicCause {
+        PanicCause::external(12, 34)
+    }
+}
 
 impl TryClone for Local {
     type Error = Failure;

@@ -2,6 +2,9 @@ mod iter;
 
 pub use iter::{LinkedListIter, LinkedListIterMut};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicReport, Site};
+
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
 
@@ -504,10 +507,10 @@ impl<T, A: Release> TryFromIterIn for LinkedList<T, A> {
 impl<T, A: Release + Default> FromIterator<T> for LinkedList<T, A> {
     #[track_caller]
     fn from_iter<I: IntoIterator<Item = T>>(input: I) -> Self {
-        match <Self as TryFromIterIn>::try_from_iter(input).map_err(drop) {
-            Ok(collection) => collection,
-            Err(()) => panic!("allocx: LinkedList::from_iter failed"),
-        }
+        PanicReport::or_raise(
+            <Self as TryFromIterIn>::try_from_iter(input),
+            const { Site::new("LinkedList::from_iter") },
+        )
     }
 }
 
@@ -515,8 +518,15 @@ impl<T, A: Release + Default> FromIterator<T> for LinkedList<T, A> {
 impl<T, A: Release> Extend<T> for LinkedList<T, A> {
     #[track_caller]
     fn extend<I: IntoIterator<Item = T>>(&mut self, input: I) {
-        let completed = TryExtend::try_extend(self, &mut input.into_iter()).is_ok();
-        assert!(completed, "allocx: LinkedList::extend failed");
+        let mut tail = input.into_iter();
+        let result = TryExtend::try_extend(self, &mut tail).map_err(|error| error.panic_cause());
+        if let Err(cause) = result {
+            drop(tail);
+            PanicReport::raise(PanicReport::new(
+                const { Site::new("LinkedList::extend") },
+                cause,
+            ));
+        }
     }
 }
 
@@ -525,18 +535,18 @@ impl<T, A: Release> LinkedList<T, A> {
     /// Like [`Self::try_push_front`], but panics if the node cannot be allocated.
     #[track_caller]
     pub fn push_front(&mut self, value: T) {
-        assert!(
-            self.try_push_front(value).is_ok(),
-            "allocx: push_front failed"
+        PanicReport::or_raise(
+            self.try_push_front(value),
+            const { Site::new("LinkedList::push_front") },
         );
     }
 
     /// Like [`Self::try_push_back`], but panics if the node cannot be allocated.
     #[track_caller]
     pub fn push_back(&mut self, value: T) {
-        assert!(
-            self.try_push_back(value).is_ok(),
-            "allocx: push_back failed"
+        PanicReport::or_raise(
+            self.try_push_back(value),
+            const { Site::new("LinkedList::push_back") },
         );
     }
 }
@@ -736,7 +746,10 @@ impl<T, A: Release> CursorMut<'_, T, A> {
     /// Like [`Self::try_insert`], but panics if the node cannot be allocated.
     #[track_caller]
     pub fn insert(&mut self, value: T) {
-        assert!(self.try_insert(value).is_ok(), "allocx: insert failed");
+        PanicReport::or_raise(
+            self.try_insert(value),
+            const { Site::new("CursorMut::insert") },
+        );
     }
 }
 

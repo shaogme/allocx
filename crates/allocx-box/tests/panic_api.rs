@@ -19,7 +19,14 @@ fn constructor_uses_one_issuance_and_drops_a_rejected_non_debug_value_once() {
     let endpoint = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(2));
     let drops = Cell::new(0);
     let first = Box::new_in(Value(&drops), &endpoint);
-    assert!(catch_unwind(AssertUnwindSafe(|| Box::new_in(Value(&drops), &endpoint))).is_err());
+    let failure = catch_unwind(AssertUnwindSafe(|| {
+        let _ = Box::new_in(Value(&drops), &endpoint);
+    }))
+    .expect_err("the second allocation is refused");
+    let message = failure.downcast_ref::<String>().expect("diagnostic text");
+    assert!(message.contains("Box::new_in"));
+    assert!(message.contains("first=exhausted"));
+    assert!(message.contains("final=exhausted"));
     assert_eq!((endpoint.requests_seen(), drops.get()), (2, 1));
     drop(first);
     assert_eq!(drops.get(), 2);

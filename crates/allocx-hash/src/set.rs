@@ -27,6 +27,9 @@ use allocx_core::{Inspect, InspectNodeIndex, InspectOutput};
 #[cfg(feature = "diagnostics")]
 use crate::backend::{Diagnostics, Probe};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicReport, Site};
+
 /// A set built on the map's zero-sized value path.
 pub struct HashSet<K, A: Release, S, B: Backend<K> = Swiss, P: BudgetPort<Rebuild> = Unmetered> {
     map: HashMap<K, (), A, S, B, P>,
@@ -138,10 +141,10 @@ impl<K, A: Release, S, B: Backend<K>> HashSet<K, A, S, B> {
     where
         S: BuildHasher,
     {
-        if let Ok(value) = Self::try_with_capacity_and_hasher_in(n, builder, allocator) {
-            return value;
-        }
-        panic!("HashSet construction failed")
+        PanicReport::or_raise(
+            Self::try_with_capacity_and_hasher_in(n, builder, allocator),
+            const { Site::new("HashSet::with_capacity_and_hasher_in") },
+        )
     }
 }
 
@@ -335,9 +338,10 @@ impl<K, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>> HashS
     where
         K: Hash,
     {
-        if self.try_reserve(additional).is_err() {
-            panic!("HashSet reservation failed");
-        }
+        PanicReport::or_raise(
+            self.try_reserve(additional),
+            const { Site::new("HashSet::reserve") },
+        )
     }
 
     /// Rebuilds in the smallest supported geometry, releasing empty storage.
@@ -359,9 +363,10 @@ impl<K, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>> HashS
     where
         K: Hash,
     {
-        if self.try_shrink_to_fit().is_err() {
-            panic!("HashSet shrink failed");
-        }
+        PanicReport::or_raise(
+            self.try_shrink_to_fit(),
+            const { Site::new("HashSet::shrink_to_fit") },
+        )
     }
 
     /// Like [`Self::try_reserve`], preserving a rebuild-port refusal verbatim.
@@ -505,9 +510,9 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebu
 
     /// Panics on resource failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn insert(&mut self, key: K) -> SetInsertOutcome<K> {
-        self.try_insert(key)
-            .unwrap_or_else(|_| panic!("hash set insertion failed"))
+        PanicReport::or_raise(self.try_insert(key), const { Site::new("HashSet::insert") })
     }
 }
 
@@ -688,9 +693,16 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebu
 impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebuild>> Extend<K>
     for HashSet<K, A, S, B, P>
 {
+    #[track_caller]
     fn extend<I: IntoIterator<Item = K>>(&mut self, input: I) {
-        self.try_extend(&mut input.into_iter())
-            .unwrap_or_else(|_| panic!("hash set extension failed"));
+        let mut iter = input.into_iter();
+        if let Err(error) = self.try_extend(&mut iter) {
+            let report =
+                PanicReport::new(const { Site::new("HashSet::extend") }, error.panic_cause());
+            drop(error);
+            drop(iter);
+            report.raise();
+        }
     }
 }
 
@@ -698,9 +710,12 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher, B: Backend<K>, P: BudgetPort<Rebu
 impl<K: Hash + Eq, A: Release + Default, S: BuildHasher + Default, B: Backend<K>> FromIterator<K>
     for HashSet<K, A, S, B>
 {
+    #[track_caller]
     fn from_iter<I: IntoIterator<Item = K>>(input: I) -> Self {
-        <Self as TryFromIterIn>::try_from_iter(input)
-            .unwrap_or_else(|_| panic!("allocx: HashSet::from_iter failed"))
+        PanicReport::or_raise(
+            <Self as TryFromIterIn>::try_from_iter(input),
+            const { Site::new("HashSet::from_iter") },
+        )
     }
 }
 

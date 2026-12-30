@@ -45,7 +45,10 @@ use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, M
 use allocx::arc::Arc;
 
 #[cfg(feature = "panic-api")]
-use allocx::PanicClone;
+use allocx::{
+    PanicClone,
+    core::panic_report::{DescribePanic, PanicCause},
+};
 
 type BTreeMap<K, V, A> = OrderedMap<K, V, A, Classic>;
 type BTreeSet<K, A> = OrderedSet<K, A, Classic>;
@@ -254,6 +257,13 @@ fn borrowed_views_recover_the_exact_handle_before_cow_commits() {
 
 struct Payload(u32);
 
+#[cfg(feature = "panic-api")]
+impl DescribePanic for Payload {
+    fn panic_cause(&self) -> PanicCause {
+        PanicCause::external(7, 19)
+    }
+}
+
 fn failed_build<C: TryNewIn<Payload, FaultInjectingAllocator<ModelAllocator>>>() {
     let allocator = FaultInjectingAllocator::new(domain(), NonZeroUsize::new(1));
     let Err(error) = C::try_new_in(Payload(11), allocator) else {
@@ -343,7 +353,18 @@ fn panic_adapter_calls_the_fallible_operation_once_without_formatting_its_error(
     let calls = Cell::new(0);
     let wrapped = PanicClone::new(Local(&calls));
     assert_eq!(wrapped.clone().get().0.get(), 1);
-    assert!(catch_unwind(AssertUnwindSafe(|| wrapped.clone())).is_err());
+    let error = catch_unwind(AssertUnwindSafe(|| wrapped.clone()))
+        .err()
+        .expect("clone failure");
+    let message = error.downcast_ref::<String>().expect("formatted report");
+    assert!(message.contains("PanicClone::clone") && message.contains("external domain=7 code=19"));
+    assert_eq!(
+        PanicClone::new(ViaClone::new(3))
+            .clone()
+            .into_inner()
+            .into_inner(),
+        3
+    );
     assert_eq!(calls.get(), 2);
 }
 

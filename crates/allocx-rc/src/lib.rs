@@ -34,6 +34,9 @@ use serde::{
     de::{DeserializeSeed, Error as SerdeError},
 };
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{PanicReport, Site};
+
 /// A weak self-reference could not be constructed.
 pub enum CyclicError<F, A, E> {
     /// Allocation failed before invoking the initializer. Both inputs are recoverable.
@@ -250,10 +253,10 @@ impl<T, A: Release> Rc<T, A> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn new_in(value: T, allocator: A) -> Self {
-        match Self::try_new_in(value, allocator).map_err(drop) {
-            Ok(value) => value,
-            Err(()) => panic!("allocx: new_in failed"),
-        }
+        PanicReport::or_raise(
+            Self::try_new_in(value, allocator),
+            const { Site::new("Rc::new_in") },
+        )
     }
 
     /// Allocates one control block and moves `value` into it.
@@ -606,43 +609,47 @@ unsafe fn free_control_block<T, A: Release>(pointer: NonNull<ControlBlock<T, A>>
 
 #[cfg(feature = "panic-api")]
 impl<T, A: Release> Clone for Rc<T, A> {
+    #[track_caller]
     fn clone(&self) -> Self {
-        match <Self as TryClone>::try_clone(self) {
-            Ok(clone) => clone,
-            Err(_) => panic!("Rc strong count overflow"),
-        }
+        PanicReport::or_raise(
+            <Self as TryClone>::try_clone(self),
+            const { Site::new("Rc::clone") },
+        )
     }
 }
 
 #[cfg(feature = "panic-api")]
 impl<T, A: Release> Rc<T, A> {
     /// Creates a weak handle, panicking only if the weak count is exhausted.
+    #[track_caller]
     pub fn downgrade(this: &Self) -> Weak<T, A> {
-        match <Self as TryDowngrade>::try_downgrade(this) {
-            Ok(weak) => weak,
-            Err(_) => panic!("Rc weak count overflow"),
-        }
+        PanicReport::or_raise(
+            <Self as TryDowngrade>::try_downgrade(this),
+            const { Site::new("Rc::downgrade") },
+        )
     }
 }
 
 #[cfg(feature = "panic-api")]
 impl<T, A: Release> Clone for Weak<T, A> {
+    #[track_caller]
     fn clone(&self) -> Self {
-        match <Self as TryClone>::try_clone(self) {
-            Ok(clone) => clone,
-            Err(_) => panic!("Rc weak count overflow"),
-        }
+        PanicReport::or_raise(
+            <Self as TryClone>::try_clone(self),
+            const { Site::new("Rc::Weak::clone") },
+        )
     }
 }
 
 #[cfg(feature = "panic-api")]
 impl<T, A: Release> Weak<T, A> {
     /// Upgrades to a strong owner, panicking only if the strong count is exhausted.
+    #[track_caller]
     pub fn upgrade(&self) -> Option<Rc<T, A>> {
-        match <Self as TryUpgrade>::try_upgrade(self) {
-            Ok(owner) => owner,
-            Err(_) => panic!("Rc strong count overflow"),
-        }
+        PanicReport::or_raise(
+            <Self as TryUpgrade>::try_upgrade(self),
+            const { Site::new("Rc::Weak::upgrade") },
+        )
     }
 }
 

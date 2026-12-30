@@ -22,7 +22,7 @@ allocx-testkit.workspace = true
 serde = ["dep:serde"]
 default = []
 diagnostics = []
-panic-api = []
+panic-api = ["allocx-core/panic-report"]
 
 [[bench]]
 name = "btree_ops"

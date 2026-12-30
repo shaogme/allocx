@@ -8,6 +8,9 @@ use core::{
 use allocx_core::ReserveError;
 use allocx_slotmap::{DefaultTag, SlotKey};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicCause, Role};
+
 pub(super) enum NodeTag<Tag> {
     #[doc(hidden)]
     _Tag(Infallible, Tag),
@@ -133,6 +136,17 @@ pub enum TraversalError {
     Visited(ReserveError),
     /// The queue or stack could not cover the graph's live nodes.
     Frontier(ReserveError),
+}
+
+#[cfg(feature = "panic-api")]
+impl<E> DescribePanic for LinkError<E> {
+    fn panic_cause(&self) -> PanicCause {
+        match self.kind {
+            LinkErrorKind::InvalidSource => PanicCause::missing(Role::Source),
+            LinkErrorKind::InvalidTarget => PanicCause::missing(Role::Target),
+            LinkErrorKind::Reserve(error) => PanicCause::reserve(error),
+        }
+    }
 }
 
 impl<E> LinkError<E> {

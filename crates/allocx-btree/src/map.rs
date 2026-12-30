@@ -31,6 +31,8 @@ use crate::{Classic, backend::TreeStructure, classic::BTreeSearchStep};
 #[cfg(feature = "panic-api")]
 use crate::Entry;
 #[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicCause, PanicReport, Role, Site};
+#[cfg(feature = "panic-api")]
 use core::ops::Index;
 
 /// The first invalid input or a failure to reserve the output tree.
@@ -145,6 +147,22 @@ impl SortedSlots {
             previous = Some(current);
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl DescribePanic for RangeError {
+    fn panic_cause(&self) -> PanicCause {
+        match self {
+            Self::InvalidBounds => PanicCause::invalid_bounds(),
+        }
+    }
+}
+
+#[cfg(feature = "panic-api")]
+impl<K, V> DescribePanic for TreeInsertError<K, V> {
+    fn panic_cause(&self) -> PanicCause {
+        PanicCause::reserve(self.error())
     }
 }
 
@@ -339,10 +357,7 @@ impl<K, V, A: Release, B: Backend> BTreeMap<K, V, A, B> {
     where
         K: Ord,
     {
-        if let Ok(value) = self.try_entry(key) {
-            return value;
-        }
-        panic!("BTreeMap entry failed")
+        PanicReport::or_raise(self.try_entry(key), const { Site::new("BTreeMap::entry") })
     }
 
     /// Inserts or replaces a pair. Allocation failure leaves the tree unchanged.
@@ -369,10 +384,10 @@ impl<K, V, A: Release, B: Backend> BTreeMap<K, V, A, B> {
     where
         K: Ord,
     {
-        if let Ok(value) = self.try_insert(key, value) {
-            return value;
-        }
-        panic!("BTreeMap insertion failed")
+        PanicReport::or_raise(
+            self.try_insert(key, value),
+            const { Site::new("BTreeMap::insert") },
+        )
     }
 
     /// Detaches the stored pair before returning it.
@@ -468,10 +483,10 @@ impl<K, V, A: Release, B: Backend> BTreeMap<K, V, A, B> {
     where
         K: Borrow<Q>,
     {
-        if let Ok(value) = self.try_range(bounds) {
-            return value;
-        }
-        panic!("BTreeMap range bounds invalid")
+        PanicReport::or_raise(
+            self.try_range(bounds),
+            const { Site::new("BTreeMap::range") },
+        )
     }
 
     /// Selects a range whose value borrows are exclusive and visit distinct slots.
@@ -500,10 +515,10 @@ impl<K, V, A: Release, B: Backend> BTreeMap<K, V, A, B> {
     where
         K: Borrow<Q>,
     {
-        if let Ok(value) = self.try_range_mut(bounds) {
-            return value;
-        }
-        panic!("BTreeMap range bounds invalid")
+        PanicReport::or_raise(
+            self.try_range_mut(bounds),
+            const { Site::new("BTreeMap::range_mut") },
+        )
     }
 
     /// Copies into a new allocator using the same tree engine, without comparing keys.
@@ -692,23 +707,29 @@ impl<K, V, A: Release, B: Backend> BTreeMap<K, V, A, B> {
 
     /// Like `try_split_off`, but panics on reservation failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn split_off<Q: Ord + ?Sized>(&mut self, pivot: &Q) -> Self
     where
         K: Borrow<Q>,
         A: Clone,
     {
-        self.try_split_off(pivot)
-            .expect("map split allocation failed")
+        PanicReport::or_raise(
+            self.try_split_off(pivot),
+            const { Site::new("BTreeMap::split_off") },
+        )
     }
 
     /// Like `try_append`, but panics on reservation failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn append<A2: Release>(&mut self, other: &mut BTreeMap<K, V, A2, B>)
     where
         K: Ord,
     {
-        self.try_append(other)
-            .expect("map append allocation failed");
+        PanicReport::or_raise(
+            self.try_append(other),
+            const { Site::new("BTreeMap::append") },
+        )
     }
 
     /// Removes all pairs but retains the allocator.
@@ -853,24 +874,27 @@ impl<K, V, A: Release + Default, B: Backend> Default for BTreeMap<K, V, A, B> {
 
 #[cfg(feature = "panic-api")]
 impl<K: Ord, V, A: Release, B: Backend> Extend<(K, V)> for BTreeMap<K, V, A, B> {
+    #[track_caller]
     fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
-        if let Err(error) = self.try_extend(&mut iter.into_iter()) {
+        let mut iter = iter.into_iter();
+        if let Err(error) = self.try_extend(&mut iter) {
+            let report =
+                PanicReport::new(const { Site::new("BTreeMap::extend") }, error.panic_cause());
             drop(error);
-            panic!("ordered map extension failed to allocate a node");
+            drop(iter);
+            report.raise();
         }
     }
 }
 
 #[cfg(feature = "panic-api")]
 impl<K: Ord, V, A: Release + Default, B: Backend> FromIterator<(K, V)> for BTreeMap<K, V, A, B> {
+    #[track_caller]
     fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
-        match Self::try_from_iter_with_backend_in(iter, A::default()) {
-            Ok(map) => map,
-            Err(error) => {
-                drop(error);
-                panic!("ordered map construction failed to allocate a node");
-            }
-        }
+        PanicReport::or_raise(
+            Self::try_from_iter_with_backend_in(iter, A::default()),
+            const { Site::new("BTreeMap::from_iter") },
+        )
     }
 }
 
@@ -920,8 +944,15 @@ impl<K: Borrow<Q> + Ord, V, A: Release, B: Backend, Q: Ord + ?Sized> Index<&Q>
 {
     type Output = V;
 
+    #[track_caller]
     fn index(&self, key: &Q) -> &Self::Output {
-        self.get(key).expect("no entry found for key")
+        match self.get(key) {
+            Some(value) => value,
+            None => PanicReport::raise(PanicReport::new(
+                const { Site::new("BTreeMap::index") },
+                PanicCause::missing(Role::Key),
+            )),
+        }
     }
 }
 

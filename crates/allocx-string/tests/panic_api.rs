@@ -4,7 +4,10 @@ use allocx_bench::HostSystem;
 use allocx_core::AllocError;
 use allocx_string::String;
 use allocx_testkit::{GrantFault, GrantRecorder};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    string::String as PanicText,
+};
 
 #[test]
 fn append_has_the_same_byte_requests_and_rejects_non_boundaries_before_allocation() {
@@ -26,9 +29,24 @@ fn append_has_the_same_byte_requests_and_rejects_non_boundaries_before_allocatio
     assert_eq!(pa.last_goal(), fa.last_goal());
 
     pa.inject(GrantFault::Refuse(AllocError::quota_exceeded()));
-    assert!(catch_unwind(AssertUnwindSafe(|| p.insert_str(1, "bad"))).is_err());
+    for (index, reason) in [
+        (1, "not-char-boundary byte_index=1"),
+        (7, "index=7 len=6 unit=bytes"),
+    ] {
+        let err = catch_unwind(AssertUnwindSafe(|| p.insert_str(index, "bad")))
+            .expect_err("invalid UTF-8 position");
+        let message = err.downcast_ref::<PanicText>().expect("reported failure");
+        assert!(message.contains("String::insert_str"));
+        assert!(message.contains(reason));
+    }
     assert_eq!(count, pa.resizes());
-    assert!(catch_unwind(AssertUnwindSafe(|| p.reserve(1000))).is_err());
+    let error = catch_unwind(AssertUnwindSafe(|| p.reserve(1000))).expect_err("rejected by quota");
+    assert!(
+        error
+            .downcast_ref::<PanicText>()
+            .expect("reported failure")
+            .contains("quota-exceeded")
+    );
     assert_eq!(p.as_str(), "éx日");
     drop((p, f));
     assert_eq!(

@@ -20,7 +20,10 @@ fn only_published_values_receive_keys() {
     assert_eq!(t.get(next), Some(&9));
     let a = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(1));
     let mut t = SlotMap::with_capacity_in(0, &a);
-    assert!(catch_unwind(AssertUnwindSafe(|| t.insert(8))).is_err());
+    let failure = catch_unwind(AssertUnwindSafe(|| t.insert(8))).expect_err("refused slot");
+    let message = failure.downcast_ref::<String>().expect("diagnostic text");
+    assert!(message.contains("SlotMap::insert"));
+    assert!(message.contains("first=exhausted"));
     assert_eq!(a.requests_seen(), 1);
     assert_eq!(t.issued_slot_span(), 0);
     assert_eq!(t.insert(8), SlotMap::new_in(HostSystem).insert(8));

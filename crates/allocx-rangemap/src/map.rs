@@ -15,6 +15,9 @@ use core::{
 use allocx_btree::{BPlus, BTreeMap, KeyWindow, Range as TreeRange, RunEditError, WindowEdges};
 use allocx_core::{AllocatorAware, NewIn, Release, ReserveError};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicCause, PanicReport, Site};
+
 struct Segment<K, V> {
     end: K,
     value: V,
@@ -88,6 +91,17 @@ pub struct EditError<I> {
     input: I,
 }
 
+#[cfg(feature = "panic-api")]
+impl<I> DescribePanic for EditError<I> {
+    fn panic_cause(&self) -> PanicCause {
+        match self.cause() {
+            EditCause::InvalidBounds => PanicCause::invalid_bounds(),
+            EditCause::InconsistentOrder => PanicCause::inconsistent_order(),
+            EditCause::Reserve(error) => PanicCause::reserve(error),
+        }
+    }
+}
+
 impl<I> EditError<I> {
     fn new(cause: EditCause, input: I) -> Self {
         Self { cause, input }
@@ -101,19 +115,6 @@ impl<I> EditError<I> {
     /// Recovers the original inputs.
     pub fn into_input(self) -> I {
         self.input
-    }
-
-    #[cfg(feature = "panic-api")]
-    #[cold]
-    #[track_caller]
-    pub(super) fn panic_on_edit(self) -> ! {
-        let cause = self.cause;
-        drop(self);
-        match cause {
-            EditCause::InvalidBounds => panic!("range edit bounds invalid"),
-            EditCause::InconsistentOrder => panic!("range edit order inconsistent"),
-            EditCause::Reserve(_) => panic!("range edit reservation failed"),
-        }
     }
 
     pub(crate) fn map_input<J>(self, f: impl FnOnce(I) -> J) -> EditError<J> {
@@ -241,10 +242,10 @@ impl<K: Ord + Clone, V: Clone, A: Release> RangeMap<K, V, A> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn erase_or_panic(&mut self, range: Range<K>) {
-        match self.try_erase(range) {
-            Ok(()) => (),
-            Err(error) => error.panic_on_edit(),
-        }
+        PanicReport::or_raise(
+            self.try_erase(range),
+            const { Site::new("RangeMap::erase_or_panic") },
+        )
     }
 }
 
@@ -353,10 +354,10 @@ impl<K: Ord + Clone, V: Eq + Clone, A: Release> RangeMap<K, V, A> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn assign_or_panic(&mut self, range: Range<K>, value: V) {
-        match self.try_assign(range, value) {
-            Ok(()) => (),
-            Err(error) => error.panic_on_edit(),
-        }
+        PanicReport::or_raise(
+            self.try_assign(range, value),
+            const { Site::new("RangeMap::assign_or_panic") },
+        )
     }
 }
 

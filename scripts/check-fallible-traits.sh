@@ -50,6 +50,7 @@ reject foreign_mapping E0210 --features cow,string
 reject escaped_destination 'lifetime may not live long enough' --features vec
 reject rc_without_panic E0277 --features rc
 reject wrapper_without_panic E0277
+reject unprojected_clone DescribePanic --features panic-api
 reject deep_clone E0277 --features vec,panic-api
 reject arc_without_atomics E0432 --target "$target" --features arc
 

@@ -25,6 +25,9 @@ use super::{
     },
 };
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{PanicReport, Site};
+
 struct Links<Tag> {
     prev: Option<EdgeId<Tag>>,
     next: Option<EdgeId<Tag>>,
@@ -194,10 +197,10 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn add_node_or_panic(&mut self, weight: N) -> NodeId<Tag> {
-        if let Ok(value) = self.try_add_node(weight) {
-            return value;
-        }
-        panic!("Graph node reservation failed")
+        PanicReport::or_raise(
+            self.try_add_node(weight),
+            const { Site::new("Graph::add_node_or_panic") },
+        )
     }
 
     /// Applies this policy only if the node table needs a new grant.
@@ -240,18 +243,10 @@ impl<N, E, AN: Release, AE: Release, D: Direction, Tag> Graph<N, E, AN, AE, D, T
         target: NodeId<Tag>,
         weight: E,
     ) -> EdgeId<Tag> {
-        match self.try_link(source, target, weight) {
-            Ok(value) => value,
-            Err(error) => {
-                let cause = error.kind();
-                drop(error);
-                match cause {
-                    LinkErrorKind::InvalidSource => panic!("Graph link source is not live"),
-                    LinkErrorKind::InvalidTarget => panic!("Graph link target is not live"),
-                    LinkErrorKind::Reserve(_) => panic!("Graph link reservation failed"),
-                }
-            }
-        }
+        PanicReport::or_raise(
+            self.try_link(source, target, weight),
+            const { Site::new("Graph::link_or_panic") },
+        )
     }
 
     /// Validates endpoints before issuing storage; on refusal, topology and both grants are unchanged.

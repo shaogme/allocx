@@ -18,6 +18,9 @@ use allocx_core::{
     typed::OwnedValue,
 };
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{PanicReport, Site};
+
 /// An exclusively owned value allocated in an explicit allocator domain.
 pub struct Box<T, A: Release> {
     owner: OwnedValue<T, A>,
@@ -69,10 +72,10 @@ impl<T, A: Release> Box<T, A> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn new_in(value: T, allocator: A) -> Self {
-        match Self::try_new_in(value, allocator).map_err(drop) {
-            Ok(value) => value,
-            Err(()) => panic!("allocx: new_in failed"),
-        }
+        PanicReport::or_raise(
+            Self::try_new_in(value, allocator),
+            const { Site::new("Box::new_in") },
+        )
     }
 
     /// Allocates one slot and moves `value` into it, preserving both inputs on failure.

@@ -8,6 +8,9 @@ use core::{iter::FusedIterator, ops::Range};
 
 use crate::{EditError, Gaps, InvalidBounds, RangeMap};
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{PanicReport, Site};
+
 /// Normalized half-open coverage. Adjacent covered intervals are always joined.
 pub struct RangeSet<K, A: Release> {
     map: RangeMap<K, (), A>,
@@ -91,10 +94,10 @@ impl<K: Ord + Clone, A: Release> RangeSet<K, A> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn cover_or_panic(&mut self, range: Range<K>) {
-        match self.try_cover(range) {
-            Ok(()) => (),
-            Err(error) => error.panic_on_edit(),
-        }
+        PanicReport::or_raise(
+            self.try_cover(range),
+            const { Site::new("RangeSet::cover_or_panic") },
+        )
     }
 
     /// Removes coverage in the supplied nonempty interval.
@@ -110,10 +113,10 @@ impl<K: Ord + Clone, A: Release> RangeSet<K, A> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn uncover_or_panic(&mut self, range: Range<K>) {
-        match self.try_uncover(range) {
-            Ok(()) => (),
-            Err(error) => error.panic_on_edit(),
-        }
+        PanicReport::or_raise(
+            self.try_uncover(range),
+            const { Site::new("RangeSet::uncover_or_panic") },
+        )
     }
 }
 

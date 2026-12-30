@@ -30,7 +30,7 @@ indextree = { version = "=4.9.2", default-features = false }
 [features]
 serde = ["dep:serde"]
 default = []
-panic-api = []
+panic-api = ["allocx-core/panic-report"]
 
 [[bench]]
 name = "indextree_ops"

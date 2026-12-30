@@ -1,9 +1,10 @@
 #![cfg(feature = "panic-api")]
 
 use allocx_bench::HostSystem;
-use allocx_bitvec::{BitVec, ReservePolicy};
+use allocx_bitvec::{BitVec, GrantPolicy, Growth, ReservePolicy};
 use allocx_core::AllocError;
 use allocx_testkit::{GrantFault, GrantRecorder};
+use core::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
@@ -26,4 +27,17 @@ fn iterator_and_growth_count_logical_bits_across_a_machine_word() {
     assert_eq!(v.len(), w + 1);
     drop(v);
     assert_eq!((endpoint.live(), endpoint.mismatches()), (0, 0));
+}
+
+#[test]
+fn bit_resize_reports_the_underlying_ceiling_in_bytes_not_bits() {
+    let mut bits = BitVec::new_in(HostSystem);
+    let policy = ReservePolicy::new(Growth::Minimum, GrantPolicy::Bounded { max_bytes: 1 });
+    let err = catch_unwind(AssertUnwindSafe(|| bits.resize_bits(9, true, policy)))
+        .expect_err("ceiling too small for one word");
+    let msg = err.downcast_ref::<String>().expect("formatted panic");
+    assert!(msg.contains("BitVec::resize_bits"));
+    assert!(msg.contains(&format!("requested_bytes={}", size_of::<usize>())));
+    assert!(msg.contains("max_bytes=1"));
+    assert!(bits.is_empty());
 }

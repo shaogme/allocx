@@ -57,9 +57,22 @@ def expect_missing(feature, lines):
                          f"{sorted(lines.keys() - errors)}\n{probe.stderr}")
 
 
+def verify_core_edge(feature):
+    before = enabled(feature)
+    after = enabled(",".join(filter(None, [feature, "panic-api"])))
+    if before.keys() != after.keys():
+        raise SystemExit(f"panic-api changed dependencies for {feature!r}")
+    if "panic-report" in before["allocx-core"] or "panic-report" not in after["allocx-core"]:
+        raise SystemExit(f"unexpected core panic-report activation for {feature!r}")
+    for name in before:
+        delta = (after[name] - before[name]) - {"panic-api", ""}
+        if delta != ({"panic-report"} if name == "allocx-core" else set()):
+            raise SystemExit(f"unexpected features for {name}: {delta}")
+
+
 def expect_abort():
     result = checked(["cargo", "build", "--locked", "--manifest-path", MANIFEST,
-                      "--config", 'profile.dev.panic="abort"', "--features", "vec,panic-api",
+                      "--config", 'profile.dev.panic="abort"', "--features", "vec,box,panic-api",
                       "--example", "panic_abort", "--message-format=json"])
     exe, = [r["executable"] for r in map(json.loads, result.splitlines())
             if r.get("reason") == "compiler-artifact" and r["target"]["name"] == "panic_abort"]
@@ -67,10 +80,21 @@ def expect_abort():
     if os.name == "posix":
         import resource
         resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
-    proc = subprocess.run([exe], text=True, capture_output=True)
-    if (proc.returncode in (0, 42) or "panic-adapter-refusal" not in proc.stderr
-            or os.name == "posix" and proc.returncode != -signal.SIGABRT):
-        raise SystemExit(f"expected an actual abort, got {proc.returncode}: {proc.stderr}")
+    for args in ([], ["allocator-drop"]):
+        proc = subprocess.run([exe, *args], text=True, capture_output=True, timeout=30)
+        message = proc.stderr
+        if (proc.returncode in (0, 42) or "panic-adapter-refusal" not in message
+                or os.name == "posix" and proc.returncode != -signal.SIGABRT):
+            raise SystemExit(f"expected an actual abort, got {proc.returncode}: {message}")
+        if args:
+            # Reject owns the allocator: its user Drop runs *before* our library raise.
+            if "owned-allocator-drop" not in message or "Box::new_in" in message:
+                raise SystemExit(f"wrong first panic: {message}")
+        else:
+            line = re.search(r"direct-caller-line=(\d+)", message)
+            if (not line or not all(s in message for s in
+                    ["Vec::push", "exhausted", f"panic_abort.rs:{line.group(1)}:"])):
+                raise SystemExit(f"lost direct caller or underlying cause: {message}")
 
 
 def main():
@@ -87,11 +111,13 @@ def main():
                 raise SystemExit(f"malformed gating assertion on line {no}")
             calls[no] = match[1]
     # No *optional dependency*, collection or not, may appear just for this switch.
+    verify_core_edge("")
     if enabled("panic-api").keys() != enabled("").keys():
         raise SystemExit("the facade panic feature alone changed its dependency graph")
     for feature, lines in groups.items():
         if not lines:
             raise SystemExit(f"empty fixture: {feature}")
+        verify_core_edge(feature)
         expect_missing(feature, lines)
         selections = enabled(feature + ",panic-api")
         if selections.keys() != enabled(feature).keys():

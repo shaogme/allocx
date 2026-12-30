@@ -102,6 +102,7 @@
 | K34 | `TryClone` | Sized | 关联错误；失败保源、不多留 owner，复制可共享存储；无防 panic 保证 | present | exported | unspecified | K-CLONE | CORE-RECOVERY | SAFE-CORE |
 | K35 | `ViaClone::{new,get,into_inner}` | 包装无约束 | 显式包装、借用或取回值，不调用复制 | present | exported | unspecified | K-CLONE | CORE-RECOVERY | SAFE-CORE |
 | K35C | `TryClone for ViaClone<T>` | T: Clone | 显式选择标准复制，Error=Infallible，用户 Clone 仍可 panic | present | exported | unspecified | K-CLONE | CORE-RECOVERY | SAFE-CORE |
+| K35D | `panic_report::{PanicReport, PanicCause, Site, DescribePanic}` | panic-report；默认关闭 | 有界自含原因。仅已投影的固定字段交付格式化，不读取用户 Debug/Display。见 [AX-1010](../decisions/AX-1010-panic-reports.md)。 | present | exported | experimental | K-CLONE,K-ERR | CORE-ERROR,CORE-RECOVERY | SAFE-CORE |
 | K36 | `Clone for T: TryClone` | Core 直接依赖 | 不自动赋予任意 T 标准 Clone；门面的 PanicClone 是另一种显式包装 | absent | not-exported | n/a | K-ROOT,K-CLONE | CORE-RECOVERY | n/a |
 | K37 | `AllocatorAware::allocator` | Allocator: Release | 仅借出存储的句柄，不证明同域 | present | exported | unspecified | K-CLONE | DOMAIN-PROOF | SAFE-CORE |
 | K38 | `TryCloneIn::try_clone_in` | AllocatorAware，目标 B: Release | GAT Cloned<B> 随目标域重绑定；失败清目标保源，可能消耗 B，不要求源句柄可 Clone | present | exported | unspecified | K-CLONE | CORE-RECOVERY | SAFE-CORE |
