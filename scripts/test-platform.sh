@@ -111,32 +111,11 @@ if [ "$stage" = all ] || [ "$stage" = run ]; then
         wine)
             wine --version
             ;;
-        android-emulator-or-device)
-            adb version | sed -n '1p'
-            if command -v emulator >/dev/null 2>&1; then
-                emulator -version | sed -n '1p'
-            fi
-            ;;
     esac
 fi
 if [ "$platform" = android ] && { [ "$stage" = all ] || [ "$stage" = run ]; }; then
-    android_device_api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
-    android_abi_list=$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')
-    echo "android_device_api=$android_device_api"
-    echo "android_build_fingerprint=$(adb shell getprop ro.build.fingerprint)"
-    echo "android_abi_list=$android_abi_list"
-    echo "android_kernel=$(adb shell uname -a)"
-    case ",$android_abi_list," in
-        *,arm64-v8a,*) ;;
-        *)
-            echo "the Android runner does not advertise the required arm64-v8a ABI" >&2
-            exit 1
-            ;;
-    esac
-    if [ -n "${ANDROID_API_LEVEL:-}" ] && [ "$android_device_api" -lt "$ANDROID_API_LEVEL" ]; then
-        echo "the Android runner API level is below the target minimum API level $ANDROID_API_LEVEL" >&2
-        exit 1
-    fi
+    ANDROID_SERIAL=$(python3 -B scripts/runners/android_host.py preflight)
+    export ANDROID_SERIAL
 fi
 if [ "$platform" = windows-msvc ] && [ "$stage" != check ]; then
     host_os=$(uname -s)
@@ -203,6 +182,9 @@ run_tests() {
             echo "[emulator-scope] process termination is checked on native Linux and Windows"
             run cargo test --target "$target" -p allocx-lock -- --skip loom --skip parking::fatal_terminates_entire_process
         else
+            # The Android binary does not contain the nested-fork parent.
+            # Fail the job unless its host-driven replacement proves all modes.
+            run python3 -B scripts/runners/android_fatal.py
             run cargo test --target "$target" -p allocx-lock -- --skip loom
         fi
         run cargo test --target "$target" -p allocx-sync --no-default-features --features parking-mutex -- --skip loom

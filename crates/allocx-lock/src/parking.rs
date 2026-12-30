@@ -16,15 +16,18 @@ use crate::{
     try_install_fatal_policy,
 };
 #[cfg(all(test, not(miri)))]
+use std::{env, process, thread};
+
+#[cfg(all(test, not(miri), not(target_os = "android")))]
 use std::{
-    env,
-    process::{self, Command, Stdio},
-    thread,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 #[cfg(all(test, not(miri), any(target_os = "linux", target_os = "android")))]
 use core::num::NonZeroU8;
+#[cfg(all(test, not(miri), any(target_os = "linux", target_os = "android")))]
+use std::{eprintln, format};
 
 // Sealed static instrumentation. No event ever holds a waiter reference.
 #[derive(Clone, Copy)]
@@ -480,9 +483,7 @@ impl Drop for UnwindCanary {
 }
 
 #[cfg(all(test, not(miri)))]
-#[test]
-fn fatal_terminates_entire_process() {
-    const MARKER: &str = "ALLOCX_TEST_FATAL_CHILD";
+fn run_fatal_worker(mode: &str, phase: impl Fn(&str) + Send + 'static) -> ! {
     static SLOT: FatalSlot = FatalSlot::new();
     static RECORD: FatalPolicy = FatalPolicy::RecordThenAbort(&SLOT);
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -491,30 +492,53 @@ fn fatal_terminates_entire_process() {
         record: Some(&SLOT),
     };
 
-    if let Ok(mode) = env::var(MARKER) {
-        match mode.as_str() {
-            "default" => {}
-            "record" => try_install_fatal_policy(&RECORD).expect("fresh child registry"),
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            "custom" => try_install_fatal_policy(&CUSTOM).expect("fresh child registry"),
-            _ => panic!("unknown child mode"),
-        }
-        // No live mutex, waiter, or failed OS operation. A second thread is
-        // essential: an exit of the caller alone must not satisfy this test.
-        let worker = thread::spawn(|| {
-            let _canary = UnwindCanary;
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            let status = Recheck::futex(-14);
-            #[cfg(target_os = "windows")]
-            let status = Recheck::windows(Err(0x8000_0001));
-            let BackendFailure(reason) = status.expect_err("preset fatal status");
-            NativeBackend::fatal(FatalLock::Lifo.failure(FatalOperation::Wait, reason))
-        });
-        let _ = worker.join();
-        panic!("terminating a worker alone is not sufficient");
+    phase("entered");
+    match mode {
+        "default" => {}
+        "record" => try_install_fatal_policy(&RECORD).expect("fresh child registry"),
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        "custom" => try_install_fatal_policy(&CUSTOM).expect("fresh child registry"),
+        _ => panic!("unknown child mode"),
     }
+    phase("installed");
+    // No live mutex or waiter. The syscall must terminate the parked observer,
+    // not merely the worker which encounters the preset terminal status.
+    let worker = thread::spawn(move || {
+        let _canary = UnwindCanary;
+        phase("worker-ready");
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let status = Recheck::futex(-14);
+        #[cfg(target_os = "windows")]
+        let status = Recheck::windows(Err(0x8000_0001));
+        let BackendFailure(reason) = status.expect_err("preset fatal status");
+        phase("pre-fatal");
+        NativeBackend::fatal(FatalLock::Lifo.failure(FatalOperation::Wait, reason))
+    });
+    let _ = worker.join();
+    panic!("terminating a worker alone is not sufficient");
+}
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+// Linux also builds this helper so the actual worker/host protocol can be
+// exercised without an Android image; that is not an Android ABI test.
+#[cfg(all(test, not(miri), any(target_os = "android", target_os = "linux")))]
+#[test]
+#[ignore = "explicit host runner checks three fresh processes and their exit statuses"]
+fn android_fatal_probe() {
+    let token = env::var("ALLOCX_TEST_FATAL_TOKEN").expect("host token");
+    assert!(token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+    let mode = env::var("ALLOCX_TEST_FATAL_CHILD").expect("host mode");
+    let message = format!("ALLOCX_FATAL {token} {mode} {}", process::id());
+    run_fatal_worker(&mode, move |stage| eprintln!("{message} {stage}"));
+}
+
+#[cfg(all(test, not(miri), not(target_os = "android")))]
+#[test]
+fn fatal_terminates_entire_process() {
+    const MARKER: &str = "ALLOCX_TEST_FATAL_CHILD";
+    if let Ok(mode) = env::var(MARKER) {
+        run_fatal_worker(&mode, |_| {});
+    }
+    #[cfg(target_os = "linux")]
     let cases = [("default", 70), ("record", 70), ("custom", 91)];
     #[cfg(target_os = "windows")]
     let cases = [
