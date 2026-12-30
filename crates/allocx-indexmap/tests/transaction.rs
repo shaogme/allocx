@@ -584,3 +584,26 @@ fn growing_entries_uses_clean_geometry_but_does_not_overpromise_insertions() {
     drop(map);
     assert_eq!((gate.live(), gate.mismatches()), (0, 0));
 }
+
+#[test]
+fn clustered_short_suffix_repair_never_decrements_a_rank_twice() {
+    let builder = BuildHasherDefault::<ConstantHasher>::default();
+    let mut map = IndexMap::try_with_capacity_and_hasher_in(106, builder, HostSystem)
+        .expect("room for seven colliding groups");
+    let mut expected: Vec<u32> = (0..106).collect();
+    for &key in &expected {
+        map.try_insert(key, key + 1).expect("reserved");
+    }
+    // The late ranks all have the same tag. Finding one of them can succeed
+    // within a few groups even when looking up the entire short suffix cannot.
+    for tail in [9, 1, 10, 0, 11, 3] {
+        let rank = expected.len() - tail - 1;
+        let removed = expected.remove(rank);
+        assert_eq!(map.shift_remove_at(rank), Some((removed, removed + 1)));
+        assert_eq!(map.rank_of(&removed), None);
+        assert!(map.iter().map(|(&k, _)| k).eq(expected.iter().copied()));
+        for (rank, &key) in expected.iter().enumerate() {
+            assert_eq!(map.rank_of(&key), Some(rank));
+        }
+    }
+}
