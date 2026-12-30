@@ -238,7 +238,9 @@ impl<K, A: Release, S> IndexSet<K, A, S> {
 impl<K: Hash + Eq, A: Release, S: BuildHasher> IndexSet<K, A, S> {
     /// Returns the representative of an equivalent borrowed key.
     pub fn get<Q: Hash + Equivalent<K> + ?Sized>(&self, key: &Q) -> Option<&K> {
-        self.map.get_full(key).map(|hit| hit.item.0)
+        // Only the representative is requested; keep the result narrow even
+        // if the full ranked projection would not inline across this boundary.
+        self.get_at(self.map.rank_of(key)?)
     }
 
     /// Reports whether an equivalent key is present.
