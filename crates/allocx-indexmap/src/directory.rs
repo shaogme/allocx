@@ -276,9 +276,7 @@ impl Directory {
                 // SAFETY: A live control is published only after its rank
                 // was initialized. Erased/vacant lanes are not read.
                 let old = unsafe { rank.assume_init() };
-                if old > removed {
-                    rank.write(old - 1);
-                }
+                rank.write(old - usize::from(old > removed));
             }
         }
     }

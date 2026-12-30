@@ -1,5 +1,8 @@
 #[cfg(test)]
-mod tests;
+use core::cell::Cell;
+
+#[cfg(test)]
+use std::thread_local;
 
 use core::{
     alloc::Layout,
@@ -26,15 +29,15 @@ pub(crate) struct Store<K, V, A: Release> {
     directory: Directory,
 }
 
-struct Plan {
-    directory: DirectoryAction,
-    entries: Option<(usize, GrantPolicy)>,
-}
-
 enum DirectoryAction {
     Keep,
     RebuildHere,
     Replace(DirectoryPlan),
+}
+
+struct Plan {
+    directory: DirectoryAction,
+    entries: Option<(usize, GrantPolicy)>,
 }
 
 struct Retain<'a, K, V, A: Release> {
@@ -239,11 +242,7 @@ impl<K, V, A: Release> Store<K, V, A> {
             last_slot = self.slot_at(last);
             assert!(last_slot.is_some(), "last live rank");
         }
-        if last == 0 {
-            self.directory.reset();
-        } else {
-            self.directory.erase(slot);
-        }
+        self.directory.erase(slot);
         let entry = if SHIFT {
             if rank != last {
                 self.directory.decrement_after(rank);
@@ -256,6 +255,9 @@ impl<K, V, A: Release> Store<K, V, A> {
             self.entries.swap_remove(rank)
         }
         .expect("located live rank");
+        if last == 0 {
+            self.directory.reset();
+        }
         (entry.key, entry.value)
     }
 
@@ -360,9 +362,14 @@ impl<K, V, A: Release> Drop for Retain<'_, K, V, A> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static REFILLED: Cell<usize> = const { Cell::new(0) };
+}
+
 fn refill<K, V>(directory: &mut Directory, entries: &[Entry<K, V>]) {
     #[cfg(test)]
-    tests::count_refilled(entries.len());
+    REFILLED.update(|total| total + entries.len());
     for (rank, entry) in entries.iter().enumerate() {
         let slot = directory.fresh_vacancy(entry.hash);
         directory.place(slot, rank, entry.hash);
@@ -372,4 +379,36 @@ fn refill<K, V>(directory: &mut Directory, entries: &[Entry<K, V>]) {
 #[cold]
 fn unreachable_capacity() -> ! {
     panic!("IndexMap reserved capacity invariant")
+}
+
+#[cfg(test)]
+mod tests {
+    use allocx_bench::HostSystem;
+    use allocx_testkit::FaultInjectingAllocator;
+    use core::{hash::BuildHasherDefault, num::NonZeroUsize};
+    use std::hash::DefaultHasher;
+
+    use crate::{IndexMap, store::REFILLED};
+
+    #[test]
+    fn candidate_directory_is_not_refilled_until_entry_renewal_succeeds() {
+        let injector = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(4));
+        let mut map = IndexMap::try_with_capacity_and_hasher_in(
+            14,
+            BuildHasherDefault::<DefaultHasher>::default(),
+            &injector,
+        )
+        .expect("fixture capacity");
+        for key in 0_u32..14 {
+            map.try_insert(key, key + 1).expect("fixture capacity");
+        }
+        REFILLED.set(0);
+        let stats = map.storage_stats();
+        assert!(map.try_reserve(1).is_err());
+        assert_eq!(REFILLED.get(), 0);
+        assert_eq!(map.storage_stats(), stats);
+        assert_eq!(injector.requests_seen(), 4);
+        map.try_reserve(1).expect("fixture capacity");
+        assert_eq!(REFILLED.get(), 14);
+    }
 }

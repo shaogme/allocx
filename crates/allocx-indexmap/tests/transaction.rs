@@ -283,13 +283,17 @@ fn build_failure_gives_prefix_exact_failed_item_and_unread_tail() {
 #[test]
 fn maintenance_at_unchanged_geometry_works_with_a_sealed_endpoint() {
     let gate = Gate::new();
-    let cases = [(49_u32, 64, 48, 8), (112, 128, 111, 1), (896, 1024, 895, 1)];
-    for &(filled, slots, tombstones, dirty_limit) in &cases {
+    let cases = [
+        [49_usize, 64, 48, 8],
+        [112, 128, 111, 1],
+        [896, 1024, 895, 1],
+    ];
+    for [filled, slots, tombstones, dirty_limit] in cases {
         if cfg!(miri) && slots > 128 {
             continue;
         }
         let mut m = IndexMap::try_with_capacity_and_hasher_in(
-            filled as usize,
+            filled,
             BuildHasherDefault::<ConstantHasher>::default(),
             &gate,
         )
@@ -307,14 +311,14 @@ fn maintenance_at_unchanged_geometry_works_with_a_sealed_endpoint() {
             (slots, tombstones)
         );
         assert_eq!(m.insertion_capacity(), dirty_limit);
-        let ptr = from_ref(m.get(&survivor).unwrap());
+        let ptr = from_ref(m.get(&survivor).expect("survivor"));
         let before = (gate.calls(), gate.generations());
         gate.seal(true);
         m.try_reserve(dirty_limit)
             .expect("reclaim tombstones in original directory");
         assert_eq!(m.storage_stats().tombstones, 0);
         assert_eq!(m.storage_stats().directory_slots, slots);
-        assert_eq!(from_ref(m.get(&survivor).unwrap()), ptr);
+        assert_eq!(from_ref(m.get(&survivor).expect("survivor")), ptr);
         assert_eq!((gate.calls(), gate.generations()), before);
         gate.seal(false);
         drop(m);
@@ -330,24 +334,24 @@ fn dirty_directory_stays_unchanged_if_required_entry_renewal_fails_or_unwinds() 
         BuildHasherDefault::<ConstantHasher>::default(),
         &gate,
     )
-    .unwrap();
+    .expect("reserved fixture storage");
     for i in 0_u32..17 {
-        map.try_insert(i, i + 1).unwrap();
+        map.try_insert(i, i + 1).expect("reserved fixture storage");
     }
     for i in (0..16).rev() {
         assert_eq!(map.swap_remove_key(&i), Some((i, i + 1)));
     }
     let before = map.storage_stats();
-    let ptr = from_ref(map.get(&16).unwrap());
+    let ptr = from_ref(map.get(&16).expect("remaining key"));
     let generation = gate.generations();
     let capacity = map.insertion_capacity();
     assert_eq!(
-        (
+        [
             before.directory_slots,
             before.tombstones,
             before.entry_slots
-        ),
-        (32, 16, 17)
+        ],
+        [32, 16, 17]
     );
     assert_eq!(capacity, 12);
     for failure in [Failure::Error, Failure::Unwind] {
@@ -355,20 +359,23 @@ fn dirty_directory_stays_unchanged_if_required_entry_renewal_fails_or_unwinds() 
         gate.fail_on(1, failure);
         let result = catch_unwind(AssertUnwindSafe(|| map.try_reserve(18)));
         match failure {
-            Failure::Error => assert_eq!(result.unwrap(), Err(AllocError::exhausted().into())),
+            Failure::Error => assert_eq!(
+                result.expect("ordinary refusal"),
+                Err(AllocError::exhausted().into())
+            ),
             Failure::Unwind => assert!(result.is_err()),
         }
         assert_eq!(map.storage_stats(), before);
         assert_eq!(map.insertion_capacity(), capacity);
         assert_eq!(map.get_at(0), Some((&16, &17)));
-        assert_eq!(from_ref(map.get(&16).unwrap()), ptr);
+        assert_eq!(from_ref(map.get(&16).expect("remaining key")), ptr);
         assert_eq!(
-            (gate.calls(), gate.generations(), gate.live()),
-            (calls + 1, generation, 2)
+            [gate.calls(), gate.generations(), gate.live()],
+            [calls + 1, generation, 2]
         );
     }
     let calls = gate.calls();
-    map.try_reserve(18).unwrap();
+    map.try_reserve(18).expect("reserved fixture storage");
     assert_eq!(
         (gate.calls(), map.storage_stats().tombstones),
         (calls + 1, 0)
@@ -381,15 +388,17 @@ fn dirty_directory_stays_unchanged_if_required_entry_renewal_fails_or_unwinds() 
 #[test]
 fn shrink_prepares_new_directory_before_entries_and_leaves_both_old_tickets_on_failure() {
     let gate = Gate::new();
-    let mut map = IndexMap::try_with_capacity_and_hasher_in(100, Build::default(), &gate).unwrap();
+    let mut map = IndexMap::try_with_capacity_and_hasher_in(100, Build::default(), &gate)
+        .expect("reserved fixture storage");
     for i in 0_u32..3 {
-        map.try_insert(i, 2 * i).unwrap();
+        map.try_insert(i, 2 * i).expect("reserved fixture storage");
     }
     let before = map.storage_stats();
     assert_eq!(before.directory_slots, 128);
-    let ptr = from_ref(map.get(&0).unwrap());
+    let ptr = from_ref(map.get(&0).expect("first key"));
     let unchanged = gate.calls();
-    map.try_shrink_to(usize::MAX).unwrap();
+    map.try_shrink_to(usize::MAX)
+        .expect("reserved fixture storage");
     assert_eq!(gate.calls(), unchanged);
     for offset in [1, 2] {
         for failure in [Failure::Error, Failure::Unwind] {
@@ -398,35 +407,38 @@ fn shrink_prepares_new_directory_before_entries_and_leaves_both_old_tickets_on_f
             gate.fail_on(offset, failure);
             let result = catch_unwind(AssertUnwindSafe(|| map.try_shrink_to(8)));
             match failure {
-                Failure::Error => assert_eq!(result.unwrap(), Err(AllocError::exhausted().into())),
+                Failure::Error => assert_eq!(
+                    result.expect("ordinary refusal"),
+                    Err(AllocError::exhausted().into())
+                ),
                 Failure::Unwind => assert!(result.is_err()),
             }
             assert_eq!(
-                (gate.calls(), gate.generations(), gate.live()),
-                (calls + offset, generation + offset - 1, 2)
+                [gate.calls(), gate.generations(), gate.live()],
+                [calls + offset, generation + offset - 1, 2]
             );
             assert_eq!(map.storage_stats(), before);
             for i in 0_u32..3 {
                 assert_eq!(map.rank_of(&i), Some(i as usize));
                 assert_eq!(map.get_at(i as usize), Some((&i, &(2 * i))));
             }
-            assert_eq!(from_ref(map.get(&0).unwrap()), ptr);
+            assert_eq!(from_ref(map.get(&0).expect("first key")), ptr);
         }
     }
-    map.try_shrink_to(8).unwrap();
+    map.try_shrink_to(8).expect("reserved fixture storage");
     let s = map.storage_stats();
     assert_eq!(
-        (s.entry_slots, s.directory_slots, map.insertion_capacity()),
-        (8, 16, 8)
+        [s.entry_slots, s.directory_slots, map.insertion_capacity()],
+        [8, 16, 8]
     );
     assert_eq!(s.entry_granted_bytes, s.entry_requested_bytes);
     map.clear();
     assert_eq!(gate.live(), 2);
     gate.seal(true);
-    map.try_shrink_to_fit().unwrap();
+    map.try_shrink_to_fit().expect("reserved fixture storage");
     assert_eq!(
-        (gate.live(), map.insertion_capacity(), gate.mismatches()),
-        (0, 0, 0)
+        [gate.live(), map.insertion_capacity(), gate.mismatches()],
+        [0, 0, 0]
     );
 }
 
@@ -444,9 +456,9 @@ fn retain_panic_restores_unvisited_order_before_rejected_destructors() {
                 unwind: false,
             },
         )
-        .unwrap();
+        .expect("reserved fixture storage");
     }
-    let ptr = from_ref(map.get_at(0).unwrap().1);
+    let ptr = from_ref(map.get_at(0).expect("first rank").1);
     let calls = gate.calls();
     gate.seal(true);
     let mut visited = Vec::new();
@@ -467,7 +479,7 @@ fn retain_panic_restores_unvisited_order_before_rejected_destructors() {
     for (rank, key) in order.into_iter().enumerate() {
         assert_eq!(map.rank_of(&key), Some(rank));
     }
-    assert_eq!(from_ref(map.get(&0).unwrap()), ptr);
+    assert_eq!(from_ref(map.get(&0).expect("first key")), ptr);
     assert_eq!(counts.get(), [0, 1, 0, 1, 0, 0]);
     assert_eq!(gate.calls(), calls);
     drop(map);
@@ -489,15 +501,15 @@ fn panicking_rejected_drop_or_forgotten_drain_cannot_leave_a_live_rank() {
                 unwind: id == 1,
             },
         )
-        .unwrap();
+        .expect("reserved fixture storage");
     }
     assert!(catch_unwind(AssertUnwindSafe(|| map.retain(|&key, _| key != 1))).is_err());
     assert_eq!(counts.get(), [0, 1, 0, 0, 0, 0]);
     assert!(map.keys().copied().eq([0, 2, 3]));
-    assert_eq!(map.get(&2).unwrap().id, 2);
-    let mut drain = map.drain_range(1..3).unwrap();
+    assert_eq!(map.get(&2).expect("second survivor").id, 2);
+    let mut drain = map.drain_range(1..3).expect("reserved fixture storage");
     assert_eq!(drain.len(), 2);
-    let (key, value) = drain.next_back().unwrap();
+    let (key, value) = drain.next_back().expect("removed tail");
     assert_eq!(key, 3);
     drop(value);
     forget(drain);
@@ -511,7 +523,7 @@ fn panicking_rejected_drop_or_forgotten_drain_cannot_leave_a_live_rank() {
             unwind: false,
         },
     )
-    .unwrap();
+    .expect("reserved fixture storage");
     drop(map);
     // Only forgotten value 2 is abandoned; its payload has no allocated resource.
     assert_eq!(counts.get(), [1, 1, 0, 1, 1, 0]);
