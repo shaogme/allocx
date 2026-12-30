@@ -244,7 +244,14 @@ impl<K, V, A: Release> Store<K, V, A> {
         }
         self.directory.erase(slot);
         let entry = if SHIFT {
-            if rank != last {
+            if rank != last
+                && (last - rank > 10
+                    || self.directory.slots() < 128
+                    || !self.directory.patch_suffix(
+                        rank + 1,
+                        self.entries.as_slice()[rank + 1..].iter().map(|e| e.hash),
+                    ))
+            {
                 self.directory.decrement_after(rank);
             }
             self.entries.remove(rank)

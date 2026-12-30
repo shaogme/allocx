@@ -269,14 +269,67 @@ impl Directory {
         ranks[slot].write(rank);
     }
 
+    // All locations are discovered before the first write: an exhausted probe
+    // budget returns to the ordinary full scan without double-decrementing ranks.
+    #[inline(never)]
+    pub(crate) fn patch_suffix(
+        &mut self,
+        first: usize,
+        hashes: impl ExactSizeIterator<Item = u64>,
+    ) -> bool {
+        let mut slots = [0; 10];
+        let n = hashes.len();
+        if n > slots.len() {
+            return false;
+        }
+        let mut budget = 16;
+        for (i, hash) in hashes.enumerate() {
+            let Some(slot) = self.limited_rank(hash, first + i, &mut budget) else {
+                return false;
+            };
+            slots[i] = slot;
+        }
+        for (i, &slot) in slots[..n].iter().enumerate() {
+            self.rewrite_rank(slot, first + i - 1);
+        }
+        true
+    }
+
+    fn limited_rank(&self, hash: u64, wanted: usize, budget: &mut usize) -> Option<usize> {
+        let (ctrl, ranks) = self.view();
+        for (base, group) in Group::walk(ctrl, hash).take(*budget) {
+            *budget -= 1;
+            let [mut hits, empty] = Group::read_masks(group, hash);
+            while hits != 0 {
+                let slot = base + hits.trailing_zeros() as usize;
+                // SAFETY: Exact live tag; the initialized rank precedes its publication.
+                if unsafe { ranks[slot].assume_init() } == wanted {
+                    return Some(slot);
+                }
+                hits &= hits - 1;
+            }
+            if empty != 0 {
+                break;
+            }
+        }
+        None
+    }
+
     pub(crate) fn decrement_after(&mut self, removed: usize) {
         let (ctrl, ranks) = self.ranks_mut();
-        for (&byte, rank) in ctrl.iter().zip(ranks) {
-            if byte < DELETED {
-                // SAFETY: A live control is published only after its rank
-                // was initialized. Erased/vacant lanes are not read.
+        // A clear high bit denotes a live rank. The low-endian load assigns
+        // bit 8*i+7 to lane i on every target. No vacant rank is ever read.
+        let (bytes, _) = ctrl.as_chunks::<8>();
+        let (groups, _) = ranks.as_chunks_mut::<8>();
+        for (control, group) in bytes.iter().zip(groups) {
+            let mut occupied = !u64::from_le_bytes(*control) & 0x8080_8080_8080_8080;
+            while occupied != 0 {
+                let rank = &mut group[(occupied.trailing_zeros() / 8) as usize];
+                // SAFETY: Only live bits were enumerated. A rank was initialized
+                // before its matching control published the entry.
                 let old = unsafe { rank.assume_init() };
                 rank.write(old - usize::from(old > removed));
+                occupied &= occupied - 1;
             }
         }
     }
