@@ -78,13 +78,13 @@ floor 以条目计，不为过大的 floor 扩容；失败不改两张原票、�
 | TREE | `crates/allocx-indexmap/tests/transaction.rs`；`crates/allocx-indexmap/tests/grants.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-tree-borrows" cargo +nightly miri test --locked --offline -p allocx-indexmap --all-features --test transaction --test grants` | 24f4c2b | pass |
 | M32 | `crates/allocx-indexmap/tests/order.rs`；`crates/allocx-indexmap/tests/grants.rs` | miri | i686-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --offline --target i686-unknown-linux-gnu -p allocx-indexmap --test order --test grants` | 24f4c2b | pass |
 | LINK | `tests/no-alloc-link/src/main.rs`；`scripts/check-no-alloc-link.sh` | compile | x86_64-unknown-linux-gnu | `sh scripts/check-no-alloc-link.sh` | 24f4c2b | pass |
-| RECENT | `crates/allocx-indexmap/tests/entry.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -p allocx-indexmap --no-default-features --all-features` | 9bae21728d965c121d9dedd93ec46259acba6aef | pass |
-| STRICT64 | `crates/allocx-indexmap/tests/transaction.rs` | miri | x86_64-unknown-linux-gnu | `先跑 --lib，另逐一代入 TEST=entry、grants、order、ordered_panic、ordered_views、panic_api、serde_values、transaction；MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --offline --target x86_64-unknown-linux-gnu -p allocx-indexmap --all-features --test $TEST` | 9bae21728d965c121d9dedd93ec46259acba6aef | pass |
-| STRICT32 | `crates/allocx-indexmap/tests/transaction.rs` | miri | i686-unknown-linux-gnu | `先跑 --lib，另逐一代入 TEST=entry、grants、order、ordered_panic、ordered_views、panic_api、serde_values、transaction；MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --offline --target i686-unknown-linux-gnu -p allocx-indexmap --all-features --test $TEST` | 9bae21728d965c121d9dedd93ec46259acba6aef | pass |
+| RECENT | `crates/allocx-indexmap/tests/entry.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -p allocx-indexmap --no-default-features --all-features` | 9f558fcec4a4cd83aa7a722e229895dd6c38b62d | pass |
+| STRICT64 | `crates/allocx-indexmap/tests/transaction.rs` | miri | x86_64-unknown-linux-gnu | `先跑 --lib，另逐一代入 TEST=entry、grants、order、ordered_panic、ordered_views、panic_api、serde_values、transaction；MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --offline --target x86_64-unknown-linux-gnu -p allocx-indexmap --all-features --test $TEST` | 9f558fcec4a4cd83aa7a722e229895dd6c38b62d | pass |
+| STRICT32 | `crates/allocx-indexmap/tests/transaction.rs` | miri | i686-unknown-linux-gnu | `先跑 --lib，另逐一代入 TEST=entry、grants、order、ordered_panic、ordered_views、panic_api、serde_values、transaction；MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --offline --target i686-unknown-linux-gnu -p allocx-indexmap --all-features --test $TEST` | 9f558fcec4a4cd83aa7a722e229895dd6c38b62d | pass |
 
 ## 本次实现的证据范围
 
-在上述 `9bae217` 的 x86_64 Linux 构建，使用零尺寸 HostSystem 与
+在上述 `9f558fc` 的 x86_64 Linux 构建，使用零尺寸 HostSystem 与
 `BuildHasherDefault<DefaultHasher>` 时，`IndexMap<u64,u64,_,_>` 与对应
 `IndexSet<u64,_,_>` 各 96 B，与 `2ddb41b` 相同；共享及独占 Map 迭代器分别为
 16 B，拥有迭代器为 48 B。这是对象尺寸，不含活票，也不是所有类型布局的承诺。
