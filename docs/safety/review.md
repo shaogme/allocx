@@ -21,7 +21,7 @@
 
 | 入口 | 需联查的位置 |
 | --- | --- |
-| [allocx-core](core.md#SAFE-CORE)、[allocx](core.md#SAFE-FACADE)、[allocx-testkit](core.md#SAFE-TESTKIT) | Allocate、Release、InPlaceResize、Trim 及引用和域转发；BudgetHold、BudgetPort 转[账本](accounting.md#SAFE-QUOTA)。测试端点也要按真实请求归还。 |
+| [allocx-core](core.md#SAFE-CORE)、[allocx](core.md#SAFE-FACADE)、[allocx-testkit](core.md#SAFE-TESTKIT) | Allocate、Release、InPlaceResize、Trim 及引用和域转发；HoldDriver、BudgetPort 转[账本](accounting.md#SAFE-QUOTA)。测试端点也要按真实请求归还。 |
 | [allocx-source](engines.md#SAFE-SOURCE)、[allocx-buffer](engines.md#SAFE-BUFFER)、[allocx-index](engines.md#SAFE-INDEX) | ExtentSource、BoundedExtentSource、ReclaimFree、PurgeStep；索引不延长租期。 |
 | [allocx-arena](engines.md#SAFE-ARENA)、[allocx-buddy](engines.md#SAFE-BUDDY)、[allocx-slab](engines.md#SAFE-SLAB) | 逐段退租、空闲链接和页前缀；两份 Region 各属本包内部。 |
 | [allocx-vm](vm-numa.md#SAFE-VM)、[allocx-numa](vm-numa.md#SAFE-NUMA) | 内部 VmBackend、映射与放置的三个 ABI 块，确认前缀与失权。 |

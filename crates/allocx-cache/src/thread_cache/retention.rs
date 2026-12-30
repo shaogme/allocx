@@ -4,8 +4,8 @@
 use core::{cell::Cell, ptr::NonNull, sync::atomic::AtomicUsize};
 
 use allocx_core::{
-    AllocError, AllocRequest, BlockGuard, BudgetCharge, BudgetError, BudgetHold, ExactBase,
-    Inspect, InspectNodeIndex, InspectOutput, LiveBlock, Release, Unmetered,
+    AllocError, AllocRequest, BlockGuard, BudgetCharge, BudgetError, ExactBase, Inspect,
+    InspectNodeIndex, InspectOutput, LiveBlock, Release, Unmetered,
 };
 
 use super::{
@@ -374,7 +374,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
                     .into_parts()
                     .0,
             );
-            prefix.commit(amount);
+            let _ = prefix.commit_all();
             self.metrics.store(index, bytes);
             ticket.commit();
             self.metrics.refilled();
@@ -458,7 +458,7 @@ impl<A: Release + Sync + 'static, const C: usize, const S: usize, P: CacheMetada
             .into_parts()
             .0;
         let result = self.payload(base, i, tag, request);
-        prefix.commit(amount);
+        let _ = prefix.commit_all();
         Ok(result)
     }
 

@@ -5,7 +5,7 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
-use allocx_core::{AllocRequest, BudgetCharge, BudgetHold, BudgetPort, Metadata};
+use allocx_core::{AllocRequest, BudgetCharge, BudgetPort, Metadata};
 use allocx_sync::Mutex;
 
 use crate::{
@@ -149,7 +149,7 @@ impl<'a, const K: usize, P: BudgetPort<Metadata>> BudgetedOwnerTable<'a, K, P> {
         let charge = BudgetCharge::metadata(size_of_val(buckets));
         let pending = port.try_hold(charge).map_err(ConfigError::TableBudget)?;
         let inner = OwnerTable::bind(buckets)?;
-        pending.commit(charge);
+        let _ = pending.commit_all();
         Ok(Self { inner, port })
     }
 }

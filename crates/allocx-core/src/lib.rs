@@ -17,8 +17,9 @@ mod reserve;
 mod value;
 
 pub use budget::{
-    BudgetAxis, BudgetCharge, BudgetCut, BudgetError, BudgetHold, BudgetKind, BudgetPort, Endpoint,
-    Lease, Metadata, Page, Rebuild, Transaction, Unmetered, Vm,
+    BudgetAxis, BudgetCharge, BudgetCut, BudgetError, BudgetKind, BudgetPort, Endpoint, HoldDriver,
+    Lease, Metadata, Page, Rebuild, Reservation, Settlement, SettlementOutcome, Terminal,
+    Transaction, Unmetered, Vm,
 };
 
 pub use capabilities::{

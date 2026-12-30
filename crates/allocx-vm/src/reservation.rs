@@ -4,7 +4,7 @@ use core::{
     ptr::NonNull,
 };
 
-use allocx_core::{BudgetCharge, BudgetHold, BudgetPort, Unmetered, Vm};
+use allocx_core::{BudgetCharge, BudgetPort, Unmetered, Vm};
 
 use crate::{
     backend::{ReleaseResult, ReserveFailure, VmBackend},
@@ -197,11 +197,11 @@ impl<'m, P: BudgetPort<Vm>> Reservation<'m, P> {
             #[cfg(any(target_os = "linux", target_os = "android", test))]
             Err(ReserveFailure::OwnershipLost) => {
                 self.state = MappingState::OwnershipLost;
-                pending.settle(BudgetCharge::zero(), v);
+                let _ = pending.settle_parts(BudgetCharge::zero(), v);
                 return Err(VmError::OwnershipLost);
             }
             Err(ReserveFailure::Denied) => {
-                pending.commit(BudgetCharge::zero());
+                let _ = pending.confirm_unused();
                 return Err(VmError::Backend(VmOperation::Reserve));
             }
         };
@@ -211,23 +211,23 @@ impl<'m, P: BudgetPort<Vm>> Reservation<'m, P> {
             // SAFETY: The reservation is newly acquired and was never published.
             return match unsafe { self.backend.release(base, self.len) } {
                 ReleaseResult::Released => {
-                    pending.commit(BudgetCharge::zero());
+                    let _ = pending.confirm_unused();
                     Err(VmError::InvalidReservationSize)
                 }
                 ReleaseResult::Failed { still_owned: true } => {
-                    pending.commit(v);
+                    let _ = pending.settle_parts(v, BudgetCharge::zero());
                     self.base = Some(base);
                     self.state = MappingState::Poisoned;
                     Err(VmError::Backend(VmOperation::Release))
                 }
                 ReleaseResult::Failed { still_owned: false } => {
-                    pending.settle(BudgetCharge::zero(), v);
+                    let _ = pending.settle_parts(BudgetCharge::zero(), v);
                     self.state = MappingState::OwnershipLost;
                     Err(VmError::OwnershipLost)
                 }
             };
         }
-        pending.commit(charge);
+        let _ = pending.commit_all();
         self.base = Some(base);
         self.metadata += metadata;
         self.state = MappingState::Ready;

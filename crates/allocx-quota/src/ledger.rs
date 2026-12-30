@@ -1,4 +1,4 @@
-use allocx_core::{BudgetAxis, BudgetCharge, BudgetCut, BudgetError};
+use allocx_core::{BudgetAxis, BudgetCharge, BudgetCut, BudgetError, SettlementOutcome};
 
 use crate::metrics::{
     AxisSnapshot, BookStatus, BudgetLimits, BudgetSnapshot, OwnerBalance, OwnerSnapshot,
@@ -64,6 +64,22 @@ impl Transition {
             Self::Release(_) | Self::Quarantine(_) => row.held,
             Self::Resolve(_, _) => row.uncertain,
         }
+    }
+
+    fn can_debit(self, amount: usize, owner: OwnerBalance, row: &AxisSnapshot) -> bool {
+        // A zero dimension neither reads nor writes anybody's funds. On a
+        // touched dimension prove every later debit and destination addition
+        // fits. A damaged aggregate is not evidence for partial cleanup.
+        amount == 0
+            || (self.available(owner) >= amount
+                && owner.pending <= row.pending
+                && owner.held <= row.held
+                && owner.uncertain <= row.uncertain
+                && row
+                    .pending
+                    .checked_add(row.held)
+                    .and_then(|n| n.checked_add(row.uncertain))
+                    == Some(row.charged))
     }
 
     fn apply(self, owner: &mut OwnerBalance, row: &mut AxisSnapshot, axis: BudgetAxis) {
@@ -280,30 +296,51 @@ impl<const N: usize> Ledger<N> {
         Ok(())
     }
 
-    pub(crate) fn transfer(&mut self, id: Identity, mut movement: Transition) {
+    pub(crate) fn reject_split(
+        &mut self,
+        id: Identity,
+        reserved: BudgetCharge,
+    ) -> SettlementOutcome {
+        self.corrupt = true;
+        self.transfer_checked(
+            id,
+            Transition::Settle {
+                reserved,
+                held: BudgetCharge::zero(),
+                unknown: reserved,
+            },
+            SettlementOutcome::QuarantinedBadSplit,
+        )
+    }
+
+    pub(crate) fn transfer(&mut self, id: Identity, movement: Transition) -> SettlementOutcome {
+        // Defend the ledger even against a malformed internal split. A wrong
+        // identity or insufficient pending funds takes precedence over isolation.
+        if !movement.valid() {
+            return self.reject_split(id, movement.amount());
+        }
+        self.transfer_checked(id, movement, SettlementOutcome::Applied)
+    }
+
+    fn transfer_checked(
+        &mut self,
+        id: Identity,
+        movement: Transition,
+        outcome: SettlementOutcome,
+    ) -> SettlementOutcome {
         self.tick();
         if !self.valid(id) {
             self.corrupt = true;
-            return;
+            return SettlementOutcome::UnattributedCorruption;
         }
         let amount = movement.amount();
-        if !movement.valid() {
-            // No part of the failed split is trustworthy. Keep the entire
-            // reservation charged, without consuming another owner's funds.
-            self.corrupt = true;
-            movement = Transition::Settle {
-                reserved: amount,
-                held: BudgetCharge::zero(),
-                unknown: amount,
-            };
-        }
         let owner = &mut self.owners[id.index];
-        if BudgetAxis::all()
-            .into_iter()
-            .any(|axis| movement.available(owner.balances[axis as usize]) < amount.get(axis))
-        {
+        if BudgetAxis::all().into_iter().any(|axis| {
+            let i = axis as usize;
+            !movement.can_debit(amount.get(axis), owner.balances[i], &self.axes[i])
+        }) {
             self.corrupt = true;
-            return;
+            return SettlementOutcome::UnattributedCorruption;
         }
         for axis in BudgetAxis::all() {
             if amount.get(axis) != 0 {
@@ -311,6 +348,7 @@ impl<const N: usize> Ledger<N> {
                 movement.apply(&mut owner.balances[i], &mut self.axes[i], axis);
             }
         }
+        outcome
     }
 
     pub(crate) fn stop(&mut self) {
@@ -360,4 +398,81 @@ fn stale_registration_or_exhausted_generation_never_grants_credit() {
         ledger.bind(BudgetCut::Endpoint),
         Err(BudgetError::MetadataExhausted)
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn stale_wrong_cut_or_short_owner_never_moves_even_a_valid_axis() {
+    for fault in 0..6 {
+        let mut ledger = Ledger::<2>::new(BudgetLimits::unlimited());
+        let stale = ledger.bind(BudgetCut::Vm).expect("free test registration");
+        ledger.unbind(stale);
+        let fresh = ledger.bind(BudgetCut::Vm).expect("free test registration");
+        let other = ledger.bind(BudgetCut::Vm).expect("free test registration");
+        let r = BudgetCharge::vm(3, 2, 1);
+        ledger.admit(fresh, r).expect("test reservation fits");
+        ledger.admit(other, r).expect("test reservation fits");
+        let id = match fault {
+            0 => stale,
+            1 => Identity {
+                cut: BudgetCut::Rebuild,
+                ..fresh
+            },
+            2 => Identity {
+                index: usize::MAX,
+                ..fresh
+            },
+            3 => {
+                // Simulate detected lost attribution on the last dimension.
+                ledger.owners[fresh.index].balances[BudgetAxis::Reservation as usize].pending -= 1;
+                fresh
+            }
+            4 => {
+                ledger.axes[BudgetAxis::Reservation as usize].pending = 1;
+                fresh
+            }
+            _ => {
+                ledger.axes[BudgetAxis::Reservation as usize].charged = 0;
+                fresh
+            }
+        };
+        let before = ledger.snapshot();
+        let owners = ledger.owners;
+        assert_eq!(
+            ledger.reject_split(id, r),
+            SettlementOutcome::UnattributedCorruption
+        );
+        assert_eq!(
+            ledger.transfer(
+                id,
+                Transition::Settle {
+                    reserved: r,
+                    held: r,
+                    unknown: BudgetCharge::zero(),
+                }
+            ),
+            SettlementOutcome::UnattributedCorruption
+        );
+        assert_eq!(ledger.owners, owners);
+        for axis in BudgetAxis::all() {
+            assert_eq!(ledger.snapshot().axis(axis), before.axis(axis));
+        }
+        assert_eq!(ledger.admit(other, r), Err(BudgetError::CorruptState));
+        let expected = if fault < 4 {
+            SettlementOutcome::Applied
+        } else {
+            SettlementOutcome::UnattributedCorruption
+        };
+        assert_eq!(
+            ledger.transfer(
+                other,
+                Transition::Settle {
+                    reserved: r,
+                    held: BudgetCharge::zero(),
+                    unknown: BudgetCharge::zero(),
+                }
+            ),
+            expected
+        );
+    }
 }

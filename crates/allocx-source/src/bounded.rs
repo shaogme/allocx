@@ -1,6 +1,6 @@
 //! A bound is useful only before acquisition. The offer keeps the source
 //! exclusive until the corresponding acquisition or cancellation.
-use allocx_core::{AllocRequest, BudgetCharge, BudgetHold, BudgetKind, BudgetPort, Lease, Page};
+use allocx_core::{AllocRequest, BudgetCharge, BudgetKind, BudgetPort, Lease, Page};
 
 use crate::{Extent, ExtentSource, ReclaimFree, SourceError, SourceOutcome};
 
@@ -96,7 +96,10 @@ impl<'a, S: BoundedExtentSource> ExtentOffer<'a, S> {
         ticket.mark_started();
         match self.take() {
             Ok(extent) => {
-                ticket.commit(BudgetCharge::storage(extent.len(), prefix));
+                let _ = ticket.settle_parts(
+                    BudgetCharge::storage(extent.len(), prefix),
+                    BudgetCharge::zero(),
+                );
                 Ok(extent)
             }
             Err(error) => {
@@ -105,7 +108,7 @@ impl<'a, S: BoundedExtentSource> ExtentOffer<'a, S> {
                 }
                 // C4: no lease was transferred. Lower layers retain any
                 // activation charges independently of this lease account.
-                ticket.commit(BudgetCharge::zero());
+                let _ = ticket.confirm_unused();
                 Err(error)
             }
         }

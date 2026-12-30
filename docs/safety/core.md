@@ -48,7 +48,7 @@ AX-1005 中，Box 改由 [OwnedValue](../../crates/allocx-core/src/value.rs) 保
 
 前缀、尾部和消费游标与 RawBuffer 一样同时约束元素和端点的发送与共享能力；ZST 每个逻辑值各有一次责任。析构展开可漏余项，不承诺双重 panic 或遗忘时清理。反例见 [typed](../../crates/allocx-core/tests/typed.rs) 以及源码中的借用和线程编译负例。
 
-另两项不安全扩展 [BudgetPort 与 BudgetHold](../../crates/allocx-core/src/budget.rs#L114-L172)的调用不得分配、回调或展开；转发和不计量实现不产生另一份额度。具体结算见[账本](accounting.md#SAFE-QUOTA)。开放的能力 trait、错误摘要和 Inspect 记录都不能为裸指针背书。
+另两项不安全扩展 [BudgetPort 与 HoldDriver](../../crates/allocx-core/src/budget.rs)的调用不得分配、回调或展开；转发和不计量实现不产生另一份额度。具体结算见[账本](accounting.md#SAFE-QUOTA)。开放的能力 trait、错误摘要和 Inspect 记录都不能为裸指针背书。
 
 核查 [contracts](../../crates/allocx-core/tests/contracts.rs)、[ownership](../../crates/allocx-core/tests/ownership.rs)与[域样例](../../crates/allocx/tests/domain.rs)。用安全校验器测试坏布局，不用无效块调用 unsafe 方法。默认实现和样例不能验证任意第三方覆盖。
 

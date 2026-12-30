@@ -134,15 +134,15 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| K52 | `BudgetAxis::ALL`、`BudgetCut`、`BudgetKind::CUT`、`Endpoint / Rebuild / Lease / Page / Metadata / Vm / Transaction` | 基础 | 七轴按固定次序检查，Blocks 按个计，其余按字节。七类角色封印，不能据端口判断分配域 | present | exported | unspecified | K-BUD | BUDGET-AXES,BUDGET-PORT | SAFE-CORE |
-| K53 | `BudgetCharge::{ZERO,overlap,transient,rebuild,storage,metadata,vm,get,checked_add,supported_by}` | 基础 | 逐轴合并，溢出 None；按非零分量检查角色覆盖，重叠维度不是物理总和 | present | exported | unspecified | K-BUD,K-Q | BUDGET-AXES | SAFE-CORE |
+| K52 | `BudgetAxis::all`、`BudgetCut`、`BudgetKind::CUT`、`Endpoint / Rebuild / Lease / Page / Metadata / Vm / Transaction` | 基础 | 七轴按固定次序检查，Blocks 按个计，其余按字节。七类角色封印，不能据端口判断分配域 | present | exported | unspecified | K-BUD | BUDGET-AXES,BUDGET-PORT | SAFE-CORE |
+| K53 | `BudgetCharge::{zero,overlap,transient,rebuild,storage,metadata,vm,get,checked_add,supported_by}` | 基础 | 逐轴合并，溢出 None；按非零分量检查角色覆盖，重叠维度不是物理总和 | present | exported | unspecified | K-BUD,K-Q | BUDGET-AXES | SAFE-CORE |
 | K54 | `BudgetError::alloc_error` | 基础 | Limit 与 Closed 映为 QuotaExceeded，UnsupportedCoverage 映为 UnsupportedLayout，元数据耗尽与损坏保类；投影丢失不足轴细节 | present | exported | unspecified | K-BUD,K-Q | BUDGET-ERROR,CORE-ERROR | SAFE-CORE |
-| K55 | `BudgetPort<K>::try_hold`、`Pending`、`corrupt` | K: BudgetKind，含 `&P` 转发 | unsafe trait；整向量一次预占或拒绝，损坏阻断新准入但不阻断清理 | present | exported | unspecified | K-PORT,K-Q | BUDGET-PORT | SAFE-CORE |
-| K56 | `BudgetHold::{mark_started,settle,commit}` | Sized | unsafe trait；开始前丢弃取消，开始后未定隔离，消耗一次结算；不能把超过预占的拆分当退款 | present | exported | unspecified | K-PORT,K-Q | BUDGET-HOLD | SAFE-CORE |
+| K55 | `BudgetPort<K>::try_hold`、`Driver`、`corrupt` | K: BudgetKind，含 `&P` 转发 | unsafe trait；整向量一次预占或拒绝，损坏阻断新准入但不阻断清理 | present | exported | unspecified | K-PORT,K-Q | BUDGET-PORT | SAFE-CORE |
+| K56 | `Reservation::{from_admitted,mark_started,settle_parts,commit_all,confirm_unused}`、`HoldDriver / Terminal / Settlement / SettlementOutcome` | D: HoldDriver | 仅 unsafe 已准入唯一驱动可签发原票；不可重用的终止命令。开始后未定隔离，各轴按原额判定四种不可重试处置 | present | exported | unspecified | HOLD-AXES,HOLD-EXT | BUDGET-HOLD | SAFE-CORE |
 | K57 | `BudgetPort::release` | K: BudgetKind | unsafe；本账户仍持有该精确份额，且对应资源已确认归还 | present | exported | unspecified | K-PORT,K-Q | BUDGET-HOLD | SAFE-CORE |
 | K58 | `BudgetPort::quarantine` | K: BudgetKind | unsafe；将仍属本方的确切份额从持有转隔离，不退款 | present | exported | unspecified | K-PORT,K-Q | BUDGET-HOLD | SAFE-CORE |
 | K59 | `BudgetPort::resolve` | K: BudgetKind | unsafe；只处置已确认去向的原隔离额，仍持有则转回，否则归还 | present | exported | unspecified | K-PORT,K-Q | BUDGET-HOLD | SAFE-CORE |
-| K60 | `Unmetered: BudgetPort<K> + BudgetHold` | 所有 K: BudgetKind | 显式不计量的零大小策略，操作不证明覆盖或余量 | present | exported | unspecified | K-PORT | BUDGET-PORT | SAFE-CORE |
+| K60 | `Unmetered: BudgetPort<K> + HoldDriver` | 所有 K: BudgetKind | 显式不计量的零大小策略，操作不证明覆盖或余量 | present | exported | unspecified | K-PORT | BUDGET-PORT | SAFE-CORE |
 
 ## 观测和事件
 
@@ -216,6 +216,8 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 | K-BUILD | crates/allocx-core/src/recovery.rs:96-162 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-COLLECT | crates/allocx-core/src/recovery.rs:165-242 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-BUD | crates/allocx-core/src/budget.rs:7-105,178-291 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| HOLD-AXES | `crates/allocx-quota/tests/budgets.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --test budgets` | 4671b412b00732305f2c844366089947bed6bb13145ebecf2fc18ef7e2902266 | pass |
+| HOLD-EXT | `tests/traits-contract/tests/budget_driver.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --manifest-path tests/traits-contract/Cargo.toml --test budget_driver` | 0fa6694dc6517bcff5f39a3bac8d9118ad99d9ee416535d65f540e33b8da4775 | pass |
 | K-PORT | crates/allocx-core/src/budget.rs:107-176,294-347 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-TREE | crates/allocx-core/src/inspect.rs:15-156,269-275,409-553 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-METRIC | crates/allocx-core/src/metrics.rs:12-324 | source-only | inspect-ext | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
@@ -235,6 +237,8 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 | K-DOC-OLD | crates/allocx-core/src/lib.rs:3 | packaged | x86_64-unknown-linux-gnu | cargo package -p allocx-core --locked --offline | 344263e4065a6a0e951ebc31ab685a94476e7c8a | fail |
 | K-DOC | crates/allocx-core/src/lib.rs:3; crates/allocx-core/src/invariants.md:1 | source-only | 通用 | n/a | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | unknown |
 | K-PKG | crates/allocx-core/src/lib.rs:3; crates/allocx-core/src/invariants.md:1 | packaged | x86_64-unknown-linux-gnu | cargo package --locked --offline -p allocx-core | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+
+HOLD-AXES 与 HOLD-EXT 的 revision 为对应测试源文件的 SHA-256。
 
 本页安全列如列出 `SAFE-CORE`，指[组件论证与缺口](../safety/core.md#SAFE-CORE)，不是单项安全签收。
 

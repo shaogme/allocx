@@ -15,8 +15,8 @@ use crate::gate::Shared;
 use core::{cell::UnsafeCell, fmt, marker::PhantomData, mem::size_of};
 
 use allocx_core::{
-    BudgetCharge, BudgetError, BudgetHold, BudgetKind, BudgetPort, Inspect, InspectNodeIndex,
-    InspectOutput,
+    BudgetCharge, BudgetError, BudgetKind, BudgetPort, HoldDriver, Inspect, InspectNodeIndex,
+    InspectOutput, Reservation, Settlement, SettlementOutcome, Terminal,
 };
 
 use crate::{
@@ -53,7 +53,7 @@ pub struct Book<const N: usize, G = Local> {
 /// use allocx_quota::{Book, BudgetLimits};
 /// fn needs_vm(_: impl BudgetPort<Vm>) {}
 /// let book = Book::<1>::new(BudgetLimits::unlimited());
-/// needs_vm(book.bind::<Rebuild>().unwrap());
+/// needs_vm(book.bind::<Rebuild>().expect("free test registration"));
 /// ```
 pub struct Port<'a, K: BudgetKind, const N: usize, G: Gate = Local> {
     book: &'a Book<N, G>,
@@ -184,34 +184,39 @@ impl<K: BudgetKind, const N: usize, G: Gate> Drop for Port<'_, K, N, G> {
 // SAFETY: The same slot, generation and cut are checked under a single
 // short gate for every transfer. There are no callbacks or allocations.
 unsafe impl<K: BudgetKind, const N: usize, G: Gate> BudgetPort<K> for Port<'_, K, N, G> {
-    type Pending<'a>
+    type Driver<'a>
         = Pending<'a, N, G>
     where
         Self: 'a;
 
-    fn try_hold(&self, charge: BudgetCharge) -> Result<Self::Pending<'_>, BudgetError> {
+    fn try_hold(&self, charge: BudgetCharge) -> Result<Reservation<Self::Driver<'_>>, BudgetError> {
         self.book.access(|state| state.admit(self.id, charge))?;
-        Ok(Pending {
+        let driver = Pending {
             book: self.book,
             id: self.id,
             reserved: charge,
             started: false,
             settled: false,
-        })
+        };
+        // SAFETY: The full vector was admitted once above under this registration.
+        Ok(unsafe { Reservation::from_admitted(driver) })
     }
 
     unsafe fn release(&self, charge: BudgetCharge) {
-        self.book
+        let _ = self
+            .book
             .access(|state| state.transfer(self.id, Transition::Release(charge)));
     }
 
     unsafe fn quarantine(&self, charge: BudgetCharge) {
-        self.book
+        let _ = self
+            .book
             .access(|state| state.transfer(self.id, Transition::Quarantine(charge)));
     }
 
     unsafe fn resolve(&self, charge: BudgetCharge, retained: bool) {
-        self.book
+        let _ = self
+            .book
             .access(|state| state.transfer(self.id, Transition::Resolve(charge, retained)));
     }
 
@@ -221,14 +226,27 @@ unsafe impl<K: BudgetKind, const N: usize, G: Gate> BudgetPort<K> for Port<'_, K
 }
 
 impl<const N: usize, G: Gate> Pending<'_, N, G> {
-    fn finish(&mut self, held: BudgetCharge, unknown: BudgetCharge) {
+    fn transfer(
+        &mut self,
+        held: BudgetCharge,
+        unknown: BudgetCharge,
+        bad_split: bool,
+    ) -> SettlementOutcome {
         self.settled = true;
         let movement = Transition::Settle {
             reserved: self.reserved,
             held,
             unknown,
         };
-        self.book.access(|state| state.transfer(self.id, movement));
+        self.book.access(|state| {
+            // Poisoning and isolation must linearize together with respect to
+            // other owners and snapshots. The ledger still validates attribution.
+            if bad_split {
+                state.reject_split(self.id, self.reserved)
+            } else {
+                state.transfer(self.id, movement)
+            }
+        })
     }
 }
 
@@ -243,26 +261,41 @@ impl<const N: usize, G: Gate> fmt::Debug for Pending<'_, N, G> {
 
 // SAFETY: The reservation is unique and terminal transitions cannot fail
 // for a valid split. Invalid splits isolate the reserved total instead.
-unsafe impl<const N: usize, G: Gate> BudgetHold for Pending<'_, N, G> {
+unsafe impl<const N: usize, G: Gate> HoldDriver for Pending<'_, N, G> {
+    fn original(&self) -> Option<&BudgetCharge> {
+        Some(&self.reserved)
+    }
+
     fn mark_started(&mut self) {
         self.started = true;
     }
 
-    fn settle(mut self, held: BudgetCharge, uncertain: BudgetCharge) {
-        self.finish(held, uncertain);
+    unsafe fn finish(mut self, terminal: Terminal) -> SettlementOutcome {
+        let zero = BudgetCharge::zero();
+        match terminal.into_settlement() {
+            Settlement::CommitAll => self.transfer(self.reserved, zero, false),
+            Settlement::ConfirmUnused => self.transfer(zero, zero, false),
+            Settlement::Parts { held, uncertain } => self.transfer(held, uncertain, false),
+            Settlement::BadSplit | Settlement::Untracked => {
+                self.transfer(zero, self.reserved, true)
+            }
+        }
     }
 }
 
 impl<const N: usize, G: Gate> Drop for Pending<'_, N, G> {
     fn drop(&mut self) {
         if !self.settled {
-            self.finish(
+            // Drop cannot report a disposition; an unattributable charge stays
+            // in the closed book for inspection rather than being refunded.
+            let _ = self.transfer(
                 BudgetCharge::zero(),
                 if self.started {
                     self.reserved
                 } else {
                     BudgetCharge::zero()
                 },
+                false,
             );
         }
     }
@@ -351,7 +384,9 @@ impl<const N: usize> Book<N, Shared> {
     )
 ))]
 mod models {
-    use super::{BudgetCharge, BudgetHold, BudgetLimits, BudgetPort, SharedBook, Transition};
+    use super::{
+        BudgetCharge, BudgetLimits, BudgetPort, SettlementOutcome, SharedBook, Transition,
+    };
     use allocx_core::{Endpoint, Vm};
     use loom::{model::Builder, sync::Arc, thread};
 
@@ -369,7 +404,7 @@ mod models {
                 let amount = BudgetCharge::overlap(8, 1);
                 if let Ok(hold) = p.try_hold(amount) {
                     thread::yield_now();
-                    hold.commit(amount);
+                    assert_eq!(hold.commit_all(), SettlementOutcome::Applied);
                     true
                 } else {
                     false
@@ -380,7 +415,9 @@ mod models {
             let observed = book.snapshot();
             assert_eq!(observed.overlap().pending, 8 * observed.blocks().pending);
             assert_eq!(observed.overlap().held, 8 * observed.blocks().held);
-            let second = p.try_hold(amount).map(|hold| hold.commit(amount)).is_ok();
+            let second = p
+                .try_hold(amount)
+                .is_ok_and(|hold| hold.commit_all() == SettlementOutcome::Applied);
             assert_ne!(first.join().expect("join"), second);
             assert_eq!(book.snapshot().overlap().held, 8);
         });
@@ -397,7 +434,10 @@ mod models {
             let origin = book.bind::<Endpoint>().expect("origin");
             let peer = book.bind::<Endpoint>().expect("peer");
             let block = BudgetCharge::overlap(5, 1);
-            origin.try_hold(block).expect("owner").commit(block);
+            assert_eq!(
+                origin.try_hold(block).expect("owner").commit_all(),
+                SettlementOutcome::Applied
+            );
             let id = origin.id;
             let receiver = book.clone();
             // Model transfer of the sole request, not a second registration.
@@ -405,7 +445,10 @@ mod models {
             let worker = thread::spawn(move || {
                 assert_eq!(receiver.snapshot().overlap().held, 5);
                 thread::yield_now();
-                receiver.access(|state| state.transfer(id, Transition::Release(block)));
+                assert_eq!(
+                    receiver.access(|state| state.transfer(id, Transition::Release(block))),
+                    SettlementOutcome::Applied
+                );
             });
             let attempt = peer.try_hold(block);
             let observed = book.snapshot();
@@ -419,6 +462,45 @@ mod models {
             drop(attempt);
             book.stop_admission();
             assert!(book.is_drained());
+        });
+    }
+
+    #[test]
+    fn invalid_split_poison_and_whole_quarantine_share_one_gate() {
+        let mut model = Builder::new();
+        model.preemption_bound = Some(2);
+        model.check(|| {
+            let book = Arc::new(SharedBook::<1>::new(BudgetLimits::unlimited()));
+            let other = book.clone();
+            let worker = thread::spawn(move || {
+                let p = other.bind::<Vm>().expect("free test registration");
+                let r = BudgetCharge::vm(4, 2, 1);
+                let t = p.try_hold(r).expect("test reservation fits");
+                thread::yield_now();
+                assert_eq!(
+                    t.settle_parts(r, BudgetCharge::metadata(1)),
+                    SettlementOutcome::QuarantinedBadSplit
+                );
+            });
+            for _ in 0..2 {
+                let snap = book.snapshot();
+                let isolated = usize::from(snap.corrupt());
+                let pending = snap.metadata().pending;
+                for (row, scale) in [
+                    (snap.metadata(), 1),
+                    (snap.committed(), 2),
+                    (snap.reservation(), 4),
+                ] {
+                    assert_eq!(row.held, 0);
+                    assert_eq!(row.uncertain, isolated * scale);
+                    assert_eq!(row.pending, pending * scale);
+                    assert_eq!(row.charged, (isolated + pending) * scale);
+                }
+                assert!(isolated + pending <= 1);
+                thread::yield_now();
+            }
+            worker.join().expect("model worker");
+            assert!(book.snapshot().corrupt());
         });
     }
 

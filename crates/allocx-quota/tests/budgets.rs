@@ -7,8 +7,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use allocx_core::{
     AllocError, AllocGoal, AllocRequest, Allocate, BudgetAxis, BudgetCharge, BudgetCut,
-    BudgetError, BudgetHold, BudgetPort, Endpoint, InPlaceResize, InspectOutput, Lease, LiveBlock,
-    Metadata, Page, Rebuild, Release, ResizeRange, Vm,
+    BudgetError, BudgetKind, BudgetPort, Endpoint, InPlaceResize, InspectOutput, Lease, LiveBlock,
+    Metadata, Page, Rebuild, Release, ResizeRange, SettlementOutcome, Vm,
 };
 use allocx_quota::{Book, BudgetLimits, NoStageResize, Overlap, Quota, RequestedBudget};
 use allocx_testkit::{FaultInjectingAllocator, ModelAllocator, ModelConfig};
@@ -47,7 +47,7 @@ fn enumerate_tiny_interleavings_against_an_independent_owner_model() {
                     let pending = held + usize::from(accepted_b) * b;
                     assert_eq!(book.snapshot().overlap().pending, pending);
                     if let Ok(second) = second {
-                        second.commit(cb);
+                        assert_eq!(second.commit_all(), SettlementOutcome::Applied);
                         let state = book.snapshot();
                         assert_eq!(state.overlap().held, b);
                         assert_eq!(state.overlap().charged, pending);
@@ -93,7 +93,10 @@ fn atomic_multidimensional_rejection_and_overflow_do_not_inflate_success_peak() 
     assert!(state.transient().attempted_overflow && state.counters_saturated());
     assert_eq!(state.transient().peak_held, 0);
     assert_eq!(state.transient().peak_charged, usize::MAX);
-    first.commit(BudgetCharge::metadata(10));
+    assert_eq!(
+        first.settle_parts(BudgetCharge::metadata(10), BudgetCharge::zero()),
+        SettlementOutcome::Applied
+    );
     assert_eq!(
         p.try_hold(BudgetCharge::rebuild(7, 1))
             .expect_err("M shortage"),
@@ -146,8 +149,16 @@ fn invalid_settlement_isolated_and_existing_releases_still_work() {
     let p = book.bind::<Metadata>().expect("slot");
     let good = book.bind::<Metadata>().expect("slot");
     let amount = BudgetCharge::metadata(8);
-    good.try_hold(amount).expect("reserve").commit(amount);
-    p.try_hold(amount).expect("reserve").settle(amount, amount);
+    assert_eq!(
+        good.try_hold(amount).expect("reserve").commit_all(),
+        SettlementOutcome::Applied
+    );
+    assert_eq!(
+        p.try_hold(amount)
+            .expect("reserve")
+            .settle_parts(amount, amount),
+        SettlementOutcome::QuarantinedBadSplit
+    );
     assert!(book.snapshot().corrupt());
     assert_eq!(book.snapshot().metadata().uncertain, 8);
     assert!(matches!(
@@ -175,7 +186,12 @@ fn static_binding_close_and_quarantine_are_explicit() {
     let p = book.bind::<Vm>().expect("slot");
     let total = BudgetCharge::vm(0, 12, 0);
     let page = BudgetCharge::vm(0, 4, 0);
-    p.try_hold(total).expect("admitted").settle(page, page);
+    assert_eq!(
+        p.try_hold(total)
+            .expect("admitted")
+            .settle_parts(page, page),
+        SettlementOutcome::Applied
+    );
     assert_eq!(book.snapshot().committed().charged, 8);
     let mut attempt = p.try_hold(page).expect("last attempt");
     attempt.mark_started();
@@ -454,4 +470,131 @@ fn seven_snapshot_dimensions_match_the_inspect_order_and_stay_frozen() {
             .expect("axis limit");
         assert_eq!(counter.value(), limit);
     }
+}
+
+fn axis_amount(axis: BudgetAxis, value: usize) -> BudgetCharge {
+    match axis {
+        BudgetAxis::Overlap => BudgetCharge::overlap(value, 0),
+        BudgetAxis::Blocks => BudgetCharge::overlap(0, value),
+        BudgetAxis::Transient => BudgetCharge::transient(value),
+        BudgetAxis::Retained => BudgetCharge::storage(value, 0),
+        BudgetAxis::Metadata => BudgetCharge::metadata(value),
+        BudgetAxis::Committed => BudgetCharge::vm(0, value, 0),
+        BudgetAxis::Reservation => BudgetCharge::vm(value, 0, 0),
+    }
+}
+
+fn compare_axis<K: BudgetKind>(axis: BudgetAxis, r: usize, h: usize, u: usize) {
+    let book = Book::<1>::new(BudgetLimits::unlimited());
+    let port = book.bind::<K>().expect("covered cut");
+    let hold = port.try_hold(axis_amount(axis, r)).expect("single vector");
+    let observed = hold.settle_parts(axis_amount(axis, h), axis_amount(axis, u));
+    // u128 is deliberately independent of the usize algorithm used in Core.
+    let valid = (h as u128) + (u as u128) <= r as u128;
+    let snapshot = book.snapshot();
+    assert_eq!(snapshot.corrupt(), !valid);
+    assert_eq!(
+        observed,
+        if valid {
+            SettlementOutcome::Applied
+        } else {
+            SettlementOutcome::QuarantinedBadSplit
+        }
+    );
+    for a in BudgetAxis::all() {
+        let row = snapshot.axis(a);
+        let expected_h = if valid && a == axis { h } else { 0 };
+        let expected_u = if a != axis {
+            0
+        } else if valid {
+            u
+        } else {
+            r
+        };
+        assert_eq!(row.held, expected_h);
+        assert_eq!(row.uncertain, expected_u);
+        assert_eq!(row.pending, 0);
+        assert_eq!(row.charged, expected_h + expected_u);
+        assert_eq!(row.peak_charged, if a == axis { r } else { 0 });
+    }
+}
+
+#[test]
+fn original_ticket_per_axis_matches_wider_arithmetic_model() {
+    for axis in BudgetAxis::all() {
+        for r in [0, 1, 3, usize::MAX] {
+            for h in [0, 1, 2, r, r.saturating_add(1)] {
+                for u in [0, 1, r.saturating_sub(h), usize::MAX] {
+                    match axis {
+                        BudgetAxis::Overlap | BudgetAxis::Blocks | BudgetAxis::Transient => {
+                            compare_axis::<Endpoint>(axis, r, h, u)
+                        }
+                        BudgetAxis::Retained => compare_axis::<Lease>(axis, r, h, u),
+                        BudgetAxis::Metadata | BudgetAxis::Committed | BudgetAxis::Reservation => {
+                            compare_axis::<Vm>(axis, r, h, u)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn one_bad_axis_quarantines_whole_ticket_never_an_equal_peer() {
+    let book = Book::<2>::new(BudgetLimits::unlimited());
+    let p = book.bind::<Vm>().expect("free test registration");
+    let peer = book.bind::<Vm>().expect("free test registration");
+    let r = BudgetCharge::vm(12, 8, 5);
+    let first = p.try_hold(r).expect("test reservation fits");
+    let other = p.try_hold(r).expect("test reservation fits");
+    let third = peer.try_hold(r).expect("test reservation fits");
+    assert_eq!(
+        first.settle_parts(BudgetCharge::vm(12, 0, 6), BudgetCharge::zero()),
+        SettlementOutcome::QuarantinedBadSplit
+    );
+    assert_eq!(
+        p.try_hold(r).expect_err("admission closed"),
+        BudgetError::CorruptState
+    );
+    assert_eq!(other.commit_all(), SettlementOutcome::Applied);
+    assert_eq!(third.confirm_unused(), SettlementOutcome::Applied);
+    let owner = book.owner(p.index()).expect("registered test slot");
+    let clean = book.owner(peer.index()).expect("registered test slot");
+    for axis in BudgetAxis::all() {
+        let row = owner.balances[axis as usize];
+        assert_eq!(row.pending, 0);
+        assert_eq!(row.held, r.get(axis));
+        assert_eq!(row.uncertain, r.get(axis));
+        assert_eq!(clean.balances[axis as usize], Default::default());
+    }
+    // SAFETY: Distinct synthetic holdings and quarantined effects have both ended.
+    unsafe {
+        p.release(r);
+        p.resolve(r, false);
+    }
+    assert_eq!(book.snapshot().metadata().charged, 0);
+}
+
+#[test]
+fn forgetting_a_started_admission_does_not_run_drop() {
+    let book = Book::<1>::new(BudgetLimits::unlimited());
+    let p = book.bind::<Metadata>().expect("free test registration");
+    let amount = BudgetCharge::metadata(3);
+    drop(p.try_hold(amount).expect("test reservation fits"));
+    let mut forgotten = p.try_hold(amount).expect("test reservation fits");
+    forgotten.mark_started();
+    forget(forgotten);
+    let mut abandoned = p.try_hold(amount).expect("test reservation fits");
+    abandoned.mark_started();
+    drop(abandoned);
+    let mut known = p.try_hold(amount).expect("test reservation fits");
+    known.mark_started();
+    book.stop_admission();
+    assert_eq!(known.confirm_unused(), SettlementOutcome::Applied);
+    let row = book.snapshot().metadata();
+    assert_eq!(row.charged, 6);
+    assert_eq!(row.pending, 3);
+    assert_eq!(row.uncertain, 3);
+    assert_eq!(row.held, 0);
 }

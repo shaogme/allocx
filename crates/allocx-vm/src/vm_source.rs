@@ -21,8 +21,8 @@ use crate::{
 use maintenance::{Maintenance, Mode};
 
 use allocx_core::{
-    AllocRequest, BudgetCharge, BudgetHold, BudgetPort, Inspect, InspectNodeIndex, InspectOutput,
-    MemoryStats, MemoryStatsParts, Unmetered, Vm,
+    AllocRequest, BudgetCharge, BudgetPort, Inspect, InspectNodeIndex, InspectOutput, MemoryStats,
+    MemoryStatsParts, Unmetered, Vm,
 };
 use allocx_source::{
     BoundedExtentSource, Extent, ExtentSource, PurgeStep, ReclaimFree, SourceError,
@@ -578,7 +578,7 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
                     }
                     self.counts.free += confirmed;
                     self.counts.uncertain += unknown;
-                    pending.settle(
+                    let _ = pending.settle_parts(
                         BudgetCharge::vm(0, confirmed * unit, 0),
                         BudgetCharge::vm(0, unknown * unit, 0),
                     );
@@ -593,7 +593,10 @@ impl<'m, P: BudgetPort<Vm>> VmSource<'m, P> {
         }
         self.pages.set(target, PageState::CommittedFree);
         self.counts.free += confirmed;
-        pending.commit(BudgetCharge::vm(0, confirmed * unit, 0));
+        let _ = pending.settle_parts(
+            BudgetCharge::vm(0, confirmed * unit, 0),
+            BudgetCharge::zero(),
+        );
         self.mapping.activated(confirmed * unit, 0);
         Ok(())
     }

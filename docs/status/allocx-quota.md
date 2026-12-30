@@ -1,6 +1,6 @@
 # allocx-quota：分清客户活账、在途预留和后端保留
 
-`no_std` 生产叶包，可直接依赖。默认只依赖 `allocx-core`，`sharded` 加入 `allocx-observe`；`shared-book` 独立启用。清单未禁止发布，归档排除 `benches/**`，不代表已经发布或解包验证。操作从 `allocx_quota` 根查找；`BudgetPort`、`BudgetHold`、各切面及 `BudgetCharge` 来自 Core。
+`no_std` 生产叶包，可直接依赖。默认只依赖 `allocx-core`，`sharded` 加入 `allocx-observe`；`shared-book` 独立启用。清单未禁止发布，归档排除 `benches/**`，不代表已经发布或解包验证。操作从 `allocx_quota` 根查找；`BudgetPort`、`Reservation`、`HoldDriver`、各切面及 `BudgetCharge` 来自 Core。
 
 **H** = ptr 原子且为 Linux x86/x86_64/aarch64、Android aarch64 或 Windows x86_64。**J** = `sharded` + H，**G** = `shared-book` + H。门面 `quota` 导出 `allocx::quota`，`sharded-quota` 和 `shared-book` 分别选用两种并发能力；`inspect-ext` 为叶包的独立扩展，门面只弱转发。
 
@@ -24,7 +24,7 @@
 | B02 | `Book<N,Local> / Local / Gate` | 默认 | 模式封闭，单线程。new 不计账本自身；try_new_accounted 预收本体尺寸 M，超额不构造。 | present | exported | unspecified | Book,LocalMode,TypeCheck | BOOK-SLOTS | SAFE-QUOTA |
 | B03 | `Book::bind / Port::index / generation / Drop` | 本地 | 固定 N 个注册槽。无槽或代次用尽为 MetadataExhausted；Lease 与 Page 冲突报 UnsupportedCoverage。带债退出不复用。 | present | exported | unspecified | Bind,Ledger,Hard | BOOK-SLOTS,BUDGET-ERROR | SAFE-QUOTA |
 | B04 | `Port: BudgetPort<K>` | 本地 | try_hold 核对身份、切面和完整向量；release、quarantine、resolve 要求原所有者对准确费用负有责任。corrupt 阻止新准入。 | present | exported | unspecified | Port,Ledger,Hard | BUDGET-PORT,BUDGET-ERROR | SAFE-QUOTA |
-| B05 | `Pending: BudgetHold / Drop` | 本地 | mark_started、settle 与默认 commit；未开始丢弃撤销，已开始未结算则全额隔离；非法分拆冻结准入。 | present | exported | unspecified | Port,Ledger,Hard | BUDGET-HOLD | SAFE-QUOTA |
+| B05 | `Pending: HoldDriver / Drop` | 本地 | 保有原额一份。Core 原票结算；坏拆分在同一门内冻结并隔离原额，错代或余额损坏保留原账。有据清理仍可继续。 | present | exported | unspecified | Original,Holding,Fault | BUDGET-HOLD | SAFE-QUOTA |
 | B06 | `Book::snapshot / owner / Inspect` | 本地 | 整账一次复制；owner(i) 越界 None，空槽是 cut 为 None 的副本。两次调用不联合。Inspect 退出门后写。 | present | exported | unspecified | Bind,Read,Frozen | BOOK-SNAPSHOT | SAFE-QUOTA |
 | B07 | `Book::stop_admission / is_drained` | 本地 | 永久停止新登记和新预留，仍可退旧账；排空不包含启动费且不表示没有端口。 | present | exported | unspecified | Bind,Hard | BOOK-SLOTS | SAFE-QUOTA |
 | B08 | `Shared / SharedBook<N> = Book<N,Shared>` | G | new、try_new_accounted 含义同本地；成功 Acquire CAS 后才访问，Release 退出。独占门只覆盖一个账本，不保证公平。 | present | exported | experimental | Gate,Shared,SharedModels | BOOK-SHARED,BOOK-SLOTS | SAFE-QUOTA |
@@ -87,6 +87,9 @@
 | Pack | `crates/allocx-quota/src/sharded/ledger.rs:21-55`、`crates/allocx-quota/src/sharded/ledger.rs:120-206`、`crates/allocx-quota/src/sharded/ledger.rs:241-436` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | Diag | `crates/allocx-quota/src/lib.rs:390-404`、`crates/allocx-quota/src/sharded.rs:271-341` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | Local | `crates/allocx-quota/tests/quota.rs:116` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-quota --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| Original | `crates/allocx-quota/tests/budgets.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --test budgets` | 4671b412b00732305f2c844366089947bed6bb13145ebecf2fc18ef7e2902266 | pass |
+| Holding | `crates/allocx-quota/src/book.rs` | model | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --lib --features shared-book` | 06703838f997c5cae854a596252ece2562771b4f483997139c1e8b74c0d22b8f | pass |
+| Fault | `crates/allocx-quota/src/ledger.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --lib --features shared-book` | bec3a6648532ba42e16403a9ef1d325951c73ddd97f4b7dd13c8530c916f65bb | pass |
 | Hard | `crates/allocx-quota/tests/budgets.rs:73` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-quota --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | Frozen | `crates/allocx-quota/tests/budgets.rs:402` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-quota --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | Moving | `crates/allocx-quota/tests/budgets.rs:205` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-quota --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
@@ -98,6 +101,14 @@
 | Layers | `crates/allocx/tests/layered_budgets.rs:106` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -p allocx --all-features --test accounting --test composition --test layered_budgets` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 
 `cargo test` 的本包结果：11 个单元用例（含 3 个共享门和 6 个分片账本模型）、23 个集成用例与 5 个文档用例。`compile-fail / pass` 仅表示示例如期被拒绝。门面另跑 3 个集成目标，覆盖在途扣账、跨层移交、缓存与暂存；不是全平台或任意交错的证明。
+
+Original、Holding 与 Fault 的 revision 为各源文件的 SHA-256；新模型检查整票冻结和重复快照，未在生产接口暴露损坏注入。
+
+## 预算票迁移（不升级版本）
+
+使用者从 `BudgetHold::settle(H,U)` 改为原票的 `settle_parts(H,U)`；旧 `commit(H)` 只在 H 等于**入场原额**时可改 `commit_all()`，否则改 `settle_parts(H, BudgetCharge::zero())`。确有证据一分未用才调用 `confirm_unused()`；仅因函数返回 Err 不足。三者返回的是账务处置而非分配错误。适配器不得在不可逆交付之后据此抛弃资产，见[结算审查](../safety/accounting.md#SAFE-QUOTA)。
+
+外部实现由 `BudgetPort::Pending<'a>: BudgetHold` 改为 `Driver<'a>: HoldDriver`。只有在同一账户、切面、代次已完整预占后，才可调用 unsafe `Reservation::from_admitted(driver)`。驱动保有唯一不可变原额，实行开始前/后的不同 Drop 规则；finish 消耗命令并解除 Drop，禁止复制、重入、分配或展开。实现须自行验证归属，原子处理非法拆分，不得借总账补错账。完整仓外实现见 `tests/traits-contract/tests/budget_driver.rs`；六项拒编检查见 `scripts/check-fallible-traits.sh`。逻辑 Quota/ShardedQuota 自有预留协议不受此迁移影响。
 
 ## 快照迁移
 

@@ -9,7 +9,7 @@ use core::{
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, BudgetCharge, BudgetHold, BudgetPort, ExactBase, Metadata, Release,
+    AllocError, AllocRequest, BudgetCharge, BudgetPort, ExactBase, Metadata, Release,
 };
 use allocx_index::Links;
 
@@ -680,11 +680,11 @@ fn bind_metered<I: Mode, M: TableCost<I>, P: BudgetPort<Metadata>>(
     hold.mark_started();
     match input.bind(plan) {
         Ok(table) => {
-            hold.commit(charge);
+            let _ = hold.commit_all();
             Ok(table)
         }
         Err(error) => {
-            hold.commit(BudgetCharge::zero());
+            let _ = hold.confirm_unused();
             Err(error)
         }
     }
