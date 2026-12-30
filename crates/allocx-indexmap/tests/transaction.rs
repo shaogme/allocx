@@ -607,3 +607,50 @@ fn clustered_short_suffix_repair_never_decrements_a_rank_twice() {
         }
     }
 }
+
+#[test]
+fn clean_keep_and_replace_preserve_both_owners_on_first_stage_refusal_or_unwind() {
+    for capacity in [4_u32, 14] {
+        let gate = Gate::new();
+        let mut map =
+            IndexMap::try_with_capacity_and_hasher_in(capacity as usize, Build::default(), &gate)
+                .expect("exact initial capacity");
+        for key in 0..capacity {
+            map.try_insert(key, key + 1).expect("reserved");
+        }
+        let stats = map.storage_stats();
+        let generation = gate.generations();
+        let first = from_ref(map.get(&0).expect("first"));
+        assert_eq!(map.insertion_capacity(), capacity as usize);
+        for failure in [Failure::Error, Failure::Unwind] {
+            let calls = gate.calls();
+            gate.fail_on(1, failure);
+            let attempted = catch_unwind(AssertUnwindSafe(|| map.try_insert(capacity, 100)));
+            match failure {
+                Failure::Error => {
+                    let e = attempted.expect("did not unwind").expect_err("rejected");
+                    assert_eq!(e.error(), AllocError::exhausted().into());
+                    assert_eq!(e.into_value(), (capacity, 100));
+                }
+                Failure::Unwind => assert!(attempted.is_err()),
+            }
+            assert_eq!([gate.calls(), gate.generations()], [calls + 1, generation]);
+            assert_eq!(map.storage_stats(), stats);
+            assert_eq!(from_ref(map.get(&0).expect("same first")), first);
+            assert!(
+                map.iter()
+                    .map(|(&k, &v)| (k, v))
+                    .eq((0..capacity).map(|k| (k, k + 1)))
+            );
+            assert_eq!(map.get(&capacity), None);
+        }
+        assert_eq!(
+            map.try_insert(capacity, 100).expect("retry"),
+            InsertOutcome::Inserted {
+                rank: capacity as usize
+            }
+        );
+        drop(map);
+        assert_eq!([gate.live(), gate.mismatches()], [0, 0]);
+    }
+}
