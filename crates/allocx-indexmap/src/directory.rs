@@ -323,6 +323,15 @@ impl Directory {
         let (groups, _) = ranks.as_chunks_mut::<8>();
         for (control, group) in bytes.iter().zip(groups) {
             let mut occupied = !u64::from_le_bytes(*control) & 0x8080_8080_8080_8080;
+            if occupied == 0x8080_8080_8080_8080 {
+                // SAFETY: All eight controls carry live tags. In particular,
+                // this path may load every rank in the group without a branch.
+                for rank in group {
+                    let old = unsafe { rank.assume_init() };
+                    rank.write(old - usize::from(old > removed));
+                }
+                continue;
+            }
             while occupied != 0 {
                 let rank = &mut group[(occupied.trailing_zeros() / 8) as usize];
                 // SAFETY: Only live bits were enumerated. A rank was initialized
