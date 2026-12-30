@@ -5,8 +5,8 @@ use std::{
 };
 
 use allocx_core::{
-    AllocError, AllocGoal, AllocRequest, Allocate, Domain, ExactOnly, LiveBlock, LiveSlot,
-    OwnedBlock, Release, prove_same_domain,
+    AllocError, AllocGoal, AllocRequest, Allocate, Domain, DomainMember, ExactOnly, LiveBlock,
+    LiveSlot, OwnedBlock, Release, prove_same_domain,
     typed::{GrantPolicy, Prefix},
 };
 
@@ -20,6 +20,8 @@ enum Next {
 struct Host {
     next: Cell<Next>,
     staged_attempts: Cell<usize>,
+    staged_ceiling: Cell<Option<NonZeroUsize>>,
+    zero_goal: Cell<Option<AllocGoal>>,
     slot_returns: Cell<usize>,
     value_issues: Cell<usize>,
     value_returns: Cell<usize>,
@@ -31,6 +33,8 @@ impl Host {
         Self {
             next: Cell::new(Next::Success),
             staged_attempts: Cell::new(0),
+            staged_ceiling: Cell::new(None),
+            zero_goal: Cell::new(None),
             slot_returns: Cell::new(0),
             value_issues: Cell::new(0),
             value_returns: Cell::new(0),
@@ -70,13 +74,27 @@ unsafe impl Allocate for Host {
         Ok(unsafe { LiveBlock::issue(pointer, goal, request.layout().size()) })
     }
 
+    fn try_allocate_zeroed(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.zero_goal.set(Some(goal));
+        let request = goal.request();
+        let pointer = self.allocate(request)?;
+        let bytes = request.layout().size();
+        // SAFETY: The exact grant is the unique fresh allocation; initialize
+        // every granted byte before handing its sole receipt to the caller.
+        unsafe {
+            pointer.as_ptr().write_bytes(0, bytes);
+            Ok(LiveBlock::issue(pointer, goal, bytes))
+        }
+    }
+
     unsafe fn try_allocate_into(
         &self,
         request: AllocRequest,
-        _ceiling: Option<NonZeroUsize>,
+        ceiling: Option<NonZeroUsize>,
         slot: &mut LiveSlot,
     ) -> Result<(), AllocError> {
         self.staged_attempts.set(self.staged_attempts.get() + 1);
+        self.staged_ceiling.set(ceiling);
         // SAFETY: The caller's slot is vacant, with exact length always authorized.
         let staged = unsafe { slot.prepare(request, request.layout().size()) };
         let pointer = self.allocate(request)?;
@@ -233,4 +251,45 @@ fn typed_owner_uses_slot_issuance_and_exact_only_preserves_direct_retirement() {
     assert_eq!(host.slot_returns.get(), 1);
     assert_eq!(host.value_returns.get(), 0);
     assert_eq!(host.last_request.get(), Some(request(56, 8)));
+}
+
+#[test]
+fn tagged_members_forward_zero_and_slot_hooks_to_the_complete_issuer() {
+    let host = Host::new();
+    let root = Domain::new(&host);
+    let first = root.handle().tagged::<u8>();
+    let peer = root.handle().tagged::<u16>();
+    let erased: &dyn DomainMember = &first;
+    let r = request(9, 8);
+    let goal = r.with_ceiling(24).expect("bounded");
+    let zero = erased.try_allocate_zeroed(goal).expect("zero hook");
+    assert_eq!(host.zero_goal.take(), Some(goal));
+    assert_eq!(zero.request(), r);
+    assert_eq!(zero.granted_len(), 9);
+    // SAFETY: The whole nine-byte grant is initialized and exclusively owned.
+    assert_eq!(unsafe { zero.pointer().cast::<[u8; 9]>().read() }, [0; 9]);
+    // SAFETY: Same anchor and original exact request; no borrows survive.
+    unsafe { peer.release(zero) };
+    host.next.set(Next::Refuse);
+    assert_eq!(
+        erased.try_allocate_zeroed(goal).err(),
+        Some(AllocError::exhausted())
+    );
+    assert_eq!(host.zero_goal.take(), Some(goal));
+    assert_eq!(host.value_issues.get(), 0);
+    assert_eq!(host.value_returns.get(), 1);
+
+    let mut slot = LiveSlot::new();
+    slot.try_allocate_with(erased, goal).expect("direct slot");
+    assert_eq!(host.staged_ceiling.get(), NonZeroUsize::new(24));
+    inspect(&slot, r);
+    // SAFETY: Same anchor and slot; only this current generation is retired.
+    unsafe { peer.release_from(&mut slot) };
+    assert!(slot.is_empty());
+    assert_eq!(
+        (host.staged_attempts.get(), host.slot_returns.get()),
+        (1, 1)
+    );
+    assert_eq!((host.value_issues.get(), host.value_returns.get()), (0, 1));
+    assert_eq!(host.last_request.get(), Some(r));
 }

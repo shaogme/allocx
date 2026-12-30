@@ -36,7 +36,7 @@ pub use contracts::{
 
 pub use reserve::ExactOnly;
 
-pub use domain::{Domain, DomainMember, DomainRef, SameDomain};
+pub use domain::{Domain, DomainMember, DomainRef, SameDomain, TaggedDomainRef};
 
 pub use inspect::{
     Inspect, InspectCounter, InspectCounterSpec, InspectNode, InspectNodeIndex, InspectOutput,

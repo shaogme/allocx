@@ -38,7 +38,9 @@ or an error namespace does not establish domain identity.
 
 [`Domain`] anchors the complete endpoint. [`prove_same_domain`] compares live,
 nonzero-sized identity stamps through sealed [`DomainMember`] handles, including
-references and `dyn DomainMember`. Two anchors around the same endpoint remain
+references and `dyn DomainMember`. A [`TaggedDomainRef`] borrows the same
+endpoint as its original handle and stores no tag value. Roles do not enter
+the comparison or affect issuance or retirement. Two anchors around the same endpoint remain
 distinct. [`SameDomain`] proves endpoint compatibility for the handles checked,
 not that a particular block is live or uniquely owned.
 

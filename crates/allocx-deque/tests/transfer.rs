@@ -7,7 +7,7 @@ use std::{
 };
 
 use allocx_core::{Domain, DomainMember, Release};
-use allocx_deque::LinkedList;
+use allocx_deque::{LinkedList, TransferError};
 use allocx_testkit::{
     FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig, TraceEvent,
     TracingAllocator,
@@ -19,6 +19,10 @@ struct Sequence<A: Release> {
     list: LinkedList<usize, A>,
     expected: Vec<Entry>,
 }
+
+enum Parse {}
+
+enum Output {}
 
 struct Seed(u64);
 
@@ -156,8 +160,8 @@ fn singleton_edge_moves_between_occupied_gaps_then_into_a_drop_guard() {
     let allocator = model();
     let trace = TracingAllocator::new(&allocator, 10).expect("trace");
     let root = Domain::new(&trace);
-    let mut src = LinkedList::new_in(root.handle());
-    let mut dst = LinkedList::new_in(root.handle());
+    let mut src = LinkedList::new_in(root.handle().tagged::<Parse>());
+    let mut dst = LinkedList::new_in(root.handle().tagged::<Output>());
     for i in 0..3 {
         src.try_push_back(i).expect("source");
     }
@@ -236,10 +240,10 @@ fn seeded_bidirectional_edits_preserve_values_addresses_and_ownership_after_fail
 fn erased_short_source_and_mutably_borrowed_handle_do_not_escape_into_nodes() {
     let allocator = model();
     let root = Domain::new(&allocator);
-    let mut dst = LinkedList::new_in(root.handle());
+    let mut dst = LinkedList::new_in(root.handle().tagged::<Output>());
     let original;
     {
-        let mut member = root.handle();
+        let mut member = root.handle().tagged::<Parse>();
         let erased: &mut dyn DomainMember = &mut member;
         let mut src = LinkedList::new_in(erased);
         assert!(src.try_push_back(41).is_ok());
@@ -260,8 +264,8 @@ fn aligned_borrowed_nonclone_values_survive_clear_unwind_after_transfer() {
     let root = Domain::new(&allocator);
     let label = String::from("borrowed");
     let drops = Cell::new(0);
-    let mut dst = LinkedList::new_in(root.handle());
-    let mut src = LinkedList::new_in(root.handle());
+    let mut dst = LinkedList::new_in(root.handle().tagged::<Output>());
+    let mut src = LinkedList::new_in(root.handle().tagged::<Parse>());
     for panics in [false, true, false] {
         assert!(
             src.try_push_back(Aligned {
@@ -293,8 +297,8 @@ fn zst_drop_and_exact_nonzero_requests_remain_one_per_node() {
     let allocator = model();
     let trace = TracingAllocator::new(&allocator, 8).expect("trace");
     let root = Domain::new(&trace);
-    let mut dst = LinkedList::new_in(root.handle());
-    let mut src = LinkedList::new_in(root.handle());
+    let mut dst = LinkedList::new_in(root.handle().tagged::<Output>());
+    let mut src = LinkedList::new_in(root.handle().tagged::<Parse>());
     for _ in 0..4 {
         assert!(src.try_push_front(Zst).is_ok());
     }
@@ -322,5 +326,34 @@ fn zst_drop_and_exact_nonzero_requests_remain_one_per_node() {
             matches!(released, TraceEvent::Release { request: actual, granted: returned, .. } if actual == request && returned == granted)
         );
     }
+    assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
+}
+
+#[test]
+fn distinct_anchors_refuse_tagged_transfers_without_changing_either_list() {
+    let allocator = model();
+    let trace = TracingAllocator::new(&allocator, 6).expect("trace");
+    let a = Domain::new(&trace);
+    let b = Domain::new(&trace);
+    let mut src = LinkedList::new_in(a.handle().tagged::<Parse>());
+    let mut dst = LinkedList::new_in(b.handle().tagged::<Output>());
+    src.try_push_back(1).expect("first");
+    src.try_push_back(2).expect("second");
+    dst.try_push_back(3).expect("destination");
+    let addresses = |v: &i32| (*v, from_ref(v));
+    let source = src.iter().map(addresses).collect::<Vec<_>>();
+    let destination = dst.iter().map(addresses).collect::<Vec<_>>();
+    let before = trace.try_snapshot().expect("events");
+    assert_eq!(dst.try_append(&mut src), Err(TransferError::DomainUnproven));
+    assert_eq!(
+        dst.try_splice_range(1, &mut src, 1..2),
+        Err(TransferError::DomainUnproven)
+    );
+    assert!(src.iter().map(addresses).eq(source));
+    assert!(dst.iter().map(addresses).eq(destination));
+    assert_eq!((src.len(), dst.len()), (2, 1));
+    assert_eq!(trace.try_snapshot().expect("events"), before);
+    drop(src);
+    drop(dst);
     assert_eq!(allocator.inspect_stats().live_blocks(), Some(0));
 }

@@ -42,7 +42,7 @@
 | K11 | `validate_resize_ranges` | 基础 | 安全算术检查，空段也验端点，源和目标分别判重叠；O(r²)、无分配，失败 CorruptState。不能证明值、对齐或所有权 | present | exported | unspecified | K-RANGE,K-TEST | CORE-RESIZE,C7,C8 | SAFE-CORE |
 | K12 | `InPlaceResize::try_resize_in_place` | `A: InPlaceResize` 及其两种引用 | unsafe；同址同来源保留前缀，增长尾部未初始化，Err 旧块不变 | present | exported | unspecified | K-OPT,K-TEST,K-DOMTEST | CORE-RESIZE,C8,C11 | SAFE-CORE |
 | K13 | `Trim::try_trim`、`TrimReport`、`TrimError` | `A: Trim` 或 `&mut A` | unsafe trait，安全独占调用；零目标无操作，按实际归还的字节和块数报告，Err 带 completed 与 cause | present | exported | unspecified | K-OPT,K-TEST | CORE-TRIM,C9 | SAFE-CORE |
-| K14 | `Trim for &A`、`Trim for DomainRef` | 共享借用 | 无通用转发；共享不授予独占维护权 | absent | not-exported | n/a | K-OPT,K-DOMAIN | CORE-TRIM | n/a |
+| K14 | `Trim for &A`、`Trim for DomainRef / TaggedDomainRef` | 共享借用 | 无通用转发；共享不授予独占维护权 | absent | not-exported | n/a | K-OPT,K-DOMAIN | CORE-TRIM | n/a |
 | K15 | `Reset` | 基础 | 无通用重置 trait；具体区域须自行证明生命周期边界 | absent | not-exported | n/a | K-ROOT | CORE-CAPABILITY | n/a |
 
 ### 零签发迁移
@@ -88,10 +88,10 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| K28 | `Domain::{new,handle}`、`DomainRef` | `A: Release` | 先组合再锚定，借出 Copy 和 Clone 句柄，不需 A: Clone；根不提供替换端点的可变访问 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,C5 | SAFE-CORE |
-| K29 | `DomainRef: Allocate + Release` | `A: Release` | 通过同一端点转发整次请求，包括内层 try_resize 覆盖和失败结果 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,CORE-RESIZE | SAFE-CORE |
-| K30 | `DomainRef: InPlaceResize` | `A: InPlaceResize` | 按内层条件原地尝试，不保证一定成功 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,C8 | SAFE-CORE |
-| K31 | `DomainRef: Inspect` | `A: Release + Inspect` | 转发观察，不授予变更根的访问权 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,INSPECT-TREE | SAFE-CORE |
+| K28 | `Domain::{new,handle}`、`DomainRef::tagged`、`TaggedDomainRef` | `A: Release` | 先组合再锚定，借出 Copy 和 Clone 句柄，不需端点或标签可复制；纯类型标签不存值、不改域，根不授予替换端点的可变访问 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,C5 | SAFE-CORE |
+| K29 | `DomainRef / TaggedDomainRef: Allocate + Release` | `A: Release` | 通过同一端点转发整次请求，包括零签发、direct-slot 两端和完整 try_resize 覆盖及失败结果 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,CORE-RESIZE | SAFE-CORE |
+| K30 | `DomainRef / TaggedDomainRef: InPlaceResize` | `A: InPlaceResize` | 按内层条件原地尝试，不保证一定成功 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,C8 | SAFE-CORE |
+| K31 | `DomainRef / TaggedDomainRef: Inspect` | `A: Release + Inspect` | 转发观察，不授予变更根的访问权 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,INSPECT-TREE | SAFE-CORE |
 | K32 | `DomainMember`、`prove_same_domain`、`SameDomain` | 封印成员、成员引用及 `dyn DomainMember` | O(1) 比较借用中的两个标记。None 仅未证；Some 仍需实际 owner 独占、当前请求与有效活块 | present | exported | unspecified | K-DOMAIN,K-DOMTEST,K-XFER | DOMAIN-PROOF,DOMAIN-TRANSFER,C5 | SAFE-CORE |
 | K33 | `DomainMember for dyn Release` | 只保留 Release 能力 | 擦除后不能恢复同域证明，普通新包装也不自动继承 | absent | not-exported | n/a | K-DOMAIN | DOMAIN-PROOF | n/a |
 

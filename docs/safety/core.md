@@ -27,7 +27,7 @@
 
 ### 请求、值、句柄分三步提交
 
-1. [Allocate、Release 与引用转发](../../crates/allocx-core/src/contracts.rs#L38-L225)依赖实际实例移动后仍维持端点。`Allocate::try_allocate_zeroed` 可覆盖，但须保证实际 g 全部为零；默认只清已签发的私有前缀，错误不产生新块。`&A` 和 `&mut A` 不能绕开内层改容策略。[DomainRef](../../crates/allocx-core/src/domain.rs#L38-L171)借用活锚，封闭的成员链取非零大小标记；同一上游外的两个锚不混用。证明只覆盖借到的那对句柄，不授予对某个块的权限。沿[链表转接](sequence.md#SAFE-DEQUE)检查谁实际持有节点。
+1. [Allocate、Release 与引用转发](../../crates/allocx-core/src/contracts.rs#L38-L225)依赖实际实例移动后仍维持端点。`Allocate::try_allocate_zeroed` 可覆盖，但须保证实际 g 全部为零；默认只清已签发的私有前缀，错误不产生新块。`&A` 和 `&mut A` 不能绕开内层改容策略。[DomainRef 与 TaggedDomainRef](../../crates/allocx-core/src/domain.rs)借用活锚，封闭的成员链只取锚内非零大小标记；标签不持有值，不参与分派，也不能给任意包装补发域证明；同一上游外的两个锚不混用。证明只覆盖借到的那对句柄，不授予对某个块的权限。沿[链表转接](sequence.md#SAFE-DEQUE)检查谁实际持有节点。
 2. [映射校验](../../crates/allocx-core/src/lib.rs#L167-L202)检查两组区间内部各自不交、端点不溢出、空段也不越界。它不知道 `T` 是否完整、对齐、已初始化，不能把填充字节当作有效值读取。默认复制 helper 最后可失败的是新申请；成功后向不相交替代块复制再还旧块。覆盖实现若原址成功，旧请求也立即失效；[InPlaceResize](../../crates/allocx-core/src/contracts.rs#L231-L274)还需保留原来源，增长尾不是活值。失败仍按旧请求处理，未迁移值的处置由调用方证明。[Trim](../../crates/allocx-core/src/contracts.rs#L329-L341)的错误则可以带已完成量，不是改容回滚。
 3. [BlockGuard、RawBuffer](../../crates/allocx-core/src/ownership.rs)分别经消费守卫、更新完整记录来交接。只观察裸部件不会解除责任。原始缓冲区不析构元素，已有容量足够的预留不会连续化。明确调用带策略的环重排时，非空且头不为零，即便布局相同也要执行完整映射。其 Send / Sync 分别同时约束元素与端点。
 

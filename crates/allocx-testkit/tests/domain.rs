@@ -1,13 +1,15 @@
-use std::{alloc::Layout, mem::size_of, num::NonZeroUsize, ptr::NonNull};
+use std::{alloc::Layout, mem::size_of, num::NonZeroUsize, ptr::NonNull, sync::Mutex};
 
 use allocx_core::{
     AllocError, AllocGoal, AllocRequest, Allocate, Domain, DomainMember, DomainRef, InPlaceResize,
-    Inspect, LiveBlock, Release, ResizeRange, prove_same_domain,
+    Inspect, LiveBlock, Release, ResizeRange, TaggedDomainRef, prove_same_domain,
 };
 use allocx_testkit::{FaultInjectingAllocator, InspectStatsExt, ModelAllocator, ModelConfig};
 
 #[derive(Clone, Copy, PartialEq)]
 struct Reject;
+
+enum Output {}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Owner {
@@ -60,17 +62,28 @@ fn model(records: usize) -> ModelAllocator {
 
 #[test]
 fn proof_binds_actual_roots_even_for_zst_and_borrowed_or_erased_endpoints() {
+    // Not Copy, Clone, Send or Sync: no value of this type enters the handle.
+    type Input = Mutex<*mut ()>;
+
+    fn copy_send_sync<T: Copy + Send + Sync>() {}
+
+    copy_send_sync::<TaggedDomainRef<'_, Reject, Input>>();
+    assert_eq!(
+        size_of::<TaggedDomainRef<'_, Reject, Input>>(),
+        size_of::<&Reject>()
+    );
     assert_eq!(size_of::<DomainRef<'_, Reject>>(), size_of::<&Reject>());
     assert_ne!(size_of::<Domain<Reject>>(), 0);
     let allocator = Reject;
     let first = Domain::new(allocator);
     let other = Domain::new(allocator);
-    let mut member = first.handle();
+    let mut member = first.handle().tagged::<Input>();
     let member_ref = &mut member;
-    let peer = first.handle();
+    let peer = first.handle().tagged::<Output>();
     let dynamic: &dyn DomainMember = &peer;
     assert!(prove_same_domain(&member_ref, &dynamic).is_some());
-    assert!(prove_same_domain(dynamic, &other.handle()).is_none());
+    assert!(prove_same_domain(dynamic, &first.handle()).is_some());
+    assert!(prove_same_domain(dynamic, &other.handle().tagged::<Output>()).is_none());
     let erased: &dyn Release = dynamic;
     let reanchored = Domain::new(erased);
     assert!(prove_same_domain(&reanchored.handle(), &reanchored.handle()).is_some());
@@ -91,8 +104,8 @@ fn exercise<A: InPlaceResize + Inspect>(
     failing: AllocRequest,
 ) {
     let root = Domain::new(allocator);
-    let src = root.handle();
-    let handle = root.handle();
+    let src = root.handle().tagged::<Owner>();
+    let handle = root.handle().tagged::<Output>();
     let dst: &dyn DomainMember = &handle;
     let unrelated = Domain::new(allocator);
     let old = request(8, 8);
