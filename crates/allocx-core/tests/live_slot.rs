@@ -243,14 +243,18 @@ fn typed_owner_uses_slot_issuance_and_exact_only_preserves_direct_retirement() {
     let owner =
         Prefix::<u64, _>::try_with_grant(7, ExactOnly::new(endpoint), GrantPolicy::AllowExcess)
             .expect("exactly seven");
-    assert_eq!(owner.requested_bytes(), 56);
-    assert_eq!(owner.granted_bytes(), 56);
+    let layout = Layout::array::<u64>(7).expect("seven elements");
+    assert_eq!(owner.requested_bytes(), layout.size());
+    assert_eq!(owner.granted_bytes(), layout.size());
     assert_eq!(host.staged_attempts.get(), 1);
     assert_eq!(host.value_issues.get(), 0);
     drop(owner.into_remainder());
     assert_eq!(host.slot_returns.get(), 1);
     assert_eq!(host.value_returns.get(), 0);
-    assert_eq!(host.last_request.get(), Some(request(56, 8)));
+    assert_eq!(
+        host.last_request.get(),
+        Some(AllocRequest::try_new(layout).expect("nonzero"))
+    );
 }
 
 #[test]
