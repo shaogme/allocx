@@ -210,6 +210,9 @@ dependencies = [
 [[package]]
 name = "allocx-lock"
 version = "0.3.0"
+dependencies = [
+ "allocx-sys",
+]
 
 [[package]]
 name = "allocx-no-alloc-link"
@@ -288,6 +291,9 @@ dependencies = [
 [[package]]
 name = "allocx-simd"
 version = "0.4.0"
+dependencies = [
+ "allocx-sys",
+]
 
 [[package]]
 name = "allocx-slab"
@@ -341,6 +347,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-sys"
+version = "0.3.0"
+
+[[package]]
 name = "allocx-thinvec"
 version = "0.3.0"
 dependencies = [
@@ -353,6 +363,7 @@ name = "allocx-tls"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "allocx-sys",
 ]
 
 [[package]]
@@ -369,6 +380,7 @@ version = "0.3.0"
 dependencies = [
  "allocx-core",
  "allocx-source",
+ "allocx-sys",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-#[cfg(target_os = "windows")]
+#[cfg(any(test, target_os = "windows"))]
 mod windows;
 
 #[cfg(all(
@@ -9,29 +9,33 @@ mod windows;
 ))]
 mod glibc;
 
-use core::arch::x86_64::{__cpuid_count, _xgetbv};
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    not(target_feature = "crt-static"),
+    allocx_glibc_2_33
+))]
+use allocx_sys::cpu::Glibc;
 
 use crate::{
     BuildOnlyReason, InitSource,
     detect::publication::{Cache, Grant, Sealed},
 };
+use allocx_sys::cpu::Local;
 
 #[cfg(test)]
 use crate::engine::Profile;
-
-#[cfg(all(target_os = "linux", target_env = "musl"))]
-use core::arch::asm;
 
 pub(crate) struct Provider;
 
 impl Provider {
     pub(crate) const fn glibc_available() -> bool {
-        cfg!(all(
-            target_os = "linux",
-            target_env = "gnu",
-            not(target_feature = "crt-static"),
-            allocx_glibc_2_33
-        ))
+        cfg_select! {
+            all(target_os = "linux", target_env = "gnu", not(target_feature = "crt-static"), allocx_glibc_2_33) => {
+                Glibc::available()
+            }
+            _ => { false }
+        }
     }
 
     pub(crate) fn automatic() -> Sealed {
@@ -51,11 +55,16 @@ impl Provider {
     }
 
     pub(crate) unsafe fn qualified(source: InitSource) -> Sealed {
-        let grant = match source {
+        match source {
             // SAFETY: The host contract covers the current detector and
             // all future users. musl additionally gates the current thread.
-            InitSource::LocalCpuid => unsafe { Self::local(InitSource::LocalCpuid) },
-            InitSource::MuslCpuid => return unsafe { Self::musl() },
+            #[cfg(not(all(target_os = "linux", target_env = "musl")))]
+            InitSource::LocalCpuid => {
+                unsafe { Self::local(InitSource::LocalCpuid) }.map_or(Sealed::Failed, Sealed::Ready)
+            }
+            #[cfg(all(target_os = "linux", target_env = "musl"))]
+            InitSource::LocalCpuid => Sealed::BuildOnly(BuildOnlyReason::HostProbeRejected),
+            InitSource::MuslCpuid => unsafe { Self::musl() },
             InitSource::GlibcSnapshot => {
                 cfg_select! {
                     all(
@@ -66,58 +75,38 @@ impl Provider {
                     ) => {
                         // SAFETY: The host commits to an initialized, authentic
                         // glibc runtime and its CPU range for this plan.
-                        unsafe { glibc::Glibc::grant() }
+                        unsafe { glibc::Glibc::grant() }.map_or(Sealed::Failed, Sealed::Ready)
                     }
                     _ => {
-                        return Sealed::BuildOnly(BuildOnlyReason::NotCompiled);
+                        Sealed::BuildOnly(BuildOnlyReason::NotCompiled)
                     }
                 }
             }
-            InitSource::Windows => return Sealed::Failed,
-        };
-        grant.map_or(Sealed::Failed, Sealed::Ready)
+            InitSource::Windows => Sealed::Failed,
+        }
     }
 
     // Keep CPUID out of the guarded caller even with LTO.
     #[inline(never)]
     unsafe fn local(source: InitSource) -> Option<Grant> {
-        let max = __cpuid_count(0, 0).eax;
+        // SAFETY: Host authorization covers this thread throughout the probe.
+        let max = unsafe { Local::max_leaf() };
         Cache::classify(
             source,
             max,
-            || {
-                let leaf = __cpuid_count(1, 0);
-                (leaf.ecx, leaf.edx)
-            },
-            || __cpuid_count(7, 0).ebx,
-            || {
-                // SAFETY: classify checked XSAVE, OSXSAVE and AVX before
-                // calling this closure; XCR0 is the defined index zero.
-                unsafe { _xgetbv(0) }
-            },
+            // SAFETY: classify checks the maximum leaf and the host permits CPUID.
+            || unsafe { Local::signature() },
+            || unsafe { Local::extended() },
+            // SAFETY: classify checks XSAVE, OSXSAVE and AVX before calling.
+            || unsafe { Local::xcr0() },
         )
     }
 
     #[cfg(all(target_os = "linux", target_env = "musl"))]
     #[cold]
     unsafe fn musl() -> Sealed {
-        const SYS_ARCH_PRCTL: isize = 158;
-        const ARCH_GET_CPUID: usize = 0x1011;
-        let result: isize;
-        // SAFETY: This is x86_64 Linux LP64. The host established that the
-        // syscall is permitted, returns faithfully and will not trap or kill.
-        // No libc wrapper or TLS errno is used. This operation takes no pointer.
-        unsafe {
-            asm!(
-                "syscall",
-                inlateout("rax") SYS_ARCH_PRCTL => result,
-                in("rdi") ARCH_GET_CPUID,
-                in("rsi") 0usize,
-                lateout("rcx") _,
-                lateout("r11") _,
-                options(nostack)
-            );
-        }
+        // SAFETY: The explicit host contract permits a faithful returning syscall.
+        let result = unsafe { Local::cpuid_permission() };
         Self::after_get(result, || {
             // SAFETY: after_get calls us only after exactly 1. The host
             // ensures no permission revocation during the probe.

@@ -8,11 +8,7 @@ use crate::{
     parking::{BackendFailure, Parking, Recheck, WakeComplete},
 };
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use core::arch::asm;
-
-#[cfg(target_os = "windows")]
-use core::{ffi::c_void, mem::size_of};
+use allocx_sys::AddressWait;
 
 #[cfg(test)]
 use std::thread::yield_now;
@@ -65,39 +61,6 @@ pub(crate) trait AtomicBackend: Parking {
     #[cfg(feature = "bench-instrumentation")]
     fn benchmark_queue_released() {}
 }
-
-#[cfg(target_os = "windows")]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetLastError() -> u32;
-}
-
-#[cfg(target_os = "windows")]
-#[link(name = "synchronization")]
-unsafe extern "system" {
-    fn WaitOnAddress(
-        address: *const c_void,
-        compare_address: *const c_void,
-        address_size: usize,
-        milliseconds: u32,
-    ) -> i32;
-    fn WakeByAddressSingle(address: *const c_void);
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-const FUTEX_SYSCALL_NUMBER: isize = 202;
-
-#[cfg(all(
-    target_arch = "aarch64",
-    any(target_os = "linux", target_os = "android")
-))]
-const FUTEX_SYSCALL_NUMBER: usize = 98;
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const FUTEX_WAIT_PRIVATE: usize = 128;
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const FUTEX_WAKE_PRIVATE: usize = 129;
 
 #[cfg(feature = "bench-instrumentation")]
 static WAIT_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -247,10 +210,10 @@ impl Parking for NativeBackend {
         }
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        return Self::wait_futex(event);
+        return Recheck::futex(AddressWait::wait(event));
 
         #[cfg(target_os = "windows")]
-        return Self::wait_address(event);
+        return Recheck::windows(AddressWait::wait(event));
     }
 
     fn wake(event: &Self::Event) -> Result<WakeComplete, BackendFailure> {
@@ -264,10 +227,10 @@ impl Parking for NativeBackend {
         }
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        return Self::wake_futex(event);
+        return WakeComplete::futex(AddressWait::wake_one(event));
 
         #[cfg(target_os = "windows")]
-        return Self::wake_address(event);
+        return Ok(WakeComplete::windows(|| AddressWait::wake_one(event)));
     }
 
     fn spin_loop() {
@@ -277,134 +240,6 @@ impl Parking for NativeBackend {
     #[cold]
     fn fatal(info: FatalInfo) -> ! {
         FatalPolicy::terminate(info)
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-impl NativeBackend {
-    fn wait_futex(event: &AtomicU32) -> Result<Recheck, BackendFailure> {
-        #[cfg(target_arch = "x86_64")]
-        let result = {
-            let mut result: isize;
-            // SAFETY: `event` is a live, aligned 32-bit word and the syscall uses the frozen
-            // Linux x86_64 futex ABI with expected value one.
-            unsafe {
-                asm!(
-                    "syscall",
-                    inlateout("rax") FUTEX_SYSCALL_NUMBER => result,
-                    in("rdi") event.as_ptr() as usize,
-                    in("rsi") FUTEX_WAIT_PRIVATE,
-                    in("rdx") 1usize,
-                    in("r10") 0usize,
-                    in("r8") 0usize,
-                    in("r9") 0usize,
-                    lateout("rcx") _,
-                    lateout("r11") _,
-                    options(nostack)
-                );
-            }
-            result
-        };
-
-        #[cfg(target_arch = "aarch64")]
-        let result = {
-            let mut result: isize;
-            // SAFETY: `event` is a live, aligned 32-bit word and the syscall uses the frozen
-            // Linux/Android arm64 futex ABI with expected value one.
-            unsafe {
-                asm!(
-                    "svc 0",
-                    inlateout("x0") event.as_ptr() as usize => result,
-                    in("x1") FUTEX_WAIT_PRIVATE,
-                    in("x2") 1usize,
-                    in("x3") 0usize,
-                    in("x4") 0usize,
-                    in("x5") 0usize,
-                    in("x8") FUTEX_SYSCALL_NUMBER,
-                    options(nostack)
-                );
-            }
-            result
-        };
-
-        Recheck::futex(result)
-    }
-
-    fn wake_futex(event: &AtomicU32) -> Result<WakeComplete, BackendFailure> {
-        #[cfg(target_arch = "x86_64")]
-        let result = {
-            let mut result: isize;
-            // SAFETY: `event` remains live for the syscall and the frozen futex ABI wakes one
-            // process-private waiter for this address.
-            unsafe {
-                asm!(
-                    "syscall",
-                    inlateout("rax") FUTEX_SYSCALL_NUMBER => result,
-                    in("rdi") event.as_ptr() as usize,
-                    in("rsi") FUTEX_WAKE_PRIVATE,
-                    in("rdx") 1usize,
-                    in("r10") 0usize,
-                    in("r8") 0usize,
-                    in("r9") 0usize,
-                    lateout("rcx") _,
-                    lateout("r11") _,
-                    options(nostack)
-                );
-            }
-            result
-        };
-
-        #[cfg(target_arch = "aarch64")]
-        let result = {
-            let mut result: isize;
-            // SAFETY: `event` remains live for the syscall and the frozen futex ABI wakes one
-            // process-private waiter for this address.
-            unsafe {
-                asm!(
-                    "svc 0",
-                    inlateout("x0") event.as_ptr() as usize => result,
-                    in("x1") FUTEX_WAKE_PRIVATE,
-                    in("x2") 1usize,
-                    in("x3") 0usize,
-                    in("x4") 0usize,
-                    in("x5") 0usize,
-                    in("x8") FUTEX_SYSCALL_NUMBER,
-                    options(nostack)
-                );
-            }
-            result
-        };
-
-        WakeComplete::futex(result)
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl NativeBackend {
-    fn wait_address(event: &AtomicU32) -> Result<Recheck, BackendFailure> {
-        let expected = 1_u32;
-        let address = event.as_ptr().cast::<c_void>();
-        // SAFETY: Both addresses cover valid four-byte values; the event remains live for the
-        // duration of the Windows wait call.
-        let succeeded = unsafe {
-            WaitOnAddress(
-                address,
-                (&expected as *const u32).cast::<c_void>(),
-                size_of::<u32>(),
-                u32::MAX,
-            )
-        };
-        // SAFETY: GetLastError takes no arguments and reads this thread's
-        // error immediately, and only when the wait returned FALSE.
-        Recheck::windows(succeeded, || unsafe { GetLastError() })
-    }
-
-    fn wake_address(event: &AtomicU32) -> Result<WakeComplete, BackendFailure> {
-        let address = event.as_ptr().cast::<c_void>();
-        // SAFETY: The event address remains valid until WakeByAddressSingle returns.
-        Ok(WakeComplete::windows(|| unsafe {
-            WakeByAddressSingle(address)
-        }))
     }
 }
 

@@ -10,17 +10,17 @@ use std::{
     thread,
 };
 
+use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
+use allocx_tls::{LocalKey, TlsError};
+
+#[cfg(target_os = "windows")]
+use allocx_tls::{StaticBinding, StaticBindingKey};
 #[cfg(target_os = "windows")]
 use core::{
     ffi::c_void,
     ptr::{eq, null_mut},
     sync::atomic::AtomicPtr,
 };
-
-use allocx_core::{AllocError, AllocGoal, Allocate, LiveBlock, Release};
-use allocx_tls::{LocalKey, TlsError};
-#[cfg(target_os = "windows")]
-use allocx_tls::{StaticBinding, StaticBindingKey};
 
 #[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
@@ -129,6 +129,8 @@ static FAIL_KEY: LocalKey<usize, TestAllocator> = LocalKey::new(&FAIL_ALLOCATOR)
 static FIBER_ALLOCATOR: TestAllocator = TestAllocator::new();
 #[cfg(target_os = "windows")]
 static FIBER_DROPS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_os = "windows")]
+static PARENT_FIBER_DROPS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_os = "windows")]
 static FIBER_INITIALIZED: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "windows")]
@@ -298,7 +300,16 @@ fn fls_state_is_dropped_when_its_fiber_is_deleted() {
             };
         }
         let _fiber_thread = FiberThreadGuard;
-        let parent_bound = STATIC_FLS.bind(&PARENT).is_ok();
+        let parent_bound = STATIC_FLS.bind(&PARENT).is_ok()
+            && FIBER_KEY
+                .try_with_or_init(
+                    || FiberDropProbe {
+                        drops: &PARENT_FIBER_DROPS,
+                        marker: 0xBEEF,
+                    },
+                    |_| (),
+                )
+                .is_ok();
         let fiber = fiber_address as *mut c_void;
         FIBER_RESUME_TARGET.store(parent, Ordering::Release);
         // SAFETY: The fiber is suspended and ownership is transferred to this thread by join ordering.
@@ -307,6 +318,9 @@ fn fls_state_is_dropped_when_its_fiber_is_deleted() {
         // SAFETY: The migrated fiber switched back to this thread and is now suspended.
         unsafe { DeleteFiber(fiber) };
         let parent_preserved = parent_bound
+            && FIBER_KEY.try_with(|value| value.marker) == Ok(0xBEEF)
+            && FIBER_DROPS.load(Ordering::Relaxed) == 1
+            && PARENT_FIBER_DROPS.load(Ordering::Relaxed) == 0
             && matches!(STATIC_FLS.current(), Ok(Some(value)) if eq(value, &PARENT))
             && STATIC_FLS.begin_detach(&PARENT).is_ok()
             && STATIC_FLS.end_detach().is_ok();
@@ -336,5 +350,7 @@ fn fls_state_is_dropped_when_its_fiber_is_deleted() {
     assert_eq!(CHILD.0.load(Ordering::SeqCst), 1);
     assert_eq!(PARENT.0.load(Ordering::SeqCst), 0);
     assert_eq!(FIBER_DROPS.load(Ordering::Relaxed), 1);
-    assert_eq!(FIBER_ALLOCATOR.releases.load(Ordering::Relaxed), 1);
+    assert_eq!(PARENT_FIBER_DROPS.load(Ordering::Relaxed), 1);
+    assert_eq!(FIBER_ALLOCATOR.allocations.load(Ordering::Relaxed), 2);
+    assert_eq!(FIBER_ALLOCATOR.releases.load(Ordering::Relaxed), 2);
 }

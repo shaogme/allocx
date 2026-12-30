@@ -1,5 +1,7 @@
 # NUMA：请求、配置结果与实际放置分开记录
 
+平台 ABI 由 [allocx-sys](../status/allocx-sys.md)提供；策略仍通过 VM 操作持有的映射，单页查询不证明整个租约的放置。
+
 [实现、目标与拒绝分支](../status/allocx-numa.md) · [映射生命周期](vm.md#VM-CLOSE) · [未决项 VM-PLACEMENT](../governance/open-issues.md)
 
 <a id="NUMA-POLICY"></a>

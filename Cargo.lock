@@ -98,6 +98,7 @@ name = "allocx-bench"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "allocx-sys",
 ]
 
 [[package]]
@@ -337,6 +338,7 @@ name = "allocx-lock"
 version = "0.3.0"
 dependencies = [
  "allocx-bench",
+ "allocx-sys",
  "loom",
 ]
 
@@ -438,6 +440,7 @@ name = "allocx-simd"
 version = "0.4.0"
 dependencies = [
  "allocx-bench",
+ "allocx-sys",
 ]
 
 [[package]]
@@ -518,6 +521,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocx-sys"
+version = "0.3.0"
+
+[[package]]
 name = "allocx-testkit"
 version = "0.3.0"
 dependencies = [
@@ -548,6 +555,7 @@ name = "allocx-tls"
 version = "0.3.0"
 dependencies = [
  "allocx-core",
+ "allocx-sys",
 ]
 
 [[package]]
@@ -571,6 +579,7 @@ dependencies = [
  "allocx-core",
  "allocx-quota",
  "allocx-source",
+ "allocx-sys",
 ]
 
 [[package]]

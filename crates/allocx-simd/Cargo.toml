@@ -12,14 +12,15 @@ exclude = ["/benches/**"]
 [lints]
 workspace = true
 
-[dependencies]
+[target.'cfg(all(target_arch = "x86_64", target_pointer_width = "64", target_endian = "little", target_abi = "", target_has_atomic = "32", any(all(target_os = "linux", target_vendor = "unknown", any(target_env = "gnu", target_env = "musl")), all(target_os = "windows", target_vendor = "pc", any(target_env = "msvc", target_env = "gnu")))))'.dependencies]
+allocx-sys = { workspace = true, optional = true, features = ["cpu"] }
 
 [dev-dependencies]
 allocx-bench = { workspace = true }
 
 [features]
 default = []
-runtime-dispatch = []
+runtime-dispatch = ["dep:allocx-sys"]
 
 [[bench]]
 name = "simd_ops"

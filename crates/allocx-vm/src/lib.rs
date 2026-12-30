@@ -2,104 +2,96 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-#[cfg(any(
-    all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    all(target_os = "windows", target_arch = "x86_64")
+#[cfg(all(
+    target_pointer_width = "64",
+    target_endian = "little",
+    target_abi = "",
+    any(
+        all(
+            target_os = "linux",
+            target_vendor = "unknown",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            any(target_env = "gnu", target_env = "musl")
+        ),
+        all(
+            target_os = "android",
+            target_env = "",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            target_os = "windows",
+            target_arch = "x86_64",
+            target_vendor = "pc",
+            any(target_env = "gnu", target_env = "msvc")
+        )
+    )
 ))]
-mod backend;
+mod hosted;
 
-#[cfg(any(
-    all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    all(target_os = "windows", target_arch = "x86_64")
+#[cfg(all(
+    target_pointer_width = "64",
+    target_endian = "little",
+    target_abi = "",
+    any(
+        all(
+            target_os = "linux",
+            target_vendor = "unknown",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            any(target_env = "gnu", target_env = "musl")
+        ),
+        all(
+            target_os = "android",
+            target_env = "",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            target_os = "windows",
+            target_arch = "x86_64",
+            target_vendor = "pc",
+            any(target_env = "gnu", target_env = "msvc")
+        )
+    )
 ))]
-mod pages;
-
-#[cfg(any(
-    all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    all(target_os = "windows", target_arch = "x86_64")
-))]
-mod protocol;
-
-#[cfg(any(
-    all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    all(target_os = "windows", target_arch = "x86_64")
-))]
-mod reservation;
-
-#[cfg(any(
-    all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    all(target_os = "windows", target_arch = "x86_64")
-))]
-mod vm_source;
-
-#[cfg(test)]
-#[cfg(any(
-    all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    all(target_os = "windows", target_arch = "x86_64")
-))]
-mod recovery;
-
-#[cfg(test)]
-#[cfg(any(
-    all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    all(target_os = "windows", target_arch = "x86_64")
-))]
-mod model;
-
-#[cfg(any(
-    all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    all(target_os = "windows", target_arch = "x86_64")
-))]
-pub use crate::{
-    pages::{PageLayout, PageLayoutError, PageOffsets, PageState, PageStates, VmMetadata, VmMode},
-    protocol::{
-        ActivationError, BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport,
-        PurgeLimits, PurgePolicy, ReclaimError, ReclaimReport, StepStop, VmError, VmOperation,
-        VmOptions, VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError, VmPlan,
-    },
-    reservation::{MappingState, VmInitError},
-    vm_source::{VmFinish, VmSource},
+pub use hosted::{
+    ActivationError, BatchFailure, CommitBounds, MaintenanceError, MaintenanceReport, MappingState,
+    PageLayout, PageLayoutError, PageOffsets, PageState, PageStates, PurgeLimits, PurgePolicy,
+    ReclaimError, ReclaimReport, StepStop, VmError, VmFinish, VmInitError, VmMetadata, VmMode,
+    VmOperation, VmOptions, VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError,
+    VmPlan, VmSource,
 };
 
-#[cfg(any(
-    all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    all(target_os = "windows", target_arch = "x86_64")
+#[cfg(all(
+    target_pointer_width = "64",
+    target_endian = "little",
+    target_abi = "",
+    any(
+        all(
+            target_os = "linux",
+            target_vendor = "unknown",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            any(target_env = "gnu", target_env = "musl")
+        ),
+        all(
+            target_os = "android",
+            target_env = "",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            target_os = "windows",
+            target_arch = "x86_64",
+            target_vendor = "pc",
+            any(target_env = "gnu", target_env = "msvc")
+        )
+    )
 ))]
 #[cfg(feature = "diagnostics")]
-pub use crate::{pages::PageIndexStats, protocol::VmActivity};
+pub use hosted::{PageIndexStats, VmActivity};
 
-#[cfg(feature = "inspect-ext")]
 /// VM state gauges and, with `diagnostics`, backend-operation counters.
 /// Rentable-run lengths are in pages indexed by alignment bytes. They do not
 /// predict commit success. Activity counts backend batches, not lease
 /// releases; batch-size bins are 1, 2–16, 17–256 and 257+ pages.
+#[cfg(feature = "inspect-ext")]
 pub mod diag {
     pub use crate::metric_defs::{
         BOUNDS, COMMITS, DECOMMITS, FAILURES, ISOLATED, LONGEST, PEAK_FREE, PEAK_Q, REPAIRED,

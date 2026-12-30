@@ -89,10 +89,18 @@ Neither `ScalarOnly` nor `NoAvx512` overrides the compiler's deployment floor.
 
 | Target | Safe automatic result beyond `for_build()` | Explicit qualified host |
 | --- | --- | --- |
-| Native Windows AMD64 (GNU or MSVC) | AVX2 restricted integer kernels when PF_AVX/PF_AVX2 and enabled XMM/YMM apply. F can add u32 search and XOR only on PF_AVX512F plus the full XState mask and pre-optional-XState desktop Windows 10 builds 19041–19045. Missing APIs, emulation, unknown ZMM scope and missing features only narrow the plan. No automatic BW. | `LocalCpuid` can qualify the existing Rust kernels, including genuine BW, under the full lifetime contract. |
-| GNU/Linux x86-64 LP64 | Build baseline. A glibc loader snapshot describes its startup CPU/configuration, not all CPUs the process could ever run on. | `LocalCpuid`, or the public glibc active snapshot with a dedicated dynamic glibc 2.33+ build. |
-| Linux musl x86-64 LP64 | Build baseline. No constructor or automatic syscall. | `LocalCpuid` first requires exactly 1 from raw Linux `ARCH_GET_CPUID`. Nonreturning filters cannot be treated as errno. |
+| Native desktop Windows AMD64 (pc, empty target ABI, GNU or MSVC) | AVX2 restricted integer kernels when PF_AVX/PF_AVX2 and enabled XMM/YMM apply. F can add u32 search and XOR only on PF_AVX512F plus the full XState mask and pre-optional-XState desktop Windows 10 builds 19041–19045. Missing APIs, emulation, unknown ZMM scope and missing features only narrow the plan. No automatic BW. | `LocalCpuid` can qualify the existing Rust kernels, including genuine BW, under the full lifetime contract. |
+| GNU/Linux x86-64 LP64 (unknown vendor, empty target ABI) | Build baseline. A glibc loader snapshot describes its startup CPU/configuration, not all CPUs the process could ever run on. | `LocalCpuid`, or the public glibc active snapshot with a dedicated dynamic glibc 2.33+ build. |
+| Linux musl x86-64 LP64 (unknown vendor, empty target ABI) | Build baseline. No constructor or automatic syscall. | `LocalCpuid` first requires exactly 1 from raw Linux `ARCH_GET_CPUID`. Nonreturning filters cannot be treated as errno. |
 | AArch64, ARM, Android, other targets or Miri | Build only: little-endian AArch64 can use compile-time NEON; where compiled, static x86 SSE2 remains available. No ARM32 NEON kernel or Android CPUID probing. | No provider for these targets. |
+
+Runtime providers require little-endian x86-64, 64-bit pointers, 32-bit
+atomics, and the reviewed vendor and ABI above. UWP, Win7-specific,
+Windows gnullvm, Linux x32, and other Linux vendor targets remain
+build-only; the feature does not pull in the OS probe dependency there.
+Aliases with identical reviewed Rust target cfgs (such as the GNU/Linux
+OpenEmbedded target) have the same module availability, not independent
+native-runtime verification.
 
 The AVX2/F Win32 leaves use a restricted instruction set, not the inherited
 Rust AVX2/AVX512F target-feature closure. They do not assume POPCNT, FMA, F16C,
@@ -111,7 +119,9 @@ the first Swiss Map/Set constructor (when Hash's existing `simd` is enabled).
 On a generic GNU target there is no hard glibc 2.33 import. For a deliberately
 newer **dynamic** GNU deployment, build with
 `RUSTFLAGS="--cfg allocx_glibc_2_33"` (and the existing `runtime-dispatch`
-feature), and explicitly select `HostProbe::GlibcSnapshot`. That build can
+feature). Apply this cfg consistently to **both** allocx-simd and its
+allocx-sys dependency, then explicitly select `HostProbe::GlibcSnapshot`.
+The reader is unavailable unless both artifacts opted in. That build can
 depend on `GLIBC_2.33`; do not ship it as the old-glibc or no-CRT binary.
 The adapter reads only public active/present data, not an instruction
 or an environment variable. The host still owns the cross-CPU guarantee.
@@ -126,7 +136,10 @@ probe without its publisher can remain busy until exec. This is not a general
 promise of async-signal safety. A build compiled globally for a newer CPU
 cannot be made portable by changing a dispatch policy.
 
-The published crate needs no other allocx package. In the workspace, only the
-development-only benchmark harness uses a path dependency; the benchmark is
-excluded from the archive. Use `cargo package -p allocx-simd` rather than copying
-this directory with inherited workspace keys.
+Without `runtime-dispatch` (including the static fixed-width leaf), there
+are no normal dependencies. On a reviewed runtime target only,
+`runtime-dispatch` selects `allocx-sys/cpu`, an allocation-free OS and
+instruction observation leaf. Miri can resolve the dependency but builds
+neither its native CPU module nor the runtime provider. The development-only
+benchmark harness is excluded from the archive. Use
+`cargo package -p allocx-simd` rather than copying the member directory.

@@ -1,5 +1,7 @@
 # 同步：一把锁、一个栈节点、两种生存期
 
+[系统边界](../status/allocx-sys.md)最多执行一次等待/唤醒，不拥有也不延长等待字的寿命。唤醒方必须在系统返回后才发布最终标记。
+
 <a id="SAFE-LOCK"></a>
 ## 通知结束不等于所有观察者都已离开
 
@@ -10,7 +12,7 @@
 - [LIFO 整数状态与队列门](../../crates/allocx-lock/src/raw_mutex.rs)：竞争 CAS 不再携带 waiter 地址。等待方只在门内接链，持锁者只在门内摘顶，放门且开放竞争后才通知。等待方可重新排队；通知不等于授予。
 - [FIFO 队列门](../../crates/allocx-lock/src/fifo_raw_mutex.rs#L44-L211)保护 head、tail 和尾链接。空队列的两端同空，非空的尾节点无后继；门内接链的次序才是排队顺序。释放有等待者时先摘头，最后一项同步清尾，持有权直接交出，不先开放抢锁。退出队列门才等待或通知。队列门不能替代等待者的栈固定，顺序也不保证每个线程被及时调度。
 
-共同的[四态通知](../../crates/allocx-lock/src/parking.rs#L146-L198)：
+共同的[四态通知](../../crates/allocx-lock/src/parking.rs)：
 
 | 时序 | 为什么此时还不能离栈 |
 | --- | --- |
@@ -46,7 +48,7 @@ head 是否非空一致；任何 G=1 的区间都只有一个维护者，持门�
 
 ### 不能恢复时不靠展开退队
 
-[Windows 声明](../../crates/allocx-lock/src/raw_mutex_backend.rs#L84-L113)与[各平台等待和唤醒](../../crates/allocx-lock/src/raw_mutex_backend.rs#L242-L399)依赖稳定、对齐的 32 位事件、正确 ABI、寄存器约束和内存可见性。Linux/Android 只把认可的状态用于重查；Windows 的 `WakeByAddressSingle` 没有返回值，不能拿旧的 LastError 判失败。状态矛盾或不可恢复的等待错误走[终止实现](../../crates/allocx-lock/src/fatal.rs#L336-L375)，不是分配失败、超时或取消协议。策略安装与诊断不能在此引入用户展开；进程终止不负责执行析构。对照[平台模拟](../../crates/allocx-lock/src/parking.rs#L396-L463)和[终止用例](../../crates/allocx-sync/tests/fatal_policy.rs)，不能从替身 panic 推断真实平台可恢复。
+[Windows 声明](../../crates/allocx-sys/src/lib.rs)与[各平台等待和唤醒](../../crates/allocx-sys/src/lib.rs)依赖稳定、对齐的 32 位事件、正确 ABI、寄存器约束和内存可见性。Linux/Android 只把认可的状态用于重查；Windows 的 `WakeByAddressSingle` 没有返回值，不能拿旧的 LastError 判失败。状态矛盾或不可恢复的等待错误走[终止实现](../../crates/allocx-lock/src/fatal.rs)，不是分配失败、超时或取消协议。策略安装与诊断不能在此引入用户展开；进程终止不负责执行析构。对照[平台模拟](../../crates/allocx-lock/src/parking.rs)和[终止用例](../../crates/allocx-sync/tests/fatal_policy.rs)，不能从替身 panic 推断真实平台可恢复。
 
 <a id="SAFE-SYNC"></a>
 ## 同步包装：能借出可替换值，就不能代它归还

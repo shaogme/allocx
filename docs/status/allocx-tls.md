@@ -1,8 +1,8 @@
 # allocx-tls：持有值和绑定静态对象是两条路径
 
-生产包，`no_std`，可以直接依赖，只依赖 `allocx-core`；无 Cargo feature 表，未禁止发布，未核实发布或独立归档。下列名字均相对 `allocx_tls::`。门面经 `tls` 导出 `allocx::tls`；只开门面的 `thread-cache` 不会打开这个别名。
+生产包，`no_std`，可以直接依赖，依赖 `allocx-core`，在支持的目标经 `allocx-sys/tls` 调用线程或 fiber 的本地键；无 Cargo feature 表。归档已用隔离的临时 registry 与新 consumer 验证，不表示已经发布。下列名字均相对 `allocx_tls::`。门面经 `tls` 导出 `allocx::tls`；只开门面的 `thread-cache` 不会打开这个别名。
 
-**L** 表示 Linux、Android 或 Windows，具备 8 和 32 位原子。此为[源码门控](../../crates/allocx-tls/src/lib.rs#L29)，不是所有目标都运行过的承诺，也不同于[线程缓存的更窄条件](allocx-cache.md)。`LocalKey<T,A>` 要求 `T: Send + 'static`、`A: Allocate + Release + Sync + 'static`；`T` 可以不实现 Sync。`StaticBindingKey<T>` 的操作要求 `T: StaticBinding`。参见[上下文契约](../spec/tls-cache.md)。
+**L** 表示 Linux GNU/musl 的 pthread、Android Bionic 的 pthread 或桌面 Windows PC GNU/MSVC 的 FLS，并具备 8 和 32 位原子。此为[源码门控](../../crates/allocx-tls/src/lib.rs)，不是所有目标都运行过的承诺，也不同于[线程缓存的更窄条件](allocx-cache.md)。`LocalKey<T,A>` 要求 `T: Send + 'static`、`A: Allocate + Release + Sync + 'static`；`T` 可以不实现 Sync。`StaticBindingKey<T>` 的操作要求 `T: StaticBinding`。参见[上下文契约](../spec/tls-cache.md)。
 
 ## 操作与配置
 
@@ -13,7 +13,7 @@
 | T03 | `LocalKey::try_with_if_initialized` | L | 不建键、不等初始化；尚未开始、创建中或无值为 NotInitialized，中毒单列 | present | exported | unspecified | key,owned | TLS-OWNED | SAFE-TLS |
 | T04 | `LocalKey::try_with_or_init` | L | 无值时申请整个 TlsState，完整初始化才发布。有值跳过初始化；拒绝递归；失败清理受原生槽撤销结果限制 | present | exported | unspecified | owned,cleanup,local | TLS-OWNED,C4,C5 | SAFE-TLS |
 | T05 | `LocalKey` 状态的原生退出清理 | L，pthread | 回调非用户入口；清槽、标记、防重入，独占后先 drop 值再归还原状态块；不能确认时中毒并可保留 | present | not-exported | n/a | cleanup,abi,local,arm,i686 | TLS-EXIT,C6 | SAFE-TLS |
-| T06 | `LocalKey` 状态的原生退出清理 | L，Windows | 共用 cleanup_state，可能写执行回调者的当前槽；不能据此承诺删子 fiber 保留父值 | present | not-exported | n/a | cleanup,abi,windows,mingw | TLS-EXIT | SAFE-TLS |
+| T06 | `LocalKey` 状态的原生退出清理 | L，Windows | FLS 析构只消费系统传入的记录；仅当已确认当前槽就是这份记录时创建清理哨兵，绝不改写删除者的另一份绑定 | present | not-exported | n/a | fls-wine,cleanup,abi,windows,mingw | TLS-EXIT | SAFE-TLS |
 | T07 | `TlsError`、Display、Error | L | 非穷尽，区分 KeyCreation、Backend、Allocation、NotInitialized、Reentrant、Poisoned、ZeroSizedBinding | present | exported | unspecified | error,local,static | TLS-OWNED,TLS-BINDING | SAFE-TLS |
 | T08 | `StaticBinding::on_exit` | L | Sync + Sized + 'static；通知不等于独占，不展开、不重入、不做无界工作。共享状态自行同步 | present | exported | unspecified | binding,callbacks,static | TLS-EXIT | SAFE-TLS |
 | T09 | `StaticBinding::binding_key` | L，pthread | 可提供进程期稳定键供防重入；保护安装失败跳过通知。默认 None 须自己排除重登 | present | exported | unspecified | binding,callbacks,inject | TLS-EXIT | SAFE-TLS |
@@ -28,13 +28,13 @@
 
 ## 平台差异与证据边界
 
-Linux 和 Android 走 pthread；原生键分别用无符号和有符号 32 位值，Android 在边界保留位模式。Windows 走 FLS：静态绑定空读时重查 LastError，复查仍为空且错误为 0 或 87 时只作未观察到。不能把这套规则套给 `LocalKey` 的普通读取。见[平台实现](../../crates/allocx-tls/src/platform.rs#L97)。
+Linux 和 Android 走 pthread；原生键分别用无符号和有符号 32 位值，Android 在边界保留位模式。Windows 走 FLS：静态绑定空读时重查 LastError，复查仍为空且错误为 0 或 87 时只作未观察到。不能把这套规则套给 `LocalKey` 的普通读取。见[平台实现](../../crates/allocx-sys/src/tls.rs)。
 
-`safety=n/a` 表示不在此表签收回调证明。父子 fiber 都使用同一通用键时，删除子 fiber 是否影响父值仍需原生验证，既不能宣称父值必存，也不是已确认的内存错误。这里只在 Linux x86_64 运行过本组检查；i686 和 arm 也仅编译，Android 未实测。拒绝项还伴有平台符号或原子操作缺失诊断，不把显式 compile_error 当成唯一诊断。
+`safety=n/a` 表示不在此表签收回调证明。同一键在父、子 fiber 均有值时，Wine 11 重现了旧版本删除子 fiber 后丢失父绑定；表中 fls-wine 在修复后验证父值保留、两者析构次数正确。原生 Windows 仍未验证。本次另在 x86_64 Linux GNU/musl 原生系统与 AArch64 GNU 的 QEMU 模拟器上执行了 TLS 测试；Android 未实测。拒绝项还伴有平台符号或原子操作缺失诊断，不把显式 compile_error 当成唯一诊断。
 
 ## 证据
 
-源码定位以 `344263e` 为准。候选 `0b31a08` 的本包实现未变，以下实跑使用 Rust 1.100.1；四包联合命令按本页列出的用例归类，不把模型当成系统调用验证。交叉目标本轮未链接、未原生运行。`compile-fail / pass` 表示观察到预期拒绝，不是该配置可用。
+历史证据的源码定位以 `344263e` 为准；`0b31a08` 行为变更前的原始用例，四包联合命令按本页列出的用例归类。新增 fls-wine 使用新候选；实际链接与仿真不等于原生 Windows 验证。`compile-fail / pass` 表示观察到预期拒绝，不是该配置可用。
 
 | evidence_id | source | kind | target | command | revision | result |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -46,6 +46,7 @@ Linux 和 Android 走 pthread；原生键分别用无符号和有符号 32 位�
 | binding | `crates/allocx-tls/src/binding.rs:40-96` | source-only | 按本表配置 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | bind | `crates/allocx-tls/src/binding.rs:99-201` | source-only | 按本表配置 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | callbacks | `crates/allocx-tls/src/binding.rs:254-291` | source-only | 按本表配置 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| fls-wine | crates/allocx-tls/tests/local_key.rs | emulated | x86_64-pc-windows-gnu，Wine 11（非原生） | cargo test -p allocx-tls --target x86_64-pc-windows-gnu | b8942f1ce931be482b865c66181eed0be399e971b8710829e69a698497c87801 | pass |
 | abi | `crates/allocx-tls/src/platform.rs:5-158` | source-only | 按本表配置 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | local | `crates/allocx-tls/tests/local_key.rs:179-251` | native | x86_64-unknown-linux-gnu | `cargo test -j 3 --locked --offline -p allocx-lock -p allocx-sync -p allocx-tls -p allocx-cache` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | static | `crates/allocx-tls/tests/static_binding.rs:21-104` | native | x86_64-unknown-linux-gnu | `cargo test -j 3 --locked --offline -p allocx-lock -p allocx-sync -p allocx-tls -p allocx-cache` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |

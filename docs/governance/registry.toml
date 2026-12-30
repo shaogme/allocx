@@ -267,3 +267,8 @@ decision = "decisions/AX-1010-panic-reports.md"
 scope = "collection.common"
 amends = "carried:collection.common"
 replace = ["COLL-ADAPTER"]
+
+[[rfc]]
+id = "AX-1011"
+state = "proposed"
+decision = "decisions/AX-1011-platform-boundary.md"

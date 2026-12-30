@@ -10,3 +10,6 @@ workspace = true
 
 [dependencies]
 allocx-core.workspace = true
+
+[target.'cfg(all(target_has_atomic = "8", target_has_atomic = "32", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), all(target_os = "android", target_env = ""), all(target_os = "windows", target_vendor = "pc", target_abi = "", any(target_env = "gnu", target_env = "msvc")))))'.dependencies]
+allocx-sys = { workspace = true, features = ["tls"] }

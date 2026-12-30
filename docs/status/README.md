@@ -42,6 +42,7 @@
 - [allocx-stats](allocx-stats.md)
 - [allocx-string](allocx-string.md)
 - [allocx-sync](allocx-sync.md)
+- [allocx-sys](allocx-sys.md)
 - [allocx-testkit](allocx-testkit.md)
 - [allocx-tls](allocx-tls.md)
 - [allocx-vec](allocx-vec.md)

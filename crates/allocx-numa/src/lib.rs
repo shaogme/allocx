@@ -685,6 +685,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     use super::{DegradationReason, NumaInitFailure};
+    #[cfg(target_os = "linux")]
+    use allocx_vm::{VmPlacement, VmPlacementError, VmPlacementQueryError};
 
     #[test]
     fn node_sets_validate_masks_and_select_bits() {
@@ -748,6 +750,24 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn node_set_and_native_vm_agree_on_the_exact_encoding_limit() {
+        let limit = NodeSet::max_node_mask_bits();
+        for (node, encodable) in [(limit - 1, true), (limit, false)] {
+            let mut metadata = [PageState::ReservedFree; 1];
+            let mut source = VmSource::try_new(1, &mut metadata).expect("reserve one page");
+            let result = source.try_configure_placement(VmPlacement::Preferred(node));
+            if encodable {
+                // A legal physical node number need not exist or be available on this host.
+                assert!(matches!(result, Ok(()) | Err(VmPlacementError::Backend)));
+            } else {
+                assert_eq!(result, Err(VmPlacementError::InvalidNodeMask));
+            }
+            source.try_close().expect("close original reservation");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn linux_policy_calls_are_accepted_or_reported_as_degraded() {
         let mask = [1usize];
         let nodes = NodeSet::try_new(&mask)
@@ -779,6 +799,15 @@ mod tests {
                 .unwrap_or_else(|error| panic!("policy source acquisition failed: {error}"));
             assert_eq!(outcome.report.requested, expected);
             assert_eq!(outcome.report, source.placement_report());
+            let address = outcome.extent.base();
+            // SAFETY: the fresh one-byte lease is writable and has no other users.
+            unsafe { address.as_ptr().write_volatile(1) };
+            // The kernel may deny this diagnostic. Neither node zero nor any
+            // requested node follows from a successful policy installation.
+            assert!(matches!(
+                source.observe_placement(address),
+                Ok(_) | Err(VmPlacementQueryError::Unavailable)
+            ));
             // SAFETY: The extent is the unique lease returned by this source and has no derived blocks.
             unsafe { source.release_extent(outcome.extent) };
             assert!(source.try_close().is_ok());

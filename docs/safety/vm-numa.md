@@ -1,11 +1,13 @@
 # VM 与 NUMA：回执先于结算
 
+[系统边界](../status/allocx-sys.md)处理 OS 错误码与字节区间。VM 持有唯一的解除映射权，确定/不确定页分开结算。
+
 <a id="SAFE-VM"></a>
 ## 先证明这片地址仍归当前来源
 
-[VmBackend](../../crates/allocx-vm/src/backend.rs#L72-L145)是内部不安全边界。来源独占管理整段虚拟映射及调用方借出的元数据，表外存储也不能在活期内被替换、重映射或私改权限。预检页长、布局、地址端点和实际基址相位；[构造和计费](../../crates/allocx-vm/src/reservation.rs#L238-L267)按完整映射和完整借表分别准入，不能按用到的表前缀少算。构造中断仍应保留未清责任。保留地址不等于可写，索引只给候选，原始指针由仍活的 base 派生。
+[VmBackend](../../crates/allocx-vm/src/backend.rs)是内部不安全边界。来源独占管理整段虚拟映射及调用方借出的元数据，表外存储也不能在活期内被替换、重映射或私改权限。预检页长、布局、地址端点和实际基址相位；[构造和计费](../../crates/allocx-vm/src/reservation.rs#L238-L267)按完整映射和完整借表分别准入，不能按用到的表前缀少算。构造中断仍应保留未清责任。保留地址不等于可写，索引只给候选，原始指针由仍活的 base 派生。
 
-核查 [平台声明](../../crates/allocx-vm/src/backend.rs#L12-L45)及[原生实现](../../crates/allocx-vm/src/backend.rs#L180-L367)：Linux/Android 的页长、映射、保护、丢弃、解映射与 Windows 的系统信息、预留、提交、去提交和释放分别依赖正确 ABI、页边界、字节单位及返回值。`MAP_FAILED` 与零地址不是一回事；不能因为地址不适于构造 `NonNull` 就忘掉成功映射的清理责任。Linux 的[放置调用](../../crates/allocx-vm/src/backend.rs#L371)另查系统调用号、掩码最高位和数组活期。模型返回的是脚本回执，不能证明 OS 确实按这些方式失败。
+核查 [平台声明](../../crates/allocx-sys/src/vm/native.rs)及[原生实现](../../crates/allocx-sys/src/vm/native.rs)：Linux/Android 的页长、映射、保护、丢弃、解映射与 Windows 的系统信息、预留、提交、去提交和释放分别依赖正确 ABI、页边界、字节单位及返回值。`MAP_FAILED` 与零地址不是一回事；不能因为地址不适于构造 `NonNull` 就忘掉成功映射的清理责任。Linux 的[放置调用](../../crates/allocx-sys/src/numa/linux.rs)另查系统调用号、掩码最高位和数组活期。模型返回的是脚本回执，不能证明 OS 确实按这些方式失败。
 
 ### 一次失败可能留下三个区间
 

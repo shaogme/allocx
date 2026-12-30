@@ -6,7 +6,7 @@ use core::{
 
 use allocx_core::{BudgetCharge, BudgetPort, Unmetered, Vm};
 
-use crate::{
+use crate::hosted::{
     backend::{ReleaseResult, ReserveFailure, VmBackend},
     pages::VmMetadata,
     protocol::{
@@ -194,7 +194,6 @@ impl<'m, P: BudgetPort<Vm>> Reservation<'m, P> {
         pending.mark_started();
         let base = match self.backend.reserve(self.len) {
             Ok(ptr) => ptr,
-            #[cfg(any(target_os = "linux", target_os = "android", test))]
             Err(ReserveFailure::OwnershipLost) => {
                 self.state = MappingState::OwnershipLost;
                 let _ = pending.settle_parts(BudgetCharge::zero(), v);
@@ -310,8 +309,11 @@ impl<'m, P: BudgetPort<Vm>> Reservation<'m, P> {
             return Err(VmPlacementError::Unsupported);
         }
         let base = self.base.ok_or(VmPlacementError::Backend)?;
+        // SAFETY: the source verified all pages are inactive; Ready owns the original
+        // base and length, and exclusive access prevents concurrent transitions.
         if placement.kind() != VmPlacementKind::Default
-            && let Err(error) = self.backend.configure_placement(base, self.len, placement)
+            && let Err(error) =
+                unsafe { self.backend.configure_placement(base, self.len, placement) }
         {
             self.state = MappingState::Poisoned;
             return Err(error);

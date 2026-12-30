@@ -1,8 +1,9 @@
 use core::{
-    arch::asm,
     ptr::{from_ref, null_mut},
     sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering},
 };
+
+use allocx_sys::ProcessExit;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use core::num::NonZeroU8;
@@ -342,38 +343,12 @@ impl FatalPolicy {
             _ => 70,
         };
 
-        // SAFETY: exit_group takes only a status in the first syscall argument
-        // register. If it unexpectedly returns, a synchronous illegal instruction
-        // follows in the *same* block. Only that combination is noreturn.
-        unsafe {
-            #[cfg(target_arch = "x86_64")]
-            asm!(
-                "syscall",
-                "ud2",
-                in("rax") 231usize,
-                in("rdi") usize::from(status),
-                options(noreturn, nostack)
-            );
-
-            #[cfg(target_arch = "aarch64")]
-            asm!(
-                "svc 0",
-                "udf #0",
-                in("x8") 94usize,
-                in("x0") usize::from(status),
-                options(noreturn, nostack)
-            );
-        }
+        ProcessExit::exit_group(status)
     }
 
     #[cfg(target_os = "windows")]
     fn terminate_process(&self) -> ! {
-        // SAFETY: Windows 8+ x64 fast fail is int 0x29 with the reason in
-        // ECX (FAST_FAIL_FATAL_APP_EXIT = 7) for both GNU and MSVC targets.
-        // It is not an imported function or a recoverable SEH exception.
-        unsafe {
-            asm!("int 0x29", "ud2", in("ecx") 7u32, options(noreturn, nostack));
-        }
+        ProcessExit::fast_fail()
     }
 }
 

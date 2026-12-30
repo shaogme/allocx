@@ -1,5 +1,7 @@
 # 虚拟内存：先确认页状态，再交付租约
 
+当前平台原语见 [allocx-sys](../status/allocx-sys.md)。页状态、隔离以及预算如何结算由 VM 判定；失败时不能以一次 OS 调用推断每页状态。
+
 [实现与验证](../status/allocx-vm.md) · [整笔租约](source.md#SOURCE-RETURN) · [NUMA 策略](numa.md)
 
 本页的 R、C、L、Q 是页状态，不是内存预算的轴。保留虚拟地址、确认激活、对外出租和物理驻留是四件事。

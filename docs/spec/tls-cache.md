@@ -1,5 +1,7 @@
 # 上下文与缓存：登记决定能否复用，原请求决定如何归还
 
+[系统原语](../status/allocx-sys.md)报告 pthread 返回码或 Windows 原始错误；只有持有该键的层能解释空读。
+
 [本地键](../status/allocx-tls.md)区分有所有权的状态和对静态对象的绑定。[缓存](../status/allocx-cache.md)区分普通定长表和带登记的共享实例。以下“上下文”指原生 TLS 或 FLS 的实际载体；“信用”指已预留、尚未关联缓存块的保留额度。
 
 <a id="TLS-CONTEXT"></a>

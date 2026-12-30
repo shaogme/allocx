@@ -1,6 +1,6 @@
 # allocx-lock：原始阻塞锁
 
-生产包，`no_std`，可直接依赖，无生产依赖，默认特性为空，清单未禁止发布，不代表已发布或归档已验证。路径均相对 `allocx_lock::`。[调用与交接契约](../spec/locking.md)适用于普通和按实例计数的原语。
+生产包，`no_std`，可直接依赖，受支持目标依赖 allocx-sys 的 parking/process 原语，默认特性为空，清单未禁止发布，不代表已发布或归档已验证。路径均相对 `allocx_lock::`。[调用与交接契约](../spec/locking.md)适用于普通和按实例计数的原语。
 
 **K**：小端、64 位指针、空 `target_abi`、`ptr` 和 32 位原子，同时满足以下一种：Linux x86_64 / aarch64（GNU 或 musl）、Android aarch64（空 env）、Windows PC x86_64（MSVC 或 GNU，运行要求 Windows 8 / Server 2012 起）。**D** 为 `diagnostic-events`，**I** 为 `bench-instrumentation`，互不蕴含。`P` 指 `ProfiledRawMutex` 与 `ProfiledFifoRawMutex`，并非新的类型别名。
 
@@ -36,7 +36,7 @@
 
 ## 怎样解释等待与失败
 
-事件 0 尚未准备，1 可等待，2 表示通知方仍可访问，3 才是通知方以 Release 发布的末次访问。等待方须以 Acquire 见 3。通知方交换到 2 时，旧值 0 跳过唤醒，旧值 1 调用一次唤醒。Linux / Android 私有 futex 等待只有 0、−EINTR、−EAGAIN 回到复查，唤醒仅 0 或 1 正常；不可恢复时默认 `exit_group(70)`。Windows `WaitOnAddress` 非零才可重查，FALSE 立即取最后错误，错误值为零也不表示成功。`WakeByAddressSingle` 无返回值，不能靠上次错误判断失败。见 [后端](../../crates/allocx-lock/src/raw_mutex_backend.rs#L243) 及下表平台证据。
+事件 0 尚未准备，1 可等待，2 表示通知方仍可访问，3 才是通知方以 Release 发布的末次访问。等待方须以 Acquire 见 3。通知方交换到 2 时，旧值 0 跳过唤醒，旧值 1 调用一次唤醒。Linux / Android 私有 futex 等待只有 0、−EINTR、−EAGAIN 回到复查，唤醒仅 0 或 1 正常；不可恢复时默认 `exit_group(70)`。Windows `WaitOnAddress` 非零才可重查，FALSE 立即取最后错误，错误值为零也不表示成功。`WakeByAddressSingle` 无返回值，不能靠上次错误判断失败。见 [后端](../../crates/allocx-lock/src/raw_mutex_backend.rs) 及下表平台证据。
 
 当前 LIFO 候选用两字，整数 CAS 不携带栈指针；指针、门、通知和所有权的
 论证见 [SAFE-LOCK](../safety/synchronization.md#SAFE-LOCK)。与旧版一字布局不同，门忙

@@ -6,7 +6,7 @@
 
 ## 操作与配置
 
-路径相对 `allocx_vm::`。H 指 Linux/Android 的 x86_64 或 aarch64，以及 Windows 的 x86_64；L 指 H 中的 Linux。页态符号采用 [R、C、L、Q](../spec/vm.md#VM-PAGES)，与预算的 V（预留）、C（激活）、M（元数据）分开。方法未写限定类型时属于 `VmSource`。
+路径相对 `allocx_vm::`。H 指小端、64 位指针且 `target_abi = ""` 的 Linux GNU/musl（`target_vendor = "unknown"`）、Android Bionic 上的 x86_64/aarch64，或 Windows desktop GNU/MSVC 上的 x86_64（`target_vendor = "pc"`）；L 指 H 中的 Linux。裸 Linux、x32/ILP32、大端、UWP 和未验证的 ABI/运行库变体不在 H 内。页态符号采用 [R、C、L、Q](../spec/vm.md#VM-PAGES)，与预算的 V（预留）、C（激活）、M（元数据）分开。方法未写限定类型时属于 `VmSource`。
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

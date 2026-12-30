@@ -5,6 +5,9 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(test)]
+extern crate std;
+
 mod binding;
 mod platform;
 
@@ -25,15 +28,25 @@ use core::{
 
 use allocx_core::{AllocError, AllocRequest, Allocate, BackendError, ExactBase, Release};
 
-use platform::{NativeKey, Platform};
+use allocx_sys::TlsKey;
+use platform::NativeKey;
 
 #[cfg(not(all(
     target_has_atomic = "8",
     target_has_atomic = "32",
-    any(target_os = "linux", target_os = "android", target_os = "windows")
+    any(
+        all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
+        all(target_os = "android", target_env = ""),
+        all(
+            target_os = "windows",
+            target_vendor = "pc",
+            target_abi = "",
+            any(target_env = "gnu", target_env = "msvc")
+        )
+    )
 )))]
 compile_error!(
-    "allocx-tls requires 8-bit and 32-bit atomics plus Linux, Android, or Windows TLS destructors"
+    "allocx-tls requires 8-bit and 32-bit atomics plus Linux GNU/musl, Android Bionic, or desktop Windows GNU/MSVC TLS destructors"
 );
 
 const TLS_SENTINEL: usize = 1;
@@ -111,7 +124,7 @@ where
     A: Allocate + Release + Sync + 'static,
 {
     key: &'static LocalKey<T, A>,
-    native_key: u32,
+    native_key: TlsKey,
     active: bool,
 }
 
@@ -179,7 +192,7 @@ where
         closure: impl for<'a> FnOnce(&'a mut T) -> R,
     ) -> Result<R, TlsError> {
         let native_key = self.ensure_key()?;
-        let value = Self::get_value(native_key);
+        let value = native_key.get_raw();
         self.access(value, closure)
     }
 
@@ -193,7 +206,7 @@ where
         closure: impl for<'a> FnOnce(&'a mut T) -> R,
     ) -> Result<R, TlsError> {
         match self.native.published() {
-            Ok(Some(index)) => self.access(Self::get_value(index), closure),
+            Ok(Some(index)) => self.access(index.get_raw(), closure),
             Ok(None) | Err(TlsError::Reentrant) => Err(TlsError::NotInitialized),
             Err(error) => Err(error),
         }
@@ -213,7 +226,7 @@ where
         closure: impl for<'a> FnOnce(&'a mut T) -> R,
     ) -> Result<R, TlsError> {
         let native_key = self.ensure_key()?;
-        let current = Self::get_value(native_key);
+        let current = native_key.get_raw();
         if !current.is_null() {
             return self.access(current, closure);
         }
@@ -293,13 +306,13 @@ where
         self.access(pointer.as_ptr().cast(), closure)
     }
 
-    fn ensure_key(&'static self) -> Result<u32, TlsError> {
+    fn ensure_key(&'static self) -> Result<TlsKey, TlsError> {
         loop {
             match self.native.published() {
                 Ok(Some(index)) => return Ok(index),
                 Ok(None) => match self
                     .native
-                    .initialize(|| Platform::create_key(Self::destroy_state))
+                    .initialize(|| NativeKey::create(Self::destroy_state))
                 {
                     Err(TlsError::Reentrant) => continue,
                     result => return result,
@@ -343,17 +356,12 @@ where
         Ok(closure(value))
     }
 
-    fn get_value(native_key: u32) -> *mut c_void {
-        // SAFETY: This key is published once and never deleted.
-        unsafe { Platform::get_value(native_key) }
-    }
-
-    fn set_value(native_key: u32, value: *mut c_void) -> Result<(), BackendError> {
+    fn set_value(native_key: TlsKey, value: *mut c_void) -> Result<(), BackendError> {
         // SAFETY: Only this key's initialized state, its sentinel, or null can be stored.
-        unsafe { Platform::set_value(native_key, value) }
+        unsafe { native_key.set(value) }.map_err(NativeKey::error)
     }
 
-    fn clear_value(native_key: u32) -> Result<(), BackendError> {
+    fn clear_value(native_key: TlsKey) -> Result<(), BackendError> {
         Self::set_value(native_key, ptr::null_mut())
     }
 
@@ -368,18 +376,6 @@ where
         // SAFETY: The callback is installed only on this key and receives its published state.
         let state = unsafe { pointer.as_ref() };
         let key = state.key;
-        if Self::set_value(key.native.cleanup_index(), ptr::null_mut()).is_err() {
-            key.native.poison();
-            return;
-        }
-        if Self::set_value(
-            key.native.cleanup_index(),
-            ptr::without_provenance_mut(TLS_SENTINEL),
-        )
-        .is_err()
-        {
-            key.native.poison();
-        }
         if state
             .in_use
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -389,12 +385,57 @@ where
             return;
         }
 
-        // SAFETY: The callback has exclusive ownership after the OS clears the slot and `in_use` is acquired.
+        let native_key = key.native.cleanup_index();
+        let sentinel = ptr::without_provenance_mut(TLS_SENTINEL);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let guarded = {
+            if Self::clear_value(native_key).is_err() {
+                key.native.poison();
+                return;
+            }
+            if Self::set_value(native_key, sentinel).is_err() {
+                // The preceding clear detached the state, but further entry
+                // must fail if the exit marker could not be installed.
+                key.native.poison();
+                false
+            } else {
+                true
+            }
+        };
+
+        #[cfg(target_os = "windows")]
+        let guarded = match NativeKey::fls_binding(native_key.get_checked()) {
+            // FLS may deliver the record on another fiber. Only an exact
+            // match identifies this unique still-live allocation in the
+            // current slot. A distinct (or empty) slot is never changed.
+            Ok(current) if ptr::eq(current, value) => {
+                if Self::set_value(native_key, sentinel).is_err() {
+                    key.native.poison();
+                    return;
+                }
+                true
+            }
+            Ok(_) => false,
+            Err(_) => {
+                // Could not exclude a still-published alias during release.
+                key.native.poison();
+                return;
+            }
+        };
+
+        // Keep any installed marker until the allocator returns. It may
+        // make a non-allocating lookup of this same key during release,
+        // including after the state block is no longer live.
+        let _sentinel = SentinelGuard {
+            key,
+            native_key,
+            active: guarded,
+        };
+        // SAFETY: The delivered record has exclusive cleanup authority,
+        // and no current slot can expose this state to a reentrant access.
         unsafe { state.value.get().cast::<T>().drop_in_place() };
-        if Self::set_value(key.native.cleanup_index(), ptr::null_mut()).is_err() {
-            key.native.poison();
-        }
-        // SAFETY: No further access after consuming the native slot and in_use.
+        // SAFETY: All value accesses have ended, and this block has exactly
+        // one retirement path. The sentinel guard does not borrow the block.
         unsafe { key.retire(pointer) };
     }
 
@@ -461,11 +502,12 @@ where
     A: Allocate + Release + Sync + 'static,
 {
     fn drop(&mut self) {
+        // SAFETY: The slot contains only null or the reentrancy sentinel, never this block.
+        // Keep the marker through allocator release to reject recursive lookup.
+        unsafe { self.key.retire(self.pointer) };
         if LocalKey::<T, A>::clear_value(self.key.native.cleanup_index()).is_err() {
             self.key.native.poison();
         }
-        // SAFETY: The slot contains only null or the reentrancy sentinel, never this block.
-        unsafe { self.key.retire(self.pointer) };
     }
 }
 
@@ -511,4 +553,119 @@ where
         }
         drop(release);
     }
+}
+
+#[test]
+fn owned_exit_guards_actual_slot_and_allows_safe_allocator_lookup() {
+    use allocx_core::{AllocGoal, LiveBlock};
+    use core::sync::atomic::AtomicUsize;
+    use std::{
+        alloc::{alloc, dealloc},
+        panic::catch_unwind,
+        thread,
+    };
+
+    struct ReentryAllocator;
+
+    struct ExitProbe;
+
+    static ALLOCATOR: ReentryAllocator = ReentryAllocator;
+    static KEY: LocalKey<ExitProbe, ReentryAllocator> = LocalKey::new(&ALLOCATOR);
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+    static EXPOSED: AtomicUsize = AtomicUsize::new(0);
+    static GUARDED: AtomicUsize = AtomicUsize::new(0);
+    static SAFE_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+    static SAFE_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    impl Drop for ExitProbe {
+        fn drop(&mut self) {
+            if matches!(
+                KEY.try_with_if_initialized(|_| ()),
+                Err(TlsError::Reentrant | TlsError::NotInitialized)
+            ) {
+                SAFE_DROPS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    // SAFETY: Allocate exactly the request, and release exactly once with its original layout.
+    unsafe impl Allocate for ReentryAllocator {
+        fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+            let request = goal.request();
+            // SAFETY: This exact, nonzero state layout is a valid allocation request.
+            let pointer = NonNull::new(unsafe { alloc(*request.layout()) })
+                .ok_or_else(AllocError::exhausted)?;
+            // SAFETY: Fresh disjoint memory with the exact requested layout.
+            Ok(unsafe { LiveBlock::issue(pointer, goal, request.layout().size()) })
+        }
+    }
+
+    // SAFETY: Use the unique same-domain retirement record. The nested
+    // lookup allocates nothing and returns only a status.
+    unsafe impl Release for ReentryAllocator {
+        unsafe fn release(&self, current: LiveBlock) {
+            let pointer = current.pointer();
+            let layout = *current.request().layout();
+            let visible = KEY.native.cleanup_index().get_raw();
+            let exposed = ptr::eq(visible, pointer.as_ptr().cast());
+            if exposed {
+                // Detect regressions without dereferencing retired storage.
+                EXPOSED.fetch_add(1, Ordering::Relaxed);
+            }
+            let guarded = visible.addr() == TLS_SENTINEL;
+            if guarded {
+                GUARDED.fetch_add(1, Ordering::Relaxed);
+            }
+            // SAFETY: The fixture received the only live record from its own key.
+            unsafe { dealloc(pointer.as_ptr(), layout) };
+            if !exposed {
+                let expected = if guarded {
+                    TlsError::Reentrant
+                } else {
+                    TlsError::NotInitialized
+                };
+                if KEY.try_with_if_initialized(|_| ()) == Err(expected) {
+                    SAFE_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            RELEASES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    assert_eq!(KEY.try_with_or_init(|| ExitProbe, |_| ()), Ok(()));
+    let native_key = KEY.ensure_key().expect("published native key");
+    let value = native_key.get_raw();
+    // Simulate delivery while this very native slot still contains the value.
+    // SAFETY: The value is the unique live state from KEY. No access is
+    // outstanding. The fixture clears the slot before OS exit notification.
+    unsafe { LocalKey::<ExitProbe, ReentryAllocator>::destroy_state(value) };
+    LocalKey::<ExitProbe, ReentryAllocator>::clear_value(native_key)
+        .expect("finish simulated exit");
+    assert_eq!(EXPOSED.load(Ordering::Relaxed), 0);
+    assert_eq!(GUARDED.load(Ordering::Relaxed), 1);
+    assert_eq!(RELEASES.load(Ordering::Relaxed), 1);
+    assert_eq!(SAFE_LOOKUPS.load(Ordering::Relaxed), 1);
+    assert_eq!(SAFE_DROPS.load(Ordering::Relaxed), 1);
+
+    // Also allow the platform to choose its real callback and slot timing.
+    thread::spawn(|| KEY.try_with_or_init(|| ExitProbe, |_| ()))
+        .join()
+        .expect("native thread exit")
+        .expect("initialized");
+    assert_eq!(EXPOSED.load(Ordering::Relaxed), 0);
+    assert_eq!(RELEASES.load(Ordering::Relaxed), 2);
+    assert_eq!(SAFE_LOOKUPS.load(Ordering::Relaxed), 2);
+    assert_eq!(SAFE_DROPS.load(Ordering::Relaxed), 2);
+
+    // Initialization unwind never publishes the record, but release must
+    // still run before the initialization marker is cleared.
+    assert!(catch_unwind(|| KEY.try_with_or_init(|| panic!("initializer"), |_| ())).is_err());
+    assert_eq!(EXPOSED.load(Ordering::Relaxed), 0);
+    assert_eq!(RELEASES.load(Ordering::Relaxed), 3);
+    assert_eq!(SAFE_LOOKUPS.load(Ordering::Relaxed), 3);
+    assert_eq!(SAFE_DROPS.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        KEY.try_with_if_initialized(|_| ()),
+        Err(TlsError::NotInitialized)
+    );
 }

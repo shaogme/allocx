@@ -9,56 +9,22 @@ extern crate std;
     feature = "thread-local",
     target_has_atomic = "ptr",
     any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64"),
-        all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            any(target_env = "gnu", target_env = "musl")
+        ),
+        all(target_os = "android", target_arch = "aarch64", target_env = ""),
+        all(
+            target_os = "windows",
+            target_arch = "x86_64",
+            target_vendor = "pc",
+            target_abi = "",
+            any(target_env = "gnu", target_env = "msvc")
+        ),
     )
 ))]
 mod thread_cache;
-
-#[cfg(all(
-    feature = "thread-local",
-    target_has_atomic = "ptr",
-    any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64"),
-        all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )
-))]
-pub use thread_cache::{
-    CacheBudget, CacheConfig, CacheMetadata, CachePolicy, CacheSnapshot, ClassInstrumentation,
-    ContextError, DrainReport, NoClassEvents, OwnerRegistry, Registration, ThreadCache,
-    ThreadCacheClass, ThreadCacheClassError, ThreadCacheInitError, ThreadCacheStorage,
-    ThreadCacheTableError, WorkBudget,
-};
-
-#[cfg(all(
-    feature = "thread-local",
-    feature = "inspect-ext",
-    target_has_atomic = "ptr",
-    any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64"),
-        all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )
-))]
-pub use thread_cache::{ClassEvents, diag};
-
-#[cfg(all(
-    feature = "thread-local",
-    feature = "managed-retire",
-    target_has_atomic = "ptr",
-    any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64"),
-        all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )
-))]
-pub use thread_cache::{ReapBudget, ReapScan, RetiredWork};
 
 use core::{alloc::Layout, cell::Cell};
 
@@ -68,19 +34,28 @@ use allocx_core::{
     Release, Trim, TrimError, TrimReport,
 };
 
-#[cfg(all(
-    feature = "thread-local",
-    not(all(
-        target_has_atomic = "ptr",
-        any(
-            all(target_os = "linux", target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "aarch64"),
-            all(target_os = "android", target_arch = "aarch64"),
-            all(target_os = "windows", target_arch = "x86_64")
-        )
-    ))
-))]
-compile_error!("allocx-cache thread-local is unsupported on this target");
+cfg_select! {
+    all(feature = "thread-local", target_has_atomic = "ptr", any(
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"),
+            any(target_env = "gnu", target_env = "musl")),
+        all(target_os = "android", target_arch = "aarch64", target_env = ""),
+        all(target_os = "windows", target_arch = "x86_64", target_vendor = "pc", target_abi = "",
+            any(target_env = "gnu", target_env = "msvc")),
+    )) => {
+        pub use thread_cache::{
+            CacheBudget, CacheConfig, CacheMetadata, CachePolicy, CacheSnapshot, ClassInstrumentation,
+            ContextError, DrainReport, NoClassEvents, OwnerRegistry, Registration, ThreadCache,
+            ThreadCacheClass, ThreadCacheClassError, ThreadCacheInitError, ThreadCacheStorage,
+            ThreadCacheTableError, WorkBudget,
+        };
+        #[cfg(feature = "inspect-ext")]
+        pub use thread_cache::{ClassEvents, diag};
+        #[cfg(feature = "managed-retire")]
+        pub use thread_cache::{ReapBudget, ReapScan, RetiredWork};
+    }
+    feature = "thread-local" => { compile_error!("allocx-cache thread-local is unsupported on this target"); }
+    _ => {}
+}
 
 /// Why a cache class cannot be configured.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
