@@ -15,6 +15,10 @@ pub struct Stamp {
 
 pub trait Sealed {
     fn stamp(&self, key: Access) -> &Stamp;
+
+    fn matches_stamp(&self, other: &Stamp, key: Access) -> bool {
+        eq(self.stamp(key), other)
+    }
 }
 
 /// A shared anchor for one complete, stable allocator endpoint.
@@ -153,6 +157,10 @@ impl<M: DomainMember + ?Sized> Sealed for &M {
     fn stamp(&self, key: Access) -> &Stamp {
         M::stamp(self, key)
     }
+
+    fn matches_stamp(&self, other: &Stamp, key: Access) -> bool {
+        M::matches_stamp(self, other, key)
+    }
 }
 
 impl<M: DomainMember + ?Sized> DomainMember for &M {}
@@ -160,6 +168,10 @@ impl<M: DomainMember + ?Sized> DomainMember for &M {}
 impl<M: DomainMember + ?Sized> Sealed for &mut M {
     fn stamp(&self, key: Access) -> &Stamp {
         M::stamp(self, key)
+    }
+
+    fn matches_stamp(&self, other: &Stamp, key: Access) -> bool {
+        M::matches_stamp(self, other, key)
     }
 }
 
@@ -171,8 +183,7 @@ impl<'a, D: DomainMember + ?Sized, S: DomainMember + ?Sized> SameDomain<'a, D, S
         // for ZST endpoints. Compare thin references, never vtables or data
         // values. Both borrows preclude address reuse while the proof lives.
         let dst = destination.stamp(Access(()));
-        let src = source.stamp(Access(()));
-        eq(dst, src).then_some(Self {
+        source.matches_stamp(dst, Access(())).then_some(Self {
             _destination: destination,
             _source: source,
         })
