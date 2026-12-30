@@ -30,13 +30,22 @@
 //! A refused reserve keeps both existing backing records and their
 //! insertion capacity. Only the entry block may accept extra authorized
 //! bytes, capped by the directory's usable ranks; retirement always
-//! uses each block's own exact request.
+//! uses each block's own exact request. If tombstones alone exhaust the
+//! directory's insertion guarantee, it can rebuild in place without a new
+//! directory. A caller can also schedule this maintenance with
+//! [`IndexMap::compact_tombstones`] after a deletion phase.
+//!
+//! With `serde`, maps encode a **sequence of pairs in rank order**, not a
+//! map object; sets encode a sequence of keys. Decoding seeds supply fresh
+//! allocator and builder handles. By default duplicates preserve the first
+//! key/rank and the last map value; a strict seed can reject duplicates.
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(test)]
 extern crate std;
 
+mod access;
 mod directory;
 mod iter;
 mod map;
@@ -54,7 +63,8 @@ pub use allocx_core::{
 };
 
 pub use self::{
-    iter::{IntoIter, Iter, IterMut},
+    access::{Drain, Entry, Equivalent, OccupiedEntry, RangeError, Ranked, VacantEntry},
+    iter::{IntoIter, Iter, IterMut, Keys, Values, ValuesMut},
     map::{IndexMap, InsertOutcome, MapBuildError, RankError, StorageStats},
     set::{IndexSet, SetBuildError, SetInsertOutcome, SetIntoIter, SetIter},
 };

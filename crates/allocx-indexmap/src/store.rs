@@ -1,12 +1,19 @@
+#[cfg(test)]
+use core::cell::Cell;
+
+#[cfg(test)]
+use std::thread_local;
+
 use core::{
     alloc::Layout,
     mem::{ManuallyDrop, size_of, swap},
+    ops::Range,
     ptr::read,
 };
 
 use allocx_core::{
     AllocRequest, Release, ReserveError,
-    typed::{GrantPolicy, Prefix, ReservePolicy},
+    typed::{GrantPolicy, Prefix, ReservePolicy, Tail},
 };
 
 use crate::directory::{Directory, DirectoryPlan, Search};
@@ -22,9 +29,21 @@ pub(crate) struct Store<K, V, A: Release> {
     directory: Directory,
 }
 
+enum DirectoryAction {
+    Keep,
+    RebuildHere,
+    Replace(DirectoryPlan),
+}
+
 struct Plan {
-    directory: Option<DirectoryPlan>,
+    directory: DirectoryAction,
     entries: Option<(usize, GrantPolicy)>,
+}
+
+struct Retain<'a, K, V, A: Release> {
+    owner: &'a mut Store<K, V, A>,
+    kept: usize,
+    read: usize,
 }
 
 // This guard borrows the whole owner, not only its allocator. Borrows of
@@ -67,14 +86,17 @@ impl<K, V, A: Release> Store<K, V, A> {
     }
 
     fn plan(&self, required: usize, policy: ReservePolicy) -> Result<Plan, ReserveError> {
-        let directory = if required > self.directory.limit() {
-            Some(DirectoryPlan::new(required, self.directory.slots())?)
+        let (directory, available) = if required > self.directory.clean_limit() {
+            let next = DirectoryPlan::new(required)?;
+            (DirectoryAction::Replace(next), next.limit())
         } else {
-            None
+            let action = if required > self.directory.limit() {
+                DirectoryAction::RebuildHere
+            } else {
+                DirectoryAction::Keep
+            };
+            (action, self.directory.clean_limit())
         };
-        let available = directory
-            .as_ref()
-            .map_or_else(|| self.directory.limit(), DirectoryPlan::limit);
         let entries = if required > self.entries.usable_capacity() {
             let width = size_of::<Entry<K, V>>();
             let target = policy
@@ -106,36 +128,86 @@ impl<K, V, A: Release> Store<K, V, A> {
         &mut self,
         required: usize,
         policy: ReservePolicy,
-        append: Option<u64>,
+        append: Option<(u64, Option<usize>)>,
     ) -> Result<Option<usize>, ReserveError> {
         let plan = self.plan(required, policy)?;
-        let mut pending = Pending {
-            owner: self,
-            directory: Directory::new(),
-        };
-        let target = if let Some(directory) = plan.directory {
-            pending.prepare(directory)?;
-            append.map(|hash| pending.directory.fresh_vacancy(hash))
+        self.commit(plan, append)
+    }
+
+    pub(crate) fn try_shrink_to(&mut self, floor: usize) -> Result<(), ReserveError> {
+        let goal = floor.max(self.entries.len());
+        if goal == 0 {
+            self.entries.try_set_capacity(0)?;
+            self.retire_directory();
+            return Ok(());
+        }
+        let current = self.directory.clean_limit();
+        let mut directory = DirectoryAction::Keep;
+        if goal <= current {
+            let next = DirectoryPlan::new(goal)?;
+            if next.limit() < current {
+                directory = DirectoryAction::Replace(next);
+            } else if self.directory.deleted() != 0 {
+                directory = DirectoryAction::RebuildHere;
+            }
+        }
+        // A partial last slot is not capacity, but exact shrink may relinquish it.
+        let entries = if goal < self.entries.usable_capacity()
+            || (goal == self.entries.usable_capacity()
+                && self.entries.granted_bytes() != goal * size_of::<Entry<K, V>>())
+        {
+            Some((goal, GrantPolicy::Exact))
         } else {
-            append.map(
-                |hash| match pending.owner.directory.search::<true>(hash, |_| false) {
-                    Search::Miss(Some(slot)) => slot,
-                    _ => unreachable_capacity(),
-                },
-            )
+            None
         };
-        // This is the last fallible action. On failure or a pre-commit
-        // unwind, Pending returns only the candidate directory.
-        if let Some((capacity, grant)) = plan.entries {
+        self.commit(Plan { directory, entries }, None)?;
+        Ok(())
+    }
+
+    fn commit(
+        &mut self,
+        plan: Plan,
+        append: Option<(u64, Option<usize>)>,
+    ) -> Result<Option<usize>, ReserveError> {
+        if let DirectoryAction::Replace(next) = plan.directory {
+            let mut pending = Pending {
+                owner: self,
+                directory: Directory::new(),
+            };
             pending
-                .owner
-                .entries
-                .try_set_capacity_with(capacity, grant)?;
-        }
-        if plan.directory.is_some() {
+                .directory
+                .allocate(pending.owner.entries.allocator(), next)?;
+            pending.owner.renew(plan.entries)?;
+            // No borrowed entry slices survive renewal, even if the address was unchanged.
+            // All following placements use cached integers, cannot call user code, and
+            // fit because the clean geometry was checked against the entire live prefix.
+            refill(&mut pending.directory, pending.owner.entries.as_slice());
+            let slot = append.map(|(hash, _)| pending.directory.fresh_vacancy(hash));
             pending.publish();
+            return Ok(slot);
         }
-        Ok(target)
+        self.renew(plan.entries)?;
+        if let DirectoryAction::RebuildHere = plan.directory {
+            self.compact_tombstones();
+            return Ok(append.map(|(hash, _)| self.directory.fresh_vacancy(hash)));
+        }
+        Ok(append.and_then(|(_, hint)| hint))
+    }
+
+    fn renew(&mut self, entries: Option<(usize, GrantPolicy)>) -> Result<(), ReserveError> {
+        if let Some((capacity, grant)) = entries {
+            self.entries.try_set_capacity_with(capacity, grant)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn compact_tombstones(&mut self) -> usize {
+        let deleted = self.directory.deleted();
+        if deleted != 0 {
+            self.directory.reset();
+            refill(&mut self.directory, self.entries.as_slice());
+        }
+        deleted
     }
 
     #[inline]
@@ -171,8 +243,18 @@ impl<K, V, A: Release> Store<K, V, A> {
             assert!(last_slot.is_some(), "last live rank");
         }
         self.directory.erase(slot);
-        let entry = if SHIFT {
-            if rank != last {
+        let entry = if SHIFT && rank == last {
+            // The last position already has its final rank. Do not issue an
+            // overlapping copy of an empty suffix in the dense entry prefix.
+            self.entries.pop()
+        } else if SHIFT {
+            if last - rank > 10
+                || self.directory.slots() < 128
+                || !self.directory.patch_suffix(
+                    rank + 1,
+                    self.entries.as_slice()[rank + 1..].iter().map(|e| e.hash),
+                )
+            {
                 self.directory.decrement_after(rank);
             }
             self.entries.remove(rank)
@@ -190,18 +272,65 @@ impl<K, V, A: Release> Store<K, V, A> {
     }
 
     pub(crate) fn clear(&mut self) {
+        if self.entries.is_empty() && self.directory.deleted() == 0 {
+            return;
+        }
         self.directory.reset();
         // Detach every initialized entry before any user Drop. On unwind
         // the visible owner is already empty; no rank refers to the tail.
         drop(self.entries.take_tail(0));
     }
 
+    pub(crate) fn drain_range(&mut self, range: Range<usize>) -> Tail<'_, Entry<K, V>, A> {
+        let len = self.entries.len();
+        assert!(
+            range.start <= range.end && range.end <= len,
+            "range outside IndexMap"
+        );
+        let removed = range.end - range.start;
+        if removed != 0 {
+            self.records_mut()[range.start..].rotate_left(removed);
+            self.directory.reset();
+            refill(
+                &mut self.directory,
+                &self.entries.as_slice()[..len - removed],
+            );
+        }
+        self.entries
+            .take_tail(len - removed)
+            .expect("checked suffix")
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+        let mut guard = Retain {
+            owner: self,
+            kept: 0,
+            read: 0,
+        };
+        let len = guard.owner.entries.len();
+        while guard.read < len {
+            let entries = guard.owner.records_mut();
+            let current = &mut entries[guard.read];
+            if keep(&current.key, &mut current.value) {
+                if guard.read != guard.kept {
+                    entries.swap(guard.read, guard.kept);
+                }
+                guard.kept += 1;
+            }
+            guard.read += 1;
+        }
+    }
+
     pub(crate) fn into_entries(mut self) -> Prefix<Entry<K, V>, A> {
         self.retire_directory();
         let owner = ManuallyDrop::new(self);
-        // SAFETY: The only other field has no outstanding storage. Transfer
-        // the entire typed owner and its endpoint once, without calling Drop.
-        unsafe { read(&owner.entries) }
+        // Exhaustive destructuring forces any new field to define its ownership
+        // transfer. Even the retired directory runs its own field destructors.
+        let Self { entries, directory } = &*owner;
+        // SAFETY: Store's destructor is disabled and the two disjoint fields are
+        // each moved exactly once. The directory has already returned its ticket.
+        let (prefix, _retired) = unsafe { (read(entries), read(directory)) };
+        prefix
     }
 
     fn retire_directory(&mut self) {
@@ -218,16 +347,6 @@ impl<K, V, A: Release> Drop for Store<K, V, A> {
 }
 
 impl<K, V, A: Release> Pending<'_, K, V, A> {
-    fn prepare(&mut self, plan: DirectoryPlan) -> Result<(), ReserveError> {
-        self.directory
-            .allocate(self.owner.entries.allocator(), plan)?;
-        for (rank, entry) in self.owner.entries.as_slice().iter().enumerate() {
-            let slot = self.directory.fresh_vacancy(entry.hash);
-            self.directory.place(slot, rank, entry.hash);
-        }
-        Ok(())
-    }
-
     fn publish(mut self) {
         swap(&mut self.owner.directory, &mut self.directory);
         // The old directory now belongs solely to this guard.
@@ -242,7 +361,64 @@ impl<K, V, A: Release> Drop for Pending<'_, K, V, A> {
     }
 }
 
+impl<K, V, A: Release> Drop for Retain<'_, K, V, A> {
+    fn drop(&mut self) {
+        if self.read != self.kept {
+            // [kept | rejected | not visited]. The current callback's element
+            // is still unvisited on unwind. Restore order and the directory
+            // before running any destructor in the detached tail.
+            drop(self.owner.drain_range(self.kept..self.read));
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static REFILLED: Cell<usize> = const { Cell::new(0) };
+}
+
+fn refill<K, V>(directory: &mut Directory, entries: &[Entry<K, V>]) {
+    #[cfg(test)]
+    REFILLED.update(|total| total + entries.len());
+    for (rank, entry) in entries.iter().enumerate() {
+        let slot = directory.fresh_vacancy(entry.hash);
+        directory.place_fresh(slot, rank, entry.hash);
+    }
+}
+
 #[cold]
 fn unreachable_capacity() -> ! {
     panic!("IndexMap reserved capacity invariant")
+}
+
+#[cfg(test)]
+mod tests {
+    use allocx_bench::HostSystem;
+    use allocx_testkit::FaultInjectingAllocator;
+    use core::{hash::BuildHasherDefault, num::NonZeroUsize};
+    use std::hash::DefaultHasher;
+
+    use crate::{IndexMap, store::REFILLED};
+
+    #[test]
+    fn candidate_directory_is_not_refilled_until_entry_renewal_succeeds() {
+        let injector = FaultInjectingAllocator::new(HostSystem, NonZeroUsize::new(4));
+        let mut map = IndexMap::try_with_capacity_and_hasher_in(
+            14,
+            BuildHasherDefault::<DefaultHasher>::default(),
+            &injector,
+        )
+        .expect("fixture capacity");
+        for key in 0_u32..14 {
+            map.try_insert(key, key + 1).expect("fixture capacity");
+        }
+        REFILLED.set(0);
+        let stats = map.storage_stats();
+        assert!(map.try_reserve(1).is_err());
+        assert_eq!(REFILLED.get(), 0);
+        assert_eq!(map.storage_stats(), stats);
+        assert_eq!(injector.requests_seen(), 4);
+        map.try_reserve(1).expect("fixture capacity");
+        assert_eq!(REFILLED.get(), 14);
+    }
 }

@@ -131,3 +131,65 @@ fn all_streaming_growth_failures_retire_both_blocks() {
     }
     assert!(fail > 4);
 }
+
+#[test]
+fn strict_seeds_distinguish_duplicates_excess_and_resource_refusals() {
+    let a = GrantRecorder::<_, 8>::new(HostSystem);
+    for raw in [
+        "[[[3,0],1],[[3,1],2],[[6,0],3]]",
+        "[[[3,0],1],[[6,0],3],[[3,1],2]]",
+    ] {
+        let decode = |limit| {
+            IndexMapDeserializeSeed::<Rep, u8, _, _>::with_hasher_in(Build::default(), &a)
+                .reject_duplicates()
+                .with_item_limit(limit)
+                .deserialize(&mut Json::from_str(raw))
+        };
+        assert!(
+            decode(3)
+                .expect_err("rejected fixture")
+                .to_string()
+                .contains("duplicate ordered-map key")
+        );
+        assert!(
+            decode(1)
+                .expect_err("rejected fixture")
+                .to_string()
+                .contains("input item limit exceeded")
+        );
+    }
+    for raw in ["[[3,0],[3,1],[6,0]]", "[[3,0],[6,0],[3,1]]"] {
+        let decode = |limit| {
+            IndexSetDeserializeSeed::<Rep, _, _>::with_hasher_in(Build::default(), &a)
+                .with_item_limit(limit)
+                .reject_duplicates()
+                .deserialize(&mut Json::from_str(raw))
+        };
+        assert!(
+            decode(3)
+                .expect_err("rejected fixture")
+                .to_string()
+                .contains("duplicate ordered-set key")
+        );
+        assert!(
+            decode(1)
+                .expect_err("rejected fixture")
+                .to_string()
+                .contains("input item limit exceeded")
+        );
+    }
+    let zero = IndexSetDeserializeSeed::<Rep, _, _>::with_hasher_in(Build::default(), &a)
+        .reject_duplicates()
+        .with_item_limit(0)
+        .deserialize(&mut Json::from_str("[]"))
+        .expect("valid fixture");
+    assert!(zero.is_empty());
+    let fault = FaultInjectingAllocator::new(&a, NonZeroUsize::new(2));
+    let error = IndexMapDeserializeSeed::<u8, u8, _, _>::with_hasher_in(Build::default(), &fault)
+        .reject_duplicates()
+        .deserialize(&mut Json::from_str("[[1,2]]"))
+        .expect_err("rejected fixture");
+    assert!(!error.to_string().contains("duplicate"));
+    assert_eq!(fault.requests_seen(), 2);
+    assert_eq!((a.live(), a.mismatches()), (0, 0));
+}

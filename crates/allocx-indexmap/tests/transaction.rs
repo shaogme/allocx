@@ -3,11 +3,14 @@ mod support;
 
 use allocx_bench::HostSystem;
 use allocx_core::{AllocError, TryFromIterIn};
-use allocx_indexmap::{IndexMap, IndexSet, InsertOutcome, ReservePolicy};
+use allocx_indexmap::{
+    GrantPolicy, Growth, IndexMap, IndexSet, InsertOutcome, ReserveError, ReservePolicy,
+};
 use core::{
     cell::Cell,
     hash::{BuildHasherDefault, Hash, Hasher},
     iter::from_fn,
+    mem::forget,
     ptr::from_ref,
 };
 use std::{
@@ -119,7 +122,7 @@ fn directory_only_tombstone_cleanup_and_entries_only_resize() {
     assert_eq!(m.storage_stats().tombstones, 4);
     let before = gate.calls();
     m.try_reserve(6).expect("same-shape cleanup");
-    assert_eq!(gate.calls() - before, 1);
+    assert_eq!(gate.calls() - before, 0);
     assert_eq!(m.storage_stats().tombstones, 0);
     assert_eq!(m.storage_stats().directory_slots, slots);
     assert_eq!(from_ref(m.get_at(0).expect("same").1), base);
@@ -277,4 +280,377 @@ fn build_failure_gives_prefix_exact_failed_item_and_unread_tail() {
     set.try_extend(&mut stream).expect("first None stops");
     assert_eq!(set.iter().copied().collect::<Vec<_>>(), [1]);
     assert_eq!(stream.next(), Some(2));
+}
+
+#[test]
+fn maintenance_at_unchanged_geometry_works_with_a_sealed_endpoint() {
+    let gate = Gate::new();
+    let cases = [
+        [49_usize, 64, 48, 8],
+        [112, 128, 111, 1],
+        [896, 1024, 895, 1],
+    ];
+    for [filled, slots, tombstones, dirty_limit] in cases {
+        if cfg!(miri) && slots > 128 {
+            continue;
+        }
+        let mut m = IndexMap::try_with_capacity_and_hasher_in(
+            filled,
+            BuildHasherDefault::<ConstantHasher>::default(),
+            &gate,
+        )
+        .expect("preallocate both sides");
+        for i in 0..filled {
+            m.try_insert(i, i + 10).expect("existing capacity");
+        }
+        let survivor = if slots == 64 { filled - 1 } else { 0 };
+        for i in (0..filled).rev().filter(|&k| k != survivor) {
+            assert_eq!(m.swap_remove_key(&i), Some((i, i + 10)));
+        }
+        let stats = m.storage_stats();
+        assert_eq!(
+            (stats.directory_slots, stats.tombstones),
+            (slots, tombstones)
+        );
+        assert_eq!(m.insertion_capacity(), dirty_limit);
+        let ptr = from_ref(m.get(&survivor).expect("survivor"));
+        let before = (gate.calls(), gate.generations());
+        gate.seal(true);
+        m.try_reserve(dirty_limit)
+            .expect("reclaim tombstones in original directory");
+        assert_eq!(m.storage_stats().tombstones, 0);
+        assert_eq!(m.storage_stats().directory_slots, slots);
+        assert_eq!(from_ref(m.get(&survivor).expect("survivor")), ptr);
+        assert_eq!((gate.calls(), gate.generations()), before);
+        gate.seal(false);
+        drop(m);
+        assert_eq!((gate.live(), gate.mismatches()), (0, 0));
+    }
+}
+
+#[test]
+fn dirty_directory_stays_unchanged_if_required_entry_renewal_fails_or_unwinds() {
+    let gate = Gate::new();
+    let mut map = IndexMap::try_with_capacity_and_hasher_in(
+        17,
+        BuildHasherDefault::<ConstantHasher>::default(),
+        &gate,
+    )
+    .expect("reserved fixture storage");
+    for i in 0_u32..17 {
+        map.try_insert(i, i + 1).expect("reserved fixture storage");
+    }
+    for i in (0..16).rev() {
+        assert_eq!(map.swap_remove_key(&i), Some((i, i + 1)));
+    }
+    let before = map.storage_stats();
+    let ptr = from_ref(map.get(&16).expect("remaining key"));
+    let generation = gate.generations();
+    let capacity = map.insertion_capacity();
+    assert_eq!(
+        [
+            before.directory_slots,
+            before.tombstones,
+            before.entry_slots
+        ],
+        [32, 16, 17]
+    );
+    assert_eq!(capacity, 12);
+    for failure in [Failure::Error, Failure::Unwind] {
+        let calls = gate.calls();
+        gate.fail_on(1, failure);
+        let result = catch_unwind(AssertUnwindSafe(|| map.try_reserve(18)));
+        match failure {
+            Failure::Error => assert_eq!(
+                result.expect("ordinary refusal"),
+                Err(AllocError::exhausted().into())
+            ),
+            Failure::Unwind => assert!(result.is_err()),
+        }
+        assert_eq!(map.storage_stats(), before);
+        assert_eq!(map.insertion_capacity(), capacity);
+        assert_eq!(map.get_at(0), Some((&16, &17)));
+        assert_eq!(from_ref(map.get(&16).expect("remaining key")), ptr);
+        assert_eq!(
+            [gate.calls(), gate.generations(), gate.live()],
+            [calls + 1, generation, 2]
+        );
+    }
+    let calls = gate.calls();
+    map.try_reserve(18).expect("reserved fixture storage");
+    assert_eq!(
+        (gate.calls(), map.storage_stats().tombstones),
+        (calls + 1, 0)
+    );
+    assert_eq!(map.insertion_capacity(), 28);
+    drop(map);
+    assert_eq!((gate.live(), gate.mismatches()), (0, 0));
+}
+
+#[test]
+fn shrink_prepares_new_directory_before_entries_and_leaves_both_old_tickets_on_failure() {
+    let gate = Gate::new();
+    let mut map = IndexMap::try_with_capacity_and_hasher_in(100, Build::default(), &gate)
+        .expect("reserved fixture storage");
+    for i in 0_u32..3 {
+        map.try_insert(i, 2 * i).expect("reserved fixture storage");
+    }
+    let before = map.storage_stats();
+    assert_eq!(before.directory_slots, 128);
+    let ptr = from_ref(map.get(&0).expect("first key"));
+    let unchanged = gate.calls();
+    map.try_shrink_to(usize::MAX)
+        .expect("reserved fixture storage");
+    assert_eq!(gate.calls(), unchanged);
+    for offset in [1, 2] {
+        for failure in [Failure::Error, Failure::Unwind] {
+            let calls = gate.calls();
+            let generation = gate.generations();
+            gate.fail_on(offset, failure);
+            let result = catch_unwind(AssertUnwindSafe(|| map.try_shrink_to(8)));
+            match failure {
+                Failure::Error => assert_eq!(
+                    result.expect("ordinary refusal"),
+                    Err(AllocError::exhausted().into())
+                ),
+                Failure::Unwind => assert!(result.is_err()),
+            }
+            assert_eq!(
+                [gate.calls(), gate.generations(), gate.live()],
+                [calls + offset, generation + offset - 1, 2]
+            );
+            assert_eq!(map.storage_stats(), before);
+            for i in 0_u32..3 {
+                assert_eq!(map.rank_of(&i), Some(i as usize));
+                assert_eq!(map.get_at(i as usize), Some((&i, &(2 * i))));
+            }
+            assert_eq!(from_ref(map.get(&0).expect("first key")), ptr);
+        }
+    }
+    map.try_shrink_to(8).expect("reserved fixture storage");
+    let s = map.storage_stats();
+    assert_eq!(
+        [s.entry_slots, s.directory_slots, map.insertion_capacity()],
+        [8, 16, 8]
+    );
+    assert_eq!(s.entry_granted_bytes, s.entry_requested_bytes);
+    map.clear();
+    assert_eq!(gate.live(), 2);
+    gate.seal(true);
+    map.try_shrink_to_fit().expect("reserved fixture storage");
+    assert_eq!(
+        [gate.live(), map.insertion_capacity(), gate.mismatches()],
+        [0, 0, 0]
+    );
+}
+
+#[test]
+fn retain_panic_restores_unvisited_order_before_rejected_destructors() {
+    let gate = Gate::new();
+    let counts = Cell::new([0; 6]);
+    let mut map = IndexMap::with_hasher_in(Build::default(), &gate);
+    for id in 0..6 {
+        map.try_insert(
+            id,
+            DropValue {
+                id,
+                counts: &counts,
+                unwind: false,
+            },
+        )
+        .expect("reserved fixture storage");
+    }
+    let ptr = from_ref(map.get_at(0).expect("first rank").1);
+    let calls = gate.calls();
+    gate.seal(true);
+    let mut visited = Vec::new();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        map.retain(|&key, value| {
+            visited.push(key);
+            if key == 4 {
+                value.id = 4;
+                panic!("predicate at four");
+            }
+            key % 2 == 0
+        })
+    }));
+    assert!(result.is_err());
+    assert_eq!(visited, [0, 1, 2, 3, 4]);
+    let order = [0, 2, 4, 5];
+    assert!(map.keys().copied().eq(order));
+    for (rank, key) in order.into_iter().enumerate() {
+        assert_eq!(map.rank_of(&key), Some(rank));
+    }
+    assert_eq!(from_ref(map.get(&0).expect("first key")), ptr);
+    assert_eq!(counts.get(), [0, 1, 0, 1, 0, 0]);
+    assert_eq!(gate.calls(), calls);
+    drop(map);
+    assert_eq!(counts.get(), [1; 6]);
+    assert_eq!((gate.live(), gate.mismatches()), (0, 0));
+}
+
+#[test]
+fn panicking_rejected_drop_or_forgotten_drain_cannot_leave_a_live_rank() {
+    let gate = Gate::new();
+    let counts = Cell::new([0; 6]);
+    let mut map = IndexMap::with_hasher_in(Build::default(), &gate);
+    for id in 0..4 {
+        map.try_insert(
+            id,
+            DropValue {
+                id,
+                counts: &counts,
+                unwind: id == 1,
+            },
+        )
+        .expect("reserved fixture storage");
+    }
+    assert!(catch_unwind(AssertUnwindSafe(|| map.retain(|&key, _| key != 1))).is_err());
+    assert_eq!(counts.get(), [0, 1, 0, 0, 0, 0]);
+    assert!(map.keys().copied().eq([0, 2, 3]));
+    assert_eq!(map.get(&2).expect("second survivor").id, 2);
+    let mut drain = map.drain_range(1..3).expect("reserved fixture storage");
+    assert_eq!(drain.len(), 2);
+    let (key, value) = drain.next_back().expect("removed tail");
+    assert_eq!(key, 3);
+    drop(value);
+    forget(drain);
+    assert!(map.keys().copied().eq([0]));
+    assert!(map.get(&2).is_none());
+    map.try_insert(
+        4,
+        DropValue {
+            id: 4,
+            counts: &counts,
+            unwind: false,
+        },
+    )
+    .expect("reserved fixture storage");
+    drop(map);
+    // Only forgotten value 2 is abandoned; its payload has no allocated resource.
+    assert_eq!(counts.get(), [1, 1, 0, 1, 1, 0]);
+    assert_eq!((gate.live(), gate.mismatches()), (0, 0));
+}
+
+#[test]
+fn growing_entries_uses_clean_geometry_but_does_not_overpromise_insertions() {
+    let gate = Gate::new();
+    let mut map = IndexMap::try_with_capacity_and_hasher_in(
+        17,
+        BuildHasherDefault::<ConstantHasher>::default(),
+        &gate,
+    )
+    .expect("allocate 17 entries");
+    for i in 0_u32..17 {
+        map.try_insert(i, i + 1).expect("reserved");
+    }
+    for i in 0..4 {
+        assert!(map.swap_remove_key(&i).is_some());
+    }
+    let before = map.storage_stats();
+    assert_eq!(
+        [
+            before.entry_slots,
+            before.directory_slots,
+            before.tombstones
+        ],
+        [17, 32, 4]
+    );
+    let width = before.entry_requested_bytes / 17;
+    let bound = ReservePolicy::new(
+        Growth::Doubling,
+        GrantPolicy::Bounded {
+            max_bytes: 24 * width,
+        },
+    );
+    let calls = gate.calls();
+    assert_eq!(
+        map.try_reserve_with(6, bound),
+        Err(ReserveError::GrantCeilingTooSmall {
+            requested_bytes: 28 * width,
+            max_bytes: 24 * width,
+        })
+    );
+    assert_eq!(gate.calls(), calls);
+    assert_eq!(map.storage_stats(), before);
+    map.try_reserve_with(6, ReservePolicy::exact())
+        .expect("explicit minimum fits");
+    assert_eq!(map.storage_stats().entry_requested_bytes, 19 * width);
+    map.try_reserve(8).expect("doubling clipped at clean C");
+    assert_eq!(map.storage_stats().entry_requested_bytes, 28 * width);
+    assert_eq!(map.insertion_capacity(), 24);
+    assert_eq!(map.compact_tombstones(), 4);
+    assert_eq!(map.insertion_capacity(), 28);
+    drop(map);
+    assert_eq!((gate.live(), gate.mismatches()), (0, 0));
+}
+
+#[test]
+fn clustered_short_suffix_repair_never_decrements_a_rank_twice() {
+    let builder = BuildHasherDefault::<ConstantHasher>::default();
+    let mut map = IndexMap::try_with_capacity_and_hasher_in(106, builder, HostSystem)
+        .expect("room for seven colliding groups");
+    let mut expected: Vec<u32> = (0..106).collect();
+    for &key in &expected {
+        map.try_insert(key, key + 1).expect("reserved");
+    }
+    // The late ranks all have the same tag. Finding one of them can succeed
+    // within a few groups even when looking up the entire short suffix cannot.
+    for tail in [9, 1, 10, 0, 11, 3] {
+        let rank = expected.len() - tail - 1;
+        let removed = expected.remove(rank);
+        assert_eq!(map.shift_remove_at(rank), Some((removed, removed + 1)));
+        assert_eq!(map.rank_of(&removed), None);
+        assert!(map.iter().map(|(&k, _)| k).eq(expected.iter().copied()));
+        for (rank, &key) in expected.iter().enumerate() {
+            assert_eq!(map.rank_of(&key), Some(rank));
+        }
+    }
+}
+
+#[test]
+fn clean_keep_and_replace_preserve_both_owners_on_first_stage_refusal_or_unwind() {
+    for capacity in [4_u32, 14] {
+        let gate = Gate::new();
+        let mut map =
+            IndexMap::try_with_capacity_and_hasher_in(capacity as usize, Build::default(), &gate)
+                .expect("exact initial capacity");
+        for key in 0..capacity {
+            map.try_insert(key, key + 1).expect("reserved");
+        }
+        let stats = map.storage_stats();
+        let generation = gate.generations();
+        let first = from_ref(map.get(&0).expect("first"));
+        assert_eq!(map.insertion_capacity(), capacity as usize);
+        for failure in [Failure::Error, Failure::Unwind] {
+            let calls = gate.calls();
+            gate.fail_on(1, failure);
+            let attempted = catch_unwind(AssertUnwindSafe(|| map.try_insert(capacity, 100)));
+            match failure {
+                Failure::Error => {
+                    let e = attempted.expect("did not unwind").expect_err("rejected");
+                    assert_eq!(e.error(), AllocError::exhausted().into());
+                    assert_eq!(e.into_value(), (capacity, 100));
+                }
+                Failure::Unwind => assert!(attempted.is_err()),
+            }
+            assert_eq!([gate.calls(), gate.generations()], [calls + 1, generation]);
+            assert_eq!(map.storage_stats(), stats);
+            assert_eq!(from_ref(map.get(&0).expect("same first")), first);
+            assert!(
+                map.iter()
+                    .map(|(&k, &v)| (k, v))
+                    .eq((0..capacity).map(|k| (k, k + 1)))
+            );
+            assert_eq!(map.get(&capacity), None);
+        }
+        assert_eq!(
+            map.try_insert(capacity, 100).expect("retry"),
+            InsertOutcome::Inserted {
+                rank: capacity as usize
+            }
+        );
+        drop(map);
+        assert_eq!([gate.live(), gate.mismatches()], [0, 0]);
+    }
 }

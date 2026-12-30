@@ -2,22 +2,22 @@
 use serde::{Serialize, Serializer};
 
 use core::{
-    borrow::Borrow,
     fmt::{self, Debug, Formatter},
     hash::{BuildHasher, Hash},
-    iter::FusedIterator,
     mem::replace,
+    ops::Range,
 };
 
 use allocx_core::{
-    AllocatorAware, CollectError, NewIn, PushError, Release, ReserveError, TryExtend,
-    TryFromIterIn, TryReserve, TryWithCapacityIn, typed::ReservePolicy,
+    AllocatorAware, CollectError, NewIn, PushError, Release, ReserveError, TryClone, TryCloneIn,
+    TryExtend, TryFromIterIn, TryReserve, TryWithCapacityIn, typed::ReservePolicy,
 };
 
 use crate::{
+    access::{Drain, Entry, Equivalent, OccupiedEntry, RangeError, Ranked, VacantEntry},
     directory::Search,
-    iter::{IntoIter, Iter, IterMut},
-    store::{Entry, Store},
+    iter::{IntoIter, Iter, IterMut, Keys, Values, ValuesMut},
+    store::{Entry as Record, Store},
 };
 
 /// A dictionary that iterates in its current dense order with O(1) rank access.
@@ -118,10 +118,10 @@ impl<K, V, A: Release, S> IndexMap<K, V, A, S> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn with_capacity_and_hasher_in(capacity: usize, builder: S, allocator: A) -> Self {
-        if let Ok(value) = Self::try_with_capacity_and_hasher_in(capacity, builder, allocator) {
-            return value;
+        match Self::try_with_capacity_and_hasher_in(capacity, builder, allocator) {
+            Ok(value) => value,
+            Err(error) => panic!("IndexMap construction failed: {error}"),
         }
-        panic!("IndexMap construction failed")
     }
 
     /// Borrows the complete issuing endpoint.
@@ -181,8 +181,8 @@ impl<K, V, A: Release, S> IndexMap<K, V, A, S> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
-        if self.try_reserve(additional).is_err() {
-            panic!("IndexMap reservation failed");
+        if let Err(error) = self.try_reserve(additional) {
+            panic!("IndexMap reservation failed: {error}");
         }
     }
 
@@ -239,17 +239,16 @@ impl<K, V, A: Release, S> IndexMap<K, V, A, S> {
 
     /// Swaps two existing ranks. A bad rank leaves both entries unchanged.
     pub fn swap_ranks(&mut self, a: usize, b: usize) -> Result<(), RankError> {
-        let sa = self.store.slot_at(a).ok_or(RankError {
-            rank: a,
-            len: self.len(),
-        })?;
+        let len = self.len();
+        if a >= len || b >= len {
+            let rank = if a >= len { a } else { b };
+            return Err(RankError { rank, len });
+        }
         if a == b {
             return Ok(());
         }
-        let sb = self.store.slot_at(b).ok_or(RankError {
-            rank: b,
-            len: self.len(),
-        })?;
+        let sa = self.store.slot_at(a).expect("live first rank");
+        let sb = self.store.slot_at(b).expect("live second rank");
         self.store.swap_valid_ranks(a, b, sa, sb);
         Ok(())
     }
@@ -271,15 +270,56 @@ impl<K, V, A: Release, S> IndexMap<K, V, A, S> {
     }
 
     /// Iterates over the keys in rank order.
-    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &K> + ExactSizeIterator + FusedIterator {
-        self.iter().map(|(key, _)| key)
+    pub fn keys(&self) -> Keys<'_, K, V> {
+        Keys::new(self.iter())
     }
 
-    /// Iterates over the values in rank order.
-    pub fn values(
-        &self,
-    ) -> impl DoubleEndedIterator<Item = &V> + ExactSizeIterator + FusedIterator {
-        self.iter().map(|(_, value)| value)
+    /// Iterates over values in rank order.
+    pub fn values(&self) -> Values<'_, K, V> {
+        Values::new(self.iter())
+    }
+
+    /// Iterates over exclusive values without granting mutable access to keys.
+    pub fn values_mut(&mut self) -> ValuesMut<'_, K, V> {
+        ValuesMut::new(self.iter_mut())
+    }
+
+    /// Removes probe tombstones without allocating, moving entries, or running
+    /// user callbacks. Returns the number removed; skips the scan when clean.
+    pub fn compact_tombstones(&mut self) -> usize {
+        self.store.compact_tombstones()
+    }
+
+    /// Shrinks toward the live count. Failure preserves both original tickets.
+    pub fn try_shrink_to_fit(&mut self) -> Result<(), ReserveError> {
+        self.try_shrink_to(0)
+    }
+
+    /// Tries to shrink while keeping room for at least `floor` items when
+    /// already available. Never grows either block to meet an oversized floor.
+    pub fn try_shrink_to(&mut self, floor: usize) -> Result<(), ReserveError> {
+        self.store.try_shrink_to(floor)
+    }
+
+    /// Detaches all entries in rank order, retaining both blocks for reuse.
+    pub fn drain_all(&mut self) -> Drain<'_, K, V, A> {
+        Drain::new(self.store.drain_range(0..self.len()))
+    }
+
+    /// Detaches a half-open rank range without allocating. The remaining
+    /// sequence keeps its relative order. Invalid endpoints have no effect.
+    pub fn drain_range(&mut self, range: Range<usize>) -> Result<Drain<'_, K, V, A>, RangeError> {
+        let len = self.len();
+        if range.start > range.end || range.end > len {
+            return Err(RangeError { range, len });
+        }
+        Ok(Drain::new(self.store.drain_range(range)))
+    }
+
+    /// Visits pairs in rank order. If a predicate unwinds, prior decisions
+    /// and value mutations stand; the current and unvisited entries survive.
+    pub fn retain(&mut self, predicate: impl FnMut(&K, &mut V) -> bool) {
+        self.store.retain(predicate);
     }
 
     /// Compares the order and contents, not solely the abstract mapping.
@@ -294,22 +334,20 @@ impl<K, V, A: Release, S> IndexMap<K, V, A, S> {
 
 impl<K: Hash + Eq, V, A: Release, S: BuildHasher> IndexMap<K, V, A, S> {
     #[inline]
-    fn search<const VACANT: bool, Q: Hash + Eq + ?Sized>(&self, hash: u64, key: &Q) -> Search
-    where
-        K: Borrow<Q>,
-    {
+    fn search<const VACANT: bool, Q: Hash + Equivalent<K> + ?Sized>(
+        &self,
+        hash: u64,
+        key: &Q,
+    ) -> Search {
         let entries = self.store.entries().as_slice();
         self.store.directory().search::<VACANT>(hash, |rank| {
             let entry = &entries[rank];
-            entry.hash == hash && key == entry.key.borrow()
+            entry.hash == hash && key.equivalent(&entry.key)
         })
     }
 
     #[inline]
-    fn lookup<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<(usize, usize)>
-    where
-        K: Borrow<Q>,
-    {
+    fn lookup<Q: Hash + Equivalent<K> + ?Sized>(&self, key: &Q) -> Option<(usize, usize)> {
         match self.search::<false, _>(self.builder.hash_one(key), key) {
             Search::Hit { slot, rank } => Some((slot, rank)),
             Search::Miss(_) => None,
@@ -318,53 +356,85 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher> IndexMap<K, V, A, S> {
 
     /// Finds the value associated with a key or its borrowed form.
     #[inline]
-    pub fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&V>
-    where
-        K: Borrow<Q>,
-    {
+    pub fn get<Q: Hash + Equivalent<K> + ?Sized>(&self, key: &Q) -> Option<&V> {
         self.lookup(key)
             .map(|(_, rank)| &self.store.entries().as_slice()[rank].value)
     }
 
     /// Mutably borrows the value associated with a key.
-    pub fn get_mut<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
-    where
-        K: Borrow<Q>,
-    {
+    pub fn get_mut<Q: Hash + Equivalent<K> + ?Sized>(&mut self, key: &Q) -> Option<&mut V> {
         let (_, rank) = self.lookup(key)?;
         Some(&mut self.store.records_mut()[rank].value)
     }
 
     /// Returns whether an equivalent key is present.
-    pub fn contains_key<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> bool
-    where
-        K: Borrow<Q>,
-    {
+    pub fn contains_key<Q: Hash + Equivalent<K> + ?Sized>(&self, key: &Q) -> bool {
         self.lookup(key).is_some()
     }
 
     /// Returns the key's current rank.
-    pub fn rank_of<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<usize>
-    where
-        K: Borrow<Q>,
-    {
+    pub fn rank_of<Q: Hash + Equivalent<K> + ?Sized>(&self, key: &Q) -> Option<usize> {
         self.lookup(key).map(|(_, rank)| rank)
     }
 
+    /// Returns a key's current rank and both shared components after one lookup.
+    pub fn get_full<Q: Hash + Equivalent<K> + ?Sized>(&self, key: &Q) -> Option<Ranked<(&K, &V)>> {
+        let (_, rank) = self.lookup(key)?;
+        let entry = &self.store.entries().as_slice()[rank];
+        Some(Ranked {
+            rank,
+            item: (&entry.key, &entry.value),
+        })
+    }
+
+    /// Returns the current rank, shared key and exclusive value.
+    pub fn get_full_mut<Q: Hash + Equivalent<K> + ?Sized>(
+        &mut self,
+        key: &Q,
+    ) -> Option<Ranked<(&K, &mut V)>> {
+        let (_, rank) = self.lookup(key)?;
+        let entry = &mut self.store.records_mut()[rank];
+        Some(Ranked {
+            rank,
+            item: (&entry.key, &mut entry.value),
+        })
+    }
+
+    /// Removes in order and returns the old rank together with the owned pair.
+    pub fn shift_remove_full<Q: Hash + Equivalent<K> + ?Sized>(
+        &mut self,
+        key: &Q,
+    ) -> Option<Ranked<(K, V)>> {
+        let (slot, rank) = self.lookup(key)?;
+        Some(Ranked {
+            rank,
+            item: self.store.remove::<true>(slot, rank),
+        })
+    }
+
+    /// Removes by moving the last item and returns the removed item's old rank.
+    pub fn swap_remove_full<Q: Hash + Equivalent<K> + ?Sized>(
+        &mut self,
+        key: &Q,
+    ) -> Option<Ranked<(K, V)>> {
+        let (slot, rank) = self.lookup(key)?;
+        Some(Ranked {
+            rank,
+            item: self.store.remove::<false>(slot, rank),
+        })
+    }
+
     /// Deletes the equivalent key, preserving the order of the other pairs.
-    pub fn shift_remove_key<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<(K, V)>
-    where
-        K: Borrow<Q>,
-    {
+    pub fn shift_remove_key<Q: Hash + Equivalent<K> + ?Sized>(
+        &mut self,
+        key: &Q,
+    ) -> Option<(K, V)> {
         let (slot, rank) = self.lookup(key)?;
         Some(self.store.remove::<true>(slot, rank))
     }
 
     /// Deletes the equivalent key, filling its rank with the old last pair.
-    pub fn swap_remove_key<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<(K, V)>
-    where
-        K: Borrow<Q>,
-    {
+    pub fn swap_remove_key<Q: Hash + Equivalent<K> + ?Sized>(&mut self, key: &Q) -> Option<(K, V)> {
         let (slot, rank) = self.lookup(key)?;
         Some(self.store.remove::<false>(slot, rank))
     }
@@ -401,7 +471,7 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher> IndexMap<K, V, A, S> {
             }
             Search::Miss(vacancy) => vacancy,
         };
-        let entry = Entry { hash, key, value };
+        let entry = Record { hash, key, value };
         if let Some(slot) = vacancy
             && self.len() < self.insertion_capacity()
         {
@@ -409,21 +479,25 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher> IndexMap<K, V, A, S> {
                 rank: self.store.append(slot, entry),
             });
         }
-        self.grow_and_insert(entry, policy)
+        self.grow_and_insert(entry, vacancy, policy)
     }
 
     #[cold]
     #[inline(never)]
     fn grow_and_insert(
         &mut self,
-        entry: Entry<K, V>,
+        entry: Record<K, V>,
+        vacancy: Option<usize>,
         policy: ReservePolicy,
     ) -> Result<InsertOutcome<K, V>, PushError<(K, V)>> {
         let result = self
             .len()
             .checked_add(1)
             .ok_or(ReserveError::CapacityOverflow)
-            .and_then(|required| self.store.try_grow(required, policy, Some(entry.hash)));
+            .and_then(|required| {
+                self.store
+                    .try_grow(required, policy, Some((entry.hash, vacancy)))
+            });
         match result {
             Ok(Some(slot)) => Ok(InsertOutcome::Inserted {
                 rank: self.store.append(slot, entry),
@@ -431,6 +505,89 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher> IndexMap<K, V, A, S> {
             Ok(None) => missing_append_slot(),
             Err(error) => Err(PushError::new(error, (entry.key, entry.value))),
         }
+    }
+
+    /// Looks up once. A miss prepares one guaranteed insertion before V is
+    /// constructed; refusal returns the input key and leaves both tickets intact.
+    pub fn try_entry(&mut self, key: K) -> Result<Entry<'_, K, V, A>, PushError<K>> {
+        let hash = self.builder.hash_one(&key);
+        let vacancy = match self.search::<true, _>(hash, &key) {
+            Search::Hit { rank, .. } => {
+                let record = &mut self.store.records_mut()[rank];
+                return Ok(Entry::Occupied(OccupiedEntry::new(record, key, rank)));
+            }
+            Search::Miss(slot) => slot,
+        };
+        let slot = if let Some(slot) = vacancy
+            && self.len() < self.insertion_capacity()
+        {
+            slot
+        } else {
+            let result = self
+                .len()
+                .checked_add(1)
+                .ok_or(ReserveError::CapacityOverflow)
+                .and_then(|n| {
+                    self.store
+                        .try_grow(n, ReservePolicy::grow(), Some((hash, vacancy)))
+                });
+            match result {
+                Ok(Some(slot)) => slot,
+                Ok(None) => missing_append_slot(),
+                Err(error) => return Err(PushError::new(error, key)),
+            }
+        };
+        Ok(Entry::Vacant(VacantEntry::new(
+            &mut self.store,
+            key,
+            hash,
+            slot,
+        )))
+    }
+
+    /// Creates an independently owned copy using cloned endpoint and builder handles.
+    pub fn try_clone(&self) -> Result<Self, ReserveError>
+    where
+        K: Clone,
+        V: Clone,
+        A: Clone,
+        S: Clone,
+    {
+        self.try_clone_in(self.allocator().clone())
+    }
+
+    /// Clones in rank order into a new domain using a clone of this builder.
+    /// The target computes its own hashes; no cached hash or spare ticket is copied.
+    pub fn try_clone_in<B: Release>(
+        &self,
+        allocator: B,
+    ) -> Result<IndexMap<K, V, B, S>, ReserveError>
+    where
+        K: Clone,
+        V: Clone,
+        S: Clone,
+    {
+        self.try_clone_with_hasher_in(self.builder.clone(), allocator)
+    }
+
+    /// Clones into an explicitly supplied builder and domain. A refused
+    /// initial reservation does not invoke any key or value clones.
+    pub fn try_clone_with_hasher_in<B: Release, H: BuildHasher>(
+        &self,
+        builder: H,
+        allocator: B,
+    ) -> Result<IndexMap<K, V, B, H>, ReserveError>
+    where
+        K: Clone,
+        V: Clone,
+    {
+        let mut target = IndexMap::try_with_capacity_and_hasher_in(self.len(), builder, allocator)?;
+        for (key, value) in self {
+            target
+                .try_insert(key.clone(), value.clone())
+                .map_err(|e| e.error())?;
+        }
+        Ok(target)
     }
 
     /// Appends a stream, returning the first rejected pair without replaying
@@ -447,9 +604,22 @@ impl<K: Hash + Eq, V, A: Release, S: BuildHasher> IndexMap<K, V, A, S> {
 
     /// Convenience insertion for callers opting into panic on resource failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn insert(&mut self, key: K, value: V) -> InsertOutcome<K, V> {
-        self.try_insert(key, value)
-            .unwrap_or_else(|_| panic!("allocx: IndexMap insertion failed"))
+        match self.try_insert(key, value) {
+            Ok(outcome) => outcome,
+            Err(rejected) => {
+                let error = rejected.error();
+                drop(rejected);
+                panic!("allocx: IndexMap insertion failed: {error}")
+            }
+        }
+    }
+}
+
+impl<K, V, A: Release + Default, S: Default> Default for IndexMap<K, V, A, S> {
+    fn default() -> Self {
+        Self::with_hasher_in(S::default(), A::default())
     }
 }
 
@@ -470,6 +640,26 @@ impl<K, V, A: Release, S: Default> NewIn for IndexMap<K, V, A, S> {
 impl<K, V, A: Release, S: Default> TryWithCapacityIn for IndexMap<K, V, A, S> {
     fn try_with_capacity_in(capacity: usize, allocator: A) -> Result<Self, ReserveError> {
         Self::try_with_capacity_and_hasher_in(capacity, S::default(), allocator)
+    }
+}
+
+impl<K: Hash + Eq + Clone, V: Clone, A: Release, S: BuildHasher + Clone> TryCloneIn
+    for IndexMap<K, V, A, S>
+{
+    type Cloned<B: Release> = IndexMap<K, V, B, S>;
+
+    fn try_clone_in<B: Release>(&self, allocator: B) -> Result<Self::Cloned<B>, ReserveError> {
+        Self::try_clone_in(self, allocator)
+    }
+}
+
+impl<K: Hash + Eq + Clone, V: Clone, A: Release + Clone, S: BuildHasher + Clone> TryClone
+    for IndexMap<K, V, A, S>
+{
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, Self::Error> {
+        Self::try_clone(self)
     }
 }
 
@@ -554,8 +744,13 @@ impl<K, V, A: Release, S> IntoIterator for IndexMap<K, V, A, S> {
 #[cfg(feature = "panic-api")]
 impl<K: Hash + Eq, V, A: Release, S: BuildHasher> Extend<(K, V)> for IndexMap<K, V, A, S> {
     fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, input: I) {
-        self.try_extend(&mut input.into_iter())
-            .unwrap_or_else(|_| panic!("allocx: IndexMap extension failed"));
+        let mut iter = input.into_iter();
+        if let Err(rejected) = self.try_extend(&mut iter) {
+            let error = rejected.error();
+            drop(rejected);
+            drop(iter);
+            panic!("allocx: IndexMap extension failed: {error}");
+        }
     }
 }
 
@@ -564,8 +759,14 @@ impl<K: Hash + Eq, V, A: Release + Default, S: BuildHasher + Default> FromIterat
     for IndexMap<K, V, A, S>
 {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(input: I) -> Self {
-        Self::try_from_iter_in(input, A::default())
-            .unwrap_or_else(|_| panic!("allocx: IndexMap construction failed"))
+        match Self::try_from_iter_in(input, A::default()) {
+            Ok(map) => map,
+            Err(rejected) => {
+                let error = rejected.error();
+                drop(rejected);
+                panic!("allocx: IndexMap construction failed: {error}")
+            }
+        }
     }
 }
 

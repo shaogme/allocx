@@ -257,3 +257,164 @@ fn convenience_uses_only_explicitly_selected_default_types() {
     );
     assert_eq!(set.iter().copied().collect::<Vec<_>>(), [3, 7]);
 }
+
+#[test]
+fn bulk_repair_and_fallible_entry_match_an_ordered_sequence() {
+    use allocx_indexmap::Entry;
+    let mut map =
+        IndexMap::with_hasher_in(BuildHasherDefault::<ConstantHasher>::default(), HostSystem);
+    let mut model = Vec::<(u32, u32)>::new();
+    let mut stream = 0x104c_11db_7e13_057b_u64;
+    for round in 0..if cfg!(miri) { 3 } else { 96 } {
+        // Each round crosses a group boundary even immediately after a full drain.
+        for _ in 0..32 {
+            stream = stream.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let key = (stream >> 32) as u32 % 53;
+            let value = key ^ round;
+            match map.try_entry(key).expect("prepare one") {
+                Entry::Occupied(mut slot) => {
+                    let rank = model.iter().position(|&(k, _)| k == key).expect("existing");
+                    assert_eq!(slot.rank(), rank);
+                    *slot.get_mut() = value;
+                    model[rank].1 = value;
+                }
+                Entry::Vacant(slot) => {
+                    assert!(model.iter().all(|&(k, _)| k != key));
+                    assert_eq!(slot.rank(), model.len());
+                    slot.insert(value);
+                    model.push((key, value));
+                }
+            }
+        }
+        let n = model.len();
+        let rank = (stream >> 49) as usize % n;
+        assert!(map.drain_range(rank..usize::MAX).is_err());
+        assert_eq!(
+            map.swap_ranks(n, n + 1)
+                .expect_err("both out of range")
+                .rank,
+            n
+        );
+        assert_eq!(map.swap_remove_at(rank), Some(model.swap_remove(rank)));
+        let k = model[0].0;
+        let removed = map.shift_remove_full(&k).expect("shift");
+        assert_eq!(removed.rank, 0);
+        assert_eq!(removed.item, model.remove(0));
+        let end = model.len() / 2;
+        let start = end / 3;
+        assert!(
+            map.drain_range(start..end)
+                .expect("valid")
+                .eq(model.drain(start..end))
+        );
+        map.retain(|key, v| {
+            *v ^= round;
+            (key + round) % 5 != 0
+        });
+        model.retain_mut(|(key, v)| {
+            *v ^= round;
+            (*key + round) % 5 != 0
+        });
+        if round % 2 == 0 {
+            map.compact_tombstones();
+        }
+        if round % 3 == 0 {
+            map.try_shrink_to(model.len() + 1)
+                .expect("shrink within domain");
+        }
+        assert!(map.iter().map(|(&k, &v)| (k, v)).eq(model.iter().copied()));
+        for (rank, (k, v)) in model.iter().enumerate() {
+            let entry = map.get_full(k).expect("unique lookup");
+            assert_eq!((entry.rank, entry.item), (rank, (k, v)));
+        }
+        if round % 11 == 10 {
+            assert!(map.drain_all().eq(model.drain(..)));
+        }
+    }
+}
+
+#[test]
+fn vacant_probe_finds_late_matches_before_reusing_tombstones_or_early_empty_lanes() {
+    let (slots, filled) = if cfg!(miri) { (64, 48) } else { (1024, 880) };
+    let builder = BuildHasherDefault::<ConstantHasher>::default();
+    let mut map = IndexMap::try_with_capacity_and_hasher_in(slots - slots / 8, builder, HostSystem)
+        .expect("enough room for two fresh entries after restoring both tombstones");
+    let mut model: Vec<_> = (0..filled).map(|key| (key, key + 1)).collect();
+    for (rank, &(key, value)) in model.iter().enumerate() {
+        assert_eq!(
+            map.try_insert(key, value).expect("reserved"),
+            InsertOutcome::Inserted { rank }
+        );
+    }
+    assert_eq!(map.storage_stats().directory_slots, slots);
+    // Both erased lanes were in the first full group. A later probe may
+    // remember a reusable tombstone, but must still search subsequent groups.
+    for key in [0, 1] {
+        assert_eq!(map.swap_remove_key(&key), Some(model.swap_remove(key)));
+    }
+    assert_eq!(map.storage_stats().tombstones, 2);
+    let late = filled - 3;
+    let rank = model
+        .iter()
+        .position(|&(key, _)| key == late)
+        .expect("late key");
+    let previous_value = model[rank].1;
+    model[rank].1 = filled + 4;
+    assert_eq!(
+        map.try_insert(late, filled + 4).expect("replace"),
+        InsertOutcome::Replaced {
+            rank,
+            unused_key: late,
+            previous_value
+        }
+    );
+    assert_eq!(map.storage_stats().tombstones, 2);
+    for offset in 0..2 {
+        let key = filled + offset;
+        assert_eq!(
+            map.try_insert(key, key + 1).expect("reuse"),
+            InsertOutcome::Inserted { rank: model.len() }
+        );
+        model.push((key, key + 1));
+        assert_eq!(map.storage_stats().tombstones, 1 - offset);
+    }
+    for key in filled + 2..filled + 4 {
+        assert_eq!(
+            map.try_insert(key, key + 1).expect("append"),
+            InsertOutcome::Inserted { rank: model.len() }
+        );
+        model.push((key, key + 1));
+    }
+    // The first of those two entries occupied the first lane of the final,
+    // partially occupied group. Its deletion leaves EMPTY before the live tag.
+    let first = filled + 2;
+    let rank = model
+        .iter()
+        .position(|&(key, _)| key == first)
+        .expect("new group");
+    assert_eq!(map.shift_remove_key(&first), Some(model.remove(rank)));
+    assert_eq!(map.storage_stats().tombstones, 0);
+    let last = filled + 3;
+    let rank = model.len() - 1;
+    assert_eq!(map.rank_of(&last), Some(rank));
+    assert_eq!(
+        map.try_insert(last, filled + 5).expect("replace"),
+        InsertOutcome::Replaced {
+            rank,
+            unused_key: last,
+            previous_value: model[rank].1
+        }
+    );
+    model[rank].1 = filled + 5;
+    assert_eq!(map.storage_stats().directory_slots, slots);
+    assert!(map.iter().map(|(&k, &v)| (k, v)).eq(model.iter().copied()));
+    for (rank, (key, value)) in model.iter().enumerate() {
+        assert_eq!(map.rank_of(key), Some(rank));
+        assert_eq!(map.get(key), Some(value));
+        assert_eq!(map.get_at(rank), Some((key, value)));
+    }
+    for key in [0, 1, first] {
+        assert_eq!(map.get(&key), None);
+        assert_eq!(map.rank_of(&key), None);
+    }
+}

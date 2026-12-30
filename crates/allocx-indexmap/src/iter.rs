@@ -1,4 +1,9 @@
+mod projections;
+
+pub use projections::{Keys, Values, ValuesMut};
+
 use core::{
+    fmt::{self, Debug, Formatter},
     iter::FusedIterator,
     slice::{Iter as Slice, IterMut as SliceMut},
 };
@@ -68,6 +73,23 @@ impl<'a, K, V> Iterator for Iter<'a, K, V> {
     fn count(self) -> usize {
         self.entries.len()
     }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.entries.nth(n).map(|entry| (&entry.key, &entry.value))
+    }
+
+    fn last(mut self) -> Option<Self::Item> {
+        self.next_back()
+    }
+
+    fn fold<B, F>(self, init: B, f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        self.entries
+            .map(|entry| (&entry.key, &entry.value))
+            .fold(init, f)
+    }
 }
 
 impl<K, V> DoubleEndedIterator for Iter<'_, K, V> {
@@ -76,6 +98,21 @@ impl<K, V> DoubleEndedIterator for Iter<'_, K, V> {
         self.entries
             .next_back()
             .map(|entry| (&entry.key, &entry.value))
+    }
+
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        self.entries
+            .nth_back(n)
+            .map(|entry| (&entry.key, &entry.value))
+    }
+
+    fn rfold<B, F>(self, init: B, f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        self.entries
+            .map(|entry| (&entry.key, &entry.value))
+            .rfold(init, f)
     }
 }
 
@@ -100,6 +137,25 @@ impl<'a, K, V> Iterator for IterMut<'a, K, V> {
     fn count(self) -> usize {
         self.entries.len()
     }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.entries
+            .nth(n)
+            .map(|entry| (&entry.key, &mut entry.value))
+    }
+
+    fn last(mut self) -> Option<Self::Item> {
+        self.next_back()
+    }
+
+    fn fold<B, F>(self, init: B, f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        self.entries
+            .map(|entry| (&entry.key, &mut entry.value))
+            .fold(init, f)
+    }
 }
 
 impl<K, V> DoubleEndedIterator for IterMut<'_, K, V> {
@@ -109,6 +165,21 @@ impl<K, V> DoubleEndedIterator for IterMut<'_, K, V> {
             .next_back()
             .map(|entry| (&entry.key, &mut entry.value))
     }
+
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        self.entries
+            .nth_back(n)
+            .map(|entry| (&entry.key, &mut entry.value))
+    }
+
+    fn rfold<B, F>(self, init: B, f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        self.entries
+            .map(|entry| (&entry.key, &mut entry.value))
+            .rfold(init, f)
+    }
 }
 
 impl<K, V> ExactSizeIterator for IterMut<'_, K, V> {}
@@ -117,6 +188,10 @@ impl<K, V> FusedIterator for IterMut<'_, K, V> {}
 
 impl<K, V, A: Release> Iterator for IntoIter<K, V, A> {
     type Item = (K, V);
+
+    fn count(self) -> usize {
+        self.entries.len()
+    }
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -140,3 +215,38 @@ impl<K, V, A: Release> DoubleEndedIterator for IntoIter<K, V, A> {
 impl<K, V, A: Release> ExactSizeIterator for IntoIter<K, V, A> {}
 
 impl<K, V, A: Release> FusedIterator for IntoIter<K, V, A> {}
+
+impl<K, V> Default for Iter<'_, K, V> {
+    fn default() -> Self {
+        Self {
+            entries: Slice::default(),
+        }
+    }
+}
+
+impl<K: Debug, V: Debug> Debug for Iter<'_, K, V> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.clone()).finish()
+    }
+}
+
+impl<K, V> IterMut<'_, K, V> {
+    /// Reborrows just the unconsumed entries for reading, without advancing the iterator.
+    pub fn remaining(&self) -> Iter<'_, K, V> {
+        Iter::new(self.entries.as_slice())
+    }
+}
+
+impl<K: Debug, V: Debug> Debug for IterMut<'_, K, V> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.remaining()).finish()
+    }
+}
+
+impl<K, V, A: Release> Debug for IntoIter<K, V, A> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IntoIter")
+            .field("remaining", &self.len())
+            .finish()
+    }
+}
