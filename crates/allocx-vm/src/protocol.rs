@@ -4,7 +4,7 @@ use core::{
     fmt::{self, Display, Formatter},
 };
 
-use crate::{
+use crate::hosted::{
     backend::{NativeBackend, VmBackend},
     pages::{PageLayout, PageLayoutError, VmMode},
 };

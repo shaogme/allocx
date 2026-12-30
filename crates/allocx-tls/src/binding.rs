@@ -1,9 +1,7 @@
 use core::{ffi::c_void, marker::PhantomData, mem::size_of, ptr, sync::atomic::AtomicU8};
 
-use crate::{
-    TlsError,
-    platform::{NativeKey, Platform},
-};
+use crate::{TlsError, platform::NativeKey};
+use allocx_sys::TlsKey;
 
 #[cfg(test)]
 use allocx_core::{BackendDomain, BackendError};
@@ -151,7 +149,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
         self.store(index, ptr::null_mut())
     }
 
-    fn initialize(&'static self) -> Result<u32, TlsError> {
+    fn initialize(&'static self) -> Result<TlsKey, TlsError> {
         self.native.initialize(|| {
             #[cfg(test)]
             if self
@@ -161,7 +159,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
             {
                 return Err(BackendError::new(BackendDomain::posix_errno(), 11));
             }
-            Platform::create_key(Self::destroy)
+            NativeKey::create(Self::destroy)
         })
     }
 
@@ -177,7 +175,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
         value == Self::marker(&DETACHING)
     }
 
-    fn load(&self, index: u32) -> Result<*mut c_void, TlsError> {
+    fn load(&self, index: TlsKey) -> Result<*mut c_void, TlsError> {
         #[cfg(test)]
         if self
             .fault
@@ -189,11 +187,13 @@ impl<T: StaticBinding> StaticBindingKey<T> {
                 5,
             )));
         }
-        // SAFETY: Only an index obtained from this key's one-time publication is used.
-        unsafe { Platform::get_binding(index) }.map_err(TlsError::Backend)
+        #[cfg(target_os = "windows")]
+        return NativeKey::fls_binding(index.get_checked()).map_err(TlsError::Backend);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        return Ok(index.get_raw());
     }
 
-    fn store(&self, index: u32, value: *mut c_void) -> Result<(), TlsError> {
+    fn store(&self, index: TlsKey, value: *mut c_void) -> Result<(), TlsError> {
         #[cfg(test)]
         let fault = self.fault.swap(0, Ordering::Relaxed);
         #[cfg(test)]
@@ -205,7 +205,7 @@ impl<T: StaticBinding> StaticBindingKey<T> {
         }
         // SAFETY: A private, process-lifetime key with a type-specific callback.
         // All stores are null, a static marker or a pointer derived from &'static T.
-        unsafe { Platform::set_value(index, value) }.map_err(TlsError::Backend)?;
+        unsafe { index.set(value) }.map_err(|code| TlsError::Backend(NativeKey::error(code)))?;
         #[cfg(test)]
         if fault == FAIL_AFTER_STORE {
             return Err(TlsError::Backend(BackendError::new(

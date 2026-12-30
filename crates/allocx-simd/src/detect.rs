@@ -6,10 +6,20 @@
     not(miri),
     target_arch = "x86_64",
     target_pointer_width = "64",
+    target_endian = "little",
+    target_abi = "",
     target_has_atomic = "32",
     any(
-        all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
-        all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
+        all(
+            target_os = "linux",
+            target_vendor = "unknown",
+            any(target_env = "gnu", target_env = "musl")
+        ),
+        all(
+            target_os = "windows",
+            target_vendor = "pc",
+            any(target_env = "msvc", target_env = "gnu")
+        )
     )
 ))]
 mod platform;
@@ -21,10 +31,20 @@ mod platform;
         not(miri),
         target_arch = "x86_64",
         target_pointer_width = "64",
+        target_endian = "little",
+        target_abi = "",
         target_has_atomic = "32",
         any(
-            all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
-            all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
+            all(
+                target_os = "linux",
+                target_vendor = "unknown",
+                any(target_env = "gnu", target_env = "musl")
+            ),
+            all(
+                target_os = "windows",
+                target_vendor = "pc",
+                any(target_env = "msvc", target_env = "gnu")
+            )
         )
     )
 ))]
@@ -40,10 +60,20 @@ use crate::{
     not(miri),
     target_arch = "x86_64",
     target_pointer_width = "64",
+    target_endian = "little",
+    target_abi = "",
     target_has_atomic = "32",
     any(
-        all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
-        all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
+        all(
+            target_os = "linux",
+            target_vendor = "unknown",
+            any(target_env = "gnu", target_env = "musl")
+        ),
+        all(
+            target_os = "windows",
+            target_vendor = "pc",
+            any(target_env = "msvc", target_env = "gnu")
+        )
     )
 ))]
 use publication::{Cache, Sealed, State};
@@ -162,10 +192,12 @@ cfg_select! {
         not(miri),
         target_arch = "x86_64",
         target_pointer_width = "64",
+        target_endian = "little",
+        target_abi = "",
         target_has_atomic = "32",
         any(
-            all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
-            all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
+            all(target_os = "linux", target_vendor = "unknown", any(target_env = "gnu", target_env = "musl")),
+            all(target_os = "windows", target_vendor = "pc", any(target_env = "msvc", target_env = "gnu"))
         )
     ) => {
         static PROCESS: Cache = Cache::new();

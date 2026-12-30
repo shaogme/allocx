@@ -2,7 +2,7 @@
 //! belongs to the mapping, not to the byte layout of the metadata.
 use core::ops::Range;
 
-use crate::pages::{
+use crate::hosted::pages::{
     layout::PageLayout,
     search::{Event, Phase, Work},
 };

@@ -2,7 +2,7 @@
 
 生产包，`no_std`，可直接依赖。生产依赖 `allocx-core` 和特定目标上的可选 `allocx-tls`，默认特性为空。清单未禁止发布，不说明已发布或已验证归档。以下路径相对 `allocx_cache::`。见[类表、预算与交接契约](../spec/tls-cache.md)。
 
-**配置**：D 为普通接口，不要求线程特性。F 为 `thread-local` 加指针原子与 Linux x86_64 / aarch64、Android aarch64、Windows x86_64 之一，并满足 [TLS 的原子要求](allocx-tls.md)。M 为 F 加 `managed-retire`；X 为 F 加 `inspect-ext`。门面 `cache` 导出 `allocx::cache`，`thread-cache` 开启 F 的依赖，`managed-retire` 递进启用，`inspect-ext` 只弱转发。单开门面 `tls` 不提供缓存。普通表可用不代表能登记。
+**配置**：D 为普通接口，不要求线程特性。F 为 `thread-local` 加指针原子与 Linux x86_64 / aarch64、Android aarch64、Windows x86_64 之一，并满足 [TLS 的 libc、Windows API 与原子要求](allocx-tls.md)。M 为 F 加 `managed-retire`；X 为 F 加 `inspect-ext`。门面 `cache` 导出 `allocx::cache`，`thread-cache` 开启 F 的依赖，`managed-retire` 递进启用，`inspect-ext` 只弱转发。单开门面 `tls` 不提供缓存。普通表可用不代表能登记。
 
 **类型**：普通 `Cache<A,C,B>` 的 A: Release，B 为每类槽数。`ThreadCache<A,C,S,P=Unmetered,E=NoClassEvents>` 与 `ThreadCacheStorage` 同参，A: Release + Sync + 'static；`OwnerRegistry<A,C,S,N,P=Unmetered>` 才有 N。C 为类数，S 为每上下文每类可容纳的块与空信用之和上限，N 为登记槽数。表内“实例”指 ThreadCache，“存储”指 ThreadCacheStorage。
 

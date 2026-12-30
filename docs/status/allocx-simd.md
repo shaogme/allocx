@@ -2,7 +2,7 @@
 
 [清单](../../crates/allocx-simd/Cargo.toml) · [用法](../../crates/allocx-simd/README.md) · [安全论证](../safety/simd.md#SAFE-SIMD) · [基准](../benchmarks/README.md)
 
-独立的 `no_std` 生产包，默认无特性，没有生产或构建依赖。门面没有重新导出 SIMD；Hash 的可选 `simd` 在首次成功的 Swiss 构造时尝试安全初始化；查找仍只使用静态定宽掩码。以下是实现状态，不是新增获批规范。工作区条款只约束依赖、打包与目标边界。
+独立的 `no_std` 生产包，默认无特性，默认没有生产或构建依赖；已审查的 x86_64 目标在启用 runtime-dispatch 时依赖 allocx-sys(cpu)。门面没有重新导出 SIMD；Hash 的可选 `simd` 在首次成功的 Swiss 构造时尝试安全初始化；查找仍只使用静态定宽掩码。以下是实现状态，不是新增获批规范。工作区条款只约束依赖、打包与目标边界。
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

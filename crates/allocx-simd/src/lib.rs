@@ -23,8 +23,11 @@ mod neon;
         not(miri),
         target_arch = "x86_64",
         target_pointer_width = "64",
+        target_endian = "little",
+        target_abi = "",
         target_has_atomic = "32",
         target_os = "windows",
+        target_vendor = "pc",
         any(target_env = "msvc", target_env = "gnu")
     )
 ))]

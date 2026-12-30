@@ -82,17 +82,10 @@ impl Recheck {
 
     #[cfg(any(test, target_os = "windows"))]
     #[inline(always)]
-    pub(crate) fn windows(
-        succeeded: i32,
-        last_error: impl FnOnce() -> u32,
-    ) -> Result<Self, BackendFailure> {
-        if succeeded == 0 {
-            // This is the first operation after checking the BOOL. The only
-            // production provider is the same thread's GetLastError.
-            Err(BackendFailure(FatalResult::Win32(last_error())))
-        } else {
-            Ok(Self)
-        }
+    pub(crate) fn windows(result: Result<(), u32>) -> Result<Self, BackendFailure> {
+        result
+            .map(|()| Self)
+            .map_err(|code| BackendFailure(FatalResult::Win32(code)))
     }
 }
 
@@ -227,32 +220,17 @@ fn futex_wait_and_wake_classify_independently() {
 
 #[cfg(test)]
 #[test]
-fn windows_reads_last_error_only_on_false_and_never_for_void_wake() {
-    let mut calls = 0;
-    let mut wakes = 0;
-    for success in [1, -1, i32::MIN] {
-        assert_eq!(
-            Recheck::windows(success, || {
-                calls += 1;
-                17
-            }),
-            Ok(Recheck)
-        );
-    }
-    assert_eq!(WakeComplete::windows(|| wakes += 1), WakeComplete);
-    assert_eq!(wakes, 1);
-    assert_eq!(calls, 0);
+fn windows_keeps_wait_failures_distinct_and_completes_void_wake() {
+    assert_eq!(Recheck::windows(Ok(())), Ok(Recheck));
     for code in [0, 1460, 0x8000_0000, u32::MAX] {
-        let before = calls;
         assert_eq!(
-            Recheck::windows(0, || {
-                calls += 1;
-                code
-            }),
+            Recheck::windows(Err(code)),
             Err(BackendFailure(FatalResult::Win32(code)))
         );
-        assert_eq!(calls, before + 1);
     }
+    let mut completed = false;
+    assert_eq!(WakeComplete::windows(|| completed = true), WakeComplete);
+    assert!(completed);
 }
 
 #[cfg(test)]
@@ -363,7 +341,7 @@ impl Parking for Scripted {
     fn wait(event: &Self::Event) -> Result<Recheck, BackendFailure> {
         event.log(Access::Wait);
         if let Some(code) = event.win32_error {
-            return Recheck::windows(0, || code);
+            return Recheck::windows(Err(code));
         }
         let reply = Recheck::futex(event.raw);
         if reply.is_ok() && event.waits.fetch_add(1, Ordering::Relaxed) == 1 {
@@ -528,7 +506,7 @@ fn fatal_terminates_entire_process() {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             let status = Recheck::futex(-14);
             #[cfg(target_os = "windows")]
-            let status = Recheck::windows(0, || 0x8000_0001);
+            let status = Recheck::windows(Err(0x8000_0001));
             let BackendFailure(reason) = status.expect_err("preset fatal status");
             NativeBackend::fatal(FatalLock::Lifo.failure(FatalOperation::Wait, reason))
         });

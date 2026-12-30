@@ -44,8 +44,13 @@ impl TreeProvider for Pmu {
             let (value, reason) = match reading {
                 #[cfg(all(
                     target_os = "linux",
+                    not(target_vendor = "unikraft"),
+                    not(target_family = "wasm"),
                     target_arch = "x86_64",
-                    target_pointer_width = "64"
+                    target_pointer_width = "64",
+                    target_endian = "little",
+                    target_abi = "",
+                    any(target_env = "gnu", target_env = "musl")
                 ))]
                 Reading::Count(count, observed) => {
                     check(spec.expected, observed)?;

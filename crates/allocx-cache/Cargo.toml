@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 allocx-core.workspace = true
 
-[target.'cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "linux", target_arch = "aarch64"), all(target_os = "android", target_arch = "aarch64"), all(target_os = "windows", target_arch = "x86_64")))'.dependencies]
+[target.'cfg(any(all(target_os = "linux", target_arch = "x86_64", any(target_env = "gnu", target_env = "musl")), all(target_os = "linux", target_arch = "aarch64", any(target_env = "gnu", target_env = "musl")), all(target_os = "android", target_arch = "aarch64", target_env = ""), all(target_os = "windows", target_arch = "x86_64", target_vendor = "pc", target_abi = "", any(target_env = "gnu", target_env = "msvc"))))'.dependencies]
 allocx-tls = { workspace = true, optional = true }
 
 [dev-dependencies]

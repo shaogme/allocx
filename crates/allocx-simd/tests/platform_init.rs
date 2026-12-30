@@ -1,8 +1,12 @@
 #![cfg(all(
     feature = "runtime-dispatch",
     target_os = "linux",
+    target_vendor = "unknown",
     target_arch = "x86_64",
+    target_has_atomic = "32",
     target_pointer_width = "64",
+    target_endian = "little",
+    target_abi = "",
     any(target_env = "gnu", target_env = "musl"),
     not(miri)
 ))]

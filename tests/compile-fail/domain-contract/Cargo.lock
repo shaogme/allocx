@@ -57,6 +57,9 @@ version = "0.3.0"
 [[package]]
 name = "allocx-lock"
 version = "0.3.0"
+dependencies = [
+ "allocx-sys",
+]
 
 [[package]]
 name = "allocx-source"
@@ -79,3 +82,7 @@ dependencies = [
  "allocx-core",
  "allocx-lock",
 ]
+
+[[package]]
+name = "allocx-sys"
+version = "0.3.0"

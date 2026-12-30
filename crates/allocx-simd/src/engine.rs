@@ -21,8 +21,11 @@ use crate::x86::{Avx2, Avx512};
     not(miri),
     target_arch = "x86_64",
     target_pointer_width = "64",
+    target_endian = "little",
+    target_abi = "",
     target_has_atomic = "32",
     target_os = "windows",
+    target_vendor = "pc",
     any(target_env = "msvc", target_env = "gnu")
 ))]
 use crate::win_kernels::{WinAvx2, WinF};
@@ -61,10 +64,20 @@ pub(crate) enum Profile {
             not(miri),
             target_arch = "x86_64",
             target_pointer_width = "64",
+            target_endian = "little",
+            target_abi = "",
             target_has_atomic = "32",
             any(
-                all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
-                all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
+                all(
+                    target_os = "linux",
+                    target_vendor = "unknown",
+                    any(target_env = "gnu", target_env = "musl")
+                ),
+                all(
+                    target_os = "windows",
+                    target_vendor = "pc",
+                    any(target_env = "msvc", target_env = "gnu")
+                )
             )
         )
     ))]
@@ -76,10 +89,20 @@ pub(crate) enum Profile {
             not(miri),
             target_arch = "x86_64",
             target_pointer_width = "64",
+            target_endian = "little",
+            target_abi = "",
             target_has_atomic = "32",
             any(
-                all(target_os = "linux", any(target_env = "gnu", target_env = "musl")),
-                all(target_os = "windows", any(target_env = "msvc", target_env = "gnu"))
+                all(
+                    target_os = "linux",
+                    target_vendor = "unknown",
+                    any(target_env = "gnu", target_env = "musl")
+                ),
+                all(
+                    target_os = "windows",
+                    target_vendor = "pc",
+                    any(target_env = "msvc", target_env = "gnu")
+                )
             )
         )
     ))]
@@ -524,8 +547,11 @@ impl Plan {
         not(miri),
         target_arch = "x86_64",
         target_pointer_width = "64",
+        target_endian = "little",
+        target_abi = "",
         target_has_atomic = "32",
         target_os = "windows",
+        target_vendor = "pc",
         any(target_env = "msvc", target_env = "gnu")
     ))]
     const WINDOWS_AVX2: Self = {
@@ -547,8 +573,11 @@ impl Plan {
         not(miri),
         target_arch = "x86_64",
         target_pointer_width = "64",
+        target_endian = "little",
+        target_abi = "",
         target_has_atomic = "32",
         target_os = "windows",
+        target_vendor = "pc",
         any(target_env = "msvc", target_env = "gnu")
     ))]
     const WINDOWS_F: Self = {
@@ -630,8 +659,11 @@ impl Engine {
                 not(miri),
                 target_arch = "x86_64",
                 target_pointer_width = "64",
+                target_endian = "little",
+                target_abi = "",
                 target_has_atomic = "32",
                 target_os = "windows",
+                target_vendor = "pc",
                 any(target_env = "msvc", target_env = "gnu")
             ))]
             Profile::WindowsAvx2 => Self::snapshot(&Plan::WINDOWS_AVX2),
@@ -640,8 +672,11 @@ impl Engine {
                 not(miri),
                 target_arch = "x86_64",
                 target_pointer_width = "64",
+                target_endian = "little",
+                target_abi = "",
                 target_has_atomic = "32",
                 target_os = "windows",
+                target_vendor = "pc",
                 any(target_env = "msvc", target_env = "gnu")
             ))]
             Profile::WindowsF => Self::snapshot(&Plan::WINDOWS_F),
@@ -786,8 +821,11 @@ impl Engine {
                 not(miri),
                 target_arch = "x86_64",
                 target_pointer_width = "64",
+                target_endian = "little",
+                target_abi = "",
                 target_has_atomic = "32",
                 target_os = "windows",
+                target_vendor = "pc",
                 any(target_env = "msvc", target_env = "gnu")
             ))]
             (Policy::NoAvx512, Profile::WindowsF) => Profile::WindowsAvx2,

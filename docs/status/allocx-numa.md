@@ -6,7 +6,7 @@
 
 ## 操作与配置
 
-路径相对 `allocx_numa::`。H 指 Linux/Android 的 x86_64 或 aarch64，以及 Windows 的 x86_64；L 指 H 中的 Linux。H 是下层 [VM 的源码导出条件](allocx-vm.md)，不代表全部平台都已原生验证。
+路径相对 `allocx_numa::`。H 指小端、64 位指针且 `target_abi = ""` 的 Linux GNU/musl（`target_vendor = "unknown"`）、Android Bionic 上的 x86_64/aarch64，或 Windows desktop GNU/MSVC 上的 x86_64（`target_vendor = "pc"`）；L 指 H 中的 Linux。裸 Linux、x32/ILP32、大端、UWP 和未验证的 ABI/运行库变体不在 H 内。H 是下层 [VM 的源码导出条件](allocx-vm.md)，不代表全部平台都已原生验证。
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

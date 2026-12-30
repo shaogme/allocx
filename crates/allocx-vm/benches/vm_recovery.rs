@@ -12,44 +12,52 @@ use allocx_vm::{PageState, PurgeLimits, VmError, VmMode, VmOperation, VmOptions,
 
 use fixture::{Host, Input, Metrics, Table};
 
-#[cfg(target_os = "linux")]
-use core::ffi::{c_int, c_void};
+#[cfg(all(
+    target_os = "linux",
+    not(target_vendor = "unikraft"),
+    not(target_family = "wasm"),
+    any(target_env = "gnu", target_env = "musl")
+))]
+use {
+    allocx_bench::{lock_pages, unlock_pages},
+    core::num::NonZeroUsize,
+};
 
-#[cfg(target_os = "linux")]
-unsafe extern "C" {
-    fn mlock(addr: *const c_void, len: usize) -> c_int;
-    fn munlock(addr: *const c_void, len: usize) -> c_int;
-}
-
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    not(target_vendor = "unikraft"),
+    not(target_family = "wasm"),
+    any(target_env = "gnu", target_env = "musl")
+))]
 fn lock_page(lease: &Extent, page: usize, lock: bool) -> Result<()> {
-    if lease.len() < 3 * page {
+    let page = NonZeroUsize::new(page).ok_or_else(|| Error::other("empty lock target"))?;
+    if lease.len() / page < 3 {
         return Err(Error::other("missing lock target"));
     }
-    // SAFETY: Only touch the third page of the current live mapping. munlock
-    // uses a freshly acquired lease, never the old address after release.
-    let status = unsafe {
-        let addr = lease.base().as_ptr().add(2 * page).cast();
+    // SAFETY: The third complete page lies within this fixture's live
+    // mapping. Unlock uses a newly acquired lease, not the released address.
+    let result = unsafe {
+        let addr = lease.base().add(2 * page.get());
         if lock {
-            mlock(addr, page)
+            lock_pages(addr, page)
         } else {
-            munlock(addr, page)
+            unlock_pages(addr, page)
         }
     };
-    if status == 0 {
-        Ok(())
-    } else {
-        let reason = Error::last_os_error();
-        Err(Error::other(format!(
-            "mlock/munlock requires one allowed page: {reason}"
-        )))
-    }
+    result.map_err(|reason| {
+        Error::other(format!("mlock/munlock requires one allowed page: {reason}"))
+    })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(
+    target_os = "linux",
+    not(target_vendor = "unikraft"),
+    not(target_family = "wasm"),
+    any(target_env = "gnu", target_env = "musl")
+)))]
 fn lock_page(_: &Extent, _: usize, _: bool) -> Result<()> {
     Err(Error::other(
-        "Linux MADV_DONTNEED on a locked page required",
+        "Linux GNU/musl MADV_DONTNEED on a locked page required",
     ))
 }
 
@@ -250,7 +258,12 @@ fn suite(config: &BenchConfig, out: &mut Output, input: &Input) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let identity = if cfg!(target_os = "linux") {
+    let identity = if cfg!(all(
+        target_os = "linux",
+        not(target_vendor = "unikraft"),
+        not(target_family = "wasm"),
+        any(target_env = "gnu", target_env = "musl")
+    )) {
         "1,allocx-vm,vm_recovery,mlock,linux-mlock"
     } else {
         "1,allocx-vm,vm_recovery,mlock,unsupported"

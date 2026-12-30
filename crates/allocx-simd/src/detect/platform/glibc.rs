@@ -1,3 +1,4 @@
+use allocx_sys::cpu::{Glibc as Snapshot, GlibcLeaf};
 use core::array::from_fn;
 
 use crate::{
@@ -6,51 +7,26 @@ use crate::{
     engine::Profile,
 };
 
-const CPUID_INDEX_1: u32 = 0;
-const CPUID_INDEX_7: u32 = 1;
 const EBX: usize = 1;
 const ECX: usize = 2;
 const EDX: usize = 3;
 
-// Public cpuid_feature ABI in <bits/platform/x86.h> since GLIBC_2.33.
-#[repr(C)]
-struct Leaf {
-    cpuid: [u32; 4],
-    active: [u32; 4],
-}
-
-impl Leaf {
-    fn usable(&self) -> [u32; 4] {
-        from_fn(|index| self.cpuid[index] & self.active[index])
-    }
-}
-
-#[link(name = "c")]
-unsafe extern "C" {
-    fn __x86_get_cpuid_feature_leaf(index: u32) -> *const Leaf;
-}
-
 pub(crate) struct Glibc;
 
 impl Glibc {
-    unsafe fn active(index: u32) -> Option<[u32; 4]> {
-        // SAFETY: The caller established an initialized genuine dynamic
-        // glibc runtime. The documented function returns a pointer to
-        // a persistent, initialized leaf (never retained by this crate).
-        // Intersect with present bits as a secondary narrowing condition.
-        let leaf = unsafe { __x86_get_cpuid_feature_leaf(index).as_ref()? };
-        Some(leaf.usable())
+    fn usable(leaf: GlibcLeaf) -> [u32; 4] {
+        from_fn(|index| leaf.cpuid[index] & leaf.active[index])
     }
 
     pub(crate) unsafe fn grant() -> Option<Grant> {
-        // SAFETY: Public table ABI, with the preconditions of active().
-        let one = unsafe { Self::active(CPUID_INDEX_1)? };
+        // SAFETY: Qualified host guarantees an initialized genuine glibc runtime.
+        let one = Self::usable(unsafe { Snapshot::signature()? });
         if let Some(profile) = Self::narrow(one) {
             return profile
                 .map(|level| Grant::extended(InitSource::GlibcSnapshot, level, one[ECX], 0));
         }
         // SAFETY: Same initialized immutable table.
-        let seven = unsafe { Self::active(CPUID_INDEX_7)? };
+        let seven = Self::usable(unsafe { Snapshot::extended()? });
         Some(Grant::extended(
             InitSource::GlibcSnapshot,
             Self::wide(one[ECX], seven[EBX]),
@@ -125,7 +101,7 @@ fn independently_usable_ext_bits_require_both_presence_and_active_evidence() {
     for present in [false, true] {
         for active in [false, true] {
             let leaf = |base, at, bit| {
-                let mut pair = Leaf {
+                let mut pair = GlibcLeaf {
                     cpuid: base,
                     active: base,
                 };
@@ -135,7 +111,7 @@ fn independently_usable_ext_bits_require_both_presence_and_active_evidence() {
                 if active {
                     pair.active[at] |= bit;
                 }
-                pair.usable()
+                Glibc::usable(pair)
             };
             let one = leaf(
                 [

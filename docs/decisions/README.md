@@ -12,3 +12,5 @@
 - [AX-1008：SlotMap 表内世代与完整槽授权](AX-1008-slotmap.md)
 - [AX-1009：端点零签发、预算原票与同域标签](AX-1009-core-issuance.md)
 - [AX-1010：panic 适配器先清理，再报告可公开的失败原因](AX-1010-panic-reports.md)
+
+- [AX-1011：将操作系统调用与资源解释分开](AX-1011-platform-boundary.md)

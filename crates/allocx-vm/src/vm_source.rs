@@ -1,5 +1,7 @@
+#[path = "vm_source/maintenance.rs"]
 mod maintenance;
 #[cfg(feature = "inspect-ext")]
+#[path = "vm_source/observation.rs"]
 mod observation;
 
 use core::{
@@ -8,7 +10,7 @@ use core::{
     ptr::NonNull,
 };
 
-use crate::{
+use crate::hosted::{
     backend::{BatchResult, NativeBackend, VmBackend},
     pages::{PageLayoutError, PageState, PageStates, Pages, VmMetadata, VmMode},
     protocol::{
@@ -32,7 +34,7 @@ use allocx_source::{
 use observation::Observation;
 
 #[cfg(feature = "diagnostics")]
-use crate::{
+use crate::hosted::{
     pages::PageIndexStats,
     protocol::{Activity, VmActivity},
 };

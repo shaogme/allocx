@@ -3,7 +3,7 @@ use core::ops::Range;
 use super::VmSource;
 use crate::{
     MappingState, PageState,
-    protocol::{
+    hosted::protocol::{
         MaintenanceError, MaintenanceReport, PurgeLimits, PurgePolicy, ReclaimError, ReclaimReport,
         StepStop, VmError, VmOperation,
     },

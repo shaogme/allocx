@@ -13,6 +13,9 @@ workspace = true
 [dependencies]
 allocx-core = { workspace = true, optional = true }
 
+[target.'cfg(all(target_os = "linux", not(target_vendor = "unikraft"), not(target_family = "wasm"), any(target_env = "gnu", target_env = "musl")))'.dependencies]
+allocx-sys = { workspace = true, features = ["bench"] }
+
 [features]
 default = []
 host-allocator = ["dep:allocx-core"]

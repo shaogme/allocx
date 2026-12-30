@@ -9,7 +9,7 @@ use core::{
 
 use crate::{
     VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError,
-    backend::{BatchResult, ReleaseResult, ReserveFailure, VmBackend},
+    hosted::backend::{BatchResult, ReleaseResult, ReserveFailure, VmBackend},
 };
 
 const PAGE: usize = 4096;
@@ -170,7 +170,7 @@ unsafe impl VmBackend for Simulated {
         true
     }
 
-    fn configure_placement(
+    unsafe fn configure_placement(
         &self,
         _: NonNull<u8>,
         _: usize,

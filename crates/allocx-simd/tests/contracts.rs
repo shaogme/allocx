@@ -7,6 +7,11 @@ use allocx_simd::{
 
 #[cfg(all(
     target_os = "linux",
+    target_vendor = "unknown",
+    target_pointer_width = "64",
+    target_endian = "little",
+    target_abi = "",
+    target_has_atomic = "32",
     any(target_env = "gnu", target_env = "musl"),
     target_arch = "x86_64",
     feature = "runtime-dispatch",
@@ -46,6 +51,11 @@ fn qualify() -> Engine {
         assert!(!caps.supports(KernelClass::ArmAes) || caps.supports(KernelClass::Neon));
         #[cfg(all(
             target_os = "linux",
+            target_vendor = "unknown",
+            target_pointer_width = "64",
+            target_endian = "little",
+            target_abi = "",
+            target_has_atomic = "32",
             any(target_env = "gnu", target_env = "musl"),
             target_arch = "x86_64",
             feature = "runtime-dispatch",
@@ -214,6 +224,11 @@ fn qualified_rows_have_independent_cutoffs() {
         target_arch = "x86_64",
         not(miri),
         target_os = "linux",
+        target_vendor = "unknown",
+        target_pointer_width = "64",
+        target_endian = "little",
+        target_abi = "",
+        target_has_atomic = "32",
         feature = "runtime-dispatch",
         any(target_env = "gnu", target_env = "musl")
     ))]

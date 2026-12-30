@@ -1,13 +1,36 @@
 #!/bin/sh
 set -eu
 
-# The SIMD library is extractable; even optional production/build edges
-# on a non-host target would break that property.
-simd_tree=$(cargo tree --all-features --target all -e normal,build --prefix none -p allocx-simd)
-if printf '%s\n' "$simd_tree" | rg -qv '^allocx-simd v'; then
-    echo "unexpected SIMD dependency: $simd_tree" >&2
+# Only a target with an audited runtime provider may receive sys(cpu). Static
+# control-group kernels do not acquire capabilities; Hash initialization separately can.
+tree() {
+    cargo tree --locked --no-default-features -e normal,build --prefix none "$@"
+}
+sys=$(tree --all-features --target all -p allocx-sys)
+static=$(tree --target all -p allocx-simd)
+free=$(tree --all-features --target thumbv6m-none-eabi -p allocx-simd)
+dynamic=$(tree --all-features --target x86_64-unknown-linux-gnu -p allocx-simd)
+if printf '%s\n' "$sys" | rg -qv '^allocx-sys v' ||
+    printf '%s\n' "$static" "$free" | rg -qv '^allocx-simd v' ||
+    printf '%s\n' "$dynamic" | rg -qv '^allocx-(simd|sys) v' ||
+    ! printf '%s\n' "$dynamic" | rg -q '^allocx-sys v'; then
+    echo "unexpected sys/static/runtime SIMD dependency boundary" >&2
     exit 1
 fi
+runtime_features=$(cargo tree --locked -p allocx-simd --features runtime-dispatch --target x86_64-unknown-linux-gnu -e normal,features --prefix none)
+if ! printf '%s\n' "$runtime_features" | rg -q '^allocx-sys feature "cpu"' ||
+    printf '%s\n' "$runtime_features" | rg '^allocx-sys feature ' | rg -qv '"cpu"$'; then
+    echo "runtime SIMD must select exactly the CPU module" >&2
+    exit 1
+fi
+
+# Features must work in isolation, not just after workspace unification.
+sh scripts/check-vm-targets.sh
+for interface in vm numa parking process tls cpu bench; do
+    cargo check --locked -p allocx-sys --no-default-features --features "$interface"
+done
+cargo check --locked -p allocx-sys --no-default-features
+cargo check --locked -p allocx-sys --all-features --target thumbv6m-none-eabi
 
 for package in allocx-observe allocx-index allocx-core allocx-interop allocx-source allocx-buffer allocx-arena allocx-buddy allocx-slab allocx-classes allocx-quota allocx-lock allocx-sync allocx-tls allocx-shard allocx-route allocx-stats allocx-cache allocx-vec allocx-string allocx-deque allocx-binary-heap allocx-box allocx-btree allocx-cow allocx-rc allocx-arc allocx-numa allocx; do
     normal_tree=$(cargo tree --all-features -e normal,features -p "$package")
@@ -123,7 +146,7 @@ cargo check -p allocx --no-default-features --features rangemap --target thumbv6
 # The ordered hash directory shares byte groups but does not select a
 # hosted allocator or pull in the upstream benchmark reference.
 indexmap_tree=$(cargo tree --all-features --target all -e normal,build --prefix none --prune serde -p allocx-indexmap)
-if printf '%s\n' "$indexmap_tree" | rg -qv '^(allocx-(indexmap|core|hash|simd)|serde(_core)?) v'; then
+if printf '%s\n' "$indexmap_tree" | rg -qv '^(allocx-(indexmap|core|hash|simd|sys)|serde(_core)?) v'; then
     echo "unexpected IndexMap dependency: $indexmap_tree" >&2
     exit 1
 fi
@@ -174,19 +197,27 @@ if printf '%s\n' "$no_graph" | rg -q '^allocx-graph v' ||
 fi
 cargo check -p allocx --no-default-features --features graph --target thumbv6m-none-eabi
 
-# Fixed Swiss groups are an opt-in edge, not permission to probe the CPU.
-plain=$(cargo tree --no-default-features --target all -e normal,build --prefix none -p allocx-hash)
-fixed=$(cargo tree --no-default-features --features simd --target all -e normal,build --prefix none -p allocx-hash)
-if printf '%s\n' "$plain" | rg -q '^allocx-simd v' ||
-    ! printf '%s\n' "$fixed" | rg -q '^allocx-simd v' ||
-    [ "$(printf '%s\n' "$fixed" | grep -v '^allocx-simd v')" != "$plain" ]; then
-    echo "unexpected change in the Hash SIMD dependency boundary" >&2
+# The mask kernel stays fixed-width. Swiss construction, however, already
+# requests safe process initialization; those are different operations.
+plain=$(tree --target all -p allocx-hash)
+enabled=$(tree --features simd --target all -p allocx-hash)
+portable=$(tree --features simd --target thumbv6m-none-eabi -p allocx-hash)
+if printf '%s\n' "$plain" | rg -q '^allocx-(simd|sys) v' ||
+    ! printf '%s\n' "$enabled" | rg -q '^allocx-sys v' ||
+    ! printf '%s\n' "$portable" | rg -q '^allocx-simd v' ||
+    printf '%s\n' "$portable" | rg -q '^allocx-sys v' ||
+    [ "$(printf '%s\n' "$enabled" | grep -Ev '^allocx-(simd|sys) v')" != "$plain" ]; then
+    echo "unexpected Swiss SIMD construction dependency boundary" >&2
     exit 1
 fi
-if cargo tree --no-default-features --features simd -p allocx-hash -e normal,features | rg -q 'allocx-simd feature "runtime-dispatch"'; then
-    echo "fixed groups must not enable runtime CPU probes" >&2
-    exit 1
-fi
+for package in allocx-hash allocx-indexmap allocx-hasher; do
+    hosted=$(cargo tree --locked --no-default-features --features simd --target x86_64-unknown-linux-gnu -p "$package" -e normal,features --prefix none)
+    if ! printf '%s\n' "$hosted" | rg -q '^allocx-sys feature "cpu"' ||
+        printf '%s\n' "$hosted" | rg '^allocx-sys feature ' | rg -qv '"cpu"$'; then
+        echo "$package selected more or fewer than the CPU facts provider" >&2
+        exit 1
+    fi
+done
 cargo check -p allocx --no-default-features --features hash-simd
 cargo check -p allocx-hash --target thumbv6m-none-eabi --no-default-features --features simd
 

@@ -29,8 +29,17 @@ fn run() -> Result<()> {
         return Ok(());
     };
     let input = config.inputs();
-    if cfg!(feature = "diagnostic-events") || !cfg!(target_os = "linux") {
-        return Err(Error::other("requires Linux without diagnostic-events"));
+    if cfg!(feature = "diagnostic-events")
+        || !cfg!(all(
+            target_os = "linux",
+            not(target_vendor = "unikraft"),
+            not(target_family = "wasm"),
+            any(target_env = "gnu", target_env = "musl")
+        ))
+    {
+        return Err(Error::other(
+            "requires Linux GNU/musl without diagnostic-events",
+        ));
     }
     if input.stage == Stage::Identity {
         if cfg!(feature = "bench-instrumentation") {

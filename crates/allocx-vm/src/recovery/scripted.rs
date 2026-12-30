@@ -18,7 +18,7 @@ use std::{
 
 use crate::{
     VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError,
-    backend::{BatchResult, ReleaseResult, ReserveFailure, VmBackend},
+    hosted::backend::{BatchResult, ReleaseResult, ReserveFailure, VmBackend},
 };
 
 #[derive(Default)]
@@ -197,7 +197,7 @@ unsafe impl VmBackend for Mock {
         true
     }
 
-    fn configure_placement(
+    unsafe fn configure_placement(
         &self,
         _: NonNull<u8>,
         _: usize,

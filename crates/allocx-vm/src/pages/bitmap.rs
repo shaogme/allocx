@@ -2,7 +2,7 @@
 //! are ever written; skipped tail bits in the final word stay zero.
 use core::ops::Range;
 
-use crate::pages::{
+use crate::hosted::pages::{
     layout::{PageLayout, PageState, VmMode},
     search::{Event, Work},
 };

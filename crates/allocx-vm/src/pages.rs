@@ -1,17 +1,20 @@
 //! Only the authoritative planes (or a flat state) determine page eligibility.
 //! Derived indices choose a candidate; they never authorize a lease by themselves.
+#[path = "pages/bitmap.rs"]
 mod bitmap;
+#[path = "pages/layout.rs"]
 mod layout;
+#[path = "pages/runs.rs"]
 mod runs;
 
-pub use crate::pages::layout::{
+pub use crate::hosted::pages::layout::{
     PageLayout, PageLayoutError, PageOffsets, PageState, VmMetadata, VmMode,
 };
 
 #[cfg(any(test, feature = "diagnostics"))]
-pub use crate::pages::search::PageIndexStats;
+pub use crate::hosted::pages::search::PageIndexStats;
 
-use crate::pages::{
+use crate::hosted::pages::{
     bitmap::Bitmap,
     runs::Runs,
     search::{Event, Phase, Work},

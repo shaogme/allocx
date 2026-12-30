@@ -2,6 +2,7 @@
 //! The script models uncertainty, not physical permission changes.
 extern crate std;
 
+#[path = "recovery/scripted.rs"]
 mod scripted;
 
 use core::{alloc::Layout, mem::MaybeUninit, ops::Range};
@@ -15,7 +16,7 @@ use crate::{
     PageState::{CommittedFree as C, Leased as L, Quarantined as Q, ReservedFree as R},
     PurgeLimits, PurgePolicy, StepStop, VmError, VmFinish, VmMetadata, VmMode, VmOperation,
     VmOptions, VmPlacement, VmPlacementError, VmPlan, VmSource,
-    backend::{ReserveFailure, VmBackend},
+    hosted::backend::{ReserveFailure, VmBackend},
 };
 
 use scripted::Mock;

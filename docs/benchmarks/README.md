@@ -1,5 +1,7 @@
 # allocx benchmark 协议
 
+Linux 的 affinity、线程 CPU 时间、perf 与页锁使用 [allocx-sys 的可选 bench 原语](../status/allocx-sys.md)；放置验证、权限判断、单位和 CSV 仍由台架负责。
+
 这是开发仓库的基准规范，不是性能报告。公用驱动、仓库专用辅助 crate 和业务套件都已接入。使用 `python3 scripts/bench.py list` 查看各包当前登记的目标、变体和轨道。旧门面基准、旧运行器、历史结果和 Git baseline 自动化已移除。门面仅保留其他组件无法单独覆盖的新组合入口。
 
 ## 首次运行

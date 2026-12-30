@@ -19,6 +19,12 @@ diagnostics = []
 allocx-core.workspace = true
 allocx-source.workspace = true
 
+[target.'cfg(all(target_pointer_width = "64", target_endian = "little", target_abi = "", target_os = "linux", target_vendor = "unknown", any(target_arch = "x86_64", target_arch = "aarch64"), any(target_env = "gnu", target_env = "musl")))'.dependencies]
+allocx-sys = { workspace = true, features = ["vm", "numa"] }
+
+[target.'cfg(all(target_pointer_width = "64", target_endian = "little", target_abi = "", any(all(target_os = "android", target_env = "", any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "windows", target_arch = "x86_64", target_vendor = "pc", any(target_env = "gnu", target_env = "msvc")))))'.dependencies]
+allocx-sys = { workspace = true, features = ["vm"] }
+
 [dev-dependencies]
 allocx-bench = { workspace = true }
 allocx-quota.workspace = true

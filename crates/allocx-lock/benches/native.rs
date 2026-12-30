@@ -13,43 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use allocx_bench::{BenchConfig, Comparison, Datum, Output, Stage, Workload, pin_current_worker};
+use allocx_bench::{
+    BenchConfig, Comparison, Datum, Output, Stage, Workload, pin_current_worker, thread_cpu_time,
+};
 
 use crate::adapter::{Algorithm, Evidence, Held};
-
-#[cfg(target_os = "linux")]
-fn thread_cpu() -> Option<Duration> {
-    #[repr(C)]
-    struct Timespec {
-        seconds: i64,
-        nanos: i64,
-    }
-
-    unsafe extern "C" {
-        fn clock_gettime(clock_id: i32, out: *mut Timespec) -> i32;
-    }
-
-    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
-
-    let mut value = Timespec {
-        seconds: 0,
-        nanos: 0,
-    };
-    // SAFETY: allocx-lock exports the native locks only on audited 64-bit
-    // ABIs. On Linux the matching timespec has two signed 64-bit fields.
-    if unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut value) } != 0 {
-        return None;
-    }
-    Some(Duration::new(
-        value.seconds.try_into().ok()?,
-        value.nanos.try_into().ok()?,
-    ))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn thread_cpu() -> Option<Duration> {
-    None
-}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Operation {
@@ -136,7 +104,7 @@ impl<L: Algorithm> Trial<'_, L> {
         };
         let mut latency = None;
         let mut completed = 0;
-        let cpu_start = metrics.then(thread_cpu).flatten();
+        let cpu_start = metrics.then(|| thread_cpu_time().ok()).flatten();
         let start = Instant::now();
         for item in 0..calls {
             let read = (target == Some((index, item))).then(Instant::now);
@@ -162,7 +130,7 @@ impl<L: Algorithm> Trial<'_, L> {
             completed += 1;
         }
         let end = Instant::now();
-        let cpu = cpu_start.and_then(|begin| thread_cpu()?.checked_sub(begin));
+        let cpu = cpu_start.and_then(|begin| thread_cpu_time().ok()?.checked_sub(begin));
         let overhead = metrics.then(|| {
             let before = Instant::now();
             for _ in 0..256 {

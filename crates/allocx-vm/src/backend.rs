@@ -1,64 +1,12 @@
-use core::ptr::{NonNull, null_mut};
+use core::{num::NonZeroUsize, ptr::NonNull};
 
-use crate::protocol::{VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError};
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use core::ffi::{c_int, c_long, c_void};
-
-#[cfg(target_os = "windows")]
-use core::ffi::c_void;
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-unsafe extern "C" {
-    fn getpagesize() -> c_int;
-    fn mmap(
-        address: *mut c_void,
-        length: usize,
-        protection: c_int,
-        flags: c_int,
-        descriptor: c_int,
-        offset: c_long,
-    ) -> *mut c_void;
-    fn mprotect(address: *mut c_void, length: usize, protection: c_int) -> c_int;
-    fn madvise(address: *mut c_void, length: usize, advice: c_int) -> c_int;
-    fn munmap(address: *mut c_void, length: usize) -> c_int;
-}
+use crate::hosted::protocol::{
+    VmPlacement, VmPlacementError, VmPlacementKind, VmPlacementQueryError,
+};
+use allocx_sys::vm::{ByteSpan, Cause, RawReservation, ReserveFailure as SysReserveFailure};
 
 #[cfg(target_os = "linux")]
-unsafe extern "C" {
-    fn syscall(number: c_long, ...) -> c_long;
-}
-
-#[cfg(target_os = "windows")]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    #[link_name = "GetSystemInfo"]
-    fn get_system_info(information: *mut SystemInfo);
-    #[link_name = "VirtualAlloc"]
-    fn virtual_alloc(
-        address: *mut c_void,
-        size: usize,
-        allocation_type: u32,
-        protection: u32,
-    ) -> *mut c_void;
-    #[link_name = "VirtualFree"]
-    fn virtual_free(address: *mut c_void, size: usize, free_type: u32) -> i32;
-}
-
-#[cfg(target_os = "windows")]
-#[repr(C)]
-struct SystemInfo {
-    _processor_information: u32,
-    page_size: u32,
-    _minimum_application_address: *mut c_void,
-    _maximum_application_address: *mut c_void,
-    _active_processor_mask: usize,
-    _number_of_processors: u32,
-    _processor_type: u32,
-    _allocation_granularity: u32,
-    _processor_level: u16,
-    _processor_revision: u16,
-}
+use allocx_sys::numa::{InstallError, Placement};
 
 /// A failure is evidence only for a confirmed prefix and an unknown band.
 /// Any remaining suffix is *proven* unchanged by the backend.
@@ -69,8 +17,8 @@ pub(super) enum BatchResult {
 }
 
 impl BatchResult {
-    fn native(success: bool, pages: usize) -> Self {
-        if success {
+    fn native(result: Result<(), Cause>, pages: usize) -> Self {
+        if result.is_ok() {
             Self::Complete
         } else {
             Self::Failed {
@@ -87,20 +35,9 @@ pub(super) enum ReleaseResult {
     Failed { still_owned: bool },
 }
 
-impl ReleaseResult {
-    fn native(success: bool) -> Self {
-        if success {
-            Self::Released
-        } else {
-            Self::Failed { still_owned: false }
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ReserveFailure {
     Denied,
-    #[cfg(any(target_os = "linux", target_os = "android", test))]
     OwnershipLost,
 }
 
@@ -133,7 +70,10 @@ pub(super) unsafe trait VmBackend: Sync {
 
     fn supports_placement(&self, kind: VmPlacementKind) -> bool;
 
-    fn configure_placement(
+    /// # Safety
+    /// Original live, page-aligned reservation in its entirety, still
+    /// exclusively controlled and never leased or concurrently transitioned.
+    unsafe fn configure_placement(
         &self,
         address: NonNull<u8>,
         length: usize,
@@ -147,23 +87,6 @@ pub(super) unsafe trait VmBackend: Sync {
     ) -> Result<usize, VmPlacementQueryError>;
 }
 
-#[cfg(target_os = "linux")]
-const MASK_BITS: usize = 4096;
-
-#[cfg(target_os = "linux")]
-const MASK_WORDS: usize = MASK_BITS / usize::BITS as usize;
-
-#[cfg(target_os = "linux")]
-struct PlacementCall {
-    mode: c_int,
-    mask: [usize; MASK_WORDS + 1],
-    maxnode: usize,
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(super) struct NativeBackend;
-
-#[cfg(target_os = "windows")]
 pub(super) struct NativeBackend;
 
 static NATIVE_BACKEND: NativeBackend = NativeBackend;
@@ -174,79 +97,51 @@ impl NativeBackend {
     }
 }
 
-// SAFETY: Native anonymous/private reservations never publish storage before
-// activation. Unqualified failures isolate the full batch or forget ownership.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+// SAFETY: The reservation owner retains the original base/length from the
+// consumed sys ticket. OS failures without per-page evidence quarantine the
+// entire batch; an uncertain release never returns authority to retry.
 unsafe impl VmBackend for NativeBackend {
     fn page_size(&self) -> Option<usize> {
-        let size = unsafe { getpagesize() };
-        usize::try_from(size).ok().filter(|size| *size != 0)
+        RawReservation::page_size().ok().map(NonZeroUsize::get)
     }
 
     fn reserve(&self, length: usize) -> Result<NonNull<u8>, ReserveFailure> {
-        const PROT_NONE: c_int = 0;
-        const MAP_PRIVATE: c_int = 0x02;
-        const MAP_ANONYMOUS: c_int = 0x20;
-        // SAFETY: The OS chooses a nonoverlapping private anonymous reservation.
-        let address = unsafe {
-            mmap(
-                null_mut(),
-                length,
-                PROT_NONE,
-                MAP_PRIVATE | MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if address.addr() == usize::MAX {
-            return Err(ReserveFailure::Denied);
-        }
-        if let Some(base) = NonNull::new(address.cast()) {
-            return Ok(base);
-        }
-        // SAFETY: Even an unusable successful mapping at zero must be relinquished once.
-        if unsafe { munmap(address, length) } == 0 {
-            Err(ReserveFailure::Denied)
-        } else {
-            Err(ReserveFailure::OwnershipLost)
-        }
+        let bytes = NonZeroUsize::new(length).ok_or(ReserveFailure::Denied)?;
+        RawReservation::reserve(bytes)
+            .map(|ticket| ticket.into_raw_parts().0)
+            .map_err(|failure| match failure {
+                SysReserveFailure::NoMapping(_) => ReserveFailure::Denied,
+                SysReserveFailure::OwnershipUnknown(_) => ReserveFailure::OwnershipLost,
+            })
     }
 
     unsafe fn commit(&self, address: NonNull<u8>, length: usize, pages: usize) -> BatchResult {
-        const PROT_READ: c_int = 0x1;
-        const PROT_WRITE: c_int = 0x2;
-        // SAFETY: Only a caller-proven R/Q span in our original reservation.
-        BatchResult::native(
-            unsafe { mprotect(address.as_ptr().cast(), length, PROT_READ | PROT_WRITE) == 0 },
-            pages,
-        )
+        let bytes = NonZeroUsize::new(length).expect("nonempty batch");
+        // SAFETY: inherited from VmBackend::commit: bounded, aligned R/Q span, unleased.
+        BatchResult::native(unsafe { ByteSpan::new(address, bytes).commit() }, pages)
     }
 
     unsafe fn decommit(&self, address: NonNull<u8>, length: usize, pages: usize) -> BatchResult {
-        const MADV_DONTNEED: c_int = 4;
-        // SAFETY: The caller established a complete range of unleased C pages.
-        BatchResult::native(
-            unsafe { madvise(address.as_ptr().cast(), length, MADV_DONTNEED) == 0 },
-            pages,
-        )
+        let bytes = NonZeroUsize::new(length).expect("nonempty batch");
+        // SAFETY: inherited from VmBackend::decommit: bounded, aligned committed-free span.
+        BatchResult::native(unsafe { ByteSpan::new(address, bytes).discard() }, pages)
     }
 
     unsafe fn release(&self, address: NonNull<u8>, length: usize) -> ReleaseResult {
-        // SAFETY: This is the exact mapping, with neither leases nor a prior uncertain release.
-        ReleaseResult::native(unsafe { munmap(address.as_ptr().cast(), length) == 0 })
-    }
-
-    fn supports_placement(&self, kind: VmPlacementKind) -> bool {
-        match kind {
-            VmPlacementKind::Default => true,
-            VmPlacementKind::LocalAtFault
-            | VmPlacementKind::Preferred
-            | VmPlacementKind::Bind
-            | VmPlacementKind::Interleave => cfg!(target_os = "linux"),
+        let bytes = NonZeroUsize::new(length).expect("nonempty reservation");
+        // SAFETY: sole owner supplies original parts exactly once, without
+        // active leases or a previous uncertain release. No duplicate ticket.
+        match unsafe { RawReservation::from_raw_parts(address, bytes).release() } {
+            Ok(()) => ReleaseResult::Released,
+            Err(_) => ReleaseResult::Failed { still_owned: false },
         }
     }
 
-    fn configure_placement(
+    fn supports_placement(&self, kind: VmPlacementKind) -> bool {
+        kind == VmPlacementKind::Default || cfg!(target_os = "linux")
+    }
+
+    unsafe fn configure_placement(
         &self,
         address: NonNull<u8>,
         length: usize,
@@ -254,9 +149,23 @@ unsafe impl VmBackend for NativeBackend {
     ) -> Result<(), VmPlacementError> {
         #[cfg(target_os = "linux")]
         {
-            configure_linux_placement(address, length, placement)
+            let mode = match placement {
+                VmPlacement::Default => Placement::Default,
+                VmPlacement::LocalAtFault => Placement::Local,
+                VmPlacement::Preferred(n) => Placement::Preferred(n),
+                VmPlacement::Bind(words) => Placement::Bind(words),
+                VmPlacement::Interleave(words) => Placement::Interleave(words),
+            };
+            let bytes = NonZeroUsize::new(length).expect("nonempty reservation");
+            // SAFETY: the caller establishes exclusive control of this whole inactive range.
+            unsafe { mode.install(address, bytes) }.map_err(|error| match error {
+                InstallError::InvalidMask => VmPlacementError::InvalidNodeMask,
+                InstallError::Errno(_) | InstallError::UnexpectedResult => {
+                    VmPlacementError::Backend
+                }
+            })
         }
-        #[cfg(target_os = "android")]
+        #[cfg(not(target_os = "linux"))]
         {
             let _ = (address, length);
             match placement {
@@ -273,246 +182,14 @@ unsafe impl VmBackend for NativeBackend {
     ) -> Result<usize, VmPlacementQueryError> {
         #[cfg(target_os = "linux")]
         {
-            query_linux_placement(address, page_size)
+            let aligned = address.as_ptr().map_addr(|addr| addr & !(page_size - 1));
+            let page = NonNull::new(aligned).ok_or(VmPlacementQueryError::Unavailable)?;
+            Placement::query(page).map_err(|_| VmPlacementQueryError::Unavailable)
         }
-        #[cfg(target_os = "android")]
+        #[cfg(not(target_os = "linux"))]
         {
             let _ = (address, page_size);
             Err(VmPlacementQueryError::Unsupported)
         }
     }
-}
-
-#[cfg(target_os = "windows")]
-// SAFETY: Native anonymous/private reservations never publish storage before
-// activation. Unqualified failures isolate the full batch or forget ownership.
-unsafe impl VmBackend for NativeBackend {
-    fn page_size(&self) -> Option<usize> {
-        let mut information = SystemInfo {
-            _processor_information: 0,
-            page_size: 0,
-            _minimum_application_address: null_mut(),
-            _maximum_application_address: null_mut(),
-            _active_processor_mask: 0,
-            _number_of_processors: 0,
-            _processor_type: 0,
-            _allocation_granularity: 0,
-            _processor_level: 0,
-            _processor_revision: 0,
-        };
-        unsafe { get_system_info(&mut information) };
-        usize::try_from(information.page_size)
-            .ok()
-            .filter(|size| *size != 0)
-    }
-
-    fn reserve(&self, length: usize) -> Result<NonNull<u8>, ReserveFailure> {
-        const MEM_RESERVE: u32 = 0x2000;
-        const PAGE_NOACCESS: u32 = 0x01;
-        let address = unsafe { virtual_alloc(null_mut(), length, MEM_RESERVE, PAGE_NOACCESS) };
-        NonNull::new(address.cast()).ok_or(ReserveFailure::Denied)
-    }
-
-    unsafe fn commit(&self, address: NonNull<u8>, length: usize, pages: usize) -> BatchResult {
-        const MEM_COMMIT: u32 = 0x1000;
-        const PAGE_READWRITE: u32 = 0x04;
-        // SAFETY: The caller proved the span is reserved and unleased.
-        BatchResult::native(
-            unsafe {
-                virtual_alloc(address.as_ptr().cast(), length, MEM_COMMIT, PAGE_READWRITE)
-                    == address.as_ptr().cast()
-            },
-            pages,
-        )
-    }
-
-    unsafe fn decommit(&self, address: NonNull<u8>, length: usize, pages: usize) -> BatchResult {
-        const MEM_DECOMMIT: u32 = 0x4000;
-        // SAFETY: In particular length is nonzero, so this cannot discard an entire
-        // reservation via the zero-length form of MEM_DECOMMIT.
-        BatchResult::native(
-            unsafe { virtual_free(address.as_ptr().cast(), length, MEM_DECOMMIT) != 0 },
-            pages,
-        )
-    }
-
-    unsafe fn release(&self, address: NonNull<u8>, _length: usize) -> ReleaseResult {
-        const MEM_RELEASE: u32 = 0x8000;
-        // SAFETY: Original base only, whole-reservation release uses size zero.
-        ReleaseResult::native(unsafe { virtual_free(address.as_ptr().cast(), 0, MEM_RELEASE) != 0 })
-    }
-
-    fn supports_placement(&self, kind: VmPlacementKind) -> bool {
-        kind == VmPlacementKind::Default
-    }
-
-    fn configure_placement(
-        &self,
-        _address: NonNull<u8>,
-        _length: usize,
-        placement: VmPlacement<'_>,
-    ) -> Result<(), VmPlacementError> {
-        match placement {
-            VmPlacement::Default => Ok(()),
-            _ => Err(VmPlacementError::Unsupported),
-        }
-    }
-
-    fn query_placement(
-        &self,
-        _address: NonNull<u8>,
-        _page_size: usize,
-    ) -> Result<usize, VmPlacementQueryError> {
-        Err(VmPlacementQueryError::Unsupported)
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn placement_call(placement: VmPlacement<'_>) -> Result<PlacementCall, VmPlacementError> {
-    const MPOL_DEFAULT: c_int = 0;
-    const MPOL_PREFERRED: c_int = 1;
-    const MPOL_BIND: c_int = 2;
-    const MPOL_INTERLEAVE: c_int = 3;
-    const MPOL_LOCAL: c_int = 4;
-    const MPOL_F_STATIC_NODES: c_int = 1 << 15;
-    let mut mask = [0; MASK_WORDS + 1];
-    let (mode, bits) = match placement {
-        VmPlacement::Default => (MPOL_DEFAULT, 0),
-        VmPlacement::LocalAtFault => (MPOL_LOCAL, 0),
-        VmPlacement::Preferred(node) => {
-            if node >= MASK_BITS {
-                return Err(VmPlacementError::InvalidNodeMask);
-            }
-            mask[node / usize::BITS as usize] = 1usize << (node % usize::BITS as usize);
-            (MPOL_PREFERRED | MPOL_F_STATIC_NODES, node + 1)
-        }
-        VmPlacement::Bind(words) | VmPlacement::Interleave(words) => {
-            let Some(&last) = words.last() else {
-                return Err(VmPlacementError::InvalidNodeMask);
-            };
-            if words.len() > MASK_WORDS || last == 0 {
-                return Err(VmPlacementError::InvalidNodeMask);
-            }
-            mask[..words.len()].copy_from_slice(words);
-            let mode = if placement.kind() == VmPlacementKind::Bind {
-                MPOL_BIND
-            } else {
-                MPOL_INTERLEAVE
-            };
-            (
-                mode | MPOL_F_STATIC_NODES,
-                words.len() * usize::BITS as usize - last.leading_zeros() as usize,
-            )
-        }
-    };
-    // Linux get_nodes() decrements maxnode before copying and masking the final
-    // word. Include the highest requested bit. Pad a boundary bit with zero even
-    // at capacity; no kernel read ever relies on storage beyond a caller slice.
-    Ok(PlacementCall {
-        mode,
-        mask,
-        maxnode: if bits == 0 { 0 } else { bits + 1 },
-    })
-}
-
-#[cfg(target_os = "linux")]
-fn configure_linux_placement(
-    address: NonNull<u8>,
-    length: usize,
-    placement: VmPlacement<'_>,
-) -> Result<(), VmPlacementError> {
-    const SYS_MBIND: c_long = if cfg!(target_arch = "x86_64") {
-        237
-    } else {
-        235
-    };
-    let call = placement_call(placement)?;
-    let mask = if call.maxnode == 0 {
-        null_mut()
-    } else {
-        call.mask.as_ptr().cast_mut()
-    };
-    // SAFETY: The address range is a live reservation owned by VmSource; the mask is either null
-    // or a padded local bitset for this synchronous syscall, and maxnode bounds its reads.
-    let result = unsafe {
-        syscall(
-            SYS_MBIND,
-            address.as_ptr().cast::<c_void>(),
-            length,
-            call.mode,
-            mask,
-            call.maxnode,
-            0usize,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(VmPlacementError::Backend)
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn query_linux_placement(
-    address: NonNull<u8>,
-    page_size: usize,
-) -> Result<usize, VmPlacementQueryError> {
-    const SYS_MOVE_PAGES: c_long = if cfg!(target_arch = "x86_64") {
-        279
-    } else {
-        239
-    };
-    let mut page = address
-        .as_ptr()
-        .map_addr(|addr| addr & !(page_size - 1))
-        .cast::<c_void>();
-    let mut status = -1;
-    // SAFETY: The page-vector and status pointers refer to live stack values for the syscall.
-    // The queried address is only passed to the kernel as an address to inspect.
-    let result = unsafe {
-        syscall(
-            SYS_MOVE_PAGES,
-            0usize,
-            1usize,
-            &mut page as *mut *mut c_void,
-            null_mut::<c_int>(),
-            &mut status as *mut c_int,
-            0usize,
-        )
-    };
-    if result < 0 || status < 0 {
-        return Err(VmPlacementQueryError::Unavailable);
-    }
-    usize::try_from(status).map_err(|_| VmPlacementQueryError::Unavailable)
-}
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn linux_mbind_retains_the_highest_bit_across_word_boundaries() {
-    for node in [0, 1, 63, 64, 127, 4095] {
-        let mut requested = [0usize; MASK_WORDS];
-        requested[node / 64] = 1usize << (node % 64);
-        let words = &requested[..=node / 64];
-        for policy in [
-            VmPlacement::Preferred(node),
-            VmPlacement::Bind(words),
-            VmPlacement::Interleave(words),
-        ] {
-            let call = placement_call(policy).expect("valid node");
-            assert_eq!(call.maxnode - 1, node + 1);
-            assert_eq!(&call.mask[..words.len()], words);
-            assert_eq!(call.mask[words.len()], 0);
-        }
-    }
-    let pair = placement_call(VmPlacement::Bind(&[3])).expect("two-bit mask");
-    assert_eq!(pair.maxnode, 3);
-    assert_eq!(pair.mask[0], 3);
-    assert_eq!(
-        placement_call(VmPlacement::LocalAtFault)
-            .expect("local")
-            .maxnode,
-        0
-    );
-    assert!(placement_call(VmPlacement::Preferred(4096)).is_err());
-    assert!(placement_call(VmPlacement::Bind(&[1, 0])).is_err());
 }

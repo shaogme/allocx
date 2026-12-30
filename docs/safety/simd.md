@@ -1,5 +1,7 @@
 # SIMD：切片边界、指令资格和一次发布
 
+[系统边界](../status/allocx-sys.md)提供受限的本地观察或平台事实，没有 Grant 构造器。运行时资格和 fork 后的已发布状态都由 SIMD 决定。
+
 <a id="SAFE-SIMD"></a>
 ## 哪些字节可以访问
 
@@ -20,8 +22,8 @@
 创建快照时逐行核对：只有当所有窄基线门槛都等于组宽、所有更宽条目均未晋级时，才可省略每次调用的门槛扫描。无硬件资格的行把便携条目本身用作基线；短输入仍取便携条目。任一操作有不同门槛时，全部自动调用使用完整选择逻辑；候选路径只从原有合格行选取。执行和解释共用同一个选择函数。
 
 - x86 与 x86_64 可用静态 SSE2；高阶核限 x86_64。小端 AArch64 只按静态 NEON 和独立的 AES 承诺；没有 ARM32 NEON 叶。Android、非列明目标、Miri 和缺 32 位原子的构建不做动态探测。构建时提高整程序 ISA 下限后，选择 Scalar 也不能撤回。
-- [Win32](../../crates/allocx-simd/src/detect/platform/windows.rs) 用原生 AMD64 检查与系统 PF_AVX/PF_AVX2、已启用的 0x06 取证，不读取 CPUID。受限整数 AVX2 叶不继承 Rust AVX2 的额外特性；SSE2 基线和尾部仍按构建承诺编译。受限 F 只有 u32 和 XOR，另需 PF_AVX512F + 0xe6 **全线程**。当前只在可辨认的、可选 XState 出现前的 Windows 10 19041…19045 授予 F；未知范围收窄，F 不授权 BW。不调用启用可选状态的 API。晚绑定从已载入系统模块取公开可选符号，不按路径加载 DLL，保持 LastError。[受限叶](../../crates/allocx-simd/src/win_kernels.rs)显式写完整块操作，声明寄存器别名的破坏，计数和尾部按构建指令集编译。
-- generic GNU 的安全入口不读加载器、不使用 CPUID。专用 GNU LP64 动态 glibc 2.33+ 构建才编译[公共快照适配](../../crates/allocx-simd/src/detect/platform/glibc.rs)，只由宿主显式选择；取 active/usable 与 present 交集，再按叶的闭包验证，不能靠 F、BW 或 AVX2 的单一位推断其他值。通用产物不导入该符号、不引 libdl。静态或无 CRT 不借用这份快照；已读表也不替宿主保证未来 CPU。
+- [Win32](../../crates/allocx-sys/src/cpu/windows.rs) 用原生 AMD64 检查与系统 PF_AVX/PF_AVX2、已启用的 0x06 取证，不读取 CPUID。受限整数 AVX2 叶不继承 Rust AVX2 的额外特性；SSE2 基线和尾部仍按构建承诺编译。受限 F 只有 u32 和 XOR，另需 PF_AVX512F + 0xe6 **全线程**。当前只在可辨认的、可选 XState 出现前的 Windows 10 19041…19045 授予 F；未知范围收窄，F 不授权 BW。不调用启用可选状态的 API。晚绑定从已载入系统模块取公开可选符号，不按路径加载 DLL，保持 LastError。[受限叶](../../crates/allocx-simd/src/win_kernels.rs)显式写完整块操作，声明寄存器别名的破坏，计数和尾部按构建指令集编译。
+- generic GNU 的安全入口不读加载器、不使用 CPUID。专用 GNU LP64 动态 glibc 2.33+ 构建才编译[公共快照适配](../../crates/allocx-sys/src/cpu/local.rs)，只由宿主显式选择；取 active/usable 与 present 交集，再按叶的闭包验证，不能靠 F、BW 或 AVX2 的单一位推断其他值。通用产物不导入该符号、不引 libdl。静态或无 CRT 不借用这份快照；已读表也不替宿主保证未来 CPU。
 - [受控 CPUID](../../crates/allocx-simd/src/detect/platform.rs) 在 musl 上只在原始 `ARCH_GET_CPUID` 返回恰好 1 时继续；不改 libc errno，不在自动路径发系统调用，不装 `.init_array`。seccomp 可令系统调用不返回，允许其运行而不被拦杀、保证请求不伪造成功，是进入者的先验义务。启用或禁止 CPUID 是当前线程的许可，不是所有未来 CPU 已获 SIMD 资格的证明。
 - [分类器](../../crates/allocx-simd/src/detect/publication.rs)先查基本叶上限、FXSR/SSE/SSE2；更高的 Rust 内核要求 SSE3、SSSE3、SSE4.1/4.2、POPCNT、XSAVE/OSXSAVE/AVX 以及叶 7 的 AVX2。至此才读取 XCR0；YMM 要 0x06，F 要 FMA/F16C/F 和 0xe6，字节 AVX-512 叶另查 BW。DQ 另查叶 7.EBX[17]，与 BW 互不蕴含。AES-XMM 单独查叶 1.ECX[25]，需 XMM 基线，不要求 YMM 或 ZMM；绝不借此授权 VAES、SSSE3、VL、BMI 或 VPOPCNTDQ。GNU active 位已经反映加载器的状态门，不假造 XCR0 数值。
 

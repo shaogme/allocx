@@ -70,6 +70,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes ripgrep
       - run: sh scripts/check-dependencies.sh
+      - name: Check native glibc layouts against current headers
+        run: sh scripts/check-sys-abi.sh x86_64-unknown-linux-gnu cc
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -131,9 +133,11 @@ jobs:
               python3 scripts/bench.py verify --input "$out"
             done
           done
+      - name: Link a clean consumer from platform and allocator package archives
+        run: python3 scripts/check-sys-packages.py
       - name: Check the extractable SIMD package offline
         run: |
-          cargo package -p allocx-simd --locked --offline --target-dir "$RUNNER_TEMP/simd-package"
+          cargo package -p allocx-sys -p allocx-simd --locked --offline --target-dir "$RUNNER_TEMP/simd-package" --config "$RUNNER_TEMP/local-workspace-patches.toml"
           for variant in baseline runtime; do
             for part in fixed scan compare transform dispatch same-leaf rotate; do
               python3 scripts/bench.py run -p allocx-simd --bench simd_ops --variant "$variant" --part "$part" --size smoke --lanes verify --out "$RUNNER_TEMP/simd-$variant-$part"
