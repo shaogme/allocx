@@ -253,7 +253,7 @@ fn count_paths_agree_across_the_threshold_and_consumed_ends() {
                 .collect();
             let table = bits(&oracle, &a);
             let mut it = table.ones();
-            let mut expected = oracle.iter().filter(|&&bit| bit).count();
+            let expected = oracle.iter().filter(|&&bit| bit).count();
             assert_eq!(it.clone().count(), expected);
             for i in 0..expected {
                 if i % 3 == 0 {
@@ -261,8 +261,7 @@ fn count_paths_agree_across_the_threshold_and_consumed_ends() {
                 } else {
                     assert!(it.next().is_some());
                 }
-                expected -= 1;
-                assert_eq!(it.clone().count(), expected);
+                assert_eq!(it.clone().count(), expected - (i + 1));
             }
             assert_eq!(it.count(), 0);
         }

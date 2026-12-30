@@ -129,13 +129,13 @@ impl<'a> Ones<'a> {
         *mask ^= 1usize << bit;
         bit
     }
+
     #[inline(never)]
     fn count_long(words: &[usize], front: usize, back: usize) -> usize {
         let mut sum = (front.count_ones() + back.count_ones()) as usize;
         let (chunks, tail) = words.as_chunks::<4>();
         for &[a, b, c, d] in chunks {
-            // If removing the lowest bit empties each word, their exact
-            // population is the number of nonzero words in this group.
+            // If removing each lowest bit empties its word, count the nonempty words.
             let higher = (a & a.wrapping_sub(1))
                 | (b & b.wrapping_sub(1))
                 | (c & c.wrapping_sub(1))
