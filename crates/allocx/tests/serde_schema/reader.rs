@@ -102,6 +102,11 @@ impl<'a: 'de, 'de> Deserializer<'de> for &mut Reader<'a> {
         }
     }
 
+    fn deserialize_bytes<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Error> {
+        let count = self.take(1)?[0];
+        v.visit_borrowed_bytes(self.take(count.into())?)
+    }
+
     fn deserialize_str<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Error> {
         let count = self.take(1)?[0];
         v.visit_borrowed_str(from_utf8(self.take(count.into())?).map_err(Error::custom)?)
@@ -115,5 +120,5 @@ impl<'a: 'de, 'de> Deserializer<'de> for &mut Reader<'a> {
         let n = self.take(1)?[0];
         self.items(n.into(), v)
     }
-    forward_to_deserialize_any! {i8 i16 i32 i64 i128 u16 u128 f32 f64 char string bytes byte_buf option unit unit_struct newtype_struct tuple_struct map struct enum identifier ignored_any}
+    forward_to_deserialize_any! {i8 i16 i32 i64 i128 u16 u128 f32 f64 char string byte_buf option unit unit_struct newtype_struct tuple_struct map struct enum identifier ignored_any}
 }

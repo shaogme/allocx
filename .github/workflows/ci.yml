@@ -367,10 +367,14 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p allocx-btree -p allocx-rangemap --test sorted_run --test range_edits
-      - name: BitVec packed words, grant rounding and exact repayment
+      - name: BitVec stream recovery, whole-word grants and portable encodings
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
-        run: cargo miri test --locked -p allocx-bitvec --lib --tests
+        run: |
+          cargo miri test --locked -p allocx-bitvec --all-features --lib --tests
+          for target in i686-unknown-linux-gnu s390x-unknown-linux-gnu; do
+            cargo miri test --locked -p allocx-bitvec --all-features --target "$target" --test bits --test serde_values
+          done
       - name: SlotMap key retirement, grants and drop boundaries
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

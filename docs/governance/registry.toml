@@ -272,3 +272,18 @@ replace = ["COLL-ADAPTER"]
 id = "AX-1011"
 state = "proposed"
 decision = "decisions/AX-1011-platform-boundary.md"
+
+[[rfc]]
+id = "AX-1012"
+state = "proposed"
+decision = "decisions/AX-1012-bitvec-stream-wire.md"
+
+[[rfc.change]]
+scope = "collection.common"
+amends = "carried:collection.common"
+replace = ["COLL-STREAM", "COLL-ADAPTER"]
+
+[[rfc.change]]
+scope = "collection.sequence"
+amends = "carried:collection.sequence"
+replace = ["SEQ-STORAGE"]

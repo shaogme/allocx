@@ -61,6 +61,11 @@ enum Detail {
         len: usize,
         unit: Unit,
     },
+    ByteLength {
+        expected: usize,
+        actual: usize,
+    },
+    NonzeroPadding,
     NotCharBoundary(usize),
     InvalidBounds,
     Missing(Role),
@@ -91,6 +96,16 @@ impl PanicCause {
     /// Records a checked position and the logical length in the same unit.
     pub const fn bounds(index: usize, len: usize, unit: Unit) -> Self {
         Self(Detail::Bounds { index, len, unit })
+    }
+
+    /// Records the required and supplied lengths of an exactly sized byte buffer.
+    pub const fn byte_length(expected: usize, actual: usize) -> Self {
+        Self(Detail::ByteLength { expected, actual })
+    }
+
+    /// Records nonzero padding without exposing the byte or the input.
+    pub const fn nonzero_padding() -> Self {
+        Self(Detail::NonzeroPadding)
     }
 
     /// Records a byte index that is not on a UTF-8 character boundary.
@@ -147,6 +162,13 @@ impl Display for PanicCause {
                 "index-out-of-bounds index={index} len={len} unit={}",
                 unit.name()
             ),
+            Detail::ByteLength { expected, actual } => {
+                write!(
+                    f,
+                    "byte-length-mismatch expected={expected} actual={actual}"
+                )
+            }
+            Detail::NonzeroPadding => f.write_str("nonzero-padding"),
             Detail::NotCharBoundary(index) => write!(f, "not-char-boundary byte_index={index}"),
             Detail::InvalidBounds => f.write_str("invalid-bounds"),
             Detail::Missing(role) => write!(f, "missing-{}", role.name()),

@@ -56,7 +56,7 @@ fn tagless_value_shapes_decode_in_the_selected_domain() {
             .expect("valid test fixture");
         assert_eq!(*x.get(), 17);
         let x = Reader::decode(
-            BitVecDeserializeSeed::new(&a),
+            BitVecDeserializeSeed::bounded(&a, 3),
             &[1, 3, 0, 0, 0, 0, 0, 0, 0, 1, 5],
         )
         .expect("valid test fixture");

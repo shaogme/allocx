@@ -21,18 +21,27 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod bytes;
+mod mutation;
 #[cfg(feature = "serde")]
 mod serde_impl;
 mod traversal;
+mod word;
 
 #[cfg(feature = "serde")]
-pub use serde_impl::BitVecDeserializeSeed;
+pub use serde_impl::{
+    BitDecodeError, BitVecDeserializeSeed, BitWireFault, BitWireV2, DecodeStep, Finish,
+};
+
+pub use bytes::{BitBufferLengthError, BitBytesError};
 
 pub use allocx_core::{
     ExactOnly, PushError, ReserveError,
     typed::{GrantPolicy, Growth, ReservePolicy},
 };
+pub use mutation::BitRangeError;
 pub use traversal::{Iter, Ones};
+pub use word::{BitIndexError, BitLengthMismatch};
 
 #[cfg(feature = "panic-api")]
 use allocx_core::panic_report::{DescribePanic, PanicReport, Site};
@@ -51,46 +60,19 @@ use core::{
     fmt::{self, Debug, Formatter},
     hash::{Hash, Hasher},
     mem::size_of,
+    ops::Range,
 };
 
-const WIDTH: usize = usize::BITS as usize;
+use mutation::Pending;
+use word::Word;
+
+const WIDTH: usize = Word::width();
 
 /// Packed bits. Unused high bits of the last initialized word are zero.
 /// `len` counts logical bits, independently of the exact request and grant.
 pub struct BitVec<A: Release> {
     words: Vec<usize, A>,
     len: usize,
-}
-
-/// An out-of-range bit was not read or modified.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BitIndexError {
-    index: usize,
-    len: usize,
-}
-
-/// A binary operation needs equal lengths. Neither operand is changed on error.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BitLengthMismatch {
-    left: usize,
-    right: usize,
-}
-
-/// Invalid portable representation or insufficient memory to decode it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum BitBytesError {
-    /// The input/output buffer must have exactly ceil(bit length / 8) bytes.
-    Length {
-        /// Required byte count.
-        expected: usize,
-        /// Supplied byte count.
-        actual: usize,
-    },
-    /// Unused high bits in the final input byte must be zero.
-    NonZeroPadding,
-    /// Allocation was rejected after input validation.
-    Reserve(ReserveError),
 }
 
 /// Recoverable iterator construction, including the unconsumed tail.
@@ -100,36 +82,8 @@ const fn word_count(n: usize) -> usize {
     n.div_ceil(WIDTH)
 }
 
-const fn low_mask(bits: usize) -> usize {
-    if bits == 0 {
-        usize::MAX
-    } else {
-        (1usize << bits) - 1
-    }
-}
-
-impl BitIndexError {
-    /// The rejected index.
-    pub const fn index(self) -> usize {
-        self.index
-    }
-
-    /// The number of bits at validation.
-    pub const fn bit_len(self) -> usize {
-        self.len
-    }
-}
-
-impl BitLengthMismatch {
-    /// Left operand length, in bits.
-    pub const fn left_len(self) -> usize {
-        self.left
-    }
-
-    /// Right operand length, in bits.
-    pub const fn right_len(self) -> usize {
-        self.right
-    }
+const fn tail_mask(remainder: usize) -> usize {
+    Word::tail_mask(remainder)
 }
 
 #[cfg(feature = "panic-api")]
@@ -167,6 +121,33 @@ impl<A: Release> BitVec<A> {
         PanicReport::or_raise(
             Self::try_with_capacity_bits_in(bits, allocator),
             const { Site::new("BitVec::with_capacity_bits_in") },
+        )
+    }
+
+    /// Like [`Self::try_from_elem_in`], but reports allocation failure by panicking.
+    #[track_caller]
+    pub fn from_elem_in(bits: usize, value: bool, allocator: A) -> Self {
+        PanicReport::or_raise(
+            Self::try_from_elem_in(bits, value, allocator),
+            const { Site::new("BitVec::from_elem_in") },
+        )
+    }
+
+    /// Appends the borrowed batch or panics; a rejected renewal leaves both operands intact.
+    #[track_caller]
+    pub fn extend_bits_from<B: Release>(&mut self, other: &BitVec<B>, policy: ReservePolicy) {
+        PanicReport::or_raise(
+            self.try_extend_bits_from(other, policy),
+            const { Site::new("BitVec::extend_bits_from") },
+        );
+    }
+
+    /// Like [`Self::try_from_lsb0_bytes_in`], but reports invalid input or reserve failure by panicking.
+    #[track_caller]
+    pub fn from_lsb0_bytes_in(bytes: &[u8], bits: usize, allocator: A) -> Self {
+        PanicReport::or_raise(
+            Self::try_from_lsb0_bytes_in(bytes, bits, allocator),
+            const { Site::new("BitVec::from_lsb0_bytes_in") },
         )
     }
 
@@ -238,64 +219,76 @@ impl<A: Release> BitVec<A> {
     }
 
     /// Number of initialized bits.
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.len
     }
 
     /// Whether the sequence is empty. Empty need not mean unallocated.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// Logical bits covered by whole requested words, capped at usize::MAX.
+    #[must_use]
     pub const fn requested_capacity_bits(&self) -> usize {
         self.words.requested_capacity().saturating_mul(WIDTH)
     }
 
     /// Logical bits covered by whole authorized words, capped at usize::MAX.
+    #[must_use]
     pub const fn usable_capacity_bits(&self) -> usize {
         self.words.usable_capacity().saturating_mul(WIDTH)
     }
 
     /// Bits that can be appended without allocator traffic.
+    #[must_use]
     pub const fn spare_capacity_bits(&self) -> usize {
         self.usable_capacity_bits() - self.len
     }
 
     /// Minimum bytes of the current exact request.
+    #[must_use]
     pub const fn requested_bytes(&self) -> usize {
         self.words.requested_bytes()
     }
 
     /// Accessible bytes, including a possible partial trailing word.
+    #[must_use]
     pub const fn granted_bytes(&self) -> usize {
         self.words.granted_bytes()
     }
 
     /// Current exact repayment request; never reconstructed from a bit count.
+    #[must_use]
     pub const fn allocation_request(&self) -> Option<AllocRequest> {
         self.words.allocation_request()
     }
 
     /// Allocator handle stored by the internal word owner.
+    #[must_use]
     pub const fn allocator(&self) -> &A {
         self.words.allocator()
     }
 
     /// Returns a bit by value or None when the index is out of range.
+    #[must_use]
     #[inline]
     pub fn get(&self, index: usize) -> Option<bool> {
-        (index < self.len).then(|| self.words[index / WIDTH] & (1 << (index % WIDTH)) != 0)
+        if index >= self.len {
+            return None;
+        }
+        let word = self.words.as_slice().get(index / WIDTH);
+        debug_assert!(word.is_some(), "logical bit must have an initialized word");
+        word.map(|word| word & (1 << (index % WIDTH)) != 0)
     }
 
     /// Writes immediately and returns the old bit; an invalid index changes nothing.
     #[inline]
     pub fn replace_bit(&mut self, index: usize, value: bool) -> Result<bool, BitIndexError> {
         if index >= self.len {
-            return Err(BitIndexError {
-                index,
-                len: self.len,
-            });
+            return Err(BitIndexError::new(index, self.len));
         }
         let word = &mut self.words[index / WIDTH];
         let mask = 1 << (index % WIDTH);
@@ -306,6 +299,24 @@ impl<A: Release> BitVec<A> {
             *word &= !mask;
         }
         Ok(old)
+    }
+
+    /// Sets a single bit; an invalid index leaves the sequence unchanged.
+    #[inline]
+    pub fn set(&mut self, index: usize, value: bool) -> Result<(), BitIndexError> {
+        self.replace_bit(index, value).map(|_| ())
+    }
+
+    /// Flips one bit and returns its **new** value; an invalid index changes nothing.
+    #[inline]
+    pub fn toggle(&mut self, index: usize) -> Result<bool, BitIndexError> {
+        if index >= self.len {
+            return Err(BitIndexError::new(index, self.len));
+        }
+        let word = &mut self.words[index / WIDTH];
+        let mask = 1 << (index % WIDTH);
+        *word ^= mask;
+        Ok(*word & mask != 0)
     }
 
     /// Reserves space for additional bits with the default streaming growth policy.
@@ -323,6 +334,10 @@ impl<A: Release> BitVec<A> {
             .len
             .checked_add(additional)
             .ok_or(ReserveError::CapacityOverflow)?;
+        self.reserve_end(n, policy)
+    }
+
+    fn reserve_end(&mut self, n: usize, policy: ReservePolicy) -> Result<(), ReserveError> {
         if n > self.usable_capacity_bits() {
             self.words
                 .try_reserve_with(word_count(n) - self.words.len(), policy)?;
@@ -367,7 +382,62 @@ impl<A: Release> BitVec<A> {
         self.try_reserve_bits_with(1, policy)
             .map_err(|err| PushError::new(err, bit))?;
         self.try_push_reserved(bit)
-            .map_err(|v| PushError::new(ReserveError::CapacityOverflow, v))
+            .expect("bit must fit after successful reservation");
+        Ok(())
+    }
+
+    /// Reserves an explicit number of bits before polling the iterator. The same
+    /// policy applies to subsequent growth. A preflight rejection has no failed
+    /// bit; later rejections return the first uncommitted bit and the remaining input.
+    pub fn try_from_iter_with_reserve_in<I: IntoIterator<Item = bool>>(
+        input: I,
+        initial_bits: usize,
+        policy: ReservePolicy,
+        allocator: A,
+    ) -> Result<Self, BitBuildError<A, I::IntoIter>> {
+        let input = input.into_iter();
+        let mut partial = Self::new_in(allocator);
+        if let Err(error) = partial.try_reserve_bits_with(initial_bits, policy) {
+            return Err(CollectError::new(error, partial, None, input));
+        }
+        partial.finish_stream(input, policy)
+    }
+
+    fn finish_stream<I: Iterator<Item = bool>>(
+        mut self,
+        mut input: I,
+        policy: ReservePolicy,
+    ) -> Result<Self, BitBuildError<A, I>> {
+        if let Err(e) = self.extend_stream(&mut input, policy) {
+            return Err(CollectError::new(
+                e.error(),
+                self,
+                Some(e.into_value()),
+                input,
+            ));
+        }
+        Ok(self)
+    }
+
+    fn extend_stream<I: Iterator<Item = bool>>(
+        &mut self,
+        input: &mut I,
+        policy: ReservePolicy,
+    ) -> Result<(), PushError<bool>> {
+        while let Some(bit) = input.next() {
+            self.try_push_with(bit, policy)?;
+            if !self.len.is_multiple_of(WIDTH) {
+                let slot = self
+                    .words
+                    .as_mut_slice()
+                    .last_mut()
+                    .expect("initialized word");
+                if !Pending::fill_remainder(slot, &mut self.len, input) {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn append_word(&mut self, word: usize) {
@@ -378,7 +448,7 @@ impl<A: Release> BitVec<A> {
 
     fn trim_tail(&mut self) {
         if let Some(last) = self.words.as_mut_slice().last_mut() {
-            *last &= low_mask(self.len % WIDTH);
+            *last &= tail_mask(self.len % WIDTH);
         }
     }
 
@@ -403,7 +473,9 @@ impl<A: Release> BitVec<A> {
             self.append_word(new_word);
         }
         self.len = n;
-        self.trim_tail();
+        if fill {
+            self.trim_tail();
+        }
         Ok(())
     }
 
@@ -419,9 +491,18 @@ impl<A: Release> BitVec<A> {
     /// Removes and returns the last bit, without shrinking storage.
     pub fn pop(&mut self) -> Option<bool> {
         let n = self.len.checked_sub(1)?;
-        let bit = self.get(n);
-        self.truncate_bits(n);
-        bit
+        let offset = n % WIDTH;
+        let bit = if offset == 0 {
+            self.words.pop().expect("initialized word") != 0
+        } else {
+            let word = &mut self.words[n / WIDTH];
+            let mask = 1 << offset;
+            let value = *word & mask != 0;
+            *word &= !mask;
+            value
+        };
+        self.len = n;
+        Some(bit)
     }
 
     /// Removes all bits; retained storage is not securely erased.
@@ -451,28 +532,54 @@ impl<A: Release> BitVec<A> {
     }
 
     /// Ordered, by-value iteration; no proxies or spare words are exposed.
+    #[must_use]
     pub fn iter(&self) -> Iter<'_> {
         Iter::new(self.words.as_slice(), self.len)
     }
 
-    /// Visits only set indices, in increasing order.
+    /// Visits only set indices, in increasing order or in reverse from the back.
+    #[must_use]
     pub fn ones(&self) -> Ones<'_> {
         Ones::new(self.words.as_slice())
     }
 
     /// Number of ones in the logical sequence.
+    #[must_use]
     pub fn count_ones(&self) -> usize {
         self.words.iter().map(|v| v.count_ones() as usize).sum()
     }
 
-    /// Whether any bit is set.
+    /// Number of zeros in the logical sequence, excluding padding.
+    #[must_use]
+    pub fn count_zeros(&self) -> usize {
+        self.len - self.count_ones()
+    }
+
+    /// Lowest set index; skips complete zero words.
+    #[must_use]
+    pub fn first_one(&self) -> Option<usize> {
+        self.ones().next()
+    }
+
+    /// Highest set index; skips complete zero words from the back.
+    #[must_use]
+    pub fn last_one(&self) -> Option<usize> {
+        self.ones().next_back()
+    }
+
+    /// Whether any bit is set. Stops at the first nonzero word.
+    #[must_use]
     pub fn any(&self) -> bool {
         self.words.iter().any(|&v| v != 0)
     }
 
-    /// Whether all bits are set; true for the empty sequence.
+    /// Whether all bits are set; true for the empty sequence. Stops at the first incomplete word.
+    #[must_use]
     pub fn all(&self) -> bool {
-        self.count_ones() == self.len
+        let Some((&last, full)) = self.words.as_slice().split_last() else {
+            return true;
+        };
+        full.iter().all(|&word| word == usize::MAX) && last == Word::tail_mask(self.len % WIDTH)
     }
 
     /// Flips logical bits only.
@@ -483,17 +590,20 @@ impl<A: Release> BitVec<A> {
         self.trim_tail();
     }
 
+    fn check_length<B: Release>(&self, rhs: &BitVec<B>) -> Result<(), BitLengthMismatch> {
+        if self.len == rhs.len {
+            Ok(())
+        } else {
+            Err(BitLengthMismatch::new(self.len, rhs.len))
+        }
+    }
+
     fn apply<B: Release>(
         &mut self,
         rhs: &BitVec<B>,
         op: impl Fn(usize, usize) -> usize,
     ) -> Result<(), BitLengthMismatch> {
-        if self.len != rhs.len {
-            return Err(BitLengthMismatch {
-                left: self.len,
-                right: rhs.len,
-            });
-        }
+        self.check_length(rhs)?;
         for (a, &b) in self.words.iter_mut().zip(rhs.words.iter()) {
             *a = op(*a, b);
         }
@@ -503,6 +613,39 @@ impl<A: Release> BitVec<A> {
     /// Intersection; lengths must match.
     pub fn and_assign<B: Release>(&mut self, other: &BitVec<B>) -> Result<(), BitLengthMismatch> {
         self.apply(other, |a, b| a & b)
+    }
+
+    /// Removes bits present in the right operand; lengths must match.
+    pub fn and_not_assign<B: Release>(
+        &mut self,
+        other: &BitVec<B>,
+    ) -> Result<(), BitLengthMismatch> {
+        self.apply(other, |a, b| a & !b)
+    }
+
+    /// Whether the equal-length sequences share a set bit. Empty sequences do not intersect.
+    pub fn intersects<B: Release>(&self, other: &BitVec<B>) -> Result<bool, BitLengthMismatch> {
+        self.check_length(other)?;
+        Ok(self
+            .words
+            .iter()
+            .zip(other.words.iter())
+            .any(|(&a, &b)| a & b != 0))
+    }
+
+    /// Whether all bits set here are also set in the equal-length right operand.
+    pub fn is_subset<B: Release>(&self, other: &BitVec<B>) -> Result<bool, BitLengthMismatch> {
+        self.check_length(other)?;
+        Ok(self
+            .words
+            .iter()
+            .zip(other.words.iter())
+            .all(|(&a, &b)| a & !b == 0))
+    }
+
+    /// Whether no bit is set in both operands; lengths must match.
+    pub fn is_disjoint<B: Release>(&self, other: &BitVec<B>) -> Result<bool, BitLengthMismatch> {
+        self.intersects(other).map(|hit| !hit)
     }
 
     /// Union; lengths must match.
@@ -521,72 +664,139 @@ impl<A: Release> BitVec<A> {
         other: &BitVec<B>,
         policy: ReservePolicy,
     ) -> Result<(), ReserveError> {
-        self.try_reserve_bits_with(other.len, policy)?;
-        if other.is_empty() {
+        let Some((&first, rest)) = other.words.as_slice().split_first() else {
             return Ok(());
-        }
-        let end = self.len + other.len;
+        };
+        let end = self
+            .len
+            .checked_add(other.len)
+            .ok_or(ReserveError::CapacityOverflow)?;
         let shift = self.len % WIDTH;
         if shift == 0 {
             self.words
                 .try_extend_from_slice_with(other.words.as_slice(), policy)?;
         } else {
-            let n = word_count(end);
-            let mut pos = self.words.len() - 1;
-            for &word in other.words.iter() {
-                self.words[pos] |= word << shift;
-                pos += 1;
-                if pos < n {
-                    self.append_word(word >> (WIDTH - shift));
-                }
+            self.reserve_end(end, policy)?;
+            self.words[self.len / WIDTH] |= first << shift;
+            let mut carry = first >> (WIDTH - shift);
+            for &word in rest {
+                self.append_word(carry | (word << shift));
+                carry = word >> (WIDTH - shift);
+            }
+            // A zero carry may still represent a whole initialized destination word.
+            if self.words.len() < word_count(end) {
+                self.append_word(carry);
             }
         }
         self.len = end;
-        self.trim_tail();
         Ok(())
     }
 
-    /// Strict portable low-bit-first input. Validate byte count and padding before allocating.
+    /// Appends a copy of the original half-open range. Invalid ranges and
+    /// reservation failure preserve the existing bits and allocation receipt.
+    pub fn try_extend_from_within(
+        &mut self,
+        range: Range<usize>,
+        policy: ReservePolicy,
+    ) -> Result<(), BitRangeError> {
+        let Range { mut start, end } = range;
+        if start > end || end > self.len {
+            return Err(BitRangeError::Bounds {
+                start,
+                end,
+                len: self.len,
+            });
+        }
+        if start == end {
+            return Ok(());
+        }
+        let n = self
+            .len
+            .checked_add(end - start)
+            .ok_or(BitRangeError::Reserve(ReserveError::CapacityOverflow))?;
+        self.reserve_end(n, policy)
+            .map_err(BitRangeError::Reserve)?;
+        let mut dest = self.len;
+        while start < end {
+            let offset = dest % WIDTH;
+            let take = (WIDTH - offset).min(end - start);
+            let i = start / WIDTH;
+            let shift = start % WIDTH;
+            let mut fragment = self.words[i] >> shift;
+            if shift + take > WIDTH {
+                fragment |= self.words[i + 1] << (WIDTH - shift);
+            }
+            // Source and destination may share the original last word. Select only
+            // bits in the old range before touching any of its former padding.
+            fragment &= tail_mask(take % WIDTH);
+            if offset == 0 {
+                self.append_word(fragment);
+            } else {
+                self.words[dest / WIDTH] |= fragment << offset;
+            }
+            start += take;
+            dest += take;
+        }
+        self.len = n;
+        Ok(())
+    }
+
+    /// Exact length of the LSB0 octet representation, excluding all framing.
+    #[must_use]
+    pub const fn byte_len(&self) -> usize {
+        self.len().div_ceil(8)
+    }
+
+    /// Strict LSB0 input, using a known-size allocation request.
     pub fn try_from_lsb0_bytes_in(
         bytes: &[u8],
         bits: usize,
         allocator: A,
     ) -> Result<Self, BitBytesError> {
-        let expected = bits.div_ceil(8);
-        if bytes.len() != expected {
-            return Err(BitBytesError::Length {
-                expected,
-                actual: bytes.len(),
-            });
+        Self::try_from_lsb0_bytes_with_policy_in(bytes, bits, allocator, ReservePolicy::known())
+    }
+
+    /// Validates length and high padding before reserving whole words under `policy`.
+    pub fn try_from_lsb0_bytes_with_policy_in(
+        bytes: &[u8],
+        bits: usize,
+        allocator: A,
+        policy: ReservePolicy,
+    ) -> Result<Self, BitBytesError> {
+        BitBytesError::validate(bytes, bits)?;
+        let mut result = Self::try_with_capacity_bits_with_policy_in(bits, allocator, policy)
+            .map_err(BitBytesError::Reserve)?;
+        let (whole, tail) = bytes.as_chunks::<{ size_of::<usize>() }>();
+        for chunk in whole {
+            result.append_word(usize::from_le_bytes(*chunk));
         }
-        let tail = bits % 8;
-        if tail != 0 && bytes.last().is_some_and(|&b| b >> tail != 0) {
-            return Err(BitBytesError::NonZeroPadding);
-        }
-        let mut result =
-            Self::try_with_capacity_bits_in(bits, allocator).map_err(BitBytesError::Reserve)?;
-        for chunk in bytes.chunks(size_of::<usize>()) {
+        if !tail.is_empty() {
             let mut buffer = [0u8; size_of::<usize>()];
-            buffer[..chunk.len()].copy_from_slice(chunk);
+            buffer[..tail.len()].copy_from_slice(tail);
             result.append_word(usize::from_le_bytes(buffer));
         }
         result.len = bits;
         Ok(result)
     }
 
-    /// Writes exactly ceil(len/8) low-bit-first bytes, leaving an incorrectly sized buffer untouched.
-    pub fn write_lsb0_bytes(&self, out: &mut [u8]) -> Result<(), BitBytesError> {
-        let expected = self.len.div_ceil(8);
-        if out.len() != expected {
-            return Err(BitBytesError::Length {
-                expected,
-                actual: out.len(),
-            });
-        }
+    /// Writes exactly ceil(len/8) LSB0 octets; a mismatched buffer is untouched.
+    pub fn write_lsb0_bytes(&self, out: &mut [u8]) -> Result<(), BitBufferLengthError> {
+        BitBufferLengthError::check(self.byte_len(), out.len())?;
         for (&word, dst) in self.words.iter().zip(out.chunks_mut(size_of::<usize>())) {
             dst.copy_from_slice(&word.to_le_bytes()[..dst.len()]);
         }
         Ok(())
+    }
+
+    /// Encodes canonical LSB0 bytes into the caller's exact-length buffer.
+    /// Serializing this view selects the v2 byte string; serializing this vector still uses v1.
+    #[cfg(feature = "serde")]
+    pub fn wire_v2_into<'s>(
+        &self,
+        scratch: &'s mut [u8],
+    ) -> Result<BitWireV2<'s>, BitBufferLengthError> {
+        self.write_lsb0_bytes(scratch)?;
+        Ok(BitWireV2::new(self.len(), scratch))
     }
 
     /// Clones only logical content, using the destination allocator's current authorization.
@@ -656,10 +866,7 @@ impl<A: Release> TryExtend<bool> for BitVec<A> {
         &mut self,
         input: &mut I,
     ) -> Result<(), PushError<bool>> {
-        for bit in input {
-            self.try_push(bit)?;
-        }
-        Ok(())
+        self.extend_stream(input, ReservePolicy::grow())
     }
 }
 
@@ -671,22 +878,7 @@ impl<A: Release> TryFromIterIn for BitVec<A> {
         input: I,
         allocator: A,
     ) -> Result<Self, Self::Error<I::IntoIter>> {
-        let mut partial = Self::new_in(allocator);
-        let mut remaining = input.into_iter();
-        if let Err(e) =
-            partial.try_reserve_bits_with(remaining.size_hint().0, ReservePolicy::known())
-        {
-            return Err(CollectError::new(e, partial, None, remaining));
-        }
-        if let Err(e) = partial.try_extend(&mut remaining) {
-            return Err(CollectError::new(
-                e.error(),
-                partial,
-                Some(e.into_value()),
-                remaining,
-            ));
-        }
-        Ok(partial)
+        Self::new_in(allocator).finish_stream(input.into_iter(), ReservePolicy::grow())
     }
 }
 

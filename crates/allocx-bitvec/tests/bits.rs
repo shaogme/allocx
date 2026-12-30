@@ -71,10 +71,7 @@ fn exhaustive_small_and_portable_bytes() {
     ));
     assert!(matches!(
         BitVec::try_from_lsb0_bytes_in(&[1], 0, &a),
-        Err(BitBytesError::Length {
-            expected: 0,
-            actual: 1
-        })
+        Err(BitBytesError::Length(fault)) if fault.expected_bytes() == 0 && fault.actual_bytes() == 1
     ));
     let mut bad = [0xee];
     assert!(bits.write_lsb0_bytes(&mut bad).is_err());
@@ -248,4 +245,50 @@ fn checked_limits_and_iterator_positions() {
     assert_eq!(bits.requested_bytes(), 2 * size_of::<usize>());
     bits.try_shrink_request().expect("empty free");
     assert_eq!(bits.allocation_request(), None);
+}
+
+#[test]
+fn byte_errors_are_narrow_and_precede_allocator_traffic() {
+    use allocx_bench::HostSystem;
+    use allocx_core::AllocError;
+    use allocx_testkit::{GrantFault, GrantRecorder};
+    use core::error::Error;
+
+    let recorder = GrantRecorder::<_, 1>::new(HostSystem);
+    recorder.inject(GrantFault::Refuse(AllocError::exhausted()));
+    let length = BitVec::try_from_lsb0_bytes_in(&[], 9, &recorder).expect_err("invalid LSB0 input");
+    assert!(length.source().is_some());
+    assert!(matches!(length, BitBytesError::Length(error) if
+        (error.expected_bytes(), error.actual_bytes()) == (2, 0)));
+    let padding =
+        BitVec::try_from_lsb0_bytes_in(&[0, 2], 9, &recorder).expect_err("invalid LSB0 input");
+    assert!(matches!(padding, BitBytesError::NonZeroPadding));
+    assert!(padding.source().is_none());
+    let denied =
+        BitVec::try_from_lsb0_bytes_with_policy_in(&[0, 1], 9, &recorder, ReservePolicy::exact())
+            .expect_err("refused allocation");
+    assert!(matches!(denied, BitBytesError::Reserve(_)));
+    assert!(
+        denied
+            .source()
+            .expect("storage cause")
+            .downcast_ref::<ReserveError>()
+            .is_some()
+    );
+    let b =
+        BitVec::try_from_lsb0_bytes_with_policy_in(&[0, 1], 9, &recorder, ReservePolicy::exact())
+            .expect("valid bytes");
+    for size in [0, 1, 3] {
+        let mut out = [0xcc; 3];
+        let error = b
+            .write_lsb0_bytes(&mut out[..size])
+            .expect_err("wrong output length");
+        assert_eq!(
+            (error.expected_bytes(), error.actual_bytes()),
+            (b.byte_len(), size)
+        );
+        assert_eq!(out, [0xcc; 3]);
+    }
+    drop(b);
+    assert_eq!((recorder.live(), recorder.mismatches()), (0, 0));
 }

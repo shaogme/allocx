@@ -173,8 +173,9 @@ build_and_inspect() {
         for probe in "serde_paths::exercise" "serde_coverage::exercise" "allocx_graph::snapshot" "allocx_indextree::snapshot" "allocx_btree::serde_impl" "allocx_hash::serde_impl" "allocx_deque::serde_impl" "allocx_binary_heap::serde_impl"; do
             rg -q "$probe" "$symbol_file" || { echo "missing real no-alloc serde path: $probe" >&2; exit 1; };
         done
-        # Require both concrete encoders with the fixture writer, not just decoder symbols.
+        # Require both bit wire versions and the graph encoder with the concrete fixture writer.
         for probe in 'allocx_bitvec::BitVec.*::serialize.*serde_coverage::writer::Writer' \
+            'allocx_bitvec::.*BitWireV2.*::serialize.*serde_coverage::writer::Writer' \
             'allocx_graph::snapshot::GraphSnapshot.*::serialize.*serde_coverage::writer::Writer'; do
             if ! rg -q "$probe" "$symbol_file"; then
                 echo "missing real no-alloc serde encode path: $probe" >&2
