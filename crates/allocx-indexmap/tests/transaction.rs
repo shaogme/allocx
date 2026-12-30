@@ -3,7 +3,9 @@ mod support;
 
 use allocx_bench::HostSystem;
 use allocx_core::{AllocError, TryFromIterIn};
-use allocx_indexmap::{IndexMap, IndexSet, InsertOutcome, ReservePolicy};
+use allocx_indexmap::{
+    GrantPolicy, Growth, IndexMap, IndexSet, InsertOutcome, ReserveError, ReservePolicy,
+};
 use core::{
     cell::Cell,
     hash::{BuildHasherDefault, Hash, Hasher},
@@ -527,5 +529,58 @@ fn panicking_rejected_drop_or_forgotten_drain_cannot_leave_a_live_rank() {
     drop(map);
     // Only forgotten value 2 is abandoned; its payload has no allocated resource.
     assert_eq!(counts.get(), [1, 1, 0, 1, 1, 0]);
+    assert_eq!((gate.live(), gate.mismatches()), (0, 0));
+}
+
+#[test]
+fn growing_entries_uses_clean_geometry_but_does_not_overpromise_insertions() {
+    let gate = Gate::new();
+    let mut map = IndexMap::try_with_capacity_and_hasher_in(
+        17,
+        BuildHasherDefault::<ConstantHasher>::default(),
+        &gate,
+    )
+    .expect("allocate 17 entries");
+    for i in 0_u32..17 {
+        map.try_insert(i, i + 1).expect("reserved");
+    }
+    for i in 0..4 {
+        assert!(map.swap_remove_key(&i).is_some());
+    }
+    let before = map.storage_stats();
+    assert_eq!(
+        [
+            before.entry_slots,
+            before.directory_slots,
+            before.tombstones
+        ],
+        [17, 32, 4]
+    );
+    let width = before.entry_requested_bytes / 17;
+    let bound = ReservePolicy::new(
+        Growth::Doubling,
+        GrantPolicy::Bounded {
+            max_bytes: 24 * width,
+        },
+    );
+    let calls = gate.calls();
+    assert_eq!(
+        map.try_reserve_with(6, bound),
+        Err(ReserveError::GrantCeilingTooSmall {
+            requested_bytes: 28 * width,
+            max_bytes: 24 * width,
+        })
+    );
+    assert_eq!(gate.calls(), calls);
+    assert_eq!(map.storage_stats(), before);
+    map.try_reserve_with(6, ReservePolicy::exact())
+        .expect("explicit minimum fits");
+    assert_eq!(map.storage_stats().entry_requested_bytes, 19 * width);
+    map.try_reserve(8).expect("doubling clipped at clean C");
+    assert_eq!(map.storage_stats().entry_requested_bytes, 28 * width);
+    assert_eq!(map.insertion_capacity(), 24);
+    assert_eq!(map.compact_tombstones(), 4);
+    assert_eq!(map.insertion_capacity(), 28);
+    drop(map);
     assert_eq!((gate.live(), gate.mismatches()), (0, 0));
 }
