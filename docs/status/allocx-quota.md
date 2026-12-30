@@ -88,8 +88,8 @@
 | Diag | `crates/allocx-quota/src/lib.rs:390-404`、`crates/allocx-quota/src/sharded.rs:271-341` | source-only | 见对应 cfg | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | Local | `crates/allocx-quota/tests/quota.rs:116` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-quota --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | Original | `crates/allocx-quota/tests/budgets.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --test budgets` | 4671b412b00732305f2c844366089947bed6bb13145ebecf2fc18ef7e2902266 | pass |
-| Holding | `crates/allocx-quota/src/book.rs` | model | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --lib --features shared-book` | 06703838f997c5cae854a596252ece2562771b4f483997139c1e8b74c0d22b8f | pass |
-| Fault | `crates/allocx-quota/src/ledger.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --lib --features shared-book` | bec3a6648532ba42e16403a9ef1d325951c73ddd97f4b7dd13c8530c916f65bb | pass |
+| Holding | `crates/allocx-quota/src/book.rs` | model | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --lib --features shared-book` | 212a54eff55ab32c0d104d05de18d9d8ed576ecce4850de9e6351deca477ace6 | pass |
+| Fault | `crates/allocx-quota/src/ledger.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --lib --features shared-book` | 4d87f7e73b567fe586a5ca220c64868f5a1b890483d431570daa7bea1e27c4c6 | pass |
 | Hard | `crates/allocx-quota/tests/budgets.rs:73` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-quota --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | Frozen | `crates/allocx-quota/tests/budgets.rs:402` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-quota --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | Moving | `crates/allocx-quota/tests/budgets.rs:205` | native | x86_64-unknown-linux-gnu | `cargo test --locked --offline -j 3 -p allocx-quota --all-features` | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
@@ -102,7 +102,7 @@
 
 `cargo test` 的本包结果：11 个单元用例（含 3 个共享门和 6 个分片账本模型）、23 个集成用例与 5 个文档用例。`compile-fail / pass` 仅表示示例如期被拒绝。门面另跑 3 个集成目标，覆盖在途扣账、跨层移交、缓存与暂存；不是全平台或任意交错的证明。
 
-Original、Holding 与 Fault 的 revision 为各源文件的 SHA-256；新模型检查整票冻结和重复快照，未在生产接口暴露损坏注入。
+Original、Holding 与 Fault 的 revision 为各源文件的 SHA-256；新模型检查整票冻结和重复快照，未在生产接口暴露损坏注入。门内转移只借用当前调用的原额及拆分；引用不离开临界区，也不改变 Core 终止命令或外部驱动契约。
 
 ## 预算票迁移（不升级版本）
 

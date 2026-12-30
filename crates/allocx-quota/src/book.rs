@@ -205,19 +205,19 @@ unsafe impl<K: BudgetKind, const N: usize, G: Gate> BudgetPort<K> for Port<'_, K
     unsafe fn release(&self, charge: BudgetCharge) {
         let _ = self
             .book
-            .access(|state| state.transfer(self.id, Transition::Release(charge)));
+            .access(|state| state.transfer(self.id, Transition::Release(&charge)));
     }
 
     unsafe fn quarantine(&self, charge: BudgetCharge) {
         let _ = self
             .book
-            .access(|state| state.transfer(self.id, Transition::Quarantine(charge)));
+            .access(|state| state.transfer(self.id, Transition::Quarantine(&charge)));
     }
 
     unsafe fn resolve(&self, charge: BudgetCharge, retained: bool) {
         let _ = self
             .book
-            .access(|state| state.transfer(self.id, Transition::Resolve(charge, retained)));
+            .access(|state| state.transfer(self.id, Transition::Resolve(&charge, retained)));
     }
 
     fn corrupt(&self) {
@@ -226,6 +226,7 @@ unsafe impl<K: BudgetKind, const N: usize, G: Gate> BudgetPort<K> for Port<'_, K
 }
 
 impl<const N: usize, G: Gate> Pending<'_, N, G> {
+    #[inline]
     fn transfer(
         &mut self,
         held: BudgetCharge,
@@ -234,15 +235,15 @@ impl<const N: usize, G: Gate> Pending<'_, N, G> {
     ) -> SettlementOutcome {
         self.settled = true;
         let movement = Transition::Settle {
-            reserved: self.reserved,
-            held,
-            unknown,
+            reserved: &self.reserved,
+            held: &held,
+            unknown: &unknown,
         };
         self.book.access(|state| {
             // Poisoning and isolation must linearize together with respect to
             // other owners and snapshots. The ledger still validates attribution.
             if bad_split {
-                state.reject_split(self.id, self.reserved)
+                state.reject_split(self.id, &self.reserved)
             } else {
                 state.transfer(self.id, movement)
             }
@@ -270,6 +271,7 @@ unsafe impl<const N: usize, G: Gate> HoldDriver for Pending<'_, N, G> {
         self.started = true;
     }
 
+    #[inline(always)]
     unsafe fn finish(mut self, terminal: Terminal) -> SettlementOutcome {
         let zero = BudgetCharge::zero();
         match terminal.into_settlement() {
@@ -446,7 +448,7 @@ mod models {
                 assert_eq!(receiver.snapshot().overlap().held, 5);
                 thread::yield_now();
                 assert_eq!(
-                    receiver.access(|state| state.transfer(id, Transition::Release(block))),
+                    receiver.access(|state| state.transfer(id, Transition::Release(&block))),
                     SettlementOutcome::Applied
                 );
             });

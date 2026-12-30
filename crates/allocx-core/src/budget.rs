@@ -200,6 +200,7 @@ impl<D: HoldDriver> Reservation<D> {
 
     /// Settle the confirmed and uncertain parts, refunding only the proven unused
     /// remainder. Bounds cannot establish whether the caller's evidence is true.
+    #[inline]
     pub fn settle_parts(self, held: BudgetCharge, uncertain: BudgetCharge) -> SettlementOutcome {
         let disposition = match self.driver.original() {
             None => Settlement::Untracked,

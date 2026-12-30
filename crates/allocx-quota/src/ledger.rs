@@ -12,15 +12,15 @@ pub(crate) struct Identity {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Transition {
+pub(crate) enum Transition<'a> {
     Settle {
-        reserved: BudgetCharge,
-        held: BudgetCharge,
-        unknown: BudgetCharge,
+        reserved: &'a BudgetCharge,
+        held: &'a BudgetCharge,
+        unknown: &'a BudgetCharge,
     },
-    Release(BudgetCharge),
-    Quarantine(BudgetCharge),
-    Resolve(BudgetCharge, bool),
+    Release(&'a BudgetCharge),
+    Quarantine(&'a BudgetCharge),
+    Resolve(&'a BudgetCharge, bool),
 }
 
 pub(crate) struct Ledger<const N: usize> {
@@ -34,7 +34,7 @@ pub(crate) struct Ledger<const N: usize> {
     bootstrap: usize,
 }
 
-impl Transition {
+impl<'a> Transition<'a> {
     fn valid(self) -> bool {
         let Self::Settle {
             reserved,
@@ -51,7 +51,7 @@ impl Transition {
         })
     }
 
-    fn amount(self) -> BudgetCharge {
+    fn amount(self) -> &'a BudgetCharge {
         match self {
             Self::Settle { reserved, .. } => reserved,
             Self::Release(x) | Self::Quarantine(x) | Self::Resolve(x, _) => x,
@@ -296,24 +296,26 @@ impl<const N: usize> Ledger<N> {
         Ok(())
     }
 
+    #[cold]
     pub(crate) fn reject_split(
         &mut self,
         id: Identity,
-        reserved: BudgetCharge,
+        reserved: &BudgetCharge,
     ) -> SettlementOutcome {
         self.corrupt = true;
         self.transfer_checked(
             id,
             Transition::Settle {
                 reserved,
-                held: BudgetCharge::zero(),
+                held: &BudgetCharge::zero(),
                 unknown: reserved,
             },
             SettlementOutcome::QuarantinedBadSplit,
         )
     }
 
-    pub(crate) fn transfer(&mut self, id: Identity, movement: Transition) -> SettlementOutcome {
+    #[inline]
+    pub(crate) fn transfer(&mut self, id: Identity, movement: Transition<'_>) -> SettlementOutcome {
         // Defend the ledger even against a malformed internal split. A wrong
         // identity or insufficient pending funds takes precedence over isolation.
         if !movement.valid() {
@@ -322,10 +324,11 @@ impl<const N: usize> Ledger<N> {
         self.transfer_checked(id, movement, SettlementOutcome::Applied)
     }
 
+    #[inline(always)]
     fn transfer_checked(
         &mut self,
         id: Identity,
-        movement: Transition,
+        movement: Transition<'_>,
         outcome: SettlementOutcome,
     ) -> SettlementOutcome {
         self.tick();
@@ -439,16 +442,16 @@ fn stale_wrong_cut_or_short_owner_never_moves_even_a_valid_axis() {
         let before = ledger.snapshot();
         let owners = ledger.owners;
         assert_eq!(
-            ledger.reject_split(id, r),
+            ledger.reject_split(id, &r),
             SettlementOutcome::UnattributedCorruption
         );
         assert_eq!(
             ledger.transfer(
                 id,
                 Transition::Settle {
-                    reserved: r,
-                    held: r,
-                    unknown: BudgetCharge::zero(),
+                    reserved: &r,
+                    held: &r,
+                    unknown: &BudgetCharge::zero(),
                 }
             ),
             SettlementOutcome::UnattributedCorruption
@@ -467,9 +470,9 @@ fn stale_wrong_cut_or_short_owner_never_moves_even_a_valid_axis() {
             ledger.transfer(
                 other,
                 Transition::Settle {
-                    reserved: r,
-                    held: BudgetCharge::zero(),
-                    unknown: BudgetCharge::zero(),
+                    reserved: &r,
+                    held: &BudgetCharge::zero(),
+                    unknown: &BudgetCharge::zero(),
                 }
             ),
             expected
