@@ -4,6 +4,10 @@
 
 [哈希构造与续写示例](../status/allocx-hash.md)展示显式 builder 如何复用追加协议。
 
+**IndexMap 实现说明（非新增通用义务）。** 有序哈希的可选严格 Serde seed、先准备再插入的 Entry、
+区间 drain 与保留谓词的展开边界，见[组件状态](../status/allocx-indexmap.md#维护事务与顺序)。
+默认编码仍按 rank 使用序列；不以这组扩展要求其它容器实现相同 API。
+
 **构造与传输是两件事。** 可选 Serde 适配写出逻辑值，不写分配器或授权票。`DeserializeSeed` 消费调用方指定的目标资源；不提供容器本体的 `Deserialize`。默认 visitor 不因 `size_hint` 预留；真正收到的元素仍会消耗输入次数和资源。解码中途出错时临时容器析构，不交还部分集合或可重启的 decoder。分配拒绝只在此边界转成格式的错误，比较／散列／格式化回调可能自行分配、展开或产生副作用。嵌套自定义 owner 需在对应字段传另一枚 seed，见[可运行的嵌套示例](../../crates/allocx/tests/serde_collections.rs)。
 
 ### 可选 Serde 的线形（既有类型的格式不变）

@@ -9,7 +9,7 @@
 | 实现 | 局部责任 |
 | --- | --- |
 | [directory.rs](../../crates/allocx-indexmap/src/directory.rs) | 精确目录票覆盖校验过的 layout：控制字节与对齐的 `MaybeUninit<usize>` 不相交。先原始 fill 初始化 control；每个活 control 必须已写 rank。已删除、EMPTY 位不读 rank。`search` 的位掩码来自[共享控制组](../../crates/allocx-hash/src/grouped.rs)，定宽 SIMD 的精确位含义另见 [SAFE-SIMD](simd.md#SAFE-SIMD)。 |
-| [store.rs](../../crates/allocx-indexmap/src/store.rs) | 唯一 Prefix 保存活 K/V 与端点。同一个 A 为目录发票，目录不持同域假设的 A 副本。临时 `Pending` 独占整个 Store；先构建目录，后续签 Prefix。拒绝或分配器提交前展开时，guard 只还候选目录，原票无变化。成功后无用户代码、无新分配，交换并归还旧目录。归还不得用授权字节数作为请求。 |
+| [store.rs](../../crates/allocx-indexmap/src/store.rs) | 唯一 Prefix 保存活 K/V 与端点。同一个 A 为目录发票，目录不持同域假设的 A 副本。保留、原地重建和更换目录是不同的动作。仅替换时由 Pending 独占整个 Store，先领候选目录并初始化 control，再尝试续签 Prefix。拒绝或提交前展开只还候选目录，旧标记也不被清空。最后一次成功续签以后，重新借用当前前缀，以缓存整数散列重填，无用户回调或新申请；更换目录才交换并归还旧票。归还不得用授权字节数作为请求。 |
 | [map.rs](../../crates/allocx-indexmap/src/map.rs)、[iter.rs](../../crates/allocx-indexmap/src/iter.rs) | 查找用输入 hash 与等价回调；已有 slot 修补只用整数及缓存 hash。命中替换退回旧值、多余键。删除时选定槽后先进行目录和前缀两侧的无回调修改，再交接值。可变迭代复用互斥的 slice 元素借用，只暴露值。 |
 | [set.rs](../../crates/allocx-indexmap/src/set.rs) | 单位值同分工；按值迭代先释放目录，typed Remainder 接管剩余键值与原条目票。 |
 
@@ -17,6 +17,19 @@
 不足一条的字节不可读。只有两侧完成且值与 rank 都已初始化，活标记才对外发布。用户 Hash/Eq
 错误或内部可变性破坏键身份只影响逻辑结果：不能控制被当作 slot 的原始指针、初始化标记或重复的
 拥有关系。共享视图只读；端点、借入对象和 payload 各自的 Send/Sync 条件仍由实际泛型类型决定。
+
+**重填、保留和交接。** 目录用整组的 EMPTY 判断终止，单个 DELETED 不是终点。
+组数为二次幂，三角步序在一个周期内访问每组（若两个不同序号之差产生相等三角偏移，
+则两倍偏移差中的两个因子奇偶相反，偶因子须被两倍组数整除，周期内做不到）。
+干净的可接纳上限小于物理槽数，故重新放置当前前缀及预备的尾项时一定存在终止组。
+Keep 的空位凭据是私有整数，条目搬迁不改变目录；换目录或重建时必须重查。
+`Entry` 的借用使调用方不能在提交之间单独重排 map；Occupied 只允许用同次匹配的输入
+替换代表。键自改违反哈希语义但不承担内存安全责任。
+
+保留阶段以“保留／拒绝／未访问”三个区间管理完整条目。谓词展开时本项仍属于未访问段；
+guard 保持其顺序，重建幸存项的目录并解绑被拒绝的尾段，然后才运行用户析构。若这一析构
+在已有展开中再度 panic，语言允许进程终止。范围 drain 同样先转移所有权，不依赖 Drain::drop
+恢复表；遗忘 Drain 最多泄漏剩余用户值，不会留下悬空 rank 或再次析构它们。
 
 **错误与展开。** 以普通 `Err` 和 C8 的提交前展开证明旧活块、引用可重取范围和已提交记账不变，
 不撤销诊断或用户回调副作用。清空先使可见目录与 Prefix 都为空，再析构脱离的 Tail；析构

@@ -68,7 +68,7 @@ MIT OR Apache-2.0。33 个成员中 32 个为默认成员，`allocx-bench` 不�
 | mod.btree | `btree` | `btree` | BTreeMap、BTreeSet；BPlus 默认，Classic 显式选择 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.hasher | `hasher / hasher-simd / hasher-os-seed / hasher-ahash` | 显式 hasher | 单独导出 builder 与字节/批量入口；不打开或修改 HashMap | present | exported | experimental | manifest,lib | WS-FEATURES | SAFE-FACADE |
 | mod.hash | `hash` | `hash` | HashMap、HashSet；默认 Swiss，不代选种子 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
-| mod.indexmap | `indexmap / indexmap-simd` | `indexmap` | 有序哈希 Map、Set；rank 与键分开，SIMD 不隐式打开门面的 hash 模块。 | present | exported | experimental | manifest,lib | WS-FEATURES | SAFE-FACADE |
+| mod.indexmap | `indexmap / indexmap-simd` | `indexmap` | 有序 Map/Set、借入投影、预备式 Entry 和显式清墓碑；rank 与键分开，SIMD 不隐式打开门面的 hash 模块。 | present | exported | experimental | manifest,lib | WS-FEATURES | SAFE-FACADE |
 | mod.regex | regex | feature = "regex" | 选择显式域编译与匹配的叶包，不导出同级 Vec 或分配器 | present | exported | experimental | REGEX | WS-FEATURES | SAFE-REGEX |
 | mod.cow | `cow` | `cow` | 不因内部依赖而导出根 vec 或 string | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
 | mod.rc | `rc` | `rc` | Rc 与 Weak；不要求 ptr 原子 | present | exported | unspecified | manifest,lib,H | WS-FEATURES | SAFE-FACADE |
