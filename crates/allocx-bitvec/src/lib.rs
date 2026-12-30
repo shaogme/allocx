@@ -782,8 +782,13 @@ impl<A: Release> BitVec<A> {
     /// Writes exactly ceil(len/8) LSB0 octets; a mismatched buffer is untouched.
     pub fn write_lsb0_bytes(&self, out: &mut [u8]) -> Result<(), BitBufferLengthError> {
         BitBufferLengthError::check(self.byte_len(), out.len())?;
-        for (&word, dst) in self.words.iter().zip(out.chunks_mut(size_of::<usize>())) {
-            dst.copy_from_slice(&word.to_le_bytes()[..dst.len()]);
+        let (whole, tail) = out.as_chunks_mut::<{ size_of::<usize>() }>();
+        let (words, last) = self.words.as_slice().split_at(whole.len());
+        for (&word, dst) in words.iter().zip(whole) {
+            *dst = word.to_le_bytes();
+        }
+        if !tail.is_empty() {
+            tail.copy_from_slice(&last[0].to_le_bytes()[..tail.len()]);
         }
         Ok(())
     }
