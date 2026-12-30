@@ -2,23 +2,27 @@
 use serde::{Serialize, Serializer};
 
 use core::{
-    borrow::Borrow,
     fmt::{self, Debug, Formatter},
     hash::{BuildHasher, Hash},
     iter::FusedIterator,
+    ops::Range,
 };
 
 use allocx_core::{
-    AllocatorAware, CollectError, NewIn, PushError, Release, ReserveError, TryExtend,
-    TryFromIterIn, TryReserve, TryWithCapacityIn, typed::ReservePolicy,
+    AllocatorAware, CollectError, NewIn, PushError, Release, ReserveError, TryClone, TryCloneIn,
+    TryExtend, TryFromIterIn, TryReserve, TryWithCapacityIn, typed::ReservePolicy,
 };
 
 use crate::{
-    iter::{IntoIter, Iter},
+    Entry, Equivalent, RangeError, Ranked,
+    iter::{IntoIter, Keys},
     map::{IndexMap, InsertOutcome, RankError, StorageStats},
 };
 
 /// A set whose shared iteration follows the current dense order.
+///
+/// With `serde`, the wire form is a rank-ordered sequence, not a hash directory.
+/// Decoding normally keeps the first equivalent representative; the seed can reject duplicates.
 pub struct IndexSet<K, A: Release, S> {
     map: IndexMap<K, (), A, S>,
 }
@@ -41,9 +45,7 @@ pub enum SetInsertOutcome<K> {
 }
 
 /// Ordered shared iteration over a set.
-pub struct SetIter<'a, K> {
-    inner: Iter<'a, K, ()>,
-}
+pub type SetIter<'a, K> = Keys<'a, K, ()>;
 
 /// Ordered consuming iteration over a set.
 pub struct SetIntoIter<K, A: Release> {
@@ -80,10 +82,10 @@ impl<K, A: Release, S> IndexSet<K, A, S> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn with_capacity_and_hasher_in(capacity: usize, builder: S, allocator: A) -> Self {
-        if let Ok(value) = Self::try_with_capacity_and_hasher_in(capacity, builder, allocator) {
-            return value;
+        match Self::try_with_capacity_and_hasher_in(capacity, builder, allocator) {
+            Ok(value) => value,
+            Err(error) => panic!("IndexSet construction failed: {error}"),
         }
-        panic!("IndexSet construction failed")
     }
 
     /// Returns the complete issuing endpoint.
@@ -134,8 +136,8 @@ impl<K, A: Release, S> IndexSet<K, A, S> {
     #[cfg(feature = "panic-api")]
     #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
-        if self.try_reserve(additional).is_err() {
-            panic!("IndexSet reservation failed");
+        if let Err(error) = self.try_reserve(additional) {
+            panic!("IndexSet reservation failed: {error}");
         }
     }
 
@@ -146,6 +148,46 @@ impl<K, A: Release, S> IndexSet<K, A, S> {
         policy: ReservePolicy,
     ) -> Result<(), ReserveError> {
         self.map.try_reserve_with(additional, policy)
+    }
+
+    /// Removes tombstones without allocating or changing the rank or capacity of the entry block.
+    pub fn compact_tombstones(&mut self) -> usize {
+        self.map.compact_tombstones()
+    }
+
+    /// Attempts to reduce both backing requests to those needed for the live keys.
+    pub fn try_shrink_to_fit(&mut self) -> Result<(), ReserveError> {
+        self.map.try_shrink_to_fit()
+    }
+
+    /// Attempts to shrink storage, keeping room for at least `floor` keys if already available.
+    pub fn try_shrink_to(&mut self, floor: usize) -> Result<(), ReserveError> {
+        self.map.try_shrink_to(floor)
+    }
+
+    /// Detaches all keys in rank order. Both storage blocks remain with the set.
+    pub fn drain_all(
+        &mut self,
+    ) -> impl DoubleEndedIterator<Item = K> + ExactSizeIterator + FusedIterator + '_ {
+        self.map.drain_all().map(|(key, ())| key)
+    }
+
+    /// Detaches a half-open range of ranks, preserving the order on both sides.
+    pub fn drain_range(
+        &mut self,
+        range: Range<usize>,
+    ) -> Result<
+        impl DoubleEndedIterator<Item = K> + ExactSizeIterator + FusedIterator + '_,
+        RangeError,
+    > {
+        self.map
+            .drain_range(range)
+            .map(|drain| drain.map(|(key, ())| key))
+    }
+
+    /// Keeps keys selected by the predicate in their original relative order.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        self.map.retain(|key, ()| keep(key));
     }
 
     /// Borrows the key at a current rank.
@@ -181,9 +223,7 @@ impl<K, A: Release, S> IndexSet<K, A, S> {
 
     /// Iterates in rank order.
     pub fn iter(&self) -> SetIter<'_, K> {
-        SetIter {
-            inner: self.map.iter(),
-        }
+        self.map.keys()
     }
 
     /// Compares representatives in rank order rather than set membership alone.
@@ -197,43 +237,132 @@ impl<K, A: Release, S> IndexSet<K, A, S> {
 
 impl<K: Hash + Eq, A: Release, S: BuildHasher> IndexSet<K, A, S> {
     /// Returns the representative of an equivalent borrowed key.
-    pub fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&K>
-    where
-        K: Borrow<Q>,
-    {
-        self.get_at(self.map.rank_of(key)?)
+    pub fn get<Q: Hash + Equivalent<K> + ?Sized>(&self, key: &Q) -> Option<&K> {
+        self.map.get_full(key).map(|hit| hit.item.0)
     }
 
     /// Reports whether an equivalent key is present.
-    pub fn contains<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> bool
-    where
-        K: Borrow<Q>,
-    {
+    pub fn contains<Q: Hash + Equivalent<K> + ?Sized>(&self, key: &Q) -> bool {
         self.map.contains_key(key)
     }
 
     /// Returns the current rank of an equivalent key.
-    pub fn rank_of<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<usize>
-    where
-        K: Borrow<Q>,
-    {
+    pub fn rank_of<Q: Hash + Equivalent<K> + ?Sized>(&self, key: &Q) -> Option<usize> {
         self.map.rank_of(key)
     }
 
     /// Removes by borrowed key, preserving other keys' relative order.
-    pub fn shift_remove_key<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<K>
-    where
-        K: Borrow<Q>,
-    {
+    pub fn shift_remove_key<Q: Hash + Equivalent<K> + ?Sized>(&mut self, key: &Q) -> Option<K> {
         self.map.shift_remove_key(key).map(|(key, ())| key)
     }
 
     /// Removes by borrowed key, using the last key to fill the hole.
-    pub fn swap_remove_key<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<K>
-    where
-        K: Borrow<Q>,
-    {
+    pub fn swap_remove_key<Q: Hash + Equivalent<K> + ?Sized>(&mut self, key: &Q) -> Option<K> {
         self.map.swap_remove_key(key).map(|(key, ())| key)
+    }
+
+    /// Reports the current rank and the stored representative in a single lookup.
+    pub fn get_full<Q: Hash + Equivalent<K> + ?Sized>(&self, key: &Q) -> Option<Ranked<&K>> {
+        self.map.get_full(key).map(|hit| Ranked {
+            rank: hit.rank,
+            item: hit.item.0,
+        })
+    }
+
+    /// Removes the matched representative, returning its previous rank and preserving order.
+    pub fn shift_remove_full<Q: Hash + Equivalent<K> + ?Sized>(
+        &mut self,
+        key: &Q,
+    ) -> Option<Ranked<K>> {
+        self.map.shift_remove_full(key).map(|hit| Ranked {
+            rank: hit.rank,
+            item: hit.item.0,
+        })
+    }
+
+    /// Removes the matched representative, returning its previous rank and moving the last key into its place.
+    pub fn swap_remove_full<Q: Hash + Equivalent<K> + ?Sized>(
+        &mut self,
+        key: &Q,
+    ) -> Option<Ranked<K>> {
+        self.map.swap_remove_full(key).map(|hit| Ranked {
+            rank: hit.rank,
+            item: hit.item.0,
+        })
+    }
+
+    /// Replaces an equivalent representative at its existing rank, or appends a new key.
+    /// Returns the former representative on replacement, or the original input on refusal.
+    pub fn try_replace(&mut self, key: K) -> Result<Option<K>, PushError<K>> {
+        match self.map.try_entry(key)? {
+            Entry::Occupied(hit) => Ok(Some(hit.replace_key())),
+            Entry::Vacant(vacant) => {
+                vacant.insert(());
+                Ok(None)
+            }
+        }
+    }
+
+    /// Visits keys shared with `other`, in this set's rank order.
+    pub fn intersection<'a, B: Release, T: BuildHasher>(
+        &'a self,
+        other: &'a IndexSet<K, B, T>,
+    ) -> impl DoubleEndedIterator<Item = &'a K> + FusedIterator + 'a {
+        self.iter().filter(move |key| other.contains(*key))
+    }
+
+    /// Visits keys absent from `other`, in this set's rank order.
+    pub fn difference<'a, B: Release, T: BuildHasher>(
+        &'a self,
+        other: &'a IndexSet<K, B, T>,
+    ) -> impl DoubleEndedIterator<Item = &'a K> + FusedIterator + 'a {
+        self.iter().filter(move |key| !other.contains(*key))
+    }
+
+    /// Visits this set in rank order, followed by unseen keys from `other` in its order.
+    pub fn union<'a, B: Release, T: BuildHasher>(
+        &'a self,
+        other: &'a IndexSet<K, B, T>,
+    ) -> impl DoubleEndedIterator<Item = &'a K> + FusedIterator + 'a {
+        self.iter().chain(other.difference(self))
+    }
+
+    /// Tests membership against the other set's builder and directory.
+    pub fn is_subset<B: Release, T: BuildHasher>(&self, other: &IndexSet<K, B, T>) -> bool {
+        self.len() <= other.len() && self.iter().all(|key| other.contains(key))
+    }
+
+    /// Clones using a clone of the current allocator handle and builder.
+    pub fn try_clone(&self) -> Result<Self, ReserveError>
+    where
+        K: Clone,
+        S: Clone,
+        A: Clone,
+    {
+        self.try_clone_in(self.allocator().clone())
+    }
+
+    /// Clones in rank order using a clone of the source builder and the selected allocator.
+    pub fn try_clone_in<B: Release>(&self, allocator: B) -> Result<IndexSet<K, B, S>, ReserveError>
+    where
+        K: Clone,
+        S: Clone,
+    {
+        self.map.try_clone_in(allocator).map(|map| IndexSet { map })
+    }
+
+    /// Clones in rank order, hashing the owned representatives with the specified target builder.
+    pub fn try_clone_with_hasher_in<B: Release, T: BuildHasher>(
+        &self,
+        builder: T,
+        allocator: B,
+    ) -> Result<IndexSet<K, B, T>, ReserveError>
+    where
+        K: Clone,
+    {
+        self.map
+            .try_clone_with_hasher_in(builder, allocator)
+            .map(|map| IndexSet { map })
     }
 
     /// Appends a new key or returns the duplicate without changing its rank.
@@ -270,9 +399,22 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher> IndexSet<K, A, S> {
 
     /// Convenience insertion for callers opting into panic on resource failure.
     #[cfg(feature = "panic-api")]
+    #[track_caller]
     pub fn insert(&mut self, key: K) -> SetInsertOutcome<K> {
-        self.try_insert(key)
-            .unwrap_or_else(|_| panic!("allocx: IndexSet insertion failed"))
+        match self.try_insert(key) {
+            Ok(outcome) => outcome,
+            Err(rejected) => {
+                let cause = rejected.error();
+                drop(rejected);
+                panic!("IndexSet insertion failed: {cause}")
+            }
+        }
+    }
+}
+
+impl<K, A: Release + Default, S: Default> Default for IndexSet<K, A, S> {
+    fn default() -> Self {
+        Self::with_hasher_in(S::default(), A::default())
     }
 }
 
@@ -305,6 +447,24 @@ impl<K, A: Release, S> TryReserve for IndexSet<K, A, S> {
 impl<K: Hash + Eq, A: Release, S: BuildHasher> TryExtend<K> for IndexSet<K, A, S> {
     fn try_extend<I: Iterator<Item = K>>(&mut self, input: &mut I) -> Result<(), PushError<K>> {
         Self::try_extend(self, input)
+    }
+}
+
+impl<K: Hash + Eq + Clone, A: Release, S: BuildHasher + Clone> TryCloneIn for IndexSet<K, A, S> {
+    type Cloned<D: Release> = IndexSet<K, D, S>;
+
+    fn try_clone_in<D: Release>(&self, allocator: D) -> Result<Self::Cloned<D>, ReserveError> {
+        Self::try_clone_in(self, allocator)
+    }
+}
+
+impl<K: Hash + Eq + Clone, A: Release + Clone, S: BuildHasher + Clone> TryClone
+    for IndexSet<K, A, S>
+{
+    type Error = ReserveError;
+
+    fn try_clone(&self) -> Result<Self, ReserveError> {
+        Self::try_clone(self)
     }
 }
 
@@ -341,42 +501,6 @@ impl<K: Debug, A: Release, S> Debug for IndexSet<K, A, S> {
     }
 }
 
-impl<K> Clone for SetIter<'_, K> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-        }
-    }
-}
-
-impl<'a, K> Iterator for SetIter<'a, K> {
-    type Item = &'a K;
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|(key, ())| key)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.inner.size_hint()
-    }
-
-    fn count(self) -> usize {
-        self.inner.len()
-    }
-}
-
-impl<K> DoubleEndedIterator for SetIter<'_, K> {
-    #[inline]
-    fn next_back(&mut self) -> Option<Self::Item> {
-        self.inner.next_back().map(|(key, ())| key)
-    }
-}
-
-impl<K> ExactSizeIterator for SetIter<'_, K> {}
-
-impl<K> FusedIterator for SetIter<'_, K> {}
-
 impl<K, A: Release> Iterator for SetIntoIter<K, A> {
     type Item = K;
 
@@ -387,6 +511,18 @@ impl<K, A: Release> Iterator for SetIntoIter<K, A> {
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.inner.size_hint()
+    }
+
+    fn count(self) -> usize {
+        self.inner.count()
+    }
+}
+
+impl<K, A: Release> Debug for SetIntoIter<K, A> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SetIntoIter")
+            .field("remaining", &self.len())
+            .finish()
     }
 }
 
@@ -423,9 +559,15 @@ impl<K, A: Release, S> IntoIterator for IndexSet<K, A, S> {
 
 #[cfg(feature = "panic-api")]
 impl<K: Hash + Eq, A: Release, S: BuildHasher> Extend<K> for IndexSet<K, A, S> {
+    #[track_caller]
     fn extend<I: IntoIterator<Item = K>>(&mut self, input: I) {
-        self.try_extend(&mut input.into_iter())
-            .unwrap_or_else(|_| panic!("allocx: IndexSet extension failed"));
+        let mut input = input.into_iter();
+        if let Err(rejected) = self.try_extend(&mut input) {
+            let cause = rejected.error();
+            drop(rejected);
+            drop(input);
+            panic!("IndexSet extension failed: {cause}");
+        }
     }
 }
 
@@ -433,9 +575,16 @@ impl<K: Hash + Eq, A: Release, S: BuildHasher> Extend<K> for IndexSet<K, A, S> {
 impl<K: Hash + Eq, A: Release + Default, S: BuildHasher + Default> FromIterator<K>
     for IndexSet<K, A, S>
 {
+    #[track_caller]
     fn from_iter<I: IntoIterator<Item = K>>(input: I) -> Self {
-        Self::try_from_iter_in(input, A::default())
-            .unwrap_or_else(|_| panic!("allocx: IndexSet construction failed"))
+        match Self::try_from_iter_in(input, A::default()) {
+            Ok(set) => set,
+            Err(partial) => {
+                let cause = partial.error();
+                drop(partial);
+                panic!("IndexSet construction failed: {cause}")
+            }
+        }
     }
 }
 
