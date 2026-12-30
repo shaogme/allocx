@@ -87,9 +87,9 @@ fn common_upstream_does_not_authorize_bypassing_a_policy_or_a_ledger() {
     let other = Stats::new(Quota::new(&heap, QuotaLimits::new(1024, 2)));
     let a = Domain::new(&accounts);
     let b = Domain::new(&other);
-    let mut src = LinkedList::new_in(a.handle());
-    let mut dst = LinkedList::new_in(a.handle());
-    let mut foreign = LinkedList::new_in(b.handle());
+    let mut src = LinkedList::new_in(a.handle().tagged::<u8>());
+    let mut dst = LinkedList::new_in(a.handle().tagged::<u16>());
+    let mut foreign = LinkedList::new_in(b.handle().tagged::<u16>());
     assert!(src.try_push_back(1_usize).is_ok());
     assert!(dst.try_push_back(2).is_ok());
     assert!(foreign.try_push_back(3).is_ok());
@@ -106,7 +106,9 @@ fn common_upstream_does_not_authorize_bypassing_a_policy_or_a_ledger() {
     assert_eq!(src.front(), Some(&1));
     assert_eq!(other.inner().stats().live_blocks(), 1);
     assert_eq!(other.inspect_stats().live_blocks(), Some(1));
-    assert!(prove_same_domain(&a.handle(), &upper.handle()).is_none());
+    assert!(
+        prove_same_domain(&a.handle().tagged::<u8>(), &upper.handle().tagged::<u8>()).is_none()
+    );
     let inner = Domain::new(accounts.inner());
     assert!(prove_same_domain(&a.handle(), &inner.handle()).is_none());
     dst.try_append(&mut src).expect("at full quota");

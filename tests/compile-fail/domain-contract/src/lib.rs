@@ -3,7 +3,7 @@
 use allocx::{
     core::{
         AllocError, AllocGoal, Allocate, Domain, DomainMember, DomainRef, LiveBlock, Release,
-        SameDomain, prove_same_domain,
+        SameDomain, TaggedDomainRef, prove_same_domain,
     },
     deque::LinkedList,
     stats::Stats,
@@ -32,6 +32,8 @@ fn needs_member<T: DomainMember>() {}
 
 fn needs_send<T: Send>() {}
 
+fn needs_sync<T: Sync>() {}
+
 pub fn controls(root: &Domain<Leaf>) {
     needs_allocate::<AllocMutex<Leaf>>();
     needs_allocate::<FairAllocMutex<Leaf>>();
@@ -39,6 +41,9 @@ pub fn controls(root: &Domain<Leaf>) {
     needs_release::<FairAllocMutex<Leaf>>();
     needs_member::<DomainRef<'_, Leaf>>();
     needs_send::<DomainRef<'_, Leaf>>();
+    needs_member::<TaggedDomainRef<'_, Leaf, *mut ()>>();
+    needs_send::<TaggedDomainRef<'_, Leaf, *mut ()>>();
+    needs_sync::<TaggedDomainRef<'_, Leaf, *mut ()>>();
     let handle = root.handle();
     let erased: &dyn DomainMember = &handle;
     let _: Option<SameDomain<'_, _, _>> = prove_same_domain(&handle, erased);
@@ -49,6 +54,31 @@ pub fn controls(root: &Domain<Leaf>) {
     *Mutex::new(Leaf).lock() = Leaf;
     *FairMutex::new(Leaf).lock() = Leaf;
 
+    #[cfg(feature = "tagged-forge")]
+    let _ = TaggedDomainRef::<_, ()> {
+        inner: handle,
+        tag: core::marker::PhantomData,
+    };
+    #[cfg(feature = "tagged-erased")]
+    {
+        let tagged = handle.tagged::<()>();
+        let erased: &dyn Release = &tagged;
+        let _ = prove_same_domain(erased, &tagged);
+    }
+    #[cfg(feature = "tagged-local-send")]
+    needs_send::<TaggedDomainRef<'_, Stats<Leaf>, ()>>();
+    #[cfg(feature = "tagged-local-sync")]
+    needs_sync::<TaggedDomainRef<'_, Stats<Leaf>, ()>>();
+    #[cfg(feature = "tagged-inspect")]
+    {
+        fn needs_inspect<T: allocx::core::Inspect>() {}
+        needs_inspect::<TaggedDomainRef<'_, Leaf, ()>>();
+    }
+    #[cfg(feature = "tagged-in-place")]
+    {
+        fn needs_in_place<T: allocx::core::InPlaceResize>() {}
+        needs_in_place::<TaggedDomainRef<'_, Leaf, ()>>();
+    }
     #[cfg(feature = "lifo")]
     needs_allocate::<Mutex<Leaf>>();
     #[cfg(feature = "fifo")]
@@ -132,4 +162,26 @@ pub fn shared_trim<T: allocx::core::Trim>() {
 #[cfg(feature = "stamp")]
 pub fn raw_stamp(handle: &dyn DomainMember) {
     let _ = handle.stamp();
+}
+
+#[cfg(feature = "tagged-escape")]
+pub fn escaped_tag() -> TaggedDomainRef<'static, Leaf, ()> {
+    Domain::new(Leaf).handle().tagged::<()>()
+}
+
+#[cfg(feature = "tagged-proof-escape")]
+pub fn stale_proof(root: &Domain<Leaf>) {
+    let proof;
+    let plain = root.handle();
+    {
+        let peer = plain.tagged::<()>();
+        proof = prove_same_domain(&plain, &peer);
+    }
+    assert!(proof.is_some());
+}
+
+#[cfg(feature = "tagged-trim")]
+pub fn tagged_trim<T: allocx::core::Trim>() {
+    fn needs_trim<M: allocx::core::Trim>() {}
+    needs_trim::<TaggedDomainRef<'_, T, ()>>();
 }

@@ -5,6 +5,8 @@
 [Core 状态表](../status/allocx-core.md) 给出可达句柄、动态派发边界与反例。
 本页只处理块在两个 owner 间原样交接；逐值搬迁到新存储是另一种操作。
 
+> **本分支实现，不是规范切换：** 本分支实现了只含类型标签的 `TaggedDomainRef`，不为外部策略包装开放证明权。 详见 [AX-1009](../decisions/AX-1009-core-issuance.md) 和[组件状态](../status/allocx-core.md)。
+
 <a id="DOMAIN-ENDPOINT"></a>
 ## 先组合，再锚定
 

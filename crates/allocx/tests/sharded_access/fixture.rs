@@ -46,6 +46,10 @@ impl Fixture {
         }
     }
 
+    pub(crate) fn row_request(count: usize) -> AllocRequest {
+        AllocRequest::try_new(Layout::array::<[u64; 3]>(count).expect("rows")).expect("nonempty")
+    }
+
     pub(crate) fn goal(bytes: usize, ceiling: usize) -> AllocGoal {
         Self::aligned(bytes, ceiling, 8)
     }

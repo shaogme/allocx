@@ -146,6 +146,11 @@ unsafe impl<A: Allocate> Allocate for ExactOnly<A> {
     }
 
     #[inline]
+    fn try_allocate_zeroed(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate_zeroed(goal.request().exact())
+    }
+
+    #[inline]
     unsafe fn try_allocate_into(
         &self,
         request: AllocRequest,

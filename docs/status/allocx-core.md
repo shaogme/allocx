@@ -35,15 +35,28 @@
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | K06 | `Allocate::try_allocate` | 基础 | unsafe trait，安全调用；接受 AllocGoal，返回 LiveBlock 或错误。exact 是默认，ceiling 只允许余量而不保证。共享和可变引用均转发 | present | exported | unspecified | K-BASE,K-TEST | CORE-CAPABILITY,C2,C3,C4 | SAFE-CORE |
-| K07 | `Zeroed::{try_allocate_zeroed,try_allocate_zeroed_goal}` | `A: Allocate + ?Sized` | blanket，精确入口只申请并清零请求，带上限入口清零整个实际 g，失败原样转交，零比特未必是合法 T | present | exported | unspecified | K-BASE,K-TEST | CORE-CAPABILITY,C7 | SAFE-CORE |
+| K07 | `Allocate::try_allocate_zeroed` | `A: Allocate + ?Sized` | 端点可覆盖；成功实际 g 全零，默认签发一次再清零，失败原样转交；零比特未必是合法 T | present | exported | unspecified | K-ZERO26,K-BRIDGE26,K-PIPE26 | CORE-CAPABILITY,C7 | SAFE-CORE |
 | K08 | `Release::release` | 基础，Release: Allocate | unsafe trait 和方法；原端点消费当前唯一记录，仍按精确请求归还；不分配、不展开、无 Result | present | exported | unspecified | K-REL,K-TEST | CORE-CAPABILITY,C5,C6 | SAFE-CORE |
 | K09 | `Release::try_resize`、`ResizeRange` | 基础，Release | unsafe 操作；通过唯一可变借用换代，返回 Result<(),AllocError>；完整同时映射，源按旧 g，目标按新 r；Err 保留原记录、内容和 owner。`&A`、`&mut A` 转发覆盖实现 | present | exported | unspecified | K-REL,K-OWNTEST,K-DOMTEST | CORE-RESIZE,C8 | SAFE-CORE |
 | K10 | `replace_via_copy` | 基础，Release | unsafe；仅端点实现者使用，先验范围，通过本层申请、复制、归还，不递归调 try_resize；申请失败原样返回 | present | exported | unspecified | K-REL,K-OWNTEST | CORE-RESIZE,C5,C8 | SAFE-CORE |
 | K11 | `validate_resize_ranges` | 基础 | 安全算术检查，空段也验端点，源和目标分别判重叠；O(r²)、无分配，失败 CorruptState。不能证明值、对齐或所有权 | present | exported | unspecified | K-RANGE,K-TEST | CORE-RESIZE,C7,C8 | SAFE-CORE |
 | K12 | `InPlaceResize::try_resize_in_place` | `A: InPlaceResize` 及其两种引用 | unsafe；同址同来源保留前缀，增长尾部未初始化，Err 旧块不变 | present | exported | unspecified | K-OPT,K-TEST,K-DOMTEST | CORE-RESIZE,C8,C11 | SAFE-CORE |
 | K13 | `Trim::try_trim`、`TrimReport`、`TrimError` | `A: Trim` 或 `&mut A` | unsafe trait，安全独占调用；零目标无操作，按实际归还的字节和块数报告，Err 带 completed 与 cause | present | exported | unspecified | K-OPT,K-TEST | CORE-TRIM,C9 | SAFE-CORE |
-| K14 | `Trim for &A`、`Trim for DomainRef` | 共享借用 | 无通用转发；共享不授予独占维护权 | absent | not-exported | n/a | K-OPT,K-DOMAIN | CORE-TRIM | n/a |
+| K14 | `Trim for &A`、`Trim for DomainRef / TaggedDomainRef` | 共享借用 | 无通用转发；共享不授予独占维护权 | absent | not-exported | n/a | K-OPT,K-DOMAIN | CORE-TRIM | n/a |
 | K15 | `Reset` | 基础 | 无通用重置 trait；具体区域须自行证明生命周期边界 | absent | not-exported | n/a | K-ROOT | CORE-CAPABILITY | n/a |
+
+### 零签发迁移
+
+移除 `Zeroed` trait 和 blanket 实现；原导入、泛型约束改为 `Allocate`。
+原 `a.try_allocate_zeroed(request)` 改为 `a.try_allocate_zeroed(request.exact())`；
+原 `a.try_allocate_zeroed_goal(goal)` 改为 `a.try_allocate_zeroed(goal)`。
+普通申请、直接槽签发和改容协议不变，无须给端点添加 `Release`。
+
+- 共享/可变引用、同域句柄保留内层覆盖；`ExactOnly` 转发前将上限收为原请求。
+- [标准桥](allocx-interop.md) 显式导入时调用所选实例的原生零签发；导出时先占槽、再调用完整端点。
+- Quota（含 sharded/lane）、Overlap、Stats（含 atomic/lane）、testkit 使用默认实现，保持计量、拒绝和注错。
+  路由、尺寸类、分片、锁、缓存与 Arena/Buddy/Slab 同样先走外层普通事务一次，再清实际授权。
+  命中缓存、重用空闲槽或取得新 extent 本身均不是零字节证明。这些层不声称透传内层零签发快路。
 
 ## 存储和值
 
@@ -75,11 +88,11 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| K28 | `Domain::{new,handle}`、`DomainRef` | `A: Release` | 先组合再锚定，借出 Copy 和 Clone 句柄，不需 A: Clone；根不提供替换端点的可变访问 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,C5 | SAFE-CORE |
-| K29 | `DomainRef: Allocate + Release` | `A: Release` | 通过同一端点转发整次请求，包括内层 try_resize 覆盖和失败结果 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,CORE-RESIZE | SAFE-CORE |
-| K30 | `DomainRef: InPlaceResize` | `A: InPlaceResize` | 按内层条件原地尝试，不保证一定成功 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,C8 | SAFE-CORE |
-| K31 | `DomainRef: Inspect` | `A: Release + Inspect` | 转发观察，不授予变更根的访问权 | present | exported | unspecified | K-DOMAIN,K-DOMTEST | DOMAIN-ENDPOINT,INSPECT-TREE | SAFE-CORE |
-| K32 | `DomainMember`、`prove_same_domain`、`SameDomain` | 封印成员、成员引用及 `dyn DomainMember` | O(1) 比较借用中的两个标记。None 仅未证；Some 仍需实际 owner 独占、当前请求与有效活块 | present | exported | unspecified | K-DOMAIN,K-DOMTEST,K-XFER | DOMAIN-PROOF,DOMAIN-TRANSFER,C5 | SAFE-CORE |
+| K28 | `Domain::{new,handle}`、`DomainRef::tagged`、`TaggedDomainRef` | `A: Release` | 先组合再锚定，借出 Copy 和 Clone 句柄，不需端点或标签可复制；纯类型标签不存值、不改域，根不授予替换端点的可变访问 | present | exported | unspecified | K-TAG26,K-TRANSFER26,K-PIPE26 | DOMAIN-ENDPOINT,C5 | SAFE-CORE |
+| K29 | `DomainRef / TaggedDomainRef: Allocate + Release` | `A: Release` | 通过同一端点转发整次请求，包括零签发、direct-slot 两端和完整 try_resize 覆盖及失败结果 | present | exported | unspecified | K-TAG26,K-TRANSFER26,K-PIPE26 | DOMAIN-ENDPOINT,CORE-RESIZE | SAFE-CORE |
+| K30 | `DomainRef / TaggedDomainRef: InPlaceResize` | `A: InPlaceResize` | 按内层条件原地尝试，不保证一定成功 | present | exported | unspecified | K-TAG26,K-TRANSFER26,K-PIPE26 | DOMAIN-ENDPOINT,C8 | SAFE-CORE |
+| K31 | `DomainRef / TaggedDomainRef: Inspect` | `A: Release + Inspect` | 转发观察，不授予变更根的访问权 | present | exported | unspecified | K-TAG26,K-TRANSFER26,K-PIPE26 | DOMAIN-ENDPOINT,INSPECT-TREE | SAFE-CORE |
+| K32 | `DomainMember`、`prove_same_domain`、`SameDomain` | 封印成员、成员引用及 `dyn DomainMember` | O(1) 比较借用中的两个标记。None 仅未证；Some 仍需实际 owner 独占、当前请求与有效活块 | present | exported | unspecified | K-TAG26,K-TRANSFER26,K-PIPE26 | DOMAIN-PROOF,DOMAIN-TRANSFER,C5 | SAFE-CORE |
 | K33 | `DomainMember for dyn Release` | 只保留 Release 能力 | 擦除后不能恢复同域证明，普通新包装也不自动继承 | absent | not-exported | n/a | K-DOMAIN | DOMAIN-PROOF | n/a |
 
 ## 可失败操作和错误所有权
@@ -121,15 +134,15 @@
 
 | api_id | path | cfg | contract | implementation | exposure | maturity | evidence | clause | safety |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| K52 | `BudgetAxis::ALL`、`BudgetCut`、`BudgetKind::CUT`、`Endpoint / Rebuild / Lease / Page / Metadata / Vm / Transaction` | 基础 | 七轴按固定次序检查，Blocks 按个计，其余按字节。七类角色封印，不能据端口判断分配域 | present | exported | unspecified | K-BUD | BUDGET-AXES,BUDGET-PORT | SAFE-CORE |
-| K53 | `BudgetCharge::{ZERO,overlap,transient,rebuild,storage,metadata,vm,get,checked_add,supported_by}` | 基础 | 逐轴合并，溢出 None；按非零分量检查角色覆盖，重叠维度不是物理总和 | present | exported | unspecified | K-BUD,K-Q | BUDGET-AXES | SAFE-CORE |
+| K52 | `BudgetAxis::all`、`BudgetCut`、`BudgetKind::CUT`、`Endpoint / Rebuild / Lease / Page / Metadata / Vm / Transaction` | 基础 | 七轴按固定次序检查，Blocks 按个计，其余按字节。七类角色封印，不能据端口判断分配域 | present | exported | unspecified | K-BUD | BUDGET-AXES,BUDGET-PORT | SAFE-CORE |
+| K53 | `BudgetCharge::{zero,overlap,transient,rebuild,storage,metadata,vm,get,checked_add,supported_by}` | 基础 | 逐轴合并，溢出 None；按非零分量检查角色覆盖，重叠维度不是物理总和 | present | exported | unspecified | K-BUD,K-Q | BUDGET-AXES | SAFE-CORE |
 | K54 | `BudgetError::alloc_error` | 基础 | Limit 与 Closed 映为 QuotaExceeded，UnsupportedCoverage 映为 UnsupportedLayout，元数据耗尽与损坏保类；投影丢失不足轴细节 | present | exported | unspecified | K-BUD,K-Q | BUDGET-ERROR,CORE-ERROR | SAFE-CORE |
-| K55 | `BudgetPort<K>::try_hold`、`Pending`、`corrupt` | K: BudgetKind，含 `&P` 转发 | unsafe trait；整向量一次预占或拒绝，损坏阻断新准入但不阻断清理 | present | exported | unspecified | K-PORT,K-Q | BUDGET-PORT | SAFE-CORE |
-| K56 | `BudgetHold::{mark_started,settle,commit}` | Sized | unsafe trait；开始前丢弃取消，开始后未定隔离，消耗一次结算；不能把超过预占的拆分当退款 | present | exported | unspecified | K-PORT,K-Q | BUDGET-HOLD | SAFE-CORE |
+| K55 | `BudgetPort<K>::try_hold`、`Driver`、`corrupt` | K: BudgetKind，含 `&P` 转发 | unsafe trait；整向量一次预占或拒绝，损坏阻断新准入但不阻断清理 | present | exported | unspecified | K-PORT,K-Q | BUDGET-PORT | SAFE-CORE |
+| K56 | `Reservation::{from_admitted,mark_started,settle_parts,commit_all,confirm_unused}`、`HoldDriver / Terminal / Settlement / SettlementOutcome` | D: HoldDriver | 仅 unsafe 已准入唯一驱动可签发原票；不可重用的终止命令。开始后未定隔离，各轴按原额判定四种不可重试处置 | present | exported | unspecified | HOLD-AXES,HOLD-EXT,K-PIPE26 | BUDGET-HOLD | SAFE-CORE |
 | K57 | `BudgetPort::release` | K: BudgetKind | unsafe；本账户仍持有该精确份额，且对应资源已确认归还 | present | exported | unspecified | K-PORT,K-Q | BUDGET-HOLD | SAFE-CORE |
 | K58 | `BudgetPort::quarantine` | K: BudgetKind | unsafe；将仍属本方的确切份额从持有转隔离，不退款 | present | exported | unspecified | K-PORT,K-Q | BUDGET-HOLD | SAFE-CORE |
 | K59 | `BudgetPort::resolve` | K: BudgetKind | unsafe；只处置已确认去向的原隔离额，仍持有则转回，否则归还 | present | exported | unspecified | K-PORT,K-Q | BUDGET-HOLD | SAFE-CORE |
-| K60 | `Unmetered: BudgetPort<K> + BudgetHold` | 所有 K: BudgetKind | 显式不计量的零大小策略，操作不证明覆盖或余量 | present | exported | unspecified | K-PORT | BUDGET-PORT | SAFE-CORE |
+| K60 | `Unmetered: BudgetPort<K> + HoldDriver` | 所有 K: BudgetKind | 显式不计量的零大小策略，操作不证明覆盖或余量 | present | exported | unspecified | K-PORT | BUDGET-PORT | SAFE-CORE |
 
 ## 观测和事件
 
@@ -203,6 +216,8 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 | K-BUILD | crates/allocx-core/src/recovery.rs:96-162 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-COLLECT | crates/allocx-core/src/recovery.rs:165-242 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-BUD | crates/allocx-core/src/budget.rs:7-105,178-291 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
+| HOLD-AXES | `crates/allocx-quota/tests/budgets.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked -p allocx-quota --test budgets` | 4671b412b00732305f2c844366089947bed6bb13145ebecf2fc18ef7e2902266 | pass |
+| HOLD-EXT | `tests/traits-contract/tests/budget_driver.rs` | native | x86_64-unknown-linux-gnu | `cargo test --locked --manifest-path tests/traits-contract/Cargo.toml --test budget_driver` | 0fa6694dc6517bcff5f39a3bac8d9118ad99d9ee416535d65f540e33b8da4775 | pass |
 | K-PORT | crates/allocx-core/src/budget.rs:107-176,294-347 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-TREE | crates/allocx-core/src/inspect.rs:15-156,269-275,409-553 | source-only | 通用 | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-METRIC | crates/allocx-core/src/metrics.rs:12-324 | source-only | inspect-ext | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
@@ -212,6 +227,11 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 | K-LOCAL | crates/allocx-core/src/lib.rs:93-135 | source-only | diagnostic-events | n/a | 344263e4065a6a0e951ebc31ab685a94476e7c8a | unknown |
 | K-TEST | crates/allocx-core/tests/contracts.rs:58-536 | native | x86_64-unknown-linux-gnu | cargo test --locked --offline -p allocx-core | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | K-OWNTEST | crates/allocx-core/tests/ownership.rs:142-516 | native | x86_64-unknown-linux-gnu | cargo test --locked --offline -p allocx-core | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+| K-ZERO26 | `crates/allocx-core/tests/contracts.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --target x86_64-unknown-linux-gnu -p allocx-core --all-features --lib --tests` | 5079fcafd91195c272db3e84e6ae471d43de6c82 | pass |
+| K-BRIDGE26 | `crates/allocx-interop/tests/interop.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --target x86_64-unknown-linux-gnu -p allocx-interop --test interop` | 5079fcafd91195c272db3e84e6ae471d43de6c82 | pass |
+| K-TAG26 | `crates/allocx-testkit/tests/domain.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --target x86_64-unknown-linux-gnu -p allocx-testkit --test domain` | 5079fcafd91195c272db3e84e6ae471d43de6c82 | pass |
+| K-TRANSFER26 | `crates/allocx-deque/tests/transfer.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --target x86_64-unknown-linux-gnu -p allocx-deque --test transfer` | 5079fcafd91195c272db3e84e6ae471d43de6c82 | pass |
+| K-PIPE26 | `crates/allocx/tests/core_pipeline.rs` | miri | x86_64-unknown-linux-gnu | `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked --target x86_64-unknown-linux-gnu -p allocx --no-default-features --features quota,slab,interop --test core_pipeline` | 5079fcafd91195c272db3e84e6ae471d43de6c82 | pass |
 | K-DOMTEST | crates/allocx-testkit/tests/domain.rs:62,194,201 | native | x86_64-unknown-linux-gnu | cargo test --locked --offline -p allocx-testkit | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | K-XFER | crates/allocx-deque/tests/transfer.rs:155,203,225,259 | native | x86_64-unknown-linux-gnu | cargo test --locked --offline -p allocx-deque --test transfer | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
 | K-Q | crates/allocx-quota/tests/budgets.rs:31,73,114,145,169 | native | x86_64-unknown-linux-gnu | cargo test --locked --offline -p allocx-quota --all-features | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
@@ -222,6 +242,8 @@ I = 本包 `inspect-ext`，E = 本包 `diagnostic-events`。两者独立。
 | K-DOC-OLD | crates/allocx-core/src/lib.rs:3 | packaged | x86_64-unknown-linux-gnu | cargo package -p allocx-core --locked --offline | 344263e4065a6a0e951ebc31ab685a94476e7c8a | fail |
 | K-DOC | crates/allocx-core/src/lib.rs:3; crates/allocx-core/src/invariants.md:1 | source-only | 通用 | n/a | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | unknown |
 | K-PKG | crates/allocx-core/src/lib.rs:3; crates/allocx-core/src/invariants.md:1 | packaged | x86_64-unknown-linux-gnu | cargo package --locked --offline -p allocx-core | 0b31a087d4b240a4f7077d7f7bf335e271e2be6f | pass |
+
+HOLD-AXES 与 HOLD-EXT 的 revision 为对应测试源文件的 SHA-256。
 
 本页安全列如列出 `SAFE-CORE`，指[组件论证与缺口](../safety/core.md#SAFE-CORE)，不是单项安全签收。
 
@@ -244,3 +266,21 @@ Arc 的无原子导出拒编由独立编译失败探针验证。SlotMap、ThinVe
 
 具体日志可由上述命令复现。前述测试只验证既有容器和给出的自动化边界，不替代第三方安全
 trait 或 allocator 域承诺，也不为未知机器上的原生运行背书。
+
+## AX-1009 的一次发布构建对照
+
+`7292760` → `5079fca`，Linux x86_64 / Ryzen 9 7950X / Rust 1.100.1，Release。以下不是平台契约。
+固定 CPU14，A/A 与 B/B 独立校准，三种子各 8 对交错 A/B；20 个原始格每臂 ≥60 ms，共 2,880 臂。
+另测三种实际端点、六个角色、同域/异域各半的 1,024 项顺序，两个附加格每臂 ≥40 ms、共 288 臂。
+每个进程均检查校验值并退出 0。比率是候选/基线；1.05 是预注册的普通路径 95% 配对区间上界门槛，不是零化收益门槛。
+
+| 路径 | 耗时比 | 解释 |
+| --- | ---: | --- |
+| 24 B 普通申请+归还（具体 / 动态） | 1.0002 / 0.9997 | 分别为 [0.9997,1.0007] / [0.9899,1.0068]。 |
+| Book 全额 / 部分结算 / 拒绝 | 0.8116 / 0.8243 / 0.8777 | 保留所有轴和归属检查，不把减少检查当作优化。 |
+| 混合擦除查询 / 链表往返 | 0.9954 / 0.9709 | 独立链接产物曾观察到查询比 1.1011；即便源码一致，不能将当前结果推广至所有客户端布局。 |
+| 96 B 复用块：仅发还 / 首读 / 首写 | 1.3839 / 1.3505 / 1.3794 | 本机小块变慢；原生零签发不保证快于发还+显式清零。 |
+| 2 MiB 新映射：仅发还 / 首读 / 首写 | 0.0090 / 0.4657 / 0.9795 | 仅发还的次缺页约 513→1；首写仍约 513。不能把延迟触页算成不再付费。 |
+
+14 个普通保护格和正式构建的两个附加格均低于预定上界。不同版的布局敏感性试验不能并入这些样本。
+在本目标，LiveBlock / LiveSlot 各 32 B，Book 票 96 B，Unmetered 票 0 B，均未增大；普通及带标签同域句柄均为 8 B。

@@ -28,8 +28,8 @@ use self::{
     retention::Retention,
 };
 use allocx_core::{
-    AllocError, AllocGoal, Allocate, BudgetCharge, BudgetError, BudgetHold, Inspect,
-    InspectNodeIndex, InspectOutput, LiveBlock, Release, Unmetered,
+    AllocError, AllocGoal, Allocate, BudgetCharge, BudgetError, Inspect, InspectNodeIndex,
+    InspectOutput, LiveBlock, Release, Unmetered,
 };
 use core::{
     cell::UnsafeCell,
@@ -200,7 +200,7 @@ impl<
             self.state.store(EMPTY, Ordering::Release);
             return Err(ThreadCacheInitError::AlreadyLeased);
         };
-        hold.commit(fixed);
+        let _ = hold.commit_all();
         let controller = claim.install(Retention::with_metadata(
             upstream, classes, budget, policy, metadata,
         ));

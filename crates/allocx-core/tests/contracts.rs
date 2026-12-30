@@ -10,7 +10,7 @@ use allocx_core::{
     AllocError, AllocErrorKind, AllocGoal, AllocRequest, AllocRequestError, Allocate,
     BackendDomain, BackendError, ErrorFlags, ExactOnly, InPlaceResize, Inspect, InspectCounter,
     InspectNodeIndex, InspectOutput, InspectOutputError, LiveBlock, MemoryStats, MemoryStatsParts,
-    Release, ReserveError, ResizeRange, Trim, TrimError, TrimReport, Zeroed, replace_via_copy,
+    Release, ReserveError, ResizeRange, Trim, TrimError, TrimReport, replace_via_copy,
     validate_resize_ranges,
 };
 
@@ -18,44 +18,77 @@ const BUFFER_ALIGNMENT: usize = 16;
 const BUFFER_SIZE: usize = 32;
 const INITIAL_BYTE: u8 = 0xA5;
 
-#[repr(align(16))]
-struct AlignedBuffer([MaybeUninit<u8>; BUFFER_SIZE]);
-
-struct BufferAllocator {
-    buffer: UnsafeCell<AlignedBuffer>,
-    allocated: Cell<bool>,
+#[repr(C, align(16))]
+struct AlignedBuffer {
+    prefix: [u8; BUFFER_ALIGNMENT],
+    payload: [u8; BUFFER_SIZE],
 }
 
-impl BufferAllocator {
-    fn new() -> Self {
+struct BufferAllocator<'a> {
+    buffer: &'a UnsafeCell<AlignedBuffer>,
+    allocated: Cell<bool>,
+    ordinary: Cell<usize>,
+    zeroed: Cell<usize>,
+}
+
+struct NativeZero<'a, 'b>(&'a BufferAllocator<'b>);
+
+impl<'a> BufferAllocator<'a> {
+    fn new(buffer: &'a mut UnsafeCell<AlignedBuffer>) -> Self {
         Self {
-            buffer: UnsafeCell::new(AlignedBuffer([MaybeUninit::new(INITIAL_BYTE); BUFFER_SIZE])),
+            buffer,
             allocated: Cell::new(false),
+            ordinary: Cell::new(0),
+            zeroed: Cell::new(0),
+        }
+    }
+
+    fn payload(&self) -> NonNull<u8> {
+        // SAFETY: Address the field without borrowing it or any live payload bytes.
+        unsafe { NonNull::new_unchecked((&raw mut (*self.buffer.get()).payload).cast()) }
+    }
+
+    fn issue(&self, goal: AllocGoal, zeroed: bool) -> Result<LiveBlock, AllocError> {
+        let usable = BUFFER_SIZE - 4; // Physical guard follows the final possible grant.
+        let request = goal.request();
+        if request.layout().size() > usable || request.layout().align() > BUFFER_ALIGNMENT {
+            return Err(AllocError::unsupported_layout());
+        }
+        if self.allocated.replace(true) {
+            return Err(AllocError::exhausted());
+        }
+        let pointer = self.payload();
+        let grant = goal.ceiling().min(usable);
+        // SAFETY: The backing is fixed and aligned independently of this handle;
+        // the flag guards its one live grant. The final guard bytes are never issued.
+        unsafe {
+            if zeroed {
+                pointer.as_ptr().write_bytes(0, grant);
+            }
+            Ok(LiveBlock::issue(pointer, goal, grant))
         }
     }
 }
 
-// SAFETY: The fixed 16-byte-aligned buffer satisfies accepted requests, and `allocated` ensures
-// the allocator returns its sole range at most once so live blocks cannot overlap.
-unsafe impl Allocate for BufferAllocator {
+// SAFETY: Exclusive admission to the borrowed backing. The inherited hook
+// clears only the returned grant, without any retirement capability.
+unsafe impl Allocate for BufferAllocator<'_> {
     fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
-        let request = goal.request();
-        if request.layout().size() > BUFFER_SIZE || request.layout().align() > BUFFER_ALIGNMENT {
-            return Err(AllocError::unsupported_layout());
-        }
-        if self.allocated.get() {
-            return Err(AllocError::exhausted());
-        }
+        self.ordinary.set(self.ordinary.get() + 1);
+        self.issue(goal, false)
+    }
+}
 
-        // SAFETY: The allocator's flag proves no earlier allocation aliases this aligned buffer,
-        // and `MaybeUninit<u8>` storage may be exposed as a writable byte range.
-        let pointer = unsafe { (*self.buffer.get()).0.as_mut_ptr().cast::<u8>() };
-        let pointer = NonNull::new(pointer).ok_or(AllocError::corrupt_state())?;
-        self.allocated.set(true);
-        {
-            // SAFETY: The fresh disjoint allocation meets the exact layout.
-            Ok(unsafe { LiveBlock::issue(pointer, goal, goal.request().layout().size()) })
-        }
+// SAFETY: Same single admission and storage; the override initializes exactly
+// the issued prefix before returning its receipt.
+unsafe impl Allocate for NativeZero<'_, '_> {
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.try_allocate(goal)
+    }
+
+    fn try_allocate_zeroed(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.0.zeroed.set(self.0.zeroed.get() + 1);
+        self.0.issue(goal, true)
     }
 }
 
@@ -198,36 +231,59 @@ fn unavailable_statistics_remain_unknown() {
     assert!(!stats.counters_saturated());
 }
 
-#[test]
-fn zeroed_allocation_initializes_only_the_requested_bytes() {
-    let allocator = BufferAllocator::new();
-    let layout = match Layout::from_size_align(24, BUFFER_ALIGNMENT) {
-        Ok(layout) => layout,
-        Err(_) => panic!("test layout must be valid"),
-    };
-    let request = match AllocRequest::try_new(layout) {
-        Ok(request) => request,
-        Err(_) => panic!("test request must be non-zero"),
-    };
-    let ptr = match allocator.try_allocate_zeroed(request) {
-        Ok(ptr) => ptr,
-        Err(_) => panic!("test allocation must succeed"),
-    };
-    // SAFETY: This test retains the unique allocator owner and reads its live backing region only
-    // to inspect the bytes returned by the allocation.
-    let storage_ptr = unsafe { (*allocator.buffer.get()).0.as_ptr().cast::<u8>() };
-    assert_eq!(ptr.pointer().as_ptr(), storage_ptr as *mut u8);
-    // SAFETY: The full array was initialized with `INITIAL_BYTE`, and the allocation helper wrote
-    // only within it; `BUFFER_SIZE` bytes are readable and aligned for `u8`.
-    let bytes = unsafe { slice::from_raw_parts(storage_ptr, BUFFER_SIZE) };
-
-    assert!(bytes.iter().take(layout.size()).all(|byte| *byte == 0));
-    assert!(
-        bytes
-            .iter()
-            .skip(layout.size())
-            .all(|byte| *byte == INITIAL_BYTE)
+fn check_zeroed(endpoint: &dyn Allocate, storage: &BufferAllocator<'_>, goal: AllocGoal, g: usize) {
+    let live = endpoint.try_allocate_zeroed(goal).expect("fresh fixture");
+    assert_eq!(live.request(), goal.request());
+    assert_eq!(live.granted_len(), g);
+    assert_eq!(live.pointer(), storage.payload());
+    assert_eq!(
+        endpoint
+            .try_allocate_zeroed(goal)
+            .expect_err("sole slot is live"),
+        AllocError::exhausted()
     );
+    // SAFETY: The fixture initialized its entire physical backing with poison.
+    // The owner performs no more writes or claims; only the fixture, not a client
+    // extending its receipt, inspects the canary beyond the public grant.
+    let bytes = unsafe { slice::from_raw_parts(storage.payload().as_ptr(), BUFFER_SIZE) };
+    // SAFETY: The prefix belongs to the fixture and does not overlap the live block.
+    assert_eq!(
+        unsafe { (*storage.buffer.get()).prefix },
+        [INITIAL_BYTE; BUFFER_ALIGNMENT]
+    );
+    assert!(bytes[..g].iter().all(|&b| b == 0));
+    assert!(bytes[g..].iter().all(|&b| b == INITIAL_BYTE));
+    assert!(storage.allocated.get());
+}
+
+#[test]
+fn zeroed_endpoints_initialize_the_grant_without_touching_the_guard() {
+    let request = AllocRequest::try_new(Layout::new::<u64>()).expect("nonzero");
+    for (ceiling, grant) in [(8, 8), (19, 19), (28, 28), (32, 28)] {
+        let goal = request.with_ceiling(ceiling).expect("valid ceiling");
+        for mode in 0..4 {
+            let mut buffer = UnsafeCell::new(AlignedBuffer {
+                prefix: [INITIAL_BYTE; BUFFER_ALIGNMENT],
+                payload: [INITIAL_BYTE; BUFFER_SIZE],
+            });
+            let issuer = BufferAllocator::new(&mut buffer);
+            let mut native = NativeZero(&issuer);
+            match mode {
+                0 => check_zeroed(&issuer, &issuer, goal, grant),
+                1 => {
+                    let shared = &native;
+                    check_zeroed(&shared, &issuer, goal, grant);
+                }
+                2 => {
+                    let exclusive = &mut native;
+                    check_zeroed(&exclusive, &issuer, goal, grant);
+                }
+                _ => check_zeroed(&ExactOnly::new(&native), &issuer, goal, 8),
+            }
+            let calls = (issuer.ordinary.get(), issuer.zeroed.get());
+            assert_eq!(calls, if mode == 0 { (2, 0) } else { (0, 2) });
+        }
+    }
 }
 
 #[repr(align(16))]

@@ -27,7 +27,7 @@
 | S14 | `BudgetedDirectory::new / into_parts` | Metadata 端口 | 按实际绑定量结算，保留本地或独立组合的安全边界；解绑才退。 | present | exported | unspecified | STORE,WIN | SLAB-DIRECTORY | SAFE-SLAB |
 | S15 | `BudgetedPages::new / into_parts` | 普通 Release + Page 端口 | 预留页长和页内前缀两项；归还原请求后冲销。 | present | exported | unspecified | CHARGE,WIN | SLAB-RETIRE | SAFE-SLAB |
 | S16 | `BudgetedPages 窗口供给` | window + BoundedExtentSource + Page 端口 | 用报价上界准入，按实租全长与前缀结算。未计量窗口只需 ExtentSource。 | present | exported | unspecified | CHARGE,MODE,WIN | SLAB-WINDOW,SLAB-RETIRE | SAFE-SLAB |
-| S17 | `Engine: Allocate / Zeroed` | 默认 | 超规格 UnsupportedLayout，忙 WouldBlock；需增页且满表才 MetadataExhausted。两次回调后都要重查空槽。 | present | exported | unspecified | OPS,FULL | SLAB-SLOTS | SAFE-SLAB |
+| S17 | `Engine: Allocate` | 默认 | 超规格 UnsupportedLayout，忙 WouldBlock；需增页且满表才 MetadataExhausted。两次回调后都要重查空槽。 | present | exported | unspecified | OPS,FULL | SLAB-SLOTS | SAFE-SLAB |
 | S18 | `Engine: Release::release` | 默认 | unsafe；先有合法归还，才由原页和槽偏移维护占用与页队列；不回调上游。 | present | exported | unspecified | OPS,FULL | C5,SLAB-SLOTS | SAFE-SLAB |
 | S19 | `Engine: Release::try_resize / InspectableRelease` | 默认 | unsafe。当前实现在原槽内支持同偏移调整；换位走分离复制，失败保留旧指针、请求和内容。 | present | exported | unspecified | CORE,RESIZE,REUSE,PROVENANCE | C5,C8,C11,SLAB-SLOTS | SAFE-SLAB |
 | S20 | `Engine: Trim` | 默认 | 仅确认空页，按上游整个持有物计量，错误保留进度。 | present | exported | unspecified | CLOSE,FULL,JOINT | C9,SLAB-RETIRE | SAFE-SLAB |

@@ -50,9 +50,12 @@ fn fixed_classes_reuse_normalized_blocks_and_trim_only_cache_owned_blocks() {
     let first = cache
         .try_allocate(client_request.exact())
         .unwrap_or_else(|error| panic!("cache miss must allocate upstream: {error}"));
-    // SAFETY: The block is uniquely owned and exactly covered by the client request.
     let before = first.pointer();
-    unsafe { cache.release(first) };
+    // SAFETY: Dirty the entire private grant before returning it to the cache.
+    unsafe {
+        before.as_ptr().write_bytes(0xA5, first.granted_len());
+        cache.release(first);
+    }
     assert_eq!(cache.cached_blocks(), 1);
     assert_eq!(
         cache.upstream().inspect_stats().live_requested_bytes(),
@@ -60,11 +63,17 @@ fn fixed_classes_reuse_normalized_blocks_and_trim_only_cache_owned_blocks() {
     );
 
     let second = cache
-        .try_allocate(client_request.exact())
+        .try_allocate_zeroed(client_request.exact())
         .unwrap_or_else(|error| panic!("cached block must satisfy its class: {error}"));
     assert_eq!(before, second.pointer());
-    // SAFETY: The reused pointer is again uniquely owned by this request.
-    unsafe { cache.release(second) };
+    // SAFETY: Read the zeroed grant from the new receipt, not the retired view.
+    unsafe {
+        assert_eq!(
+            from_raw_parts(second.pointer().as_ptr(), second.granted_len()),
+            &[0; 8]
+        );
+        cache.release(second);
+    }
     let report = cache
         .try_trim(1)
         .unwrap_or_else(|error| panic!("cache blocks must trim cleanly: {error:?}"));

@@ -78,19 +78,34 @@ impl<'a, A: Allocator + ?Sized> FromAllocator<'a, A> {
     }
 }
 
-// SAFETY: The borrowed allocator guarantees the original layout and
-// provenance for the whole slice. We preserve its pointer and narrow only the
-// publicly authorized length. A shared borrow cannot replace the allocator.
-unsafe impl<A: Allocator + ?Sized, M> Allocate for FromAllocator<'_, A, M> {
-    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
-        let memory = self
-            .allocator
-            .allocate(*goal.request().layout())
-            .map_err(|_| AllocError::backend(backend_domain(), DECLINED))?;
+impl<A: Allocator + ?Sized, M> FromAllocator<'_, A, M> {
+    #[inline]
+    fn issue<const ZEROED: bool>(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        let layout = *goal.request().layout();
+        let memory = if ZEROED {
+            self.allocator.allocate_zeroed(layout)
+        } else {
+            self.allocator.allocate(layout)
+        }
+        .map_err(|_| AllocError::backend(backend_domain(), DECLINED))?;
         let granted = memory.len().min(goal.ceiling());
-        // SAFETY: The external success owns a distinct block, whose length
-        // meets this request. The underlying return path and layout stay fixed.
+        // SAFETY: The entire external slice is writable and, for allocate_zeroed,
+        // zeroed. Narrowing its length preserves the original retirement layout.
         Ok(unsafe { LiveBlock::issue(memory.cast(), goal, granted) })
+    }
+}
+
+// SAFETY: The borrowed allocator guarantees the original layout, initialized
+// extent for zeroed issuance, and provenance. Its identity cannot be replaced.
+unsafe impl<A: Allocator + ?Sized, M> Allocate for FromAllocator<'_, A, M> {
+    #[inline]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.issue::<false>(goal)
+    }
+
+    #[inline]
+    fn try_allocate_zeroed(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.issue::<true>(goal)
     }
 }
 
@@ -145,16 +160,36 @@ impl<G: GlobalAlloc + ?Sized> FromGlobalAlloc<G> {
     }
 }
 
-// SAFETY: GlobalAlloc supplies at least the exact nonzero layout; the
-// reference fixes the same instance throughout the life of a record.
-unsafe impl<G: GlobalAlloc + ?Sized, M> Allocate for FromGlobalAlloc<G, M> {
-    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+impl<G: GlobalAlloc + ?Sized, M> FromGlobalAlloc<G, M> {
+    #[inline]
+    fn issue<const ZEROED: bool>(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
         let layout = *goal.request().layout();
-        // SAFETY: AllocRequest validates that the layout is nonzero.
-        let pointer = NonNull::new(unsafe { self.allocator.alloc(layout) })
-            .ok_or_else(|| AllocError::backend(backend_domain(), DECLINED))?;
-        // SAFETY: Only the original nonzero extent belongs to this record.
+        // SAFETY: Both calls receive the unchanged validated nonzero layout.
+        let raw = unsafe {
+            if ZEROED {
+                self.allocator.alloc_zeroed(layout)
+            } else {
+                self.allocator.alloc(layout)
+            }
+        };
+        let pointer =
+            NonNull::new(raw).ok_or_else(|| AllocError::backend(backend_domain(), DECLINED))?;
+        // SAFETY: Only the original extent is known. alloc_zeroed initializes it all.
         Ok(unsafe { LiveBlock::issue(pointer, goal, layout.size()) })
+    }
+}
+
+// SAFETY: The static reference fixes the issuing instance; GlobalAlloc guarantees
+// the exact nonzero layout, and on zeroed issuance initializes its entire extent.
+unsafe impl<G: GlobalAlloc + ?Sized, M> Allocate for FromGlobalAlloc<G, M> {
+    #[inline]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.issue::<false>(goal)
+    }
+
+    #[inline]
+    fn try_allocate_zeroed(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.issue::<true>(goal)
     }
 }
 

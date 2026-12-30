@@ -104,24 +104,134 @@ pub struct BudgetCharge {
     values: [usize; 7],
 }
 
-/// Exclusive reservation. Dropping before execution cancels it; dropping
-/// after marking an uncertain operation conservatively quarantines it.
+/// Final ledger disposition, not a resource-operation result or permission to retry.
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettlementOutcome {
+    /// The entire transition was applied; admission need not still be open.
+    Applied,
+    /// Admission was closed and the original amount moved wholly to uncertain.
+    QuarantinedBadSplit,
+    /// Attribution failed. Admission was closed; existing charges were not moved.
+    UnattributedCorruption,
+    /// Explicit opt-out. No accounting or validation claim is made.
+    Untracked,
+}
+
+/// Instructions for a driver. This data is not authority to settle a ticket.
+pub enum Settlement {
+    /// Explicit opt-out: no original or validated split exists.
+    Untracked,
+    /// All reserved resources are known to be held.
+    CommitAll,
+    /// All reserved resources are known to be unused.
+    ConfirmUnused,
+    /// These parts were checked against this driver's immutable original amount.
+    Parts {
+        /// Confirmed holdings.
+        held: BudgetCharge,
+        /// Effects not confirmed absent.
+        uncertain: BudgetCharge,
+    },
+    /// Stop admissions and quarantine the entire original if attributable, atomically.
+    BadSplit,
+}
+
+/// Non-duplicable command created only by the Core reservation for its own driver.
+pub struct Terminal(Settlement);
+
+impl Terminal {
+    /// Read the disposition. The returned data cannot be made into a new command.
+    pub fn into_settlement(self) -> Settlement {
+        self.0
+    }
+}
+
+/// Backend state for exactly one admitted vector, not a second public settlement API.
 ///
 /// # Safety
-/// Implementations must neither allocate, reenter client code nor unwind,
-/// including on drop. Settlement consumes the reservation exactly once, never
-/// refuses a valid settlement, and never refunds an unproven release.
-pub unsafe trait BudgetHold: Sized {
-    /// Before a call whose effects may survive unwinding or a partial failure.
+/// Keep the issuing account, owner, generation, cut and original charge immutable.
+/// Return `None` only for explicit untracked operation. Never allocate, unwind,
+/// or call client code (including in Drop). On Drop cancel an unstarted admission
+/// or quarantine a started admission. Forgetting the driver must leave it charged.
+/// In finish, disarm Drop and atomically perform exactly one terminal disposition
+/// against that admission. Independently verify attribution and sufficient balances
+/// before any mutation; failure closes admission without debiting a peer. BadSplit
+/// must close admission in the very transaction that isolates the whole original.
+/// Earlier closure/corruption must not preclude attributable cleanup. Report the
+/// actual disposition; an untracked driver must always return Untracked.
+pub unsafe trait HoldDriver: Sized {
+    /// The originally admitted charge, or no coverage. Never a current balance.
+    fn original(&self) -> Option<&BudgetCharge>;
+
+    /// Mark possible resource effects before invoking the operation.
     fn mark_started(&mut self);
 
-    /// Transfer part to the owner, quarantine another part, cancel the rest.
-    /// A split exceeding the reservation must fail closed.
-    fn settle(self, held: BudgetCharge, uncertain: BudgetCharge);
+    /// Consume the unique admission. A terminal is not a transferable proof.
+    ///
+    /// # Safety
+    /// Only use the terminal issued for this very driver by its reservation.
+    unsafe fn finish(self, terminal: Terminal) -> SettlementOutcome;
+}
 
-    /// Settle just the confirmed part. The remaining balance was not consumed.
-    fn commit(self, held: BudgetCharge) {
-        self.settle(held, BudgetCharge::zero());
+/// Unique authority over one admission. No copies of the original charge are
+/// stored here. Dropping delegates to the driver's unstarted/started policy.
+#[must_use]
+#[derive(Debug)]
+pub struct Reservation<D: HoldDriver> {
+    driver: D,
+}
+
+impl<D: HoldDriver> Reservation<D> {
+    /// Issue a reservation after admission, without allocating or duplicating the charge.
+    ///
+    /// # Safety
+    /// The driver must uniquely own exactly one whole admitted vector for its
+    /// immutable account/generation/cut (or explicitly be untracked). Never
+    /// issue multiple reservations for the same admission.
+    pub unsafe fn from_admitted(driver: D) -> Self {
+        Self { driver }
+    }
+
+    /// Mark an operation whose effects could survive failure or unwinding.
+    pub fn mark_started(&mut self) {
+        self.driver.mark_started();
+    }
+
+    /// Settle the confirmed and uncertain parts, refunding only the proven unused
+    /// remainder. Bounds cannot establish whether the caller's evidence is true.
+    #[inline]
+    pub fn settle_parts(self, held: BudgetCharge, uncertain: BudgetCharge) -> SettlementOutcome {
+        let disposition = match self.driver.original() {
+            None => Settlement::Untracked,
+            Some(original)
+                if BudgetAxis::all().into_iter().all(|axis| {
+                    let r = original.get(axis);
+                    let h = held.get(axis);
+                    h <= r && uncertain.get(axis) <= r - h
+                }) =>
+            {
+                Settlement::Parts { held, uncertain }
+            }
+            Some(_) => Settlement::BadSplit,
+        };
+        self.finish(disposition)
+    }
+
+    /// Confirm the original amount was fully used.
+    pub fn commit_all(self) -> SettlementOutcome {
+        self.finish(Settlement::CommitAll)
+    }
+
+    /// Confirm that nothing was used. After start, an error alone is not evidence.
+    pub fn confirm_unused(self) -> SettlementOutcome {
+        self.finish(Settlement::ConfirmUnused)
+    }
+
+    fn finish(self, disposition: Settlement) -> SettlementOutcome {
+        // SAFETY: This very reservation consumed itself; the private terminal
+        // and driver cannot be detached or exchanged through any safe API.
+        unsafe { self.driver.finish(Terminal(disposition)) }
     }
 }
 
@@ -138,13 +248,13 @@ pub unsafe trait BudgetHold: Sized {
 /// like [`Unmetered`]. No port itself proves C5 allocation-domain identity.
 pub unsafe trait BudgetPort<K: BudgetKind> {
     /// An exclusive reservation borrowing this account.
-    type Pending<'a>: BudgetHold
+    type Driver<'a>: HoldDriver
     where
         Self: 'a;
 
     /// # Errors
     /// Refuses unsupported charges or a vector that does not fit.
-    fn try_hold(&self, charge: BudgetCharge) -> Result<Self::Pending<'_>, BudgetError>;
+    fn try_hold(&self, charge: BudgetCharge) -> Result<Reservation<Self::Driver<'_>>, BudgetError>;
 
     /// Decrease confirmed holdings after a proven handoff or release.
     ///
@@ -296,18 +406,25 @@ impl BudgetCharge {
 }
 
 // SAFETY: The explicit opt-out has no ledger or side effects.
-unsafe impl BudgetHold for Unmetered {
+unsafe impl HoldDriver for Unmetered {
+    fn original(&self) -> Option<&BudgetCharge> {
+        None
+    }
+
     fn mark_started(&mut self) {}
 
-    fn settle(self, _: BudgetCharge, _: BudgetCharge) {}
+    unsafe fn finish(self, _: Terminal) -> SettlementOutcome {
+        SettlementOutcome::Untracked
+    }
 }
 
 // SAFETY: No accounting guarantee is offered and no accounting state exists.
 unsafe impl<K: BudgetKind> BudgetPort<K> for Unmetered {
-    type Pending<'a> = Self;
+    type Driver<'a> = Self;
 
-    fn try_hold(&self, _: BudgetCharge) -> Result<Self, BudgetError> {
-        Ok(Self)
+    fn try_hold(&self, _: BudgetCharge) -> Result<Reservation<Self>, BudgetError> {
+        // SAFETY: Explicit opt-out, without any original or book state.
+        Ok(unsafe { Reservation::from_admitted(Self) })
     }
 
     unsafe fn release(&self, _: BudgetCharge) {}
@@ -321,12 +438,12 @@ unsafe impl<K: BudgetKind> BudgetPort<K> for Unmetered {
 
 // SAFETY: Borrowing does not change the account or duplicate any charge.
 unsafe impl<K: BudgetKind, P: BudgetPort<K> + ?Sized> BudgetPort<K> for &P {
-    type Pending<'a>
-        = P::Pending<'a>
+    type Driver<'a>
+        = P::Driver<'a>
     where
         Self: 'a;
 
-    fn try_hold(&self, charge: BudgetCharge) -> Result<Self::Pending<'_>, BudgetError> {
+    fn try_hold(&self, charge: BudgetCharge) -> Result<Reservation<Self::Driver<'_>>, BudgetError> {
         (**self).try_hold(charge)
     }
 

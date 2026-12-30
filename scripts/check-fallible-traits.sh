@@ -185,3 +185,13 @@ for pair in 'indextree slotmap' 'graph slotmap' 'indexmap hash' 'rangemap btree'
         exit 1
     fi
 done
+
+# A downstream provider can implement the unsafe port/driver ABI, but safe
+# callers cannot manufacture, extract, replay or swap its authority.
+cargo test --quiet --locked --manifest-path "$manifest" --test budget_driver
+reject budget_clone E0277
+reject budget_forge E0423
+reject budget_reuse E0382
+reject budget_swap E0616
+reject budget_finish E0133
+reject budget_terminal_copy E0382

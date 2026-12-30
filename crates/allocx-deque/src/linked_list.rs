@@ -1094,8 +1094,8 @@ fn rejected_transfers_never_read_or_write_a_link_or_touch_the_endpoint() {
     let trace = TracingAllocator::new(fixture(), 16).expect("trace");
     let root = Domain::new(&trace);
     let other = Domain::new(&trace);
-    let mut dst = LinkedList::new_in(root.handle());
-    let mut src = LinkedList::new_in(other.handle());
+    let mut dst = LinkedList::new_in(root.handle().tagged::<u8>());
+    let mut src = LinkedList::new_in(other.handle().tagged::<u16>());
     let mut empty = LinkedList::new_in(root.handle());
     for i in 0..3 {
         assert!(dst.try_push_back(i).is_ok());
@@ -1147,12 +1147,17 @@ fn rejected_transfers_never_read_or_write_a_link_or_touch_the_endpoint() {
     )
     .expect("nonempty");
     assert_ne!(src.request, different);
+    let other_header = || Header {
+        allocator: src.allocator(),
+        request: different,
+        len: src.len,
+    };
     assert!(matches!(
-        header(usize::MAX, dst.request).check(0, header(1, different), &(0..1)),
+        header(usize::MAX, dst.request).check(0, other_header(), &(0..1)),
         Err(TransferError::CapacityOverflow)
     ));
     assert!(matches!(
-        header(dst.len, dst.request).check(0, header(src.len, different), &(0..1)),
+        header(dst.len, dst.request).check(0, other_header(), &(0..1)),
         Err(TransferError::RequestMismatch)
     ));
     assert_eq!((links.reads, links.writes), (0, 0));

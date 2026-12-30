@@ -1,6 +1,6 @@
 # allocx-classes：固定表按布局选择端点
 
-`no_std` 生产叶包，可直接依赖。默认无特性，仅依赖 `allocx-core`；门面用 `classes` 导出 `allocx::classes`。清单未禁止发布，不据此断言已发布或解包可用。下表从 `allocx_classes` 根查找；分配与归还方法来自 Core trait，`Allocate` 另有 Core 的 `Zeroed` blanket impl。
+`no_std` 生产叶包，可直接依赖。默认无特性，仅依赖 `allocx-core`；门面用 `classes` 导出 `allocx::classes`。清单未禁止发布，不据此断言已发布或解包可用。下表从 `allocx_classes` 根查找；分配与归还方法来自 Core trait，零签发使用 `Allocate` 的默认实现。
 
 选路规则见[分类表](../spec/routing.md#ROUTE-CLASS)。例如大小相符、对齐不够时继续找表项；已选中的后端返回错误则停止。
 

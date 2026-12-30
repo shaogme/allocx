@@ -18,7 +18,7 @@
 | A06 | `Arena::try_reset; ArenaResetError` | 默认 | 独占复位；有活块返回 OutstandingAllocations，不退租、不析构元素。 | present | exported | unspecified | VIEW,TEST | ARENA-RETIRE | SAFE-ARENA |
 | A07 | `Arena::try_scope; Scope::try_scope` | 默认 | 顶层需独占。暂停的父帧或来源忙时 WouldBlock；深度溢出 MetadataExhausted。 | present | exported | unspecified | SCOPE,REENTRY | ARENA-SCOPE | SAFE-ARENA |
 | A08 | `ScopeOutcome<R>; Drop for Scope` | 默认 | Rewound 与 OutstandingAllocations 都交回 R。遗留块阻断祖先，展开也检查；无 abort 清理保证。 | present | exported | unspecified | SCOPE,JOINT | ARENA-SCOPE | SAFE-ARENA |
-| A09 | `Arena / Scope: Allocate, Zeroed` | 默认 | 来源回调忙或帧暂停不可前进。先试顶段，再备用；分段根层还可复用栈中整空段。已无可增段时 Exhausted。 | present | exported | unspecified | GROW,REENTRY | ARENA-SEGMENTS,ARENA-SCOPE | SAFE-ARENA |
+| A09 | `Arena / Scope: Allocate` | 默认 | 来源回调忙或帧暂停不可前进。先试顶段，再备用；分段根层还可复用栈中整空段。已无可增段时 Exhausted。 | present | exported | unspecified | GROW,REENTRY | ARENA-SEGMENTS,ARENA-SCOPE | SAFE-ARENA |
 | A10 | `Arena / Scope: Release::release` | 默认 | unsafe；仅归还本域块。来源回调和子帧期间仍可归还；匹配末块仅 TailReclaim 退含填充的游标。 | present | exported | unspecified | TAIL,REENTRY,JOINT | C5,ARENA-TAIL | SAFE-ARENA |
 | A11 | `Arena / Scope: Release::try_resize` | 默认 | unsafe；同偏移映射才有机会改末块，未命中退回原端点分配、复制、释放，失败留旧块。 | present | exported | unspecified | TAIL,TEST,JOINT | C8,ARENA-TAIL | SAFE-ARENA |
 | A12 | `Arena: Trim` | 默认 | 整空段按原长释放，非零目标可超出，错误携已完成量。 | present | exported | unspecified | RET,JOINT | C9,ARENA-RETIRE | SAFE-ARENA |

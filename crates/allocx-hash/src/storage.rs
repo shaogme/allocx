@@ -11,8 +11,8 @@ use core::{
 };
 
 use allocx_core::{
-    AllocRequest, BlockGuard, BudgetCharge, BudgetError, BudgetHold, BudgetPort, BuildInError,
-    ExactStorage, Rebuild, Release, ReserveError,
+    AllocRequest, BlockGuard, BudgetCharge, BudgetError, BudgetPort, BuildInError, ExactStorage,
+    Rebuild, Release, ReserveError,
 };
 
 use crate::{
@@ -63,7 +63,7 @@ pub(crate) struct ViewMut<'a, K, V> {
 }
 
 // Owns a detached table through all user callbacks. Only published tables
-// carry a committed metadata charge; candidates are covered by BudgetHold.
+// carry a committed metadata charge; candidates are covered by the original reservation.
 struct ReleaseGuard<'a, K, V, A: Release, P: BudgetPort<Rebuild>> {
     raw: Raw<K, V>,
     alloc: &'a A,
@@ -493,7 +493,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         let guard = BlockGuard::try_new(alloc, plan.request()).map_err(ReserveError::Alloc)?;
         // SAFETY: Plan computed for K/V and handed over with its own allocation.
         let candidate = unsafe { Raw::init::<A, P>(plan, guard) };
-        pending.commit(metadata);
+        let _ = pending.commit_all();
         Ok(candidate.into_raw())
     }
 
@@ -784,7 +784,7 @@ impl<K, V, A: Release, B: Backend<K>, P: BudgetPort<Rebuild>> Table<K, V, A, B, 
         // All live pairs have moved to the published replacement.
         drop(self.detached(old));
         drop(mapping);
-        pending.commit(BudgetCharge::metadata(costs.control));
+        let _ = pending.settle_parts(BudgetCharge::metadata(costs.control), BudgetCharge::zero());
         #[cfg(feature = "diagnostic-events")]
         if old_size.is_some() {
             self.events[2].add(1);

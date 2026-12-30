@@ -7,8 +7,7 @@ use core::{
 };
 
 use allocx_core::{
-    AllocError, AllocRequest, BudgetCharge, BudgetHold, BudgetPort, ExactBase,
-    Metadata as MetadataCut, Release,
+    AllocError, AllocRequest, BudgetCharge, BudgetPort, ExactBase, Metadata as MetadataCut, Release,
 };
 use allocx_index::{Columns, Fork};
 use allocx_source::Extent;
@@ -596,11 +595,11 @@ fn bind_metered<M: TableCost, P: BudgetPort<MetadataCut>>(
     hold.mark_started();
     match input.bind(geometry) {
         Ok(table) => {
-            hold.commit(charge);
+            let _ = hold.commit_all();
             Ok(table)
         }
         Err(error) => {
-            hold.commit(BudgetCharge::zero());
+            let _ = hold.confirm_unused();
             Err(error)
         }
     }

@@ -48,7 +48,7 @@
 | BX4 | `BX::try_resize_in_place` | P+X，A: InPlaceResize+Send | unsafe；锁内转发，不将原地语义降为复制迁移 | present | exported | experimental | adapt,profile,mutexTestX,core | LOCK-RESIZE,C8 | SAFE-SYNC |
 | BX5 | `BX::try_trim` | P+X，A: Trim+Send | 独占借用直达后端，不另计取锁，保留失败时已完成的进度 | present | exported | experimental | adapt,profile,mutexTestX,core | LOCK-MAINTAIN,C9 | SAFE-SYNC |
 | BX6 | `BX::inspect` | P+X，A: Inspect+Send | 持锁写受保护子树，缓冲不足可截断；不要求 Release；走不累计业务事件的路径 | present | exported | experimental | adapt,profile,mutexTestX,core | LOCK-MAINTAIN,C10 | SAFE-SYNC |
-| E01 | `Zeroed::{try_allocate_zeroed,try_allocate_zeroed_goal}` | 以上具备 Allocate 的端点 | Core blanket；申请成功后清零，非全程持锁，不是 T 的有效性证明 | present | exported | unspecified | core | LOCK-ENDPOINT,C7 | SAFE-SYNC |
+| E01 | `Allocate::try_allocate_zeroed` | 以上具备 Allocate 的端点 | Core 默认 hook；申请成功后清零，非全程持锁，不是 T 的有效性证明 | present | exported | unspecified | core | LOCK-ENDPOINT,C7 | SAFE-SYNC |
 | E02 | `replace_via_copy` | 以上具备 Release 的端点 | 只允许实现端点时选用；外部客户不可绕过锁端点的 try_resize。已不再是 Release 方法 | present | exported | unspecified | core,adapt,spin,spinX | LOCK-RESIZE,C8 | SAFE-SYNC |
 | E03 | `&W`、`&mut W` 的能力转发 | W 已具相应能力 | Allocate、Release、原地调整和 Inspect 经引用转发；Trim 仅经可变引用，不提升权限 | present | exported | unspecified | core,inspect | LOCK-ENDPOINT,LOCK-MAINTAIN | SAFE-SYNC |
 | E04 | `GX::view`、`BX::view`、`LockView` 的 From / Inspect | P+X | 也可从两种 Profiled 原始锁的引用构造；仅看事件，不取载荷锁，不要求 A: Inspect | present | exported | experimental | view,profile,mutexTestX | LOCK-MEASURE | SAFE-SYNC |

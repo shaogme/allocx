@@ -1,4 +1,4 @@
-use core::{num::NonZeroUsize, ptr::eq};
+use core::{marker::PhantomData, num::NonZeroUsize, ptr::eq};
 
 use crate::{
     AllocError, AllocGoal, AllocRequest, Allocate, InPlaceResize, Inspect, InspectNodeIndex,
@@ -15,6 +15,10 @@ pub struct Stamp {
 
 pub trait Sealed {
     fn stamp(&self, key: Access) -> &Stamp;
+
+    fn matches_stamp(&self, other: &Stamp, key: Access) -> bool {
+        eq(self.stamp(key), other)
+    }
 }
 
 /// A shared anchor for one complete, stable allocator endpoint.
@@ -49,11 +53,22 @@ pub struct DomainRef<'d, A: Release> {
     root: &'d Domain<A>,
 }
 
+/// A role-specific handle to the same complete endpoint as its [`DomainRef`].
+///
+/// Construct it with [`DomainRef::tagged`]. No `Tag` value is stored, created
+/// or dropped. The tag does not participate in domain proofs or change which
+/// endpoint receives an operation. Like the original handle, this type is
+/// `Copy` and is `Send + Sync` when the endpoint is `Sync`.
+pub struct TaggedDomainRef<'d, A: Release, Tag> {
+    inner: DomainRef<'d, A>,
+    tag: PhantomData<fn() -> Tag>,
+}
+
 /// A sealed, dynamically dispatchable handle with verifiable domain membership.
 ///
-/// Implemented only for [`DomainRef`] and shared or mutable references to
-/// members. Erasing to `dyn DomainMember` retains this capability; erasing
-/// to `dyn Release` or wrapping a handle in a new policy does not.
+/// Implemented only for [`DomainRef`], [`TaggedDomainRef`], and shared or
+/// mutable references to members. Erasing to `dyn DomainMember` keeps this
+/// capability; erasing to `dyn Release` or installing a new policy does not.
 pub trait DomainMember: Release + Sealed {}
 
 /// Evidence for these two borrowed handles, not a reusable domain identifier.
@@ -81,6 +96,31 @@ impl<A: Release> Domain<A> {
     }
 }
 
+impl<'d, A: Release> DomainRef<'d, A> {
+    /// Distinguishes a role in the type system without changing the borrowed
+    /// endpoint. Tagging is not a way to attach behavior or bypass a policy.
+    ///
+    /// ```
+    /// use allocx_core::{Domain, Release, prove_same_domain};
+    ///
+    /// enum Parse {}
+    /// enum Output {}
+    ///
+    /// fn process(endpoint: &dyn Release) {
+    ///     let root = Domain::new(endpoint);
+    ///     let parse = root.handle().tagged::<Parse>();
+    ///     let output = root.handle().tagged::<Output>();
+    ///     assert!(prove_same_domain(&parse, &output).is_some());
+    /// }
+    /// ```
+    pub fn tagged<Tag>(self) -> TaggedDomainRef<'d, A, Tag> {
+        TaggedDomainRef {
+            inner: self,
+            tag: PhantomData,
+        }
+    }
+}
+
 impl<A: Release> Copy for DomainRef<'_, A> {}
 
 impl<A: Release> Clone for DomainRef<'_, A> {
@@ -97,9 +137,29 @@ impl<A: Release> Sealed for DomainRef<'_, A> {
 
 impl<A: Release> DomainMember for DomainRef<'_, A> {}
 
+impl<A: Release, Tag> Copy for TaggedDomainRef<'_, A, Tag> {}
+
+impl<A: Release, Tag> Clone for TaggedDomainRef<'_, A, Tag> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<A: Release, Tag> Sealed for TaggedDomainRef<'_, A, Tag> {
+    fn stamp(&self, key: Access) -> &Stamp {
+        self.inner.stamp(key)
+    }
+}
+
+impl<A: Release, Tag> DomainMember for TaggedDomainRef<'_, A, Tag> {}
+
 impl<M: DomainMember + ?Sized> Sealed for &M {
     fn stamp(&self, key: Access) -> &Stamp {
         M::stamp(self, key)
+    }
+
+    fn matches_stamp(&self, other: &Stamp, key: Access) -> bool {
+        M::matches_stamp(self, other, key)
     }
 }
 
@@ -108,6 +168,10 @@ impl<M: DomainMember + ?Sized> DomainMember for &M {}
 impl<M: DomainMember + ?Sized> Sealed for &mut M {
     fn stamp(&self, key: Access) -> &Stamp {
         M::stamp(self, key)
+    }
+
+    fn matches_stamp(&self, other: &Stamp, key: Access) -> bool {
+        M::matches_stamp(self, other, key)
     }
 }
 
@@ -119,8 +183,7 @@ impl<'a, D: DomainMember + ?Sized, S: DomainMember + ?Sized> SameDomain<'a, D, S
         // for ZST endpoints. Compare thin references, never vtables or data
         // values. Both borrows preclude address reuse while the proof lives.
         let dst = destination.stamp(Access(()));
-        let src = source.stamp(Access(()));
-        eq(dst, src).then_some(Self {
+        source.matches_stamp(dst, Access(())).then_some(Self {
             _destination: destination,
             _source: source,
         })
@@ -133,6 +196,11 @@ unsafe impl<A: Release> Allocate for DomainRef<'_, A> {
     #[inline(always)]
     fn try_allocate(&self, request: AllocGoal) -> Result<LiveBlock, AllocError> {
         self.root.endpoint.try_allocate(request)
+    }
+
+    #[inline(always)]
+    fn try_allocate_zeroed(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.root.endpoint.try_allocate_zeroed(goal)
     }
 
     #[inline(always)]
@@ -189,5 +257,75 @@ unsafe impl<A: InPlaceResize> InPlaceResize for DomainRef<'_, A> {
 impl<A: Release + Inspect> Inspect for DomainRef<'_, A> {
     fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
         self.root.endpoint.inspect(output, parent);
+    }
+}
+
+// SAFETY: The tag has no behavior; only the borrowed issuer receives the goal
+// or vacant slot, with its original ceiling and full zeroing contract.
+unsafe impl<A: Release, Tag> Allocate for TaggedDomainRef<'_, A, Tag> {
+    #[inline(always)]
+    fn try_allocate(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.inner.try_allocate(goal)
+    }
+
+    #[inline(always)]
+    fn try_allocate_zeroed(&self, goal: AllocGoal) -> Result<LiveBlock, AllocError> {
+        self.inner.try_allocate_zeroed(goal)
+    }
+
+    #[inline(always)]
+    unsafe fn try_allocate_into(
+        &self,
+        request: AllocRequest,
+        ceiling: Option<NonZeroUsize>,
+        slot: &mut LiveSlot,
+    ) -> Result<(), AllocError> {
+        // SAFETY: The slot is vacant and the request and ceiling are unchanged.
+        unsafe { self.inner.try_allocate_into(request, ceiling, slot) }
+    }
+}
+
+// SAFETY: The original complete endpoint is held for the same borrow; each
+// terminal operation or resize is forwarded once without replacing the route.
+unsafe impl<A: Release, Tag> Release for TaggedDomainRef<'_, A, Tag> {
+    #[inline(always)]
+    unsafe fn release(&self, current: LiveBlock) {
+        // SAFETY: The caller transfers the unique current record to this issuer.
+        unsafe { self.inner.release(current) }
+    }
+
+    #[inline(always)]
+    unsafe fn release_from(&self, slot: &mut LiveSlot) {
+        // SAFETY: Same owner and slot, retired by the original endpoint.
+        unsafe { self.inner.release_from(slot) }
+    }
+
+    unsafe fn try_resize(
+        &self,
+        current: &mut LiveBlock,
+        new: AllocGoal,
+        ranges: &[ResizeRange],
+    ) -> Result<(), AllocError> {
+        // SAFETY: These are the original owner, goal, and complete byte mapping.
+        unsafe { self.inner.try_resize(current, new, ranges) }
+    }
+}
+
+// SAFETY: Only an endpoint implementing this stronger contract can receive
+// the operation; the tag introduces no replacement or alternative path.
+unsafe impl<A: InPlaceResize, Tag> InPlaceResize for TaggedDomainRef<'_, A, Tag> {
+    unsafe fn try_resize_in_place(
+        &self,
+        current: &mut LiveBlock,
+        new: AllocGoal,
+    ) -> Result<(), AllocError> {
+        // SAFETY: The exclusive live record and goal reach their original issuer.
+        unsafe { self.inner.try_resize_in_place(current, new) }
+    }
+}
+
+impl<A: Release + Inspect, Tag> Inspect for TaggedDomainRef<'_, A, Tag> {
+    fn inspect(&self, output: &mut InspectOutput<'_>, parent: Option<InspectNodeIndex>) {
+        self.inner.inspect(output, parent);
     }
 }

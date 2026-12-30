@@ -6,9 +6,7 @@ use core::{
     slice::from_raw_parts_mut,
 };
 
-use allocx_core::{
-    AllocError, AllocRequest, BudgetCharge, BudgetHold, BudgetPort, ExactBase, Page, Release,
-};
+use allocx_core::{AllocError, AllocRequest, BudgetCharge, BudgetPort, ExactBase, Page, Release};
 use allocx_index::{Columns, Directory, Fork};
 
 #[cfg(feature = "window")]
@@ -297,11 +295,11 @@ impl<A: Release, P: BudgetPort<Page>> Supply<BudgetedPages<A, P>> for Indexed {
         hold.mark_started();
         match Self::acquire(&mut source.upstream, request, prefix) {
             Ok(page) => {
-                hold.commit(charge);
+                let _ = hold.commit_all();
                 Ok(page)
             }
             Err(error) => {
-                hold.commit(BudgetCharge::zero());
+                let _ = hold.confirm_unused();
                 Err(error)
             }
         }

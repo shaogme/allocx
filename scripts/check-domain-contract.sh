@@ -43,4 +43,13 @@ scope lifetime may not live long enough
 reset cannot borrow `*arena` as mutable
 trim needs_trim::<DomainRef
 stamp domain::Access
+tagged-forge of struct `TaggedDomainRef` are private
+tagged-escape cannot return value referencing temporary value
+tagged-proof-escape `peer` does not live long enough
+tagged-local-send cannot be shared between threads safely
+tagged-local-sync cannot be shared between threads safely
+tagged-trim needs_trim::<TaggedDomainRef
+tagged-in-place Leaf: InPlaceResize
+tagged-inspect needs_inspect::<TaggedDomainRef
+tagged-erased Release: DomainMember
 CASES

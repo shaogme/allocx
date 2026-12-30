@@ -17,8 +17,9 @@ mod reserve;
 mod value;
 
 pub use budget::{
-    BudgetAxis, BudgetCharge, BudgetCut, BudgetError, BudgetHold, BudgetKind, BudgetPort, Endpoint,
-    Lease, Metadata, Page, Rebuild, Transaction, Unmetered, Vm,
+    BudgetAxis, BudgetCharge, BudgetCut, BudgetError, BudgetKind, BudgetPort, Endpoint, HoldDriver,
+    Lease, Metadata, Page, Rebuild, Reservation, Settlement, SettlementOutcome, Terminal,
+    Transaction, Unmetered, Vm,
 };
 
 pub use capabilities::{
@@ -30,12 +31,12 @@ pub use capabilities::{
 pub use contracts::{
     AllocError, AllocErrorKind, AllocRequest, AllocRequestError, Allocate, BackendDomain,
     BackendError, ErrorCause, ErrorFlags, InPlaceResize, MemoryStats, MemoryStatsParts, Release,
-    ReserveError, ResizeRange, Trim, TrimError, TrimReport, Zeroed,
+    ReserveError, ResizeRange, Trim, TrimError, TrimReport,
 };
 
 pub use reserve::ExactOnly;
 
-pub use domain::{Domain, DomainMember, DomainRef, SameDomain};
+pub use domain::{Domain, DomainMember, DomainRef, SameDomain, TaggedDomainRef};
 
 pub use inspect::{
     Inspect, InspectCounter, InspectCounterSpec, InspectNode, InspectNodeIndex, InspectOutput,

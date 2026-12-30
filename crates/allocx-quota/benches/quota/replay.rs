@@ -10,9 +10,7 @@ use std::{
 };
 
 use allocx_bench::{HostSystem, Observation, Output, Workload, pin_current_worker};
-use allocx_core::{
-    AllocError, Allocate, BudgetCharge, BudgetHold, BudgetPort, Rebuild, Release, ResizeRange,
-};
+use allocx_core::{AllocError, Allocate, BudgetCharge, BudgetPort, Rebuild, Release, ResizeRange};
 use allocx_quota::{
     AxisSnapshot, Book, BudgetLimits, Gate, Quota, QuotaLimits, QuotaSnapshot, ShardedQuota,
     SharedBook, Watermarks,
@@ -256,7 +254,7 @@ fn transaction(trace: &Trace<'_>, count: usize, port: &impl BudgetPort<Rebuild>)
             .try_hold(BudgetCharge::rebuild(bytes, 8))
             .expect("admit");
         reservation.mark_started();
-        reservation.commit(metadata);
+        let _ = reservation.settle_parts(metadata, BudgetCharge::zero());
         // SAFETY: Exactly this registration committed the synthetic
         // record. The transient part was returned on settlement.
         unsafe { port.release(metadata) };

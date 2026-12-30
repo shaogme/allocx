@@ -9,7 +9,7 @@ use std::{
 
 use allocx_core::{
     AllocError, AllocGoal, AllocRequest, Allocate, BackendDomain, LiveBlock, RawBuffer, Release,
-    ResizeRange, Trim, TrimError, TrimReport, Zeroed, validate_resize_ranges,
+    ResizeRange, Trim, TrimError, TrimReport, validate_resize_ranges,
 };
 use allocx_shard::{ConfigError, FixedHome, HomeHint, ProbePolicy, ShardedAllocator, Window};
 
@@ -399,7 +399,7 @@ fn resize_keeps_old_owner_on_failure_and_copies_only_mapped_bytes_on_success() {
     let zeroed = root
         .lane(0)
         .expect("lane")
-        .try_allocate_zeroed(old)
+        .try_allocate_zeroed(old.exact())
         .expect("zero");
     // SAFETY: Read only initialized ranges and release each live block once.
     unsafe {

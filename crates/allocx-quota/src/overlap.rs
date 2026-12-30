@@ -1,5 +1,5 @@
 use allocx_core::{
-    AllocError, AllocGoal, Allocate, BudgetCharge, BudgetError, BudgetHold, BudgetPort, Endpoint,
+    AllocError, AllocGoal, Allocate, BudgetCharge, BudgetError, BudgetPort, Endpoint,
     InPlaceResize, Inspect, InspectNodeIndex, InspectOutput, LiveBlock, MemoryStats, Release,
     ResizeRange, Trim, TrimError, TrimReport, replace_via_copy, validate_resize_ranges,
 };
@@ -75,7 +75,7 @@ impl<A: Release, P: BudgetPort<Endpoint>> Overlap<A, P> {
             .inner
             .try_allocate(request)
             .map_err(AdmissionError::Inner)?;
-        reserved.commit(amount);
+        let _ = reserved.commit_all();
         Ok(ptr)
     }
 }
@@ -138,7 +138,7 @@ unsafe impl<A: NoStageResize, P: BudgetPort<Endpoint>> InPlaceResize for Overlap
                 .map_err(BudgetError::alloc_error)?;
             // SAFETY: Same live owner, exact request and prefix preconditions.
             unsafe { self.inner.try_resize_in_place(current, next)? };
-            hold.commit(delta);
+            let _ = hold.commit_all();
         } else {
             // SAFETY: Same conditions as above; no charge changes until success.
             unsafe { self.inner.try_resize_in_place(current, next)? };
