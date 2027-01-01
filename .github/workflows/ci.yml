@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: "17 4 * * 0"
   workflow_dispatch:
+    inputs:
+      android_fatal_qualification:
+        description: "Run 10 fatal triples on each of three fresh AVDs per Rust toolchain"
+        type: boolean
+        default: false
 
 jobs:
   verify:
@@ -75,6 +80,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Exercise Android host runner failure boundaries without a device
+        run: python3 -B scripts/runners/test_android_host.py
       - name: Verify current contracts and generated Core links
         run: |
           python3 scripts/check-docs.py --self-test
@@ -246,9 +253,12 @@ jobs:
       - run: scripts/test-platform.sh aarch64-linux-native
 
   android-aarch64:
+    name: android-aarch64 (${{ matrix.toolchain }}${{ matrix.boot != 1 && format(', boot {0}', matrix.boot) || '' }})
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+      ALLOCX_ANDROID_FATAL_TRIALS: ${{ inputs.android_fatal_qualification && '10' || '1' }}
       ANDROID_API_LEVEL: 21
       ANDROID_NDK_VERSION: 27.2.12479018
       ANDROID_NDK_ARCHIVE_SHA1: 090e8083a715fdb1a3e402d0763c388abb03fb4e
@@ -256,6 +266,7 @@ jobs:
       fail-fast: false
       matrix:
         toolchain: ["1.100.1", stable]
+        boot: ${{ fromJSON(inputs.android_fatal_qualification && '[1,2,3]' || '[1]') }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
@@ -281,6 +292,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ALLOCX_ANDROID_LOG_DIR: ${{ runner.temp }}/allocx-android-logs
         with:
           api-level: 35
           target: google_apis
@@ -289,6 +302,14 @@ jobs:
           emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           disable-animations: true
           script: bash scripts/test-platform.sh android
+      - name: Preserve Android transport and worker diagnostics on failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-host-${{ matrix.toolchain }}-boot-${{ matrix.boot }}
+          path: ${{ runner.temp }}/allocx-android-logs
+          if-no-files-found: ignore
+          retention-days: 7
 
   windows-msvc:
     runs-on: windows-latest
