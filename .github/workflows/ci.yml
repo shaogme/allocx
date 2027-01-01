@@ -24,8 +24,8 @@ jobs:
           components: clippy, rustfmt
           targets: thumbv6m-none-eabi
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets
+      - run: RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --all-features
       - run: cargo test --workspace
       - run: cargo test --workspace --all-features
       - name: Explore sharded admission with Loom observing both ledgers and the observer

@@ -1,6 +1,5 @@
 //! VM and budget integration with a provenance-preserving mapping simulator.
 
-#[path = "model/simulated.rs"]
 mod simulated;
 
 use core::{alloc::Layout, mem::size_of_val};

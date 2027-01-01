@@ -6,10 +6,10 @@ use core::{
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use allocx_btree::BTreeMap;
+
 #[cfg(miri)]
 use allocx_bench::HostSystem;
-
-use allocx_btree::BTreeMap;
 
 #[cfg(not(miri))]
 use allocx_testkit::{ModelAllocator, ModelConfig};

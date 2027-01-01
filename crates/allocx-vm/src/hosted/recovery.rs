@@ -2,7 +2,6 @@
 //! The script models uncertainty, not physical permission changes.
 extern crate std;
 
-#[path = "recovery/scripted.rs"]
 mod scripted;
 
 use core::{alloc::Layout, mem::MaybeUninit, ops::Range};

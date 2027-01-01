@@ -91,7 +91,9 @@ impl Xxh3Bytes {
         }
         #[cfg(not(all(target_arch = "x86_64", not(miri))))]
         {
-            let _ = (caps, avx2_min_bytes, avx512f_min_bytes);
+            let _ = caps;
+            let _ = avx2_min_bytes;
+            let _ = avx512f_min_bytes;
             Self::new(seed)
         }
     }

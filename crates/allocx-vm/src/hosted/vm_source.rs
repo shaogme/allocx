@@ -1,7 +1,5 @@
-#[path = "vm_source/maintenance.rs"]
 mod maintenance;
 #[cfg(feature = "inspect-ext")]
-#[path = "vm_source/observation.rs"]
 mod observation;
 
 use core::{

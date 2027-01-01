@@ -11,10 +11,10 @@ use allocx_btree::{
     RangeError,
 };
 
+use allocx_testkit::FaultInjectingAllocator;
+
 #[cfg(miri)]
 use allocx_bench::HostSystem;
-
-use allocx_testkit::FaultInjectingAllocator;
 
 #[cfg(not(miri))]
 use allocx_testkit::{ModelAllocator, ModelConfig};

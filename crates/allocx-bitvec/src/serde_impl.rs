@@ -240,10 +240,7 @@ impl<'de, A: Release> Visitor<'de> for Payload<'_, A> {
             slot: self.slot,
             fault: BitWireFault::LongPayload,
         })?;
-        Ok(BitVec {
-            words,
-            len: self.len,
-        })
+        Ok(BitVec::from_words(words, self.len))
     }
 }
 
@@ -281,7 +278,7 @@ impl<A: Release> Serialize for Octets<'_, A> {
         let bits = self.0;
         let count = bits.len().div_ceil(8);
         let mut seq = s.serialize_seq(Some(count))?;
-        let (full, tail) = bits.words.as_slice().split_at(count / size_of::<usize>());
+        let (full, tail) = bits.words().split_at(count / size_of::<usize>());
         for word in full {
             for byte in word.to_le_bytes() {
                 seq.serialize_element(&byte)?;

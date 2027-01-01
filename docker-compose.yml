@@ -63,7 +63,7 @@ services:
         condition: service_healthy
     volumes:
       - .:/workspace
-      - .git:/workspace/.git
+      - /workspace/.git
       - podman-socket:/run/podman
       - rust-target:/data/.cargo/target
       - cargo:/data/cargo

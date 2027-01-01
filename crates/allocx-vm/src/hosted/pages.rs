@@ -1,10 +1,7 @@
 //! Only the authoritative planes (or a flat state) determine page eligibility.
 //! Derived indices choose a candidate; they never authorize a lease by themselves.
-#[path = "pages/bitmap.rs"]
 mod bitmap;
-#[path = "pages/layout.rs"]
 mod layout;
-#[path = "pages/runs.rs"]
 mod runs;
 
 pub use crate::hosted::pages::layout::{

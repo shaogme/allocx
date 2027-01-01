@@ -14,6 +14,7 @@
 extern crate std;
 
 mod iter;
+mod key;
 #[cfg(feature = "serde")]
 mod snapshot;
 
@@ -25,10 +26,9 @@ pub use allocx_core::{
     typed::{GrantPolicy, Growth, ReservePolicy},
 };
 pub use iter::{Iter, IterMut};
+pub use key::{DefaultTag, MapKey, SlotKey};
 
 use core::{
-    fmt::{self, Debug, Formatter},
-    hash::{Hash, Hasher},
     iter::FusedIterator,
     marker::PhantomData,
     mem::{replace, size_of},
@@ -51,67 +51,6 @@ use allocx_core::panic_report::{PanicReport, Site};
 
 const NO_SLOT: u32 = u32::MAX;
 const FIRST: NonZeroU32 = NonZeroU32::MIN;
-
-/// The tag for maps that do not distinguish separate key types.
-pub struct DefaultTag;
-
-/// A copyable, table-relative handle; it neither borrows a value nor owns a block.
-///
-/// Equality and hashing use only the slot and its generation. A key from another
-/// table with the same tag can match a live entry there. Use different tags to
-/// prevent mixing keys for different purposes; tags don't identify instances.
-///
-/// ```compile_fail,E0308
-/// use allocx_core::Release;
-/// use allocx_slotmap::{SlotKey, SlotMap};
-///
-/// enum Vertex {}
-/// enum Edge {}
-///
-/// fn wrong<A: Release>(vertices: &SlotMap<u32, A, SlotKey<Vertex>>, edge: SlotKey<Edge>) {
-///     let _ = vertices.get(edge);
-/// }
-/// ```
-pub struct SlotKey<Tag = DefaultTag> {
-    index: u32,
-    generation: NonZeroU32,
-    tag: PhantomData<fn(Tag) -> Tag>,
-}
-
-/// A role-specific wrapper for an opaque, complete slot key.
-///
-/// Conversions should be side-effect free and inverse. The table validates
-/// the actual returned slot and generation, not this trait's semantics.
-/// A `SlotKey<Role>` is the identity implementation. To give APIs their own
-/// nominal key type without exposing an integer constructor:
-///
-/// ```
-/// use allocx_bench::HostSystem;
-/// use allocx_slotmap::{MapKey, SlotKey, SlotMap};
-///
-/// struct PlayerRole;
-/// #[derive(Copy, Clone)]
-/// #[repr(transparent)]
-/// struct PlayerId(SlotKey<PlayerRole>);
-/// impl MapKey for PlayerId {
-///     type Tag = PlayerRole;
-///     fn from_slot(k: SlotKey<PlayerRole>) -> Self { Self(k) }
-///     fn into_slot(self) -> SlotKey<PlayerRole> { self.0 }
-/// }
-/// let mut players = SlotMap::<_, _, PlayerId>::with_key_in(HostSystem);
-/// let id: PlayerId = players.try_insert(23u32).expect("room");
-/// assert_eq!(players.remove(id), Some(23));
-/// ```
-pub trait MapKey: Copy {
-    /// Static identity namespace of the opaque key.
-    type Tag;
-
-    /// Encodes a key issued by a map.
-    fn from_slot(raw: SlotKey<Self::Tag>) -> Self;
-
-    /// Returns the complete identity; a slot index alone is insufficient.
-    fn into_slot(self) -> SlotKey<Self::Tag>;
-}
 
 /// Mutable values for two validated keys. Identical keys yield only one reference.
 pub enum SlotPairMut<'a, T> {
@@ -152,72 +91,6 @@ pub struct SlotMap<T, A: Release, K: MapKey = SlotKey> {
     free: FreeList,
     len: u32,
     tag: PhantomData<fn(K) -> K>,
-}
-
-impl<Tag> SlotKey<Tag> {
-    /// Position within the issuing table's slot span, suitable for temporary side data.
-    ///
-    /// This does not test liveness. A different generation can use the same
-    /// position; use the full key and the table to check identity.
-    #[inline]
-    pub const fn slot_index(self) -> usize {
-        self.index as usize
-    }
-
-    const fn new(index: u32, generation: NonZeroU32) -> Self {
-        Self {
-            index,
-            generation,
-            tag: PhantomData,
-        }
-    }
-}
-
-impl<Tag> MapKey for SlotKey<Tag> {
-    type Tag = Tag;
-
-    #[inline]
-    fn from_slot(raw: Self) -> Self {
-        raw
-    }
-
-    #[inline]
-    fn into_slot(self) -> Self {
-        self
-    }
-}
-
-impl<Tag> Copy for SlotKey<Tag> {}
-
-impl<Tag> Clone for SlotKey<Tag> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<Tag> PartialEq for SlotKey<Tag> {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.index == other.index && self.generation == other.generation
-    }
-}
-
-impl<Tag> Eq for SlotKey<Tag> {}
-
-impl<Tag> Hash for SlotKey<Tag> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.index.hash(state);
-        self.generation.hash(state);
-    }
-}
-
-impl<Tag> Debug for SlotKey<Tag> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SlotKey")
-            .field("slot", &self.index)
-            .field("generation", &self.generation)
-            .finish()
-    }
 }
 
 impl<T> Slot<T> {
@@ -539,8 +412,8 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
     #[inline]
     pub fn get(&self, key: K) -> Option<&T> {
         let key = key.into_slot();
-        match self.slots.get(key.index as usize)? {
-            Slot::Occupied { generation, value } if *generation == key.generation => Some(value),
+        match self.slots.get(key.index() as usize)? {
+            Slot::Occupied { generation, value } if *generation == key.generation() => Some(value),
             _ => None,
         }
     }
@@ -551,7 +424,7 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
         let key = key.into_slot();
         self.slots
             .get_mut(key.slot_index())?
-            .value_mut(key.generation)
+            .value_mut(key.generation())
     }
 
     /// Borrows two live keys at once without allocating. The first invalid
@@ -564,7 +437,7 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
             let value = self
                 .slots
                 .get_mut(a)
-                .and_then(|slot| slot.value_mut(first.generation))
+                .and_then(|slot| slot.value_mut(first.generation()))
                 .ok_or(MissingKey::First)?;
             return if first == second {
                 Ok(SlotPairMut::One(value))
@@ -576,7 +449,7 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
             return Err(MissingKey::First);
         }
         if b >= self.slots.len() {
-            return Err(if self.slots[a].value_mut(first.generation).is_some() {
+            return Err(if self.slots[a].value_mut(first.generation()).is_some() {
                 MissingKey::Second
             } else {
                 MissingKey::First
@@ -591,9 +464,10 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
             (&mut hi[0], &mut lo[b])
         };
         Ok(SlotPairMut::Two(
-            left.value_mut(first.generation).ok_or(MissingKey::First)?,
+            left.value_mut(first.generation())
+                .ok_or(MissingKey::First)?,
             right
-                .value_mut(second.generation)
+                .value_mut(second.generation())
                 .ok_or(MissingKey::Second)?,
         ))
     }
@@ -607,8 +481,8 @@ impl<T, A: Release, K: MapKey> SlotMap<T, A, K> {
     /// Removes a matching entry, invalidating its key before giving back the value.
     pub fn remove(&mut self, key: K) -> Option<T> {
         let key = key.into_slot();
-        let slot = self.slots.get_mut(key.index as usize)?;
-        let value = slot.take(key.index, Some(key.generation), &mut self.free)?;
+        let slot = self.slots.get_mut(key.index() as usize)?;
+        let value = slot.take(key.index(), Some(key.generation()), &mut self.free)?;
         self.len -= 1;
         Some(value)
     }
@@ -834,11 +708,11 @@ fn last_generation_remains_usable_once_then_retires_forever() {
     let initial = map.try_insert(1).expect("valid fixture operation");
     let other = map.try_insert(2).expect("valid fixture operation");
     let penultimate = NonZeroU32::new(u32::MAX - 1).expect("valid fixture operation");
-    map.slots[initial.index as usize] = Slot::Occupied {
+    map.slots[initial.index() as usize] = Slot::Occupied {
         generation: penultimate,
         value: 1,
     };
-    let previous = SlotKey::new(initial.index, penultimate);
+    let previous = SlotKey::new(initial.index(), penultimate);
     assert_eq!(
         map.entry_at_slot(initial.slot_index()),
         Some((previous, &1))
@@ -848,8 +722,8 @@ fn last_generation_remains_usable_once_then_retires_forever() {
     check_partition(&map);
 
     let last = map.try_insert(11).expect("valid fixture operation");
-    assert_eq!(last.index, initial.index);
-    assert_eq!(last.generation, NonZeroU32::MAX);
+    assert_eq!(last.index(), initial.index());
+    assert_eq!(last.generation(), NonZeroU32::MAX);
     assert_eq!(map.get(initial), None);
     assert_eq!(map.get(previous), None);
     assert_eq!(map.entry_at_slot(initial.slot_index()), Some((last, &11)));
@@ -862,7 +736,7 @@ fn last_generation_remains_usable_once_then_retires_forever() {
     assert_eq!(map.remove(last), None);
     assert_eq!(map.insertion_headroom(), 0);
     assert_eq!(map.try_insert_reserved(99), Err(99));
-    assert!(matches!(map.slots[initial.index as usize], Slot::Retired));
+    assert!(matches!(map.slots[initial.index() as usize], Slot::Retired));
     assert!(map.entry_at_slot(initial.slot_index()).is_none());
     check_partition(&map);
 
@@ -870,8 +744,8 @@ fn last_generation_remains_usable_once_then_retires_forever() {
     check_partition(&map);
     let reused = map.try_insert(12).expect("valid fixture operation");
     let fresh = map.try_insert(13).expect("valid fixture operation");
-    assert_eq!(reused.index, other.index);
-    assert_ne!(fresh.index, initial.index);
+    assert_eq!(reused.index(), other.index());
+    assert_ne!(fresh.index(), initial.index());
     for stale in [initial, previous, last, other] {
         assert_eq!(map.get(stale), None);
     }

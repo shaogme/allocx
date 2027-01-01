@@ -3,4 +3,6 @@ allow_warnings = true
 
 [[cfg]]
 name = "miri"
-value = ""
+
+[[cfg]]
+name = "allocx_glibc_2_33"

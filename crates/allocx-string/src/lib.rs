@@ -4,16 +4,17 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod support;
 mod write_fmt;
 
+pub use support::FormatBuildError;
 pub use write_fmt::{WriteFmtCause, WriteFmtError};
 
-#[cfg(feature = "panic-api")]
-use allocx_core::panic_report::{DescribePanic, PanicCause, PanicReport, Site, Unit};
+#[cfg(feature = "serde")]
+pub use support::StringDeserializeSeed;
 
 use core::{
     borrow::{Borrow, BorrowMut},
-    error::Error,
     fmt::{self, Arguments, Debug, Display, Formatter},
     hash::{Hash, Hasher},
     ops::{Deref, DerefMut},
@@ -29,11 +30,11 @@ use allocx_core::{
 use allocx_vec::Vec;
 use write_fmt::FmtSink;
 
+#[cfg(feature = "panic-api")]
+use allocx_core::panic_report::{DescribePanic, PanicCause, PanicReport, Site, Unit};
+
 #[cfg(feature = "serde")]
-use serde::{
-    Deserializer, Serialize, Serializer,
-    de::{DeserializeSeed, Error as DeError, Visitor},
-};
+use serde::{Serialize, Serializer};
 
 /// A byte index that is outside the string or is not a UTF-8 character boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,17 +117,6 @@ pub type StringFromIterParts<A, I> = CollectParts<String<A>, Option<char>, I>;
 
 /// Failed character append, including the rejected character.
 pub type StringPushError = PushError<char>;
-
-/// A seed that deserializes a string with an explicit allocator handle.
-#[cfg(feature = "serde")]
-pub struct StringDeserializeSeed<A: Release> {
-    allocator: A,
-}
-
-#[cfg(feature = "serde")]
-struct StringVisitor<A: Release> {
-    allocator: A,
-}
 
 impl<A: Release> AllocatorAware for String<A> {
     type Allocator = A;
@@ -663,44 +653,6 @@ impl<A: Release> DerefMut for String<A> {
 }
 
 #[cfg(feature = "serde")]
-impl<A: Release> StringDeserializeSeed<A> {
-    /// Creates a string seed that owns the supplied allocator handle.
-    pub const fn new(allocator: A) -> Self {
-        Self { allocator }
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de, A: Release> DeserializeSeed<'de> for StringDeserializeSeed<A> {
-    type Value = String<A>;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_str(StringVisitor {
-            allocator: self.allocator,
-        })
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de, A: Release> Visitor<'de> for StringVisitor<A> {
-    type Value = String<A>;
-
-    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a string")
-    }
-
-    fn visit_str<E>(self, text: &str) -> Result<Self::Value, E>
-    where
-        E: DeError,
-    {
-        String::try_from_str_in(text, self.allocator).map_err(<E as DeError>::custom)
-    }
-}
-
-#[cfg(feature = "serde")]
 impl<A: Release> Serialize for String<A> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -716,49 +668,6 @@ impl<A: Release> Display for String<A> {
     }
 }
 
-/// A fresh formatting operation stopped. The partial text still owns its allocator.
-pub struct FormatBuildError<A: Release> {
-    partial: String<A>,
-    error: WriteFmtError,
-}
-
-impl<A: Release> FormatBuildError<A> {
-    /// Describes the first failure and the exact number of committed UTF-8 bytes.
-    pub const fn error(&self) -> WriteFmtError {
-        self.error
-    }
-
-    /// Borrows every complete fragment written before the failure.
-    pub const fn partial(&self) -> &String<A> {
-        &self.partial
-    }
-
-    /// Recovers both the partially built string and its original diagnostic.
-    pub fn into_parts(self) -> (String<A>, WriteFmtError) {
-        (self.partial, self.error)
-    }
-}
-
-impl<A: Release> Display for FormatBuildError<A> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        Display::fmt(&self.error, f)
-    }
-}
-
-impl<A: Release> Debug for FormatBuildError<A> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FormatBuildError")
-            .field("error", &self.error)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<A: Release> Error for FormatBuildError<A> {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.error)
-    }
-}
-
 /// Writes the supplied arguments once, directly into a new string in this domain.
 pub fn try_format_in<A: Release>(
     allocator: A,
@@ -767,7 +676,7 @@ pub fn try_format_in<A: Release>(
     let mut partial = String::new_in(allocator);
     match partial.try_write_fmt(args) {
         Ok(()) => Ok(partial),
-        Err(error) => Err(FormatBuildError { partial, error }),
+        Err(error) => Err(FormatBuildError::new(partial, error)),
     }
 }
 
@@ -782,18 +691,6 @@ macro_rules! try_format {
     ($($args:tt)+) => {
         $crate::try_format!(in $crate::__format::Default::default(); $($args)+)
     };
-}
-
-#[cfg(feature = "panic-api")]
-impl<A: Release> DescribePanic for FormatBuildError<A> {
-    fn panic_cause(&self) -> PanicCause {
-        let error = self.error();
-        let reserve = match error.cause() {
-            WriteFmtCause::Format => None,
-            WriteFmtCause::Reserve(cause) => Some(cause),
-        };
-        PanicCause::format(error.original_len(), error.appended_bytes(), reserve)
-    }
 }
 
 /// Completes a formatted string, dropping its partial output before raising.
